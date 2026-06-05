@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>微博群组管理后台</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="admin-shell">
+      <header class="admin-topbar">
+        <div>
+          <nav class="page-nav">
+            <a class="nav-link" href="/">消息页</a>
+            <a class="nav-link active" href="/admin.html">管理页</a>
+          </nav>
+          <h1>抓取管理</h1>
+          <p class="admin-note">账号、群组抓取开关和消息清理都在这里处理。</p>
+        </div>
+      </header>
+
+      <section class="admin-grid">
+        <section class="admin-panel">
+          <div class="admin-header">
+            <h2>添加账号</h2>
+          </div>
+          <form id="accountForm" class="account-form vertical-form">
+            <input name="accountId" placeholder="账号ID，例如 account-2" required />
+            <input name="label" placeholder="显示名称" />
+            <input name="profileDir" placeholder="Profile 目录，例如 .weibo-profile-account-2" required />
+            <button type="submit">添加账号</button>
+          </form>
+          <p class="admin-note">生产环境建议先在有界面机器登录，再把同一个 profile 目录带到服务器。</p>
+        </section>
+
+        <section class="admin-panel">
+          <div class="admin-header">
+            <h2>账号与群组</h2>
+          </div>
+          <div id="adminAccounts" class="admin-list">
+            <div class="empty-state">正在读取账号信息</div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script src="/admin.js"></script>
+  </body>
+</html>

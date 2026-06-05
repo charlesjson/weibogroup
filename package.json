@@ -4,6 +4,10 @@
   "description": "",
   "main": "index.js",
   "scripts": {
+    "collector": "tsx src/scraper.ts",
+    "collector:headed": "tsx src/scraper.ts --headed",
+    "collector:once": "tsx src/scraper.ts --once",
+    "collector:latest": "tsx src/scraper.ts --once --no-history",
     "probe:history": "tsx src/probe-history.ts",
     "research": "tsx src/research.ts",
     "scrape": "tsx src/scraper.ts",
@@ -11,6 +15,7 @@
     "scrape:once": "tsx src/scraper.ts --once",
     "scrape:latest": "tsx src/scraper.ts --once --no-history",
     "typecheck": "tsc --noEmit",
+    "viewer": "tsx src/web.ts",
     "web": "tsx src/web.ts"
   },
   "keywords": [],
@@ -18,10 +23,13 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "playwright": "^1.60.0"
+    "playwright": "^1.60.0",
+    "redis": "^6.0.0",
+    "ws": "^8.21.0"
   },
   "devDependencies": {
     "@types/node": "^25.9.1",
+    "@types/ws": "^8.18.1",
     "tsx": "^4.22.4",
     "typescript": "^6.0.3"
   }

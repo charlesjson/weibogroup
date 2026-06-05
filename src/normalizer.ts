@@ -152,7 +152,7 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     }
 
     const mid = asString(value.mid ?? value.idstr);
-    if (mid && (value.user || value.text || value.created_at)) {
+    if (mid && (value.text || value.text_raw || value.created_at)) {
       add({
         assetType: 'weibo_status',
         assetKey: mid,

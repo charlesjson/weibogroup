@@ -1,0 +1,414 @@
+import type { BrowserContext, Page } from 'playwright';
+import { launchWeiboContext } from '../browser.js';
+import { loadConfig, type AccountConfig, type AppConfig, type TargetGroupConfig } from '../config.js';
+import { ChatDatabase } from '../db.js';
+import { createEventPublisher, type EventPublisher } from '../event-bus.js';
+import { normalizeMessage } from '../normalizer.js';
+import { runRealtimeListener } from '../realtime.js';
+import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
+
+interface RuntimeAccount {
+  id: string;
+  label: string;
+  profileDir: string;
+  enabled: boolean;
+  configuredGroups: TargetGroupConfig[];
+}
+
+interface ResolvedGroup {
+  accountId: string;
+  name: string;
+  id: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function minMid(messages: WeiboMessage[]): string | undefined {
+  const ids = messages.map((message) => BigInt(String(message.id))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return ids[0]?.toString();
+}
+
+function maxMid(messages: WeiboMessage[]): string | undefined {
+  const ids = messages.map((message) => BigInt(String(message.id))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return ids.at(-1)?.toString();
+}
+
+async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
+  await page.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
+
+  for (let i = 0; i < 180; i += 1) {
+    const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
+    if (/聊天|消息|联系人|群/.test(bodyText) && !/扫码登录|账号登录|请输入手机号|验证码/.test(bodyText)) return;
+    if (config.headless) throw new Error('Not logged in and headless=true. Run with --headed once and login in the browser window.');
+    console.log('Waiting for Weibo login in the browser window...');
+    await page.waitForTimeout(3000);
+  }
+
+  throw new Error('Timed out waiting for Weibo login.');
+}
+
+function accountConfigsById(config: AppConfig): Map<string, AccountConfig> {
+  return new Map(config.accounts.map((account) => [account.id, account]));
+}
+
+function seedConfigAccounts(db: ChatDatabase, config: AppConfig): void {
+  for (const account of config.accounts) {
+    db.upsertAccount({
+      accountId: account.id,
+      label: account.label || account.id,
+      profileDir: account.profileDir,
+      enabled: account.enabled !== false,
+    });
+
+    for (const group of account.targetGroups || []) {
+      if (!group.id) continue;
+      db.upsertGroup(account.id, group.id, group.name, undefined, group.tracked !== false);
+      if (group.tracked !== false) db.setGroupTracked(account.id, group.id, true);
+    }
+  }
+}
+
+function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): RuntimeAccount[] {
+  seedConfigAccounts(db, config);
+  const configs = accountConfigsById(config);
+
+  return db.listAccounts()
+    .filter((row) => Number(row.enabled) !== 0)
+    .map((row) => {
+      const id = String(row.accountId);
+      const configured = configs.get(id);
+      return {
+        id,
+        label: String(row.screenName || row.label || id),
+        profileDir: String(row.profileDir || configured?.profileDir || `.weibo-profile-${id}`),
+        enabled: true,
+        configuredGroups: configured?.targetGroups || [],
+      };
+    });
+}
+
+async function syncAccountProfile(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<string | undefined> {
+  const primary = await queryPrimaryInfo(page);
+  const profile = primary.profile;
+  const uid = profile?.id == null ? undefined : String(profile.id);
+
+  db.upsertAccount({
+    accountId: account.id,
+    label: account.label,
+    profileDir: account.profileDir,
+    uid,
+    screenName: profile?.screen_name || profile?.name,
+    avatarUrl: profile?.profileImageUrl,
+    enabled: account.enabled,
+    rawJson: primary,
+  });
+
+  return uid;
+}
+
+async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, accountId: string): Promise<void> {
+  const cookies = await context.cookies([
+    'https://weibo.com',
+    'https://api.weibo.com',
+    'https://upload.api.weibo.com',
+    'https://web.im.weibo.com',
+  ]);
+  db.updateAccountCookies(accountId, cookies);
+}
+
+async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<void> {
+  const contacts = await queryContacts(page, 200);
+  if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) return;
+
+  for (const contact of contacts.contacts) {
+    if (!isRecord(contact) || !isRecord(contact.user)) continue;
+    const user = contact.user;
+    const id = user.idstr ?? user.id;
+    const name = user.name ?? user.screen_name;
+    const isGroupConversation = Number(user.type) === 2;
+    if (id == null || name == null || !isGroupConversation) continue;
+    db.upsertGroup(account.id, String(id), String(name), user, false);
+  }
+
+  for (const group of account.configuredGroups) {
+    if (!group.id) continue;
+    db.upsertGroup(account.id, group.id, group.name, undefined, group.tracked !== false);
+    if (group.tracked !== false) db.setGroupTracked(account.id, group.id, true);
+  }
+
+  const pruned = db.pruneNonGroupConversations(account.id);
+  if (pruned) console.log(`[${account.id}] pruned ${pruned} non-group conversation(s)`);
+}
+
+async function resolveConfiguredGroup(page: Page, account: RuntimeAccount, group: TargetGroupConfig): Promise<ResolvedGroup> {
+  if (group.id) return { accountId: account.id, name: group.name, id: group.id };
+
+  const contacts = await queryContacts(page, 200);
+  if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) throw new Error('Could not read contacts response while resolving group id.');
+
+  for (const contact of contacts.contacts) {
+    if (!isRecord(contact) || !isRecord(contact.user)) continue;
+    const user = contact.user;
+    const name = String(user.name ?? user.screen_name ?? '');
+    const id = String(user.idstr ?? user.id ?? '');
+    if (name === group.name && id) return { accountId: account.id, name, id };
+  }
+
+  throw new Error(`Could not resolve group id for "${group.name}" in account "${account.id}".`);
+}
+
+async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<ResolvedGroup[]> {
+  for (const group of account.configuredGroups) {
+    const resolved = await resolveConfiguredGroup(page, account, group);
+    db.upsertGroup(account.id, resolved.id, resolved.name, undefined, group.tracked !== false);
+    if (group.tracked !== false) db.setGroupTracked(account.id, resolved.id, true);
+  }
+
+  return db.trackedGroups(account.id).map((group) => ({
+    accountId: account.id,
+    id: group.groupId,
+    name: group.name,
+  }));
+}
+
+async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGroup, messages: WeiboMessage[]): Promise<number> {
+  let saved = 0;
+  const fidOwners = new Map<string, Set<string>>();
+
+  for (const raw of messages) {
+    const normalized = normalizeMessage(group.accountId, group.id, raw);
+    if (normalized.user) db.upsertUser(normalized.user);
+    if (db.upsertMessage(normalized.message)) saved += 1;
+
+    for (const asset of normalized.assets) db.upsertAsset(asset);
+    for (const fid of normalized.fids) {
+      if (!fidOwners.has(fid)) fidOwners.set(fid, new Set());
+      fidOwners.get(fid)?.add(normalized.message.messageId);
+    }
+  }
+
+  for (const [fid, messageIds] of fidOwners) {
+    try {
+      const meta = await queryFileMeta(page, fid);
+      const metaRecord = isRecord(meta) ? meta : {};
+      for (const messageId of messageIds) {
+        db.upsertAsset({
+          accountId: group.accountId,
+          groupId: group.id,
+          messageId,
+          assetType: 'fid',
+          assetKey: fid,
+          url: String(metaRecord.thumbnail_600 ?? metaRecord.thumbnail_240 ?? ''),
+          title: String(metaRecord.filename ?? fid),
+          rawJson: meta,
+        });
+      }
+    } catch (error) {
+      console.warn(`[${group.accountId}/${group.name}] failed to fetch fid meta ${fid}:`, error instanceof Error ? error.message : error);
+    }
+  }
+
+  const newest = maxMid(messages);
+  db.updateState(group.accountId, group.id, {
+    newestMid: newest,
+    lastPollAt: Math.floor(Date.now() / 1000),
+  });
+
+  return saved;
+}
+
+async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup): Promise<void> {
+  const state = db.getState(group.accountId, group.id);
+  let max = state.oldestMid || '0';
+
+  for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
+    const result = await queryGroupMessages(page, group.id, max, config.queryCount);
+    const messages = result.messages || [];
+    if (!messages.length) break;
+
+    const saved = await persistMessages(db, page, group, messages);
+    const oldest = minMid(messages);
+    console.log(`[${group.accountId}/${group.name}] history page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest}`);
+
+    if (!oldest || oldest === max) break;
+    max = oldest;
+    db.updateState(group.accountId, group.id, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
+    await page.waitForTimeout(1000);
+  }
+}
+
+async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, messages: WeiboMessage[], source: string): Promise<void> {
+  const newestMessageId = maxMid(messages);
+  if (!newestMessageId) return;
+
+  const latestTime = messages
+    .map((message) => (typeof message.time === 'number' ? message.time : Number(message.time || 0)))
+    .filter((value) => Number.isFinite(value))
+    .sort((a, b) => a - b)
+    .at(-1);
+
+  await publisher.publishGroupUpdated({
+    type: 'group-updated',
+    accountId: group.accountId,
+    groupId: group.id,
+    newestMessageId,
+    lastMessageTime: latestTime && Number.isFinite(latestTime) ? latestTime : undefined,
+    source,
+  });
+}
+
+async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string): Promise<void> {
+  const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
+  const messages = result.messages || [];
+  const saved = await persistMessages(db, page, group, messages);
+  console.log(`[${group.accountId}/${group.name}] latest: fetched=${messages.length} saved=${saved} newest=${maxMid(messages) ?? 'none'}`);
+  if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
+}
+
+function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount) {
+  const byId = new Map<string, ResolvedGroup>();
+  const running = new Set<string>();
+  const pending = new Set<string>();
+
+  async function refreshGroups(): Promise<void> {
+    const groups = await trackedGroups(db, page, account);
+    for (const group of groups) byId.set(group.id, group);
+  }
+
+  async function run(group: ResolvedGroup, reason: string): Promise<void> {
+    if (running.has(group.id)) {
+      pending.add(group.id);
+      return;
+    }
+
+    running.add(group.id);
+    try {
+      console.log(`[${group.accountId}/${group.name}] latest refresh triggered by ${reason}`);
+      await pollLatest(db, page, config, publisher, group, reason);
+    } finally {
+      running.delete(group.id);
+      if (pending.delete(group.id)) await run(group, 'queued-update');
+    }
+  }
+
+  return {
+    async refreshGroups(): Promise<void> {
+      await refreshGroups();
+    },
+    has(groupId: string): boolean {
+      return byId.has(groupId);
+    },
+    async trigger(groupId: string, reason: string): Promise<void> {
+      const group = byId.get(groupId);
+      if (group) await run(group, reason);
+    },
+    async triggerAll(reason: string): Promise<void> {
+      await refreshGroups();
+      for (const group of byId.values()) await run(group, reason);
+    },
+    groups(): ResolvedGroup[] {
+      return [...byId.values()];
+    },
+  };
+}
+
+async function runAccountWorker(
+  db: ChatDatabase,
+  config: AppConfig,
+  publisher: EventPublisher,
+  account: RuntimeAccount,
+  shouldStop: () => boolean,
+): Promise<void> {
+  let context: BrowserContext | undefined;
+  let realtimePage: Page | undefined;
+  let realtimeDone: Promise<void> | undefined;
+
+  try {
+    context = await launchWeiboContext(config, account.profileDir);
+    const page = context.pages()[0] || await context.newPage();
+    await waitForLogin(page, config);
+    await syncAccountCookies(db, context, account.id);
+    const userId = await syncAccountProfile(db, page, account);
+    await syncContactGroups(db, page, account);
+
+    const scheduler = createLatestScheduler(db, page, config, publisher, account);
+    await scheduler.refreshGroups();
+    const groups = scheduler.groups();
+    console.log(`[${account.id}] tracking ${groups.length} group(s)`);
+
+    for (const group of groups) await crawlHistory(db, page, config, group);
+    await scheduler.triggerAll('startup');
+
+    if (config.realtimeEnabled && userId) {
+      realtimePage = await context.newPage();
+      await realtimePage.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
+      realtimeDone = runRealtimeListener(realtimePage, {
+        userId,
+        isTrackedGroup: (groupId) => scheduler.has(groupId),
+        connectTimeoutMs: config.realtimeConnectTimeoutMs,
+        shouldStop,
+        onStatus: (message) => console.log(`[${account.id}] ${message}`),
+        onError: (error) => console.warn(`[${account.id}] realtime listener error:`, error instanceof Error ? error.message : error),
+        onGroupEvent: async (event) => {
+          console.log(`[${account.id}] realtime group update received: ${event.groupId}`);
+          await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
+        },
+      });
+    }
+
+    while (!shouldStop()) {
+      await sleep(config.pollIntervalMs);
+      if (shouldStop()) break;
+      await syncAccountCookies(db, context, account.id).catch(() => undefined);
+      await syncContactGroups(db, page, account).catch(() => undefined);
+      await scheduler.triggerAll('fallback-timer');
+    }
+  } finally {
+    await realtimePage?.close().catch(() => undefined);
+    await realtimeDone?.catch(() => undefined);
+    await context?.close().catch(() => undefined);
+  }
+}
+
+export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
+  const once = argv.includes('--once');
+  const noHistory = argv.includes('--no-history');
+  const headed = argv.includes('--headed') || argv.includes('--debug-browser');
+  const headless = argv.includes('--headless');
+  const config = loadConfig();
+  if (noHistory) config.historyScrollPages = 0;
+  if (once) config.realtimeEnabled = false;
+  if (headed && headless) throw new Error('Use only one of --headed or --headless.');
+  if (headed) config.headless = false;
+  if (headless) config.headless = true;
+
+  const db = new ChatDatabase(config.databasePath);
+  const publisher = await createEventPublisher(config, (message) => console.log(`[collector] ${message}`));
+  let shuttingDown = false;
+  const stop = () => {
+    shuttingDown = true;
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+
+  try {
+    const accounts = loadRuntimeAccounts(db, config);
+    if (!accounts.length) throw new Error('No enabled accounts configured.');
+
+    if (once) {
+      for (const account of accounts) await runAccountWorker(db, config, publisher, account, () => true);
+      return;
+    }
+
+    await Promise.all(accounts.map((account) => runAccountWorker(db, config, publisher, account, () => shuttingDown)));
+  } finally {
+    await publisher.close().catch(() => undefined);
+    db.close();
+  }
+}

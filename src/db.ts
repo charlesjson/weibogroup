@@ -59,6 +59,14 @@ export interface MessageQuery {
   limit: number;
 }
 
+export interface GroupRealtimeState {
+  accountId: string;
+  groupId: string;
+  newestMessageId?: string;
+  lastMessageTime?: number;
+  messageCount: number;
+}
+
 export class ChatDatabase {
   private readonly db: DatabaseSync;
 
@@ -180,6 +188,36 @@ export class ChatDatabase {
       GROUP BY g.account_id, g.group_id
       ORDER BY g.name
     `).all(...args);
+  }
+
+  listGroupRealtimeStates(accountId?: string): GroupRealtimeState[] {
+    const where = accountId ? 'WHERE g.account_id = ?' : '';
+    const args = accountId ? [accountId] : [];
+    return this.db.prepare(`
+      SELECT
+        g.account_id AS accountId,
+        g.group_id AS groupId,
+        COUNT(m.message_id) AS messageCount,
+        MAX(m.message_time) AS lastMessageTime,
+        (
+          SELECT m2.message_id
+          FROM messages m2
+          WHERE m2.account_id = g.account_id AND m2.group_id = g.group_id
+          ORDER BY m2.message_time DESC, CAST(m2.message_id AS INTEGER) DESC
+          LIMIT 1
+        ) AS newestMessageId
+      FROM groups g
+      LEFT JOIN messages m ON m.account_id = g.account_id AND m.group_id = g.group_id
+      ${where}
+      GROUP BY g.account_id, g.group_id
+      ORDER BY g.account_id, g.group_id
+    `).all(...args).map((row) => ({
+      accountId: String(row.accountId),
+      groupId: String(row.groupId),
+      newestMessageId: row.newestMessageId == null ? undefined : String(row.newestMessageId),
+      lastMessageTime: row.lastMessageTime == null ? undefined : Number(row.lastMessageTime),
+      messageCount: Number(row.messageCount || 0),
+    }));
   }
 
   trackedGroups(accountId: string): Array<{ accountId: string; groupId: string; name: string }> {

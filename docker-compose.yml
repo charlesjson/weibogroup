@@ -1,0 +1,36 @@
+services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+
+  collector:
+    build:
+      context: .
+      dockerfile: docker/collector.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      WEIBO_CHAT_CONFIG: /app/config/config.json
+    command: ["npm", "run", "collector", "--", "--no-history"]
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+      - ./profiles:/app/profiles
+
+  viewer:
+    build:
+      context: .
+      dockerfile: docker/viewer.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - redis
+    environment:
+      WEIBO_CHAT_CONFIG: /app/config/config.json
+    command: ["npm", "run", "viewer"]
+    volumes:
+      - ./config:/app/config:ro
+      - ./data:/app/data
+    ports:
+      - "8787:8787"

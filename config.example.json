@@ -34,5 +34,6 @@
   "executablePath": "/usr/bin/chromium",
   "chromiumArgs": [
     "--no-sandbox"
-  ]
+  ],
+  "redisChannel": "weibogroup:group-updates"
 }

@@ -1,0 +1,15 @@
+FROM mcr.microsoft.com/playwright:v1.60.0-noble
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY src ./src
+COPY public ./public
+COPY config.example.json README.md ./
+
+RUN mkdir -p /app/config /app/data /app/profiles
+
+CMD ["npm", "run", "collector", "--", "--no-history"]

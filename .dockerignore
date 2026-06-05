@@ -1,0 +1,8 @@
+node_modules
+npm-debug.log
+data
+profiles
+captures
+*.log
+.weibo-profile
+.weibo-profile-*

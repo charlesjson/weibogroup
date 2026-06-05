@@ -1,6 +1,14 @@
-# Weibo Group Chat Scraper
+# Weibo Group Chat Platform
 
 TypeScript + Playwright scraper for `https://api.weibo.com/chat#/chat`.
+
+## Architecture
+
+The project now runs as two services:
+
+- `collector`: Playwright-based ingestion service. It logs in to Weibo, tracks multiple accounts, listens for realtime group updates, backfills history, normalizes messages, and writes SQLite.
+- `viewer`: web UI service. It serves the message/admin pages, proxies authenticated media, exposes the API, and pushes updates to browsers through WebSocket.
+- `redis`: optional but recommended when `collector` and `viewer` are split. `collector` publishes `group-updated` events and `viewer` subscribes to them. If Redis is not configured, `viewer` falls back to polling SQLite for changes.
 
 ## What Was Observed
 
@@ -44,7 +52,7 @@ Important fields:
 First login or refresh login state with a visible browser:
 
 ```bash
-npm run scrape:headed -- --once --no-history
+npm run collector:headed -- --once --no-history
 ```
 
 If the browser asks for login, complete login in the Chromium window. The saved `profileDir` will be reused later by headless runs.
@@ -52,19 +60,25 @@ If the browser asks for login, complete login in the Chromium window. The saved 
 Fetch configured history pages once and exit:
 
 ```bash
-npm run scrape:once
+npm run collector:once
 ```
 
 Run persistently:
 
 ```bash
-npm run scrape
+npm run collector
 ```
 
 Run persistently without backfilling history pages:
 
 ```bash
-npm run scrape -- --no-history
+npm run collector -- --no-history
+```
+
+Start the web UI:
+
+```bash
+npm run viewer
 ```
 
 Persistent mode is hybrid:
@@ -74,6 +88,7 @@ Persistent mode is hybrid:
 - `pollIntervalMs` still runs as a fallback timer, so missed long-poll events or reconnects do not permanently stop ingestion.
 - Transient long-poll errors such as `AbortError` or `Failed to fetch` are treated as reconnects. After repeated failures the realtime page is reloaded automatically.
 - The realtime layer only emits group-update events; message fetching and database writes stay in the normal scraper path.
+- The web UI opens a local WebSocket at `/ws` and refreshes the active account/group view when `viewer` receives a `group-updated` event.
 - Multiple enabled accounts run as separate workers with separate browser profiles and realtime listeners.
 
 ## Server Notes
@@ -83,18 +98,35 @@ Persistent mode is hybrid:
 - Keep `realtimeEnabled: true`; fallback polling still protects ingestion if the realtime long-poll reconnects.
 - If Chromium is launched as `root`, `chromiumArgs: ["--no-sandbox"]` is often necessary.
 - If you see occasional `AbortError` or `Failed to fetch`, that is usually a transport reconnect, not message loss by itself.
+- For split deployment, set `redisUrl`. `collector` publishes `group-updated` events with `accountId + groupId`, and `viewer` pushes them to browsers over WebSocket.
+- If Redis is temporarily unavailable, `viewer` still works by polling SQLite for group changes.
 
 Skip history and only fetch the latest batch once:
 
 ```bash
-npm run scrape:latest
+npm run collector:latest
 ```
 
-Start the local web UI:
+## Docker
+
+Containerized split deployment:
 
 ```bash
-npm run web
+cp config.docker.example.json config/config.json
+docker compose up -d --build
 ```
+
+Services in `docker-compose.yml`:
+
+- `collector`: headless Chromium + Playwright
+- `viewer`: HTTP API + WebSocket UI on port `8787`
+- `redis`: event bus between the two
+
+Mounted volumes:
+
+- `./config` -> `/app/config`
+- `./data` -> `/app/data`
+- `./profiles` -> `/app/profiles`
 
 Open `http://localhost:8787` unless `webPort` has been changed in the config file.
 
@@ -105,7 +137,7 @@ The web UI includes:
 - Chronological message view with sender, sender id, avatar, send time, text, links, images, and indexed assets.
 - Authenticated Weibo image assets are displayed through the local `/api/assets/proxy` endpoint, using the account cookies refreshed by the scraper.
 - Search over content, sender name, sender id, and raw message JSON.
-- Admin form for adding accounts by `accountId` and `profileDir`.
+- A dedicated admin page for adding accounts by `accountId` and `profileDir`.
 - Admin actions for enabling/disabling group tracking and deleting scraped messages for the current account or group.
 
 ## Database
@@ -129,5 +161,5 @@ The primary message key is `account_id + group_id + message_id`. Because every m
 ```bash
 npm run typecheck
 npm run probe:history
-npm run scrape:latest
+npm run collector:latest
 ```

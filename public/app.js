@@ -14,9 +14,13 @@ const activeMeta = document.querySelector('#activeMeta');
 const messagesEl = document.querySelector('#messages');
 const searchInput = document.querySelector('#searchInput');
 const messageLimit = document.querySelector('#messageLimit');
-const accountForm = document.querySelector('#accountForm');
-const deleteMessagesButton = document.querySelector('#deleteMessages');
 const collapseAccounts = document.querySelector('#collapseAccounts');
+const composerForm = document.querySelector('#composerForm');
+const composerInput = document.querySelector('#composerInput');
+const composerSend = document.querySelector('#composerSend');
+const composerStatus = document.querySelector('#composerStatus');
+let socket;
+let reloadTimer;
 
 function fallbackAvatar(label) {
   const text = encodeURIComponent((label || '?').slice(0, 1));
@@ -51,6 +55,16 @@ function activeAccount() {
 
 function activeGroup() {
   return state.groups.find((group) => group.groupId === state.activeGroupId);
+}
+
+function updateComposer() {
+  const account = activeAccount();
+  const group = activeGroup();
+  const enabled = Boolean(account && group);
+  composerInput.disabled = !enabled;
+  composerSend.disabled = !enabled;
+  composerInput.placeholder = enabled ? `发送到 ${group.name}` : '选择群组后可发送文本消息';
+  composerStatus.textContent = enabled ? `发送到 ${group.name}` : '仅支持发送文本消息';
 }
 
 function renderAccounts() {
@@ -118,16 +132,37 @@ function proxiedAssetUrl(accountId, url) {
   return `/api/assets/proxy?accountId=${encodeURIComponent(accountId)}&url=${encodeURIComponent(url)}`;
 }
 
+function shouldProxyAsset(asset, url) {
+  try {
+    const parsed = new URL(url);
+    if (asset.assetType === 'fid' || asset.assetType === 'image') return true;
+    if (parsed.hostname === 'upload.api.weibo.com') return true;
+    if (parsed.hostname.endsWith('.sinaimg.cn')) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function renderAssets(message, assets) {
-  const useful = assets.filter((asset) => asset.url || asset.assetType === 'image' || asset.assetType === 'fid');
+  const useful = assets.filter((asset) => {
+    if (!asset.url) return false;
+    if (asset.assetType === 'content_url') return false;
+    if (asset.assetType === 'weibo_status' && !asset.title) return false;
+    return true;
+  });
   if (!useful.length) return null;
   const wrapper = document.createElement('div');
   wrapper.className = 'assets';
+  const seen = new Set();
 
   for (const asset of useful) {
     const url = asset.url;
     if (!url) continue;
-    const displayUrl = proxiedAssetUrl(message.accountId, url);
+    const displayUrl = shouldProxyAsset(asset, url) ? proxiedAssetUrl(message.accountId, url) : url;
+    const dedupeKey = `${asset.assetType}:${displayUrl}:${asset.title || ''}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     const link = document.createElement('a');
     link.className = 'asset';
     link.href = displayUrl;
@@ -217,16 +252,17 @@ async function selectAccount(accountId) {
   state.activeAccountId = accountId;
   state.activeGroupId = null;
   renderAccounts();
-  const data = await fetchJson(`/api/accounts/${encodeURIComponent(accountId)}/groups`);
-  state.groups = data.groups || [];
+  await loadGroups(accountId);
   state.activeGroupId = state.groups[0]?.groupId || null;
   renderGroups();
+  updateComposer();
   await loadMessages();
 }
 
 async function selectGroup(groupId) {
   state.activeGroupId = groupId;
   renderGroups();
+  updateComposer();
   await loadMessages();
 }
 
@@ -248,6 +284,93 @@ async function loadMessages() {
 
   const data = await fetchJson(`/api/messages?${params.toString()}`);
   renderMessages(data.messages || []);
+}
+
+async function loadGroups(accountId = state.activeAccountId) {
+  if (!accountId) {
+    state.groups = [];
+    renderGroups();
+    return;
+  }
+  const data = await fetchJson(`/api/accounts/${encodeURIComponent(accountId)}/groups`);
+  state.groups = data.groups || [];
+}
+
+async function refreshCurrentView() {
+  const accountId = state.activeAccountId;
+  const currentGroupId = state.activeGroupId;
+  await loadAccounts();
+  if (!accountId) return;
+  state.activeAccountId = state.accounts.some((account) => account.accountId === accountId)
+    ? accountId
+    : state.accounts[0]?.accountId || null;
+  await loadGroups(state.activeAccountId);
+  state.activeGroupId = state.groups.some((group) => group.groupId === currentGroupId)
+    ? currentGroupId
+    : state.groups[0]?.groupId || null;
+  renderAccounts();
+  renderGroups();
+  updateComposer();
+  await loadMessages();
+}
+
+async function sendMessage() {
+  const account = activeAccount();
+  const group = activeGroup();
+  const content = composerInput.value.trim();
+  if (!account || !group || !content) return;
+
+  composerInput.disabled = true;
+  composerSend.disabled = true;
+  composerStatus.textContent = '发送中...';
+
+  try {
+    await fetchJson('/api/messages/send', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        accountId: account.accountId,
+        groupId: group.groupId,
+        content,
+      }),
+    });
+    composerInput.value = '';
+    composerStatus.textContent = '已发送';
+    await refreshCurrentView();
+  } catch (error) {
+    composerStatus.textContent = `发送失败：${error.message}`;
+  } finally {
+    updateComposer();
+  }
+}
+
+function scheduleRefresh() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => {
+    void refreshCurrentView().catch((error) => {
+      messagesEl.innerHTML = `<div class="error-state">实时刷新失败：${error.message}</div>`;
+    });
+  }, 150);
+}
+
+function connectRealtime() {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+
+  socket.addEventListener('message', (event) => {
+    const payload = JSON.parse(event.data);
+    if (payload.type !== 'group-updated') return;
+    if (payload.accountId !== state.activeAccountId) return;
+    if (state.activeGroupId && payload.groupId !== state.activeGroupId) {
+      void loadGroups(state.activeAccountId).then(renderGroups).catch(() => undefined);
+      return;
+    }
+    scheduleRefresh();
+  });
+
+  socket.addEventListener('close', () => {
+    window.setTimeout(connectRealtime, 3000);
+  });
 }
 
 async function setTracked(groupId, tracked) {
@@ -278,7 +401,17 @@ searchInput.addEventListener('input', () => {
   searchTimer = setTimeout(loadMessages, 250);
 });
 messageLimit.addEventListener('change', loadMessages);
-deleteMessagesButton.addEventListener('click', deleteCurrentMessages);
+
+composerForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  await sendMessage();
+});
+
+composerInput.addEventListener('keydown', async (event) => {
+  if (event.key !== 'Enter' || event.shiftKey) return;
+  event.preventDefault();
+  await sendMessage();
+});
 
 collapseAccounts.addEventListener('click', () => {
   state.collapsed = !state.collapsed;
@@ -286,29 +419,18 @@ collapseAccounts.addEventListener('click', () => {
   collapseAccounts.textContent = state.collapsed ? '⇥' : '⇤';
 });
 
-accountForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const form = new FormData(accountForm);
-  const accountId = String(form.get('accountId') || '').trim();
-  const profileDir = String(form.get('profileDir') || '').trim();
-  const label = String(form.get('label') || '').trim();
-  await fetchJson('/api/admin/accounts', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ accountId, profileDir, label }),
-  });
-  accountForm.reset();
-  await loadAccounts();
-  await selectAccount(accountId);
-});
-
 async function init() {
   try {
     await loadAccounts();
     if (state.activeAccountId) await selectAccount(state.activeAccountId);
-    else messagesEl.innerHTML = '<div class="empty-state">请先在管理后台添加账号</div>';
+    else {
+      messagesEl.innerHTML = '<div class="empty-state">请先在管理后台添加账号</div>';
+      updateComposer();
+    }
+    connectRealtime();
   } catch (error) {
     messagesEl.innerHTML = `<div class="error-state">加载失败：${error.message}</div>`;
+    updateComposer();
   }
 }
 

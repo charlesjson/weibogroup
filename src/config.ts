@@ -30,6 +30,8 @@ export interface AppConfig {
   headless: boolean;
   executablePath?: string;
   chromiumArgs: string[];
+  redisUrl?: string;
+  redisChannel: string;
 }
 
 export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.example.json'): AppConfig {
@@ -63,5 +65,7 @@ export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.examp
     headless: raw.headless ?? true,
     executablePath: raw.executablePath,
     chromiumArgs: Array.isArray(raw.chromiumArgs) ? raw.chromiumArgs.map((value) => String(value)) : [],
+    redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
+    redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
   };
 }
