@@ -1,0 +1,28 @@
+{
+  "name": "weibogroup",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "probe:history": "tsx src/probe-history.ts",
+    "research": "tsx src/research.ts",
+    "scrape": "tsx src/scraper.ts",
+    "scrape:headed": "tsx src/scraper.ts --headed",
+    "scrape:once": "tsx src/scraper.ts --once",
+    "scrape:latest": "tsx src/scraper.ts --once --no-history",
+    "typecheck": "tsc --noEmit",
+    "web": "tsx src/web.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "playwright": "^1.60.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.9.1",
+    "tsx": "^4.22.4",
+    "typescript": "^6.0.3"
+  }
+}

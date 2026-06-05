@@ -1,0 +1,5 @@
+node_modules/
+.weibo-profile/
+data/
+captures/
+*.log

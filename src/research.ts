@@ -1,0 +1,177 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Page, Response, WebSocket } from 'playwright';
+import { launchWeiboContext } from './browser.js';
+import { loadConfig } from './config.js';
+
+interface CaptureEvent {
+  at: string;
+  kind: 'request' | 'response' | 'websocket' | 'ws-frame';
+  method?: string;
+  url?: string;
+  status?: number;
+  requestPostData?: string | null;
+  responseJson?: unknown;
+  responseText?: string;
+  wsDirection?: 'sent' | 'received';
+  wsPayload?: string;
+}
+
+const staticExtensions = /\.(?:js|css|png|jpe?g|gif|webp|svg|ico|woff2?|ttf|map)(?:[?#].*)?$/i;
+const interestingUrl = /(chat|message|msg|im|direct|api|ajax|group|conversation|weibo\.com|sina)/i;
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function safeText(text: string, max = 20_000): string {
+  return text.length > max ? `${text.slice(0, max)}...<truncated ${text.length - max}>` : text;
+}
+
+function shouldCaptureUrl(url: string): boolean {
+  return interestingUrl.test(url) && !staticExtensions.test(url);
+}
+
+async function responsePayload(response: Response): Promise<Pick<CaptureEvent, 'responseJson' | 'responseText'>> {
+  const contentType = response.headers()['content-type'] || '';
+
+  try {
+    if (contentType.includes('json') || /(?:^|[?&])(?:callback|__rnd|_)=/.test(response.url())) {
+      const text = await response.text();
+      const trimmed = text.trim();
+      const jsonText = trimmed.startsWith('{') || trimmed.startsWith('[')
+        ? trimmed
+        : trimmed.replace(/^[^(]*\(/, '').replace(/\);\s*$/, '');
+      try {
+        return { responseJson: JSON.parse(jsonText) };
+      } catch {
+        return { responseText: safeText(text) };
+      }
+    }
+
+    if (contentType.includes('text') || contentType.includes('javascript')) {
+      return { responseText: safeText(await response.text(), 4000) };
+    }
+  } catch {
+    return {};
+  }
+
+  return {};
+}
+
+function attachCapture(page: Page, events: CaptureEvent[]): void {
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!shouldCaptureUrl(url)) return;
+
+    events.push({
+      at: now(),
+      kind: 'request',
+      method: request.method(),
+      url,
+      requestPostData: request.postData(),
+    });
+  });
+
+  page.on('response', async (response) => {
+    const url = response.url();
+    if (!shouldCaptureUrl(url)) return;
+
+    events.push({
+      at: now(),
+      kind: 'response',
+      method: response.request().method(),
+      url,
+      status: response.status(),
+      ...(await responsePayload(response)),
+    });
+  });
+
+  page.on('websocket', (ws: WebSocket) => {
+    events.push({ at: now(), kind: 'websocket', url: ws.url() });
+    ws.on('framesent', (frame) => {
+      events.push({ at: now(), kind: 'ws-frame', url: ws.url(), wsDirection: 'sent', wsPayload: safeText(String(frame.payload)) });
+    });
+    ws.on('framereceived', (frame) => {
+      events.push({ at: now(), kind: 'ws-frame', url: ws.url(), wsDirection: 'received', wsPayload: safeText(String(frame.payload)) });
+    });
+  });
+}
+
+async function waitForLogin(page: Page): Promise<void> {
+  for (let i = 0; i < 120; i += 1) {
+    const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
+    if (!/登录|手机号|二维码|验证码/.test(text) || /聊天|消息|群|联系人/.test(text)) return;
+    console.log('Waiting for login in the browser window...');
+    await page.waitForTimeout(3000);
+  }
+}
+
+async function clickTargetGroup(page: Page, groupName: string): Promise<boolean> {
+  const exact = page.getByText(groupName, { exact: true }).first();
+  if (await exact.count()) {
+    await exact.click({ timeout: 5000 }).catch(() => undefined);
+    return true;
+  }
+
+  const fuzzy = page.getByText(groupName).first();
+  if (await fuzzy.count()) {
+    await fuzzy.click({ timeout: 5000 }).catch(() => undefined);
+    return true;
+  }
+
+  const searchBox = page.locator('input, textarea').filter({ hasText: '' }).first();
+  if (await searchBox.count()) {
+    await searchBox.fill(groupName).catch(() => undefined);
+    await page.waitForTimeout(2000);
+    const result = page.getByText(groupName).first();
+    if (await result.count()) {
+      await result.click({ timeout: 5000 }).catch(() => undefined);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function main(): Promise<void> {
+  const config = loadConfig();
+  mkdirSync(config.captureDir, { recursive: true });
+
+  const events: CaptureEvent[] = [];
+  const context = await launchWeiboContext(config);
+  const page = context.pages()[0] || await context.newPage();
+  attachCapture(page, events);
+
+  await page.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
+  await waitForLogin(page);
+  await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
+  await page.waitForTimeout(5000);
+
+  for (const group of config.targetGroups) {
+    const selected = await clickTargetGroup(page, group.name);
+    console.log(selected ? `Selected group: ${group.name}` : `Could not find group: ${group.name}`);
+    await page.waitForTimeout(10_000);
+  }
+
+  const bodyText = await page.locator('body').innerText({ timeout: 5000 }).catch(() => '');
+  const title = await page.title().catch(() => '');
+  const capturePath = join(config.captureDir, `weibo-chat-${Date.now()}.json`);
+  writeFileSync(capturePath, JSON.stringify({ title, url: page.url(), bodyText: safeText(bodyText), events }, null, 2));
+  console.log(`Wrote capture: ${capturePath}`);
+  console.log('Browser remains open. Press Ctrl+C to stop.');
+
+  process.on('SIGINT', async () => {
+    const finalPath = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
+    writeFileSync(finalPath, JSON.stringify({ title: await page.title().catch(() => ''), url: page.url(), events }, null, 2));
+    await context.close();
+    process.exit(0);
+  });
+
+  await new Promise(() => {});
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

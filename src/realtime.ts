@@ -1,0 +1,212 @@
+import type { Page } from 'playwright';
+
+interface BayeuxMessage {
+  id?: string;
+  channel?: string;
+  clientId?: string;
+  subscription?: string;
+  successful?: boolean;
+  advice?: {
+    interval?: number;
+    timeout?: number;
+    reconnect?: string;
+  };
+  data?: {
+    type?: string;
+    sub_type?: number;
+    push_did?: string;
+    info?: {
+      gid?: number | string;
+      current_version?: number | string;
+      time?: number;
+      from_uid?: number | string;
+      [key: string]: unknown;
+    };
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+export interface RealtimeGroupEvent {
+  groupId: string;
+  currentVersion?: string;
+  pushTime?: number;
+  raw: BayeuxMessage;
+}
+
+export interface RealtimeOptions {
+  userId: string;
+  groupIds?: string[];
+  isTrackedGroup?: (groupId: string) => boolean;
+  connectTimeoutMs: number;
+  shouldStop: () => boolean;
+  onGroupEvent: (event: RealtimeGroupEvent) => Promise<void> | void;
+  onStatus?: (message: string) => void;
+  onError?: (error: unknown) => void;
+}
+
+const endpoint = 'https://web.im.weibo.com/im/';
+const handshakeEndpoint = 'https://web.im.weibo.com/im/handshake';
+const connectEndpoint = 'https://web.im.weibo.com/im/connect';
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs: number): Promise<BayeuxMessage[]> {
+  return page.evaluate(
+    async ({ requestUrl, requestPayload, requestTimeoutMs }) => {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs);
+
+      try {
+        const response = await fetch(requestUrl, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            accept: 'application/json, text/plain, */*',
+            'content-type': 'application/json;charset=UTF-8',
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status} ${response.statusText} for ${requestUrl}`);
+        }
+
+        return response.json();
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    },
+    { requestUrl: url, requestPayload: payload, requestTimeoutMs: timeoutMs },
+  ) as Promise<BayeuxMessage[]>;
+}
+
+function isTransientRealtimeError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.message.includes('AbortError') || error.message.includes('Failed to fetch');
+}
+
+async function handshake(page: Page, timeoutMs: number): Promise<string> {
+  const response = await postBayeux(
+    page,
+    handshakeEndpoint,
+    [
+      {
+        id: '1',
+        version: '1.0',
+        minimumVersion: '1.0',
+        channel: '/meta/handshake',
+        supportedConnectionTypes: ['long-polling', 'callback-polling'],
+        advice: { timeout: 60_000, interval: 0 },
+      },
+    ],
+    timeoutMs,
+  );
+
+  const first = response[0];
+  if (!first?.successful || !first.clientId) {
+    throw new Error(`Bayeux handshake failed: ${JSON.stringify(response)}`);
+  }
+
+  return first.clientId;
+}
+
+async function subscribe(page: Page, clientId: string, userId: string, timeoutMs: number): Promise<void> {
+  const response = await postBayeux(
+    page,
+    endpoint,
+    [
+      {
+        id: '2',
+        channel: '/meta/subscribe',
+        subscription: `/im/${userId}`,
+        clientId,
+      },
+    ],
+    timeoutMs,
+  );
+
+  if (!response.some((message) => message.channel === '/meta/subscribe' && message.successful)) {
+    throw new Error(`Bayeux subscribe failed: ${JSON.stringify(response)}`);
+  }
+}
+
+function extractGroupEvent(message: BayeuxMessage, isTrackedGroup: (groupId: string) => boolean): RealtimeGroupEvent | undefined {
+  if (message.data?.type !== 'groupchat') return undefined;
+
+  const gid = message.data.info?.gid;
+  if (gid == null) return undefined;
+
+  const groupId = String(gid);
+  if (!isTrackedGroup(groupId)) return undefined;
+
+  return {
+    groupId,
+    currentVersion: message.data.info?.current_version == null ? undefined : String(message.data.info.current_version),
+    pushTime: message.data.info?.time,
+    raw: message,
+  };
+}
+
+export async function runRealtimeListener(page: Page, options: RealtimeOptions): Promise<void> {
+  const groupIds = new Set(options.groupIds || []);
+  const isTrackedGroup = options.isTrackedGroup || ((groupId: string) => groupIds.has(groupId));
+  let clientId = '';
+  let nextId = 3;
+  let consecutiveFailures = 0;
+
+  while (!options.shouldStop()) {
+    try {
+      if (!clientId) {
+        clientId = await handshake(page, options.connectTimeoutMs);
+        await subscribe(page, clientId, options.userId, options.connectTimeoutMs);
+        options.onStatus?.(`Realtime listener subscribed to /im/${options.userId}`);
+      }
+
+      const response = await postBayeux(
+        page,
+        connectEndpoint,
+        [
+          {
+            id: String(nextId),
+            channel: '/meta/connect',
+            connectionType: 'long-polling',
+            clientId,
+          },
+        ],
+        options.connectTimeoutMs,
+      );
+      nextId += 1;
+
+      for (const message of response) {
+        const event = extractGroupEvent(message, isTrackedGroup);
+        if (event) await options.onGroupEvent(event);
+      }
+
+      const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
+      if (advice?.reconnect === 'handshake') clientId = '';
+      consecutiveFailures = 0;
+      if (advice?.interval) await delay(advice.interval);
+    } catch (error) {
+      if (options.shouldStop()) return;
+      consecutiveFailures += 1;
+      if (isTransientRealtimeError(error)) {
+        options.onStatus?.(`Realtime connect interrupted, retrying (${consecutiveFailures})`);
+      } else {
+        options.onError?.(error);
+      }
+      clientId = '';
+      if (consecutiveFailures >= 3) {
+        options.onStatus?.('Realtime page reloading after repeated connect failures');
+        await page.reload({ waitUntil: 'domcontentloaded' }).catch((reloadError) => {
+          options.onError?.(reloadError);
+        });
+        consecutiveFailures = 0;
+      }
+      await delay(3000);
+    }
+  }
+}
