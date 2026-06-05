@@ -27,13 +27,10 @@
             <p id="activeMeta">选择账号查看群组和消息</p>
           </div>
           <div class="search-row">
-            <input id="searchInput" type="search" placeholder="搜索消息、发送人、ID" />
-            <select id="messageLimit">
-              <option value="200">200 条</option>
-              <option value="500" selected>500 条</option>
-              <option value="1000">1000 条</option>
-              <option value="3000">3000 条</option>
-            </select>
+            <div class="search-box">
+              <input id="searchInput" type="search" placeholder="搜索消息、发送人、ID" autocomplete="off" />
+              <div id="searchDropdown" class="search-dropdown" hidden></div>
+            </div>
           </div>
         </header>
 

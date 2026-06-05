@@ -59,6 +59,14 @@ export interface MessageQuery {
   limit: number;
 }
 
+export interface MessageContextQuery {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  before?: number;
+  after?: number;
+}
+
 export interface GroupRealtimeState {
   accountId: string;
   groupId: string;
@@ -326,6 +334,17 @@ export class ChatDatabase {
     return { newestMid: row?.newest_mid ?? undefined, oldestMid: row?.oldest_mid ?? undefined };
   }
 
+  oldestMessageId(accountId: string, groupId: string): string | undefined {
+    const row = this.db.prepare(`
+      SELECT message_id AS messageId
+      FROM messages
+      WHERE account_id = ? AND group_id = ?
+      ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
+      LIMIT 1
+    `).get(accountId, groupId) as { messageId?: string } | undefined;
+    return row?.messageId;
+  }
+
   listMessages(query: MessageQuery): Array<Record<string, unknown>> {
     const filters: string[] = [];
     const args: Array<string | number> = [];
@@ -377,12 +396,49 @@ export class ChatDatabase {
       ORDER BY m.message_time ASC, CAST(m.message_id AS INTEGER) ASC
     `).all(...args, query.limit) as Array<Record<string, unknown>>;
 
-    if (!rows.length) return [];
-    const assetsByMessage = this.assetsForRows(rows);
-    return rows.map((row) => ({
-      ...row,
-      rawJson: this.safeParseJson(String(row.rawJson || '{}')),
-      assets: assetsByMessage.get(this.messageKey(row)) || [],
+    return this.hydrateMessageRows(rows);
+  }
+
+  messageContext(query: MessageContextQuery): Array<Record<string, unknown>> {
+    const before = Math.max(0, query.before ?? 30);
+    const after = Math.max(0, query.after ?? 30);
+    const target = this.db.prepare(`
+      SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId, message_time AS messageTime
+      FROM messages
+      WHERE account_id = ? AND group_id = ? AND message_id = ?
+    `).get(query.accountId, query.groupId, query.messageId) as
+      | { accountId: string; groupId: string; messageId: string; messageTime: number | null }
+      | undefined;
+
+    if (!target) return [];
+
+    const older = this.selectMessageRows(`
+      SELECT *
+      FROM messages
+      WHERE account_id = ? AND group_id = ?
+        AND (message_time < ? OR (message_time = ? AND CAST(message_id AS INTEGER) <= CAST(? AS INTEGER)))
+      ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
+      LIMIT ?
+    `, [query.accountId, query.groupId, target.messageTime ?? 0, target.messageTime ?? 0, query.messageId, before + 1]).reverse();
+
+    const newer = this.selectMessageRows(`
+      SELECT *
+      FROM messages
+      WHERE account_id = ? AND group_id = ?
+        AND (message_time > ? OR (message_time = ? AND CAST(message_id AS INTEGER) > CAST(? AS INTEGER)))
+      ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
+      LIMIT ?
+    `, [query.accountId, query.groupId, target.messageTime ?? 0, target.messageTime ?? 0, query.messageId, after]);
+
+    const deduped = new Map<string, Record<string, unknown>>();
+    for (const row of [...older, ...newer]) deduped.set(this.messageKey(row), row);
+    return this.hydrateMessageRows([...deduped.values()].sort((a, b) => {
+      const timeA = Number(a.messageTime || 0);
+      const timeB = Number(b.messageTime || 0);
+      if (timeA !== timeB) return timeA - timeB;
+      const idA = BigInt(String(a.messageId));
+      const idB = BigInt(String(b.messageId));
+      return idA < idB ? -1 : idA > idB ? 1 : 0;
     }));
   }
 
@@ -422,28 +478,69 @@ export class ChatDatabase {
   }
 
   private assetsForRows(rows: Array<Record<string, unknown>>): Map<string, Array<Record<string, unknown>>> {
-    const clauses = rows.map(() => '(account_id = ? AND group_id = ? AND message_id = ?)').join(' OR ');
-    const args = rows.flatMap((row) => [String(row.accountId), String(row.groupId), String(row.messageId)]);
-    const assets = this.db.prepare(`
-      SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId,
-        asset_type AS assetType, asset_key AS assetKey, url, title
-      FROM message_assets
-      WHERE ${clauses}
-      ORDER BY asset_type, id
-    `).all(...args) as Array<Record<string, unknown>>;
-
     const grouped = new Map<string, Array<Record<string, unknown>>>();
-    for (const asset of assets) {
-      const key = this.messageKey(asset);
-      const bucket = grouped.get(key) || [];
-      bucket.push(asset);
-      grouped.set(key, bucket);
+    const chunkSize = 150;
+
+    for (let start = 0; start < rows.length; start += chunkSize) {
+      const chunk = rows.slice(start, start + chunkSize);
+      const clauses = chunk.map(() => '(account_id = ? AND group_id = ? AND message_id = ?)').join(' OR ');
+      const args = chunk.flatMap((row) => [String(row.accountId), String(row.groupId), String(row.messageId)]);
+      const assets = this.db.prepare(`
+        SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId,
+          asset_type AS assetType, asset_key AS assetKey, url, title
+        FROM message_assets
+        WHERE ${clauses}
+        ORDER BY asset_type, id
+      `).all(...args) as Array<Record<string, unknown>>;
+
+      for (const asset of assets) {
+        const key = this.messageKey(asset);
+        const bucket = grouped.get(key) || [];
+        bucket.push(asset);
+        grouped.set(key, bucket);
+      }
     }
     return grouped;
   }
 
   private messageKey(row: Record<string, unknown>): string {
     return `${row.accountId}:${row.groupId}:${row.messageId}`;
+  }
+
+  private selectMessageRows(sql: string, args: Array<string | number>): Array<Record<string, unknown>> {
+    return this.db.prepare(`
+      SELECT
+        m.account_id AS accountId,
+        m.group_id AS groupId,
+        g.name AS groupName,
+        m.message_id AS messageId,
+        m.message_time AS messageTime,
+        m.sender_uid AS senderUid,
+        COALESCE(m.sender_name, u.screen_name) AS senderName,
+        u.avatar_url AS senderAvatarUrl,
+        u.profile_url AS senderProfileUrl,
+        m.content,
+        m.message_type AS messageType,
+        m.sub_type AS subType,
+        m.media_type AS mediaType,
+        m.recall_status AS recallStatus,
+        m.is_system AS isSystem,
+        m.message_kind AS messageKind,
+        m.raw_json AS rawJson
+      FROM (${sql}) m
+      LEFT JOIN groups g ON g.account_id = m.account_id AND g.group_id = m.group_id
+      LEFT JOIN users u ON u.account_id = m.account_id AND u.uid = m.sender_uid
+    `).all(...args) as Array<Record<string, unknown>>;
+  }
+
+  private hydrateMessageRows(rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
+    if (!rows.length) return [];
+    const assetsByMessage = this.assetsForRows(rows);
+    return rows.map((row) => ({
+      ...row,
+      rawJson: this.safeParseJson(String(row.rawJson || '{}')),
+      assets: assetsByMessage.get(this.messageKey(row)) || [],
+    }));
   }
 
   private safeParseJson(raw: string): unknown {

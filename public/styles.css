@@ -180,6 +180,11 @@ h2 {
   min-width: min(460px, 45vw);
 }
 
+.search-box {
+  position: relative;
+  flex: 1;
+}
+
 input,
 select {
   min-width: 0;
@@ -191,6 +196,47 @@ select {
 
 .search-row input {
   flex: 1;
+}
+
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 1px;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.search-result {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  background: white;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-result:hover {
+  background: var(--accent-soft);
+}
+
+.search-result-meta {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.search-result-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .main-grid {
@@ -283,6 +329,10 @@ select {
   border-bottom: 1px solid var(--line);
 }
 
+.message-highlight {
+  background: linear-gradient(90deg, rgb(220 239 232 / 80%), rgb(255 255 255 / 0%));
+}
+
 .message.system-message {
   display: block;
   padding: 10px 0;
@@ -319,6 +369,12 @@ select {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
+}
+
+.message-anchor {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 700;
 }
 
 .message-content {
