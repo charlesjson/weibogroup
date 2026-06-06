@@ -260,7 +260,51 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
 }
 
 function isCacheableHost(assetUrl: URL): boolean {
-  return assetUrl.hostname.endsWith('.sinaimg.cn');
+  if (assetUrl.hostname.endsWith('.sinaimg.cn')) return true;
+  // MSS image responses are immutable per fid. Cache them so we don't re-fetch
+  // the same image from Weibo's WAF-protected upload API on every group view —
+  // those bursts are what get throttled with HTTP 418.
+  if (assetUrl.hostname === 'upload.api.weibo.com' && assetUrl.pathname.includes('/mss/msget')) return true;
+  return false;
+}
+
+// Weibo's upload API throttles request bursts with 418 (and occasionally 429/5xx).
+// Retry a few times with backoff so a transient block doesn't break the image.
+const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
+
+// Cap concurrent upstream asset fetches. A group view requests many images at
+// once; firing them all in parallel is what trips Weibo's rate-limiter (418).
+// Serializing to a few at a time keeps us under the threshold.
+const MAX_CONCURRENT_FETCHES = 3;
+let activeFetches = 0;
+const fetchWaiters: Array<() => void> = [];
+
+async function acquireFetchSlot(): Promise<void> {
+  if (activeFetches < MAX_CONCURRENT_FETCHES) {
+    activeFetches += 1;
+    return;
+  }
+  await new Promise<void>((resolve) => fetchWaiters.push(resolve));
+  activeFetches += 1;
+}
+
+function releaseFetchSlot(): void {
+  activeFetches -= 1;
+  fetchWaiters.shift()?.();
+}
+
+async function fetchUpstreamAsset(assetUrl: URL, headers: Record<string, string>): Promise<Response> {
+  await acquireFetchSlot();
+  try {
+    let upstream = await fetch(assetUrl, { headers });
+    for (let attempt = 1; attempt <= 2 && !upstream.ok && TRANSIENT_STATUSES.has(upstream.status); attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
+      upstream = await fetch(assetUrl, { headers });
+    }
+    return upstream;
+  } finally {
+    releaseFetchSlot();
+  }
 }
 
 export async function proxyAsset(
@@ -294,30 +338,40 @@ export async function proxyAsset(
     if (!assetUrl.searchParams.has('imageType')) assetUrl.searchParams.set('imageType', 'origin');
   }
 
-  const upstream = await fetch(assetUrl, {
-    headers: {
-      cookie,
-      referer: 'https://api.weibo.com/chat',
-      origin: 'https://api.weibo.com',
-      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
-      'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      'sec-fetch-dest': 'image',
-      'sec-fetch-mode': 'no-cors',
-      'sec-fetch-site': 'same-site',
-    },
+  const upstream = await fetchUpstreamAsset(assetUrl, {
+    cookie,
+    referer: 'https://api.weibo.com/chat',
+    origin: 'https://api.weibo.com',
+    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+    'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'sec-fetch-dest': 'image',
+    'sec-fetch-mode': 'no-cors',
+    'sec-fetch-site': 'same-site',
   });
 
   const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
   const isImage = contentType.startsWith('image/');
   const body = Buffer.from(await upstream.arrayBuffer());
 
-  if (cacheable && upstream.status === 200 && isImage) {
+  if (!upstream.ok) {
+    // Weibo fids expire — once gone, msget/msget_thumbnail/meta_query all return
+    // `{"error":"file doesnot exist",...,"error_code":20345}`. Map that to a clean,
+    // uncacheable 404 so the client renders its placeholder instead of a broken image.
+    const expired = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));
+    return {
+      status: expired ? 404 : upstream.status,
+      headers: { 'content-type': contentType, 'cache-control': 'no-store' },
+      body,
+    };
+  }
+
+  if (cacheable && isImage) {
     context.assetCache.set(rawUrl, { contentType, data: body }).catch(() => undefined);
   }
 
   return {
-    status: upstream.status,
+    status: 200,
     headers: {
       'content-type': contentType,
       'cache-control': isImage ? 'private, max-age=3600' : 'no-store',

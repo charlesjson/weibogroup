@@ -1,156 +1,120 @@
 <script setup lang="ts">
-import { ref } from 'vue';
-import { formatTime } from '../utils/format';
+import { computed } from 'vue';
 import type { Account, Group } from '../types';
-import GroupMembersPanel from './GroupMembersPanel.vue';
+import { fallbackAvatar } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
 
-const props = defineProps<{ account: Account; groups: Group[] }>();
-const emit = defineEmits<{
-  (e: 'set-tracked', groupId: string, tracked: boolean): void;
-  (e: 'delete-messages', accountId: string, groupId: string | null): void;
-}>();
+const props = defineProps<{ account: Account; groups: Group[]; selected: boolean }>();
+const emit = defineEmits<{ (e: 'select'): void }>();
 
-const expandedGroup = ref<string | null>(null);
+const displayName = computed(
+  () => props.account.screenName ?? props.account.label ?? props.account.accountId,
+);
 
-function toggleMembers(groupId: string): void {
-  expandedGroup.value = expandedGroup.value === groupId ? null : groupId;
-}
+const avatar = computed(
+  () => proxiedAvatarUrl(props.account.accountId, props.account.avatarUrl) || fallbackAvatar(displayName.value),
+);
+
+const trackedCount = computed(() => props.groups.filter((g) => Number(g.tracked)).length);
+const activeCount = computed(() => props.groups.filter((g) => Number(g.tracked) && g.active).length);
+
+const status = computed(() => {
+  if (activeCount.value > 0) return { cls: 'live', dot: '●', text: `采集中 · ${activeCount.value}` };
+  if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: `待采集 · ${trackedCount.value}` };
+  return { cls: 'off', dot: '○', text: '未采集' };
+});
 </script>
 
 <template>
-  <section class="admin-card">
-    <div class="admin-card-head">
-      <div>
-        <div class="account-name">{{ account.screenName ?? account.label ?? account.accountId }}</div>
-        <div class="account-meta">{{ account.accountId }} · {{ account.groupCount ?? 0 }} 个群组 · {{ account.messageCount ?? 0 }} 条消息</div>
-        <div class="account-meta">Profile: {{ account.profileDir ?? '-' }}</div>
-      </div>
-      <button type="button" class="danger-button" @click="emit('delete-messages', account.accountId, null)">
-        删除账号消息
-      </button>
-    </div>
-
-    <div class="admin-groups">
-      <div v-if="!groups.length" class="empty-state compact-empty">该账号还没有同步到群组</div>
-      <div v-for="group in groups" :key="group.groupId" class="admin-group-wrap">
-        <div class="admin-group-row">
-          <div class="group-info">
-            <strong>{{ group.name }}</strong>
-            <div class="muted">{{ group.messageCount ?? 0 }} 条 · 最新 {{ formatTime(group.lastMessageTime) }}</div>
-          </div>
-          <div class="admin-actions">
-            <button
-              v-if="Number(group.tracked)"
-              type="button"
-              class="ghost-button"
-              @click="toggleMembers(group.groupId)"
-            >{{ expandedGroup === group.groupId ? '收起成员' : '查看成员' }}</button>
-            <button
-              type="button"
-              @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-            >{{ Number(group.tracked) ? '停止抓取' : '开始抓取' }}</button>
-            <button
-              type="button"
-              class="danger-button"
-              @click="emit('delete-messages', account.accountId, group.groupId)"
-            >删除消息</button>
-          </div>
-        </div>
-
-        <GroupMembersPanel
-          v-if="expandedGroup === group.groupId"
-          :account-id="account.accountId"
-          :group-id="group.groupId"
-          :group-name="group.name"
-        />
+  <button
+    type="button"
+    class="account-card"
+    :class="{ selected }"
+    @click="emit('select')"
+  >
+    <img class="card-avatar" :src="avatar" :alt="displayName" />
+    <div class="card-body">
+      <div class="card-name">{{ displayName }}</div>
+      <div class="card-id">{{ account.accountId }}</div>
+      <div class="card-stats">
+        <span>{{ account.groupCount ?? groups.length }} 群组</span>
+        <span class="dot-sep">·</span>
+        <span>{{ (account.messageCount ?? 0).toLocaleString() }} 条</span>
       </div>
     </div>
-  </section>
+    <span class="card-status" :class="status.cls">
+      <span class="status-dot">{{ status.dot }}</span>{{ status.text }}
+    </span>
+  </button>
 </template>
 
 <style scoped>
-.admin-card {
-  border: 1px solid var(--color-line);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 92%);
-  box-shadow: var(--shadow-card);
-  padding: 18px 22px;
+.account-card {
   display: grid;
-  gap: 12px;
-}
-
-.admin-card-head {
-  display: flex;
+  grid-template-columns: auto 1fr;
+  grid-template-areas:
+    "avatar body"
+    "status status";
+  gap: 4px 12px;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.account-name { font-weight: 600; font-size: 13px; }
-.account-meta { color: var(--color-muted); font-size: 12px; }
-
-.admin-groups { display: grid; gap: 8px; }
-
-.admin-group-wrap { display: grid; gap: 0; }
-
-.admin-group-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
+  width: 100%;
+  text-align: left;
   border: 1px solid var(--color-line);
-  border-radius: 7px;
-  padding: 10px 14px;
+  border-radius: 12px;
+  background: white;
+  padding: 14px 16px;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+
+.account-card:hover {
+  border-color: var(--color-accent);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-1px);
+}
+
+.account-card.selected {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  box-shadow: 0 0 0 1px var(--color-accent);
+}
+
+.card-avatar {
+  grid-area: avatar;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
   background: var(--color-wash);
 }
 
-.group-info { display: grid; gap: 2px; min-width: 0; }
-.muted { color: var(--color-muted); font-size: 12px; }
+.card-body { grid-area: body; min-width: 0; display: grid; gap: 2px; }
 
-.admin-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-button {
-  border: none;
-  border-radius: 7px;
-  background: var(--color-accent);
-  color: white;
-  padding: 8px 14px;
+.card-name {
   font-weight: 600;
-  font-size: 13px;
-  transition: background 140ms ease;
+  font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-button:hover { background: var(--color-accent-h); }
+.card-id { font-size: 11px; color: var(--color-muted); font-family: monospace; }
 
-.ghost-button {
-  background: white;
-  color: var(--color-accent);
-  border: 1px solid var(--color-accent);
+.card-stats { font-size: 12px; color: var(--color-muted); display: flex; gap: 5px; }
+.dot-sep { opacity: 0.6; }
+
+.card-status {
+  grid-area: status;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  margin-top: 4px;
 }
 
-.ghost-button:hover { background: var(--color-accent-soft); }
+.status-dot { font-size: 9px; line-height: 1; }
 
-.danger-button { background: var(--color-danger); }
-.danger-button:hover { background: var(--color-danger-h); }
-
-.empty-state {
-  display: grid;
-  min-height: 80px;
-  place-items: center;
-  color: var(--color-muted);
-  font-size: 13px;
-}
-
-@media (max-width: 980px) {
-  .admin-card-head, .admin-group-row, .admin-actions {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .admin-actions { align-items: stretch; }
-}
+.card-status.live { color: var(--color-accent); }
+.card-status.idle { color: var(--color-muted); }
+.card-status.off { color: var(--color-muted); opacity: 0.7; }
 </style>

@@ -7,6 +7,7 @@ RUN npm ci
 
 COPY tsconfig.json ./
 COPY src ./src
+COPY drizzle ./drizzle
 COPY config.example.json README.md ./
 
 RUN mkdir -p /app/config /app/data /app/profiles

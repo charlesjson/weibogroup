@@ -1,7 +1,24 @@
 import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { dirname, join } from 'node:path';
+import Database from 'better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { and, asc, desc, eq, gt, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import { classifyMessage, type MessageKind } from './message-classifier.js';
+import * as schema from './schema.js';
+
+const {
+  accounts,
+  groups,
+  users,
+  messages,
+  messageAssets,
+  crawlState,
+  userProfiles,
+  groupMembers,
+  proxyCache,
+} = schema;
 
 export interface StoredAccount {
   accountId: string;
@@ -120,60 +137,118 @@ interface ParsedSearchQuery {
   textTerms: string[];
 }
 
+// Column set returned by the user-profile read endpoints (camelCase keys the API
+// and frontend already consume). Reused by getUserProfile / listUserProfiles.
+const USER_PROFILE_FIELDS = {
+  uid: userProfiles.uid,
+  screenName: userProfiles.screenName,
+  gender: userProfiles.gender,
+  birthday: userProfiles.birthday,
+  location: userProfiles.location,
+  education: userProfiles.education,
+  workExperience: userProfiles.workExperience,
+  sunshineCredit: userProfiles.sunshineCredit,
+  registeredAt: userProfiles.registeredAt,
+  statusesCount: userProfiles.statusesCount,
+  friendsCount: userProfiles.friendsCount,
+  followersCount: userProfiles.followersCount,
+  description: userProfiles.description,
+  profileUrl: userProfiles.profileUrl,
+  avatarUrl: userProfiles.avatarUrl,
+  avatarHdUrl: userProfiles.avatarHdUrl,
+  weiboLevel: userProfiles.weiboLevel,
+  memberLevel: userProfiles.memberLevel,
+  verified: userProfiles.verified,
+  verifiedType: userProfiles.verifiedType,
+  verifiedReason: userProfiles.verifiedReason,
+  scrapedAt: userProfiles.scrapedAt,
+} as const;
+
 export class ChatDatabase {
-  private readonly db: DatabaseSync;
+  private readonly sqlite: Database.Database;
+  private readonly db: BetterSQLite3Database<typeof schema>;
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true });
-    this.db = new DatabaseSync(path);
-    this.db.exec('PRAGMA journal_mode = WAL');
-    this.db.exec('PRAGMA foreign_keys = ON');
-    this.migrate();
+    this.sqlite = new Database(path);
+    this.sqlite.pragma('journal_mode = WAL');
+    this.sqlite.pragma('foreign_keys = ON');
+    this.db = drizzle(this.sqlite, { schema });
+    this.bootstrap();
   }
 
   close(): void {
-    this.db.close();
+    this.sqlite.close();
+  }
+
+  // Apply Drizzle migrations. An already-populated database (created before
+  // Drizzle was adopted) is baselined: the initial migration is stamped as
+  // applied so the migrator does not try to recreate existing tables.
+  private bootstrap(): void {
+    const migrationsFolder = join(__dirname, '..', 'drizzle');
+    const appTablesExist = Boolean(
+      this.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'accounts'").get(),
+    );
+    const migrationsTableExists = Boolean(
+      this.sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'").get(),
+    );
+
+    if (appTablesExist && !migrationsTableExists) {
+      const applied = readMigrationFiles({ migrationsFolder });
+      this.sqlite.exec(
+        'CREATE TABLE IF NOT EXISTS `__drizzle_migrations` (id SERIAL PRIMARY KEY, hash text NOT NULL, created_at numeric)',
+      );
+      const insert = this.sqlite.prepare(
+        'INSERT INTO `__drizzle_migrations` ("hash", "created_at") VALUES (?, ?)',
+      );
+      for (const migration of applied) insert.run(migration.hash, migration.folderMillis);
+    }
+
+    migrate(this.db, { migrationsFolder });
   }
 
   upsertAccount(account: StoredAccount): void {
-    this.db.prepare(`
-      INSERT INTO accounts (
-        account_id, config_id, label, profile_dir, uid, screen_name, avatar_url, enabled, raw_json, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
-      ON CONFLICT(account_id) DO UPDATE SET
-        config_id = COALESCE(excluded.config_id, accounts.config_id),
-        label = COALESCE(excluded.label, accounts.label),
-        profile_dir = excluded.profile_dir,
-        uid = COALESCE(excluded.uid, accounts.uid),
-        screen_name = COALESCE(excluded.screen_name, accounts.screen_name),
-        avatar_url = COALESCE(excluded.avatar_url, accounts.avatar_url),
-        enabled = excluded.enabled,
-        raw_json = COALESCE(excluded.raw_json, accounts.raw_json),
-        updated_at = unixepoch()
-    `).run(
-      account.accountId,
-      account.configId ?? null,
-      account.label ?? null,
-      account.profileDir,
-      account.uid ?? null,
-      account.screenName ?? null,
-      account.avatarUrl ?? null,
-      account.enabled === false ? 0 : 1,
-      account.rawJson == null ? null : JSON.stringify(account.rawJson),
-    );
+    this.db
+      .insert(accounts)
+      .values({
+        accountId: account.accountId,
+        configId: account.configId ?? null,
+        label: account.label ?? null,
+        profileDir: account.profileDir,
+        uid: account.uid ?? null,
+        screenName: account.screenName ?? null,
+        avatarUrl: account.avatarUrl ?? null,
+        enabled: account.enabled === false ? 0 : 1,
+        rawJson: account.rawJson == null ? null : JSON.stringify(account.rawJson),
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: accounts.accountId,
+        set: {
+          configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
+          label: sql`coalesce(excluded.label, accounts.label)`,
+          profileDir: sql`excluded.profile_dir`,
+          uid: sql`coalesce(excluded.uid, accounts.uid)`,
+          screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
+          enabled: sql`excluded.enabled`,
+          rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
   }
 
   updateAccountCookies(accountId: string, cookies: unknown): void {
-    this.db.prepare(`
-      UPDATE accounts
-      SET cookies_json = ?, updated_at = unixepoch()
-      WHERE account_id = ?
-    `).run(JSON.stringify(cookies), accountId);
+    this.db
+      .update(accounts)
+      .set({ cookiesJson: JSON.stringify(cookies), updatedAt: sql`unixepoch()` })
+      .where(eq(accounts.accountId, accountId))
+      .run();
   }
 
   listAccounts(): Array<Record<string, unknown>> {
-    return this.db.prepare(`
+    return this.sqlite.prepare(`
       SELECT
         a.account_id AS accountId,
         a.config_id AS configId,
@@ -190,65 +265,85 @@ export class ChatDatabase {
       LEFT JOIN messages m ON m.account_id = a.account_id
       GROUP BY a.account_id
       ORDER BY a.updated_at DESC, a.account_id
-    `).all();
+    `).all() as Array<Record<string, unknown>>;
   }
 
   getAccount(accountId: string): Record<string, unknown> | undefined {
-    return this.db.prepare(`
-      SELECT account_id AS accountId, config_id AS configId, label, profile_dir AS profileDir, uid, screen_name AS screenName,
-        avatar_url AS avatarUrl, enabled, cookies_json AS cookiesJson
-      FROM accounts
-      WHERE account_id = ?
-    `).get(accountId) as Record<string, unknown> | undefined;
+    return this.db
+      .select({
+        accountId: accounts.accountId,
+        configId: accounts.configId,
+        label: accounts.label,
+        profileDir: accounts.profileDir,
+        uid: accounts.uid,
+        screenName: accounts.screenName,
+        avatarUrl: accounts.avatarUrl,
+        enabled: accounts.enabled,
+        cookiesJson: accounts.cookiesJson,
+      })
+      .from(accounts)
+      .where(eq(accounts.accountId, accountId))
+      .get();
   }
 
   getAccountByConfigId(configId: string): Record<string, unknown> | undefined {
-    return this.db.prepare(`
-      SELECT account_id AS accountId, config_id AS configId
-      FROM accounts
-      WHERE config_id = ?
-    `).get(configId) as Record<string, unknown> | undefined;
+    return this.db
+      .select({ accountId: accounts.accountId, configId: accounts.configId })
+      .from(accounts)
+      .where(eq(accounts.configId, configId))
+      .get();
   }
 
   renameAccount(oldId: string, newId: string): void {
     if (oldId === newId) return;
-    this.db.exec('BEGIN TRANSACTION');
+    this.sqlite.exec('BEGIN TRANSACTION');
     try {
       for (const table of ['groups', 'messages', 'users', 'message_assets', 'crawl_state']) {
-        this.db.prepare(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`).run(newId, oldId);
+        this.sqlite.prepare(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`).run(newId, oldId);
       }
-      this.db.prepare('UPDATE accounts SET account_id = ? WHERE account_id = ?').run(newId, oldId);
-      this.db.exec('COMMIT');
+      this.sqlite.prepare('UPDATE accounts SET account_id = ? WHERE account_id = ?').run(newId, oldId);
+      this.sqlite.exec('COMMIT');
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      this.sqlite.exec('ROLLBACK');
       throw error;
     }
   }
 
   upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): void {
-    this.db.prepare(`
-      INSERT INTO groups (account_id, group_id, name, tracked, raw_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, unixepoch())
-      ON CONFLICT(account_id, group_id) DO UPDATE SET
-        name = excluded.name,
-        tracked = CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END,
-        raw_json = COALESCE(excluded.raw_json, groups.raw_json),
-        updated_at = unixepoch()
-    `).run(accountId, groupId, name, tracked ? 1 : 0, rawJson == null ? null : JSON.stringify(rawJson));
+    this.db
+      .insert(groups)
+      .values({
+        accountId,
+        groupId,
+        name,
+        tracked: tracked ? 1 : 0,
+        rawJson: rawJson == null ? null : JSON.stringify(rawJson),
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: [groups.accountId, groups.groupId],
+        set: {
+          name: sql`excluded.name`,
+          tracked: sql`CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END`,
+          rawJson: sql`coalesce(excluded.raw_json, groups.raw_json)`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
   }
 
   setGroupTracked(accountId: string, groupId: string, tracked: boolean): void {
-    this.db.prepare(`
-      UPDATE groups
-      SET tracked = ?, updated_at = unixepoch()
-      WHERE account_id = ? AND group_id = ?
-    `).run(tracked ? 1 : 0, accountId, groupId);
+    this.db
+      .update(groups)
+      .set({ tracked: tracked ? 1 : 0, updatedAt: sql`unixepoch()` })
+      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .run();
   }
 
   listGroups(accountId?: string): Array<Record<string, unknown>> {
     const where = accountId ? 'WHERE g.account_id = ?' : '';
     const args = accountId ? [accountId] : [];
-    return this.db.prepare(`
+    return this.sqlite.prepare(`
       SELECT
         g.account_id AS accountId,
         g.group_id AS groupId,
@@ -266,13 +361,13 @@ export class ChatDatabase {
       ${where}
       GROUP BY g.account_id, g.group_id
       ORDER BY g.name
-    `).all(...args);
+    `).all(...args) as Array<Record<string, unknown>>;
   }
 
   listGroupRealtimeStates(accountId?: string): GroupRealtimeState[] {
     const where = accountId ? 'WHERE g.account_id = ?' : '';
     const args = accountId ? [accountId] : [];
-    return this.db.prepare(`
+    return (this.sqlite.prepare(`
       SELECT
         g.account_id AS accountId,
         g.group_id AS groupId,
@@ -290,7 +385,7 @@ export class ChatDatabase {
       ${where}
       GROUP BY g.account_id, g.group_id
       ORDER BY g.account_id, g.group_id
-    `).all(...args).map((row) => ({
+    `).all(...args) as Array<Record<string, unknown>>).map((row) => ({
       accountId: String(row.accountId),
       groupId: String(row.groupId),
       newestMessageId: row.newestMessageId == null ? undefined : String(row.newestMessageId),
@@ -300,322 +395,376 @@ export class ChatDatabase {
   }
 
   trackedGroups(accountId: string): Array<{ accountId: string; groupId: string; name: string }> {
-    return this.db.prepare(`
-      SELECT account_id AS accountId, group_id AS groupId, name
-      FROM groups
-      WHERE account_id = ? AND tracked = 1
-      ORDER BY name
-    `).all(accountId) as Array<{ accountId: string; groupId: string; name: string }>;
+    return this.db
+      .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
+      .from(groups)
+      .where(and(eq(groups.accountId, accountId), eq(groups.tracked, 1)))
+      .orderBy(asc(groups.name))
+      .all();
   }
 
   upsertUser(user: StoredUser): void {
-    this.db.prepare(`
-      INSERT INTO users (account_id, uid, screen_name, profile_url, avatar_url, raw_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, unixepoch())
-      ON CONFLICT(account_id, uid) DO UPDATE SET
-        screen_name = COALESCE(excluded.screen_name, users.screen_name),
-        profile_url = COALESCE(excluded.profile_url, users.profile_url),
-        avatar_url = COALESCE(excluded.avatar_url, users.avatar_url),
-        raw_json = excluded.raw_json,
-        updated_at = unixepoch()
-    `).run(user.accountId, user.uid, user.screenName ?? null, user.profileUrl ?? null, user.avatarUrl ?? null, JSON.stringify(user.rawJson));
+    this.db
+      .insert(users)
+      .values({
+        accountId: user.accountId,
+        uid: user.uid,
+        screenName: user.screenName ?? null,
+        profileUrl: user.profileUrl ?? null,
+        avatarUrl: user.avatarUrl ?? null,
+        rawJson: JSON.stringify(user.rawJson),
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: [users.accountId, users.uid],
+        set: {
+          screenName: sql`coalesce(excluded.screen_name, users.screen_name)`,
+          profileUrl: sql`coalesce(excluded.profile_url, users.profile_url)`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, users.avatar_url)`,
+          rawJson: sql`excluded.raw_json`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
   }
 
   upsertMessage(message: StoredMessage): boolean {
     const classification = classifyMessage(message);
     const isSystem = message.isSystem ?? classification.isSystem;
     const messageKind = message.messageKind ?? classification.messageKind;
-    const result = this.db.prepare(`
-      INSERT INTO messages (
-        account_id, group_id, message_id, message_time, sender_uid, sender_name, content,
-        message_type, sub_type, media_type, recall_status, is_system, message_kind, raw_json, inserted_at, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch(), unixepoch())
-      ON CONFLICT(account_id, group_id, message_id) DO UPDATE SET
-        message_time = excluded.message_time,
-        sender_uid = excluded.sender_uid,
-        sender_name = excluded.sender_name,
-        content = excluded.content,
-        message_type = excluded.message_type,
-        sub_type = excluded.sub_type,
-        media_type = excluded.media_type,
-        recall_status = excluded.recall_status,
-        is_system = excluded.is_system,
-        message_kind = excluded.message_kind,
-        raw_json = excluded.raw_json,
-        updated_at = unixepoch()
-    `).run(
-      message.accountId,
-      message.groupId,
-      message.messageId,
-      message.messageTime ?? null,
-      message.senderUid ?? null,
-      message.senderName ?? null,
-      message.content ?? null,
-      message.messageType ?? null,
-      message.subType ?? null,
-      message.mediaType ?? null,
-      message.recallStatus ?? null,
-      isSystem ? 1 : 0,
-      messageKind,
-      JSON.stringify(message.rawJson),
-    );
+    const result = this.db
+      .insert(messages)
+      .values({
+        accountId: message.accountId,
+        groupId: message.groupId,
+        messageId: message.messageId,
+        messageTime: message.messageTime ?? null,
+        senderUid: message.senderUid ?? null,
+        senderName: message.senderName ?? null,
+        content: message.content ?? null,
+        messageType: message.messageType ?? null,
+        subType: message.subType ?? null,
+        mediaType: message.mediaType ?? null,
+        recallStatus: message.recallStatus ?? null,
+        isSystem: isSystem ? 1 : 0,
+        messageKind,
+        rawJson: JSON.stringify(message.rawJson),
+        insertedAt: sql`unixepoch()`,
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: [messages.accountId, messages.groupId, messages.messageId],
+        set: {
+          messageTime: sql`excluded.message_time`,
+          senderUid: sql`excluded.sender_uid`,
+          senderName: sql`excluded.sender_name`,
+          content: sql`excluded.content`,
+          messageType: sql`excluded.message_type`,
+          subType: sql`excluded.sub_type`,
+          mediaType: sql`excluded.media_type`,
+          recallStatus: sql`excluded.recall_status`,
+          isSystem: sql`excluded.is_system`,
+          messageKind: sql`excluded.message_kind`,
+          rawJson: sql`excluded.raw_json`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
 
     return result.changes > 0;
   }
 
   listBrokenFidAssets(): Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }> {
-    return this.db.prepare(`
-      SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId, asset_key AS assetKey
-      FROM message_assets
-      WHERE asset_type = 'fid' AND (url IS NULL OR url = '')
-      ORDER BY message_id DESC
-    `).all() as Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>;
+    return this.db
+      .select({
+        accountId: messageAssets.accountId,
+        groupId: messageAssets.groupId,
+        messageId: messageAssets.messageId,
+        assetKey: messageAssets.assetKey,
+      })
+      .from(messageAssets)
+      .where(and(eq(messageAssets.assetType, 'fid'), or(isNull(messageAssets.url), eq(messageAssets.url, ''))))
+      .orderBy(desc(messageAssets.messageId))
+      .all();
   }
 
   getCachedAsset(cacheKey: string): CachedAsset | undefined {
     const now = Math.floor(Date.now() / 1000);
-    const row = this.db.prepare(`
-      SELECT content_type AS contentType, data, expires_at AS expiresAt
-      FROM proxy_cache WHERE cache_key = ? AND expires_at > ?
-    `).get(cacheKey, now) as { contentType: string; data: Buffer; expiresAt: number } | undefined;
+    const row = this.db
+      .select({ contentType: proxyCache.contentType, data: proxyCache.data, expiresAt: proxyCache.expiresAt })
+      .from(proxyCache)
+      .where(and(eq(proxyCache.cacheKey, cacheKey), gt(proxyCache.expiresAt, now)))
+      .get();
     if (!row) return undefined;
-    return { contentType: row.contentType, data: row.data, expiresAt: row.expiresAt };
+    return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt };
   }
 
   setCachedAsset(cacheKey: string, entry: CachedAsset): void {
-    this.db.prepare(`
-      INSERT INTO proxy_cache (cache_key, content_type, data, expires_at)
-      VALUES (?, ?, ?, ?)
-      ON CONFLICT(cache_key) DO UPDATE SET
-        content_type = excluded.content_type,
-        data = excluded.data,
-        expires_at = excluded.expires_at
-    `).run(cacheKey, entry.contentType, entry.data, Math.floor(entry.expiresAt / 1000));
+    this.db
+      .insert(proxyCache)
+      .values({
+        cacheKey,
+        contentType: entry.contentType,
+        data: entry.data,
+        expiresAt: Math.floor(entry.expiresAt / 1000),
+      })
+      .onConflictDoUpdate({
+        target: proxyCache.cacheKey,
+        set: {
+          contentType: sql`excluded.content_type`,
+          data: sql`excluded.data`,
+          expiresAt: sql`excluded.expires_at`,
+        },
+      })
+      .run();
   }
 
   evictExpiredCachedAssets(): number {
     const now = Math.floor(Date.now() / 1000);
-    const result = this.db.prepare('DELETE FROM proxy_cache WHERE expires_at <= ?').run(now);
+    const result = this.db.delete(proxyCache).where(lte(proxyCache.expiresAt, now)).run();
     return Number(result.changes || 0);
   }
 
   upsertUserProfile(profile: StoredUserProfile): void {
     const now = Math.floor(Date.now() / 1000);
-    this.db.prepare(`
-      INSERT INTO user_profiles (
-        uid, screen_name, gender, birthday, location, education, work_experience,
-        sunshine_credit, registered_at, statuses_count, friends_count, followers_count,
-        description, profile_url, avatar_url, avatar_hd_url,
-        weibo_level, member_level, verified, verified_type, verified_reason,
-        raw_json, scraped_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(uid) DO UPDATE SET
-        screen_name     = COALESCE(excluded.screen_name,     user_profiles.screen_name),
-        gender          = COALESCE(excluded.gender,          user_profiles.gender),
-        birthday        = COALESCE(excluded.birthday,        user_profiles.birthday),
-        location        = COALESCE(excluded.location,        user_profiles.location),
-        education       = COALESCE(excluded.education,       user_profiles.education),
-        work_experience = COALESCE(excluded.work_experience, user_profiles.work_experience),
-        sunshine_credit = COALESCE(excluded.sunshine_credit, user_profiles.sunshine_credit),
-        registered_at   = COALESCE(excluded.registered_at,   user_profiles.registered_at),
-        statuses_count  = COALESCE(excluded.statuses_count,  user_profiles.statuses_count),
-        friends_count   = COALESCE(excluded.friends_count,   user_profiles.friends_count),
-        followers_count = COALESCE(excluded.followers_count, user_profiles.followers_count),
-        description     = COALESCE(excluded.description,     user_profiles.description),
-        profile_url     = COALESCE(excluded.profile_url,     user_profiles.profile_url),
-        avatar_url      = COALESCE(excluded.avatar_url,      user_profiles.avatar_url),
-        avatar_hd_url   = COALESCE(excluded.avatar_hd_url,   user_profiles.avatar_hd_url),
-        weibo_level     = COALESCE(excluded.weibo_level,     user_profiles.weibo_level),
-        member_level    = COALESCE(excluded.member_level,    user_profiles.member_level),
-        verified        = COALESCE(excluded.verified,        user_profiles.verified),
-        verified_type   = COALESCE(excluded.verified_type,   user_profiles.verified_type),
-        verified_reason = COALESCE(excluded.verified_reason, user_profiles.verified_reason),
-        raw_json        = COALESCE(excluded.raw_json,        user_profiles.raw_json),
-        scraped_at      = excluded.scraped_at,
-        updated_at      = excluded.updated_at
-    `).run(
-      profile.uid,
-      profile.screenName ?? null,
-      profile.gender ?? null,
-      profile.birthday ?? null,
-      profile.location ?? null,
-      profile.education ?? null,
-      profile.workExperience ?? null,
-      profile.sunshineCredit ?? null,
-      profile.registeredAt ?? null,
-      profile.statusesCount ?? null,
-      profile.friendsCount ?? null,
-      profile.followersCount ?? null,
-      profile.description ?? null,
-      profile.profileUrl ?? null,
-      profile.avatarUrl ?? null,
-      profile.avatarHdUrl ?? null,
-      profile.weiboLevel ?? null,
-      profile.memberLevel ?? null,
-      profile.verified ?? null,
-      profile.verifiedType ?? null,
-      profile.verifiedReason ?? null,
-      profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
-      now, now,
-    );
+    this.db
+      .insert(userProfiles)
+      .values({
+        uid: profile.uid,
+        screenName: profile.screenName ?? null,
+        gender: profile.gender ?? null,
+        birthday: profile.birthday ?? null,
+        location: profile.location ?? null,
+        education: profile.education ?? null,
+        workExperience: profile.workExperience ?? null,
+        sunshineCredit: profile.sunshineCredit ?? null,
+        registeredAt: profile.registeredAt ?? null,
+        statusesCount: profile.statusesCount ?? null,
+        friendsCount: profile.friendsCount ?? null,
+        followersCount: profile.followersCount ?? null,
+        description: profile.description ?? null,
+        profileUrl: profile.profileUrl ?? null,
+        avatarUrl: profile.avatarUrl ?? null,
+        avatarHdUrl: profile.avatarHdUrl ?? null,
+        weiboLevel: profile.weiboLevel ?? null,
+        memberLevel: profile.memberLevel ?? null,
+        // Bind NULL (not the column default) so the ON CONFLICT coalesce keeps
+        // the existing value; cast satisfies the NOT NULL column's insert type.
+        verified: (profile.verified ?? null) as unknown as number,
+        verifiedType: profile.verifiedType ?? null,
+        verifiedReason: profile.verifiedReason ?? null,
+        rawJson: profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
+        scrapedAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: userProfiles.uid,
+        set: {
+          screenName: sql`coalesce(excluded.screen_name, user_profiles.screen_name)`,
+          gender: sql`coalesce(excluded.gender, user_profiles.gender)`,
+          birthday: sql`coalesce(excluded.birthday, user_profiles.birthday)`,
+          location: sql`coalesce(excluded.location, user_profiles.location)`,
+          education: sql`coalesce(excluded.education, user_profiles.education)`,
+          workExperience: sql`coalesce(excluded.work_experience, user_profiles.work_experience)`,
+          sunshineCredit: sql`coalesce(excluded.sunshine_credit, user_profiles.sunshine_credit)`,
+          registeredAt: sql`coalesce(excluded.registered_at, user_profiles.registered_at)`,
+          statusesCount: sql`coalesce(excluded.statuses_count, user_profiles.statuses_count)`,
+          friendsCount: sql`coalesce(excluded.friends_count, user_profiles.friends_count)`,
+          followersCount: sql`coalesce(excluded.followers_count, user_profiles.followers_count)`,
+          description: sql`coalesce(excluded.description, user_profiles.description)`,
+          profileUrl: sql`coalesce(excluded.profile_url, user_profiles.profile_url)`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, user_profiles.avatar_url)`,
+          avatarHdUrl: sql`coalesce(excluded.avatar_hd_url, user_profiles.avatar_hd_url)`,
+          weiboLevel: sql`coalesce(excluded.weibo_level, user_profiles.weibo_level)`,
+          memberLevel: sql`coalesce(excluded.member_level, user_profiles.member_level)`,
+          verified: sql`coalesce(excluded.verified, user_profiles.verified)`,
+          verifiedType: sql`coalesce(excluded.verified_type, user_profiles.verified_type)`,
+          verifiedReason: sql`coalesce(excluded.verified_reason, user_profiles.verified_reason)`,
+          rawJson: sql`coalesce(excluded.raw_json, user_profiles.raw_json)`,
+          scrapedAt: sql`excluded.scraped_at`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      })
+      .run();
   }
 
   getUserProfile(uid: string): Record<string, unknown> | undefined {
-    return this.db.prepare(`
-      SELECT uid, screen_name AS screenName, gender, birthday, location,
-        education, work_experience AS workExperience, sunshine_credit AS sunshineCredit,
-        registered_at AS registeredAt, statuses_count AS statusesCount,
-        friends_count AS friendsCount, followers_count AS followersCount,
-        description, profile_url AS profileUrl, avatar_url AS avatarUrl,
-        avatar_hd_url AS avatarHdUrl, weibo_level AS weiboLevel,
-        member_level AS memberLevel, verified, verified_type AS verifiedType,
-        verified_reason AS verifiedReason, scraped_at AS scrapedAt, updated_at AS updatedAt
-      FROM user_profiles WHERE uid = ?
-    `).get(uid) as Record<string, unknown> | undefined;
+    return this.db
+      .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
+      .from(userProfiles)
+      .where(eq(userProfiles.uid, uid))
+      .get();
   }
 
   countUserProfiles(options: { groupId?: string; accountId?: string } = {}): number {
     const { groupId, accountId } = options;
     if (groupId && accountId) {
-      const row = this.db.prepare(
-        'SELECT COUNT(*) AS cnt FROM group_members gm JOIN user_profiles p ON p.uid = gm.uid WHERE gm.account_id = ? AND gm.group_id = ?',
-      ).get(accountId, groupId) as { cnt: number };
-      return Number(row.cnt);
+      const row = this.db
+        .select({ cnt: sql<number>`count(*)` })
+        .from(groupMembers)
+        .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+        .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+        .get();
+      return Number(row?.cnt ?? 0);
     }
-    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM user_profiles').get() as { cnt: number };
-    return Number(row.cnt);
+    const row = this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).get();
+    return Number(row?.cnt ?? 0);
   }
 
   listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Array<Record<string, unknown>> {
     const { groupId, accountId, limit = 200, offset = 0 } = options;
     if (groupId && accountId) {
-      return this.db.prepare(`
-        SELECT p.uid, p.screen_name AS screenName, p.gender, p.birthday, p.location,
-          p.education, p.work_experience AS workExperience, p.sunshine_credit AS sunshineCredit,
-          p.registered_at AS registeredAt, p.statuses_count AS statusesCount,
-          p.friends_count AS friendsCount, p.followers_count AS followersCount,
-          p.description, p.profile_url AS profileUrl, p.avatar_url AS avatarUrl,
-          p.avatar_hd_url AS avatarHdUrl, p.weibo_level AS weiboLevel,
-          p.member_level AS memberLevel, p.verified, p.verified_type AS verifiedType,
-          p.verified_reason AS verifiedReason, p.scraped_at AS scrapedAt
-        FROM group_members gm
-        JOIN user_profiles p ON p.uid = gm.uid
-        WHERE gm.account_id = ? AND gm.group_id = ?
-        ORDER BY gm.last_seen_at DESC
-        LIMIT ? OFFSET ?
-      `).all(accountId, groupId, limit, offset) as Array<Record<string, unknown>>;
+      return this.db
+        .select(USER_PROFILE_FIELDS)
+        .from(groupMembers)
+        .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+        .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+        .orderBy(desc(groupMembers.lastSeenAt))
+        .limit(limit)
+        .offset(offset)
+        .all();
     }
-    return this.db.prepare(`
-      SELECT uid, screen_name AS screenName, gender, birthday, location,
-        education, work_experience AS workExperience, sunshine_credit AS sunshineCredit,
-        registered_at AS registeredAt, statuses_count AS statusesCount,
-        friends_count AS friendsCount, followers_count AS followersCount,
-        description, profile_url AS profileUrl, avatar_url AS avatarUrl,
-        avatar_hd_url AS avatarHdUrl, weibo_level AS weiboLevel,
-        member_level AS memberLevel, verified, verified_type AS verifiedType,
-        verified_reason AS verifiedReason, scraped_at AS scrapedAt
-      FROM user_profiles
-      ORDER BY updated_at DESC
-      LIMIT ? OFFSET ?
-    `).all(limit, offset) as Array<Record<string, unknown>>;
+    return this.db
+      .select(USER_PROFILE_FIELDS)
+      .from(userProfiles)
+      .orderBy(desc(userProfiles.updatedAt))
+      .limit(limit)
+      .offset(offset)
+      .all();
   }
 
   upsertGroupMember(accountId: string, groupId: string, uid: string): void {
     const now = Math.floor(Date.now() / 1000);
-    this.db.prepare(`
-      INSERT INTO group_members (account_id, group_id, uid, first_seen_at, last_seen_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(account_id, group_id, uid) DO UPDATE SET last_seen_at = excluded.last_seen_at
-    `).run(accountId, groupId, uid, now, now);
+    this.db
+      .insert(groupMembers)
+      .values({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })
+      .onConflictDoUpdate({
+        target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
+        set: { lastSeenAt: sql`excluded.last_seen_at` },
+      })
+      .run();
   }
 
   getGroupMemberCount(accountId: string, groupId: string): number {
-    const row = this.db.prepare(
-      'SELECT COUNT(*) AS cnt FROM group_members WHERE account_id = ? AND group_id = ?',
-    ).get(accountId, groupId) as { cnt: number } | undefined;
+    const row = this.db
+      .select({ cnt: sql<number>`count(*)` })
+      .from(groupMembers)
+      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+      .get();
     return Number(row?.cnt ?? 0);
   }
 
   listGroupMemberUids(accountId: string, groupId: string): string[] {
-    return (this.db.prepare(
-      'SELECT uid FROM group_members WHERE account_id = ? AND group_id = ? ORDER BY last_seen_at DESC',
-    ).all(accountId, groupId) as Array<{ uid: string }>).map((r) => r.uid);
+    return this.db
+      .select({ uid: groupMembers.uid })
+      .from(groupMembers)
+      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+      .orderBy(desc(groupMembers.lastSeenAt))
+      .all()
+      .map((r) => r.uid);
   }
 
   listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): string[] {
     const staleTs = Math.floor(staleBefore / 1000);
-    return (this.db.prepare(`
-      SELECT gm.uid FROM group_members gm
-      LEFT JOIN user_profiles p ON p.uid = gm.uid
-      WHERE gm.account_id = ? AND gm.group_id = ?
-        AND (p.uid IS NULL OR p.scraped_at < ?)
-      ORDER BY gm.last_seen_at DESC
-    `).all(accountId, groupId, staleTs) as Array<{ uid: string }>).map((r) => r.uid);
+    return this.db
+      .select({ uid: groupMembers.uid })
+      .from(groupMembers)
+      .leftJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+      .where(
+        and(
+          eq(groupMembers.accountId, accountId),
+          eq(groupMembers.groupId, groupId),
+          // Scrape if: never seen, only seeded (no raw_json from a full scrape yet), or stale.
+          or(isNull(userProfiles.uid), isNull(userProfiles.rawJson), lt(userProfiles.scrapedAt, staleTs)),
+        ),
+      )
+      .orderBy(desc(groupMembers.lastSeenAt))
+      .all()
+      .map((r) => r.uid);
   }
 
   upsertAsset(asset: StoredAsset): void {
-    this.db.prepare(`
-      INSERT INTO message_assets (account_id, group_id, message_id, asset_type, asset_key, url, title, raw_json, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
-      ON CONFLICT(account_id, group_id, message_id, asset_type, asset_key) DO UPDATE SET
-        url = COALESCE(excluded.url, message_assets.url),
-        title = COALESCE(excluded.title, message_assets.title),
-        raw_json = COALESCE(excluded.raw_json, message_assets.raw_json),
-        updated_at = unixepoch()
-    `).run(
-      asset.accountId,
-      asset.groupId,
-      asset.messageId,
-      asset.assetType,
-      asset.assetKey,
-      asset.url ?? null,
-      asset.title ?? null,
-      asset.rawJson == null ? null : JSON.stringify(asset.rawJson),
-    );
+    this.db
+      .insert(messageAssets)
+      .values({
+        accountId: asset.accountId,
+        groupId: asset.groupId,
+        messageId: asset.messageId,
+        assetType: asset.assetType,
+        assetKey: asset.assetKey,
+        url: asset.url ?? null,
+        title: asset.title ?? null,
+        rawJson: asset.rawJson == null ? null : JSON.stringify(asset.rawJson),
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: [messageAssets.accountId, messageAssets.groupId, messageAssets.messageId, messageAssets.assetType, messageAssets.assetKey],
+        set: {
+          url: sql`coalesce(excluded.url, message_assets.url)`,
+          title: sql`coalesce(excluded.title, message_assets.title)`,
+          rawJson: sql`coalesce(excluded.raw_json, message_assets.raw_json)`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
   }
 
   updateState(accountId: string, groupId: string, patch: { newestMid?: string; oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): void {
-    this.db.prepare(`
-      INSERT INTO crawl_state (account_id, group_id, newest_mid, oldest_mid, last_history_at, last_poll_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, unixepoch())
-      ON CONFLICT(account_id, group_id) DO UPDATE SET
-        newest_mid = COALESCE(excluded.newest_mid, crawl_state.newest_mid),
-        oldest_mid = COALESCE(excluded.oldest_mid, crawl_state.oldest_mid),
-        last_history_at = COALESCE(excluded.last_history_at, crawl_state.last_history_at),
-        last_poll_at = COALESCE(excluded.last_poll_at, crawl_state.last_poll_at),
-        updated_at = unixepoch()
-    `).run(accountId, groupId, patch.newestMid ?? null, patch.oldestMid ?? null, patch.lastHistoryAt ?? null, patch.lastPollAt ?? null);
+    this.db
+      .insert(crawlState)
+      .values({
+        accountId,
+        groupId,
+        newestMid: patch.newestMid ?? null,
+        oldestMid: patch.oldestMid ?? null,
+        lastHistoryAt: patch.lastHistoryAt ?? null,
+        lastPollAt: patch.lastPollAt ?? null,
+        updatedAt: sql`unixepoch()`,
+      })
+      .onConflictDoUpdate({
+        target: [crawlState.accountId, crawlState.groupId],
+        set: {
+          newestMid: sql`coalesce(excluded.newest_mid, crawl_state.newest_mid)`,
+          oldestMid: sql`coalesce(excluded.oldest_mid, crawl_state.oldest_mid)`,
+          lastHistoryAt: sql`coalesce(excluded.last_history_at, crawl_state.last_history_at)`,
+          lastPollAt: sql`coalesce(excluded.last_poll_at, crawl_state.last_poll_at)`,
+          updatedAt: sql`unixepoch()`,
+        },
+      })
+      .run();
   }
 
   getState(accountId: string, groupId: string): { newestMid?: string; oldestMid?: string } {
-    const row = this.db.prepare('SELECT newest_mid, oldest_mid FROM crawl_state WHERE account_id = ? AND group_id = ?').get(accountId, groupId) as
-      | { newest_mid: string | null; oldest_mid: string | null }
-      | undefined;
-    return { newestMid: row?.newest_mid ?? undefined, oldestMid: row?.oldest_mid ?? undefined };
+    const row = this.db
+      .select({ newestMid: crawlState.newestMid, oldestMid: crawlState.oldestMid })
+      .from(crawlState)
+      .where(and(eq(crawlState.accountId, accountId), eq(crawlState.groupId, groupId)))
+      .get();
+    return { newestMid: row?.newestMid ?? undefined, oldestMid: row?.oldestMid ?? undefined };
   }
 
   getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {
-    const groups = this.db.prepare('SELECT COUNT(*) AS cnt FROM chat_groups WHERE tracked = 1').get() as { cnt: number };
-    const messages = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number };
-    const users = this.db.prepare('SELECT COUNT(*) AS cnt FROM user_profiles').get() as { cnt: number };
-    const members = this.db.prepare('SELECT COUNT(*) AS cnt FROM group_members').get() as { cnt: number };
+    const cnt = sql<number>`count(*)`;
+    const trackedGroups = this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).get();
+    const totalMessages = this.db.select({ cnt }).from(messages).get();
+    const scrapedUsers = this.db.select({ cnt }).from(userProfiles).get();
+    const totalMembers = this.db.select({ cnt }).from(groupMembers).get();
     return {
-      trackedGroups: Number(groups.cnt),
-      totalMessages: Number(messages.cnt),
-      scrapedUsers: Number(users.cnt),
-      totalMembers: Number(members.cnt),
+      trackedGroups: Number(trackedGroups?.cnt ?? 0),
+      totalMessages: Number(totalMessages?.cnt ?? 0),
+      scrapedUsers: Number(scrapedUsers?.cnt ?? 0),
+      totalMembers: Number(totalMembers?.cnt ?? 0),
     };
   }
 
   oldestMessageId(accountId: string, groupId: string): string | undefined {
-    const row = this.db.prepare(`
-      SELECT message_id AS messageId
-      FROM messages
-      WHERE account_id = ? AND group_id = ?
-      ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
-      LIMIT 1
-    `).get(accountId, groupId) as { messageId?: string } | undefined;
+    const row = this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId)))
+      .orderBy(asc(messages.messageTime), sql`CAST(message_id AS INTEGER) ASC`)
+      .limit(1)
+      .get();
     return row?.messageId;
   }
 
@@ -646,7 +795,7 @@ export class ChatDatabase {
     }
 
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
-    const rows = this.db.prepare(`
+    const rows = this.sqlite.prepare(`
       WITH selected AS (
         SELECT *
         FROM messages
@@ -684,7 +833,7 @@ export class ChatDatabase {
   messageContext(query: MessageContextQuery): Array<Record<string, unknown>> {
     const before = Math.max(0, query.before ?? 30);
     const after = Math.max(0, query.after ?? 30);
-    const target = this.db.prepare(`
+    const target = this.sqlite.prepare(`
       SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId, message_time AS messageTime
       FROM messages
       WHERE account_id = ? AND group_id = ? AND message_id = ?
@@ -728,7 +877,7 @@ export class ChatDatabase {
     const limit = Math.max(1, query.limit);
 
     if (query.beforeMessageId) {
-      const cursor = this.db.prepare(`
+      const cursor = this.sqlite.prepare(`
         SELECT message_time AS messageTime
         FROM messages
         WHERE account_id = ? AND group_id = ? AND message_id = ?
@@ -746,7 +895,7 @@ export class ChatDatabase {
     }
 
     if (query.afterMessageId) {
-      const cursor = this.db.prepare(`
+      const cursor = this.sqlite.prepare(`
         SELECT message_time AS messageTime
         FROM messages
         WHERE account_id = ? AND group_id = ? AND message_id = ?
@@ -774,20 +923,24 @@ export class ChatDatabase {
   }
 
   deleteMessages(accountId: string, groupId?: string): number {
-    const messageWhere = groupId ? 'account_id = ? AND group_id = ?' : 'account_id = ?';
-    const args = groupId ? [accountId, groupId] : [accountId];
-    const assetResult = this.db.prepare(`DELETE FROM message_assets WHERE ${messageWhere}`).run(...args);
-    const messageResult = this.db.prepare(`DELETE FROM messages WHERE ${messageWhere}`).run(...args);
+    const assetWhere = groupId
+      ? and(eq(messageAssets.accountId, accountId), eq(messageAssets.groupId, groupId))
+      : eq(messageAssets.accountId, accountId);
+    const messageWhere = groupId
+      ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId))
+      : eq(messages.accountId, accountId);
+    const assetResult = this.db.delete(messageAssets).where(assetWhere).run();
+    const messageResult = this.db.delete(messages).where(messageWhere).run();
     if (groupId) {
-      this.db.prepare('DELETE FROM crawl_state WHERE account_id = ? AND group_id = ?').run(accountId, groupId);
+      this.db.delete(crawlState).where(and(eq(crawlState.accountId, accountId), eq(crawlState.groupId, groupId))).run();
     } else {
-      this.db.prepare('DELETE FROM crawl_state WHERE account_id = ?').run(accountId);
+      this.db.delete(crawlState).where(eq(crawlState.accountId, accountId)).run();
     }
     return Number(messageResult.changes || assetResult.changes || 0);
   }
 
   pruneNonGroupConversations(accountId: string): number {
-    const rows = this.db.prepare(`
+    const rows = this.sqlite.prepare(`
       SELECT g.account_id AS accountId, g.group_id AS groupId, g.raw_json AS rawJson
       FROM groups g
       WHERE g.account_id = ? AND g.tracked = 0
@@ -802,7 +955,7 @@ export class ChatDatabase {
       const raw = row.rawJson ? this.safeParseJson(row.rawJson) : undefined;
       const type = typeof raw === 'object' && raw !== null && 'type' in raw ? Number((raw as { type?: unknown }).type) : undefined;
       if (type === 2) continue;
-      const result = this.db.prepare('DELETE FROM groups WHERE account_id = ? AND group_id = ?').run(row.accountId, row.groupId);
+      const result = this.sqlite.prepare('DELETE FROM groups WHERE account_id = ? AND group_id = ?').run(row.accountId, row.groupId);
       deleted += Number(result.changes || 0);
     }
     return deleted;
@@ -816,7 +969,7 @@ export class ChatDatabase {
       const chunk = rows.slice(start, start + chunkSize);
       const clauses = chunk.map(() => '(account_id = ? AND group_id = ? AND message_id = ?)').join(' OR ');
       const args = chunk.flatMap((row) => [String(row.accountId), String(row.groupId), String(row.messageId)]);
-      const assets = this.db.prepare(`
+      const assets = this.sqlite.prepare(`
         SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId,
           asset_type AS assetType, asset_key AS assetKey, url, title
         FROM message_assets
@@ -838,8 +991,8 @@ export class ChatDatabase {
     return `${row.accountId}:${row.groupId}:${row.messageId}`;
   }
 
-  private selectMessageRows(sql: string, args: Array<string | number>): Array<Record<string, unknown>> {
-    return this.db.prepare(`
+  private selectMessageRows(innerSql: string, args: Array<string | number>): Array<Record<string, unknown>> {
+    return this.sqlite.prepare(`
       SELECT
         m.account_id AS accountId,
         m.group_id AS groupId,
@@ -858,7 +1011,7 @@ export class ChatDatabase {
         m.is_system AS isSystem,
         m.message_kind AS messageKind,
         m.raw_json AS rawJson
-      FROM (${sql}) m
+      FROM (${innerSql}) m
       LEFT JOIN groups g ON g.account_id = m.account_id AND g.group_id = m.group_id
       LEFT JOIN users u ON u.account_id = m.account_id AND u.uid = m.sender_uid
     `).all(...args) as Array<Record<string, unknown>>;
@@ -902,309 +1055,5 @@ export class ChatDatabase {
     }
 
     return parsed;
-  }
-
-  private migrate(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS accounts (
-        account_id TEXT PRIMARY KEY,
-        label TEXT,
-        profile_dir TEXT NOT NULL,
-        uid TEXT,
-        screen_name TEXT,
-        avatar_url TEXT,
-        enabled INTEGER NOT NULL DEFAULT 1,
-        raw_json TEXT,
-        cookies_json TEXT,
-        updated_at INTEGER NOT NULL
-      );
-    `);
-    this.ensureColumn('accounts', 'cookies_json', 'TEXT');
-    this.ensureColumn('accounts', 'config_id', 'TEXT');
-    this.db.exec("UPDATE accounts SET config_id = account_id WHERE config_id IS NULL");
-
-    this.migrateGroups();
-    this.migrateUsers();
-    this.migrateMessages();
-    this.migrateAssets();
-    this.migrateState();
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS user_profiles (
-        uid TEXT PRIMARY KEY,
-        screen_name TEXT,
-        gender TEXT,
-        birthday TEXT,
-        location TEXT,
-        education TEXT,
-        work_experience TEXT,
-        sunshine_credit INTEGER,
-        registered_at TEXT,
-        statuses_count INTEGER,
-        friends_count INTEGER,
-        followers_count INTEGER,
-        description TEXT,
-        profile_url TEXT,
-        avatar_url TEXT,
-        avatar_hd_url TEXT,
-        weibo_level INTEGER,
-        member_level INTEGER,
-        verified INTEGER NOT NULL DEFAULT 0,
-        verified_type INTEGER,
-        verified_reason TEXT,
-        raw_json TEXT,
-        scraped_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS group_members (
-        account_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        uid TEXT NOT NULL,
-        first_seen_at INTEGER NOT NULL,
-        last_seen_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, group_id, uid)
-      );
-      CREATE INDEX IF NOT EXISTS idx_group_members_uid ON group_members (uid);
-      CREATE INDEX IF NOT EXISTS idx_user_profiles_screen_name ON user_profiles (screen_name);
-      CREATE TABLE IF NOT EXISTS proxy_cache (
-        cache_key TEXT PRIMARY KEY,
-        content_type TEXT NOT NULL,
-        data BLOB NOT NULL,
-        expires_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_proxy_cache_expires ON proxy_cache (expires_at);
-      CREATE INDEX IF NOT EXISTS idx_messages_account_group_time ON messages (account_id, group_id, message_time);
-      CREATE INDEX IF NOT EXISTS idx_messages_search ON messages (content, sender_name, sender_uid);
-      CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages (account_id, sender_uid);
-    `);
-  }
-
-  private tableExists(table: string): boolean {
-    return Boolean(this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table));
-  }
-
-  private columns(table: string): Set<string> {
-    if (!this.tableExists(table)) return new Set();
-    return new Set((this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name));
-  }
-
-  private ensureColumn(table: string, column: string, type: string): void {
-    if (!this.columns(table).has(column)) {
-      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
-    }
-  }
-
-  private migrateGroups(): void {
-    const columns = this.columns('groups');
-    if (!columns.size) {
-      this.createGroups();
-      return;
-    }
-    if (columns.has('account_id')) return;
-
-    this.db.exec('ALTER TABLE groups RENAME TO groups_legacy');
-    this.createGroups();
-    this.db.exec(`
-      INSERT INTO groups (account_id, group_id, name, tracked, raw_json, updated_at)
-      SELECT 'default', group_id, name, 1, raw_json, updated_at FROM groups_legacy
-    `);
-    this.db.exec('DROP TABLE groups_legacy');
-  }
-
-  private createGroups(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS groups (
-        account_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        name TEXT NOT NULL,
-        tracked INTEGER NOT NULL DEFAULT 1,
-        raw_json TEXT,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, group_id)
-      );
-    `);
-  }
-
-  private migrateUsers(): void {
-    const columns = this.columns('users');
-    if (!columns.size) {
-      this.createUsers();
-      return;
-    }
-    if (columns.has('account_id')) return;
-
-    this.db.exec('ALTER TABLE users RENAME TO users_legacy');
-    this.createUsers();
-    this.db.exec(`
-      INSERT INTO users (account_id, uid, screen_name, profile_url, avatar_url, raw_json, updated_at)
-      SELECT 'default', uid, screen_name, profile_url, avatar_url, raw_json, updated_at FROM users_legacy
-    `);
-    this.db.exec('DROP TABLE users_legacy');
-  }
-
-  private createUsers(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        account_id TEXT NOT NULL,
-        uid TEXT NOT NULL,
-        screen_name TEXT,
-        profile_url TEXT,
-        avatar_url TEXT,
-        raw_json TEXT NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, uid)
-      );
-    `);
-  }
-
-  private migrateMessages(): void {
-    const columns = this.columns('messages');
-    if (!columns.size) {
-      this.createMessages();
-      return;
-    }
-    if (columns.has('account_id')) {
-      this.ensureMessageClassificationColumns();
-      return;
-    }
-
-    this.db.exec('ALTER TABLE messages RENAME TO messages_legacy');
-    this.createMessages();
-    this.db.exec(`
-      INSERT INTO messages (
-        account_id, group_id, message_id, message_time, sender_uid, sender_name, content,
-        message_type, sub_type, media_type, recall_status, raw_json, inserted_at, updated_at
-      )
-      SELECT 'default', group_id, message_id, message_time, sender_uid, sender_name, content,
-        message_type, sub_type, media_type, recall_status, raw_json, inserted_at, updated_at
-      FROM messages_legacy
-    `);
-    this.db.exec('DROP TABLE messages_legacy');
-    this.backfillMessageKinds();
-  }
-
-  private createMessages(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS messages (
-        account_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        message_id TEXT NOT NULL,
-        message_time INTEGER,
-        sender_uid TEXT,
-        sender_name TEXT,
-        content TEXT,
-        message_type INTEGER,
-        sub_type INTEGER,
-        media_type INTEGER,
-        recall_status INTEGER,
-        is_system INTEGER NOT NULL DEFAULT 0,
-        message_kind TEXT NOT NULL DEFAULT 'user_message',
-        raw_json TEXT NOT NULL,
-        inserted_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, group_id, message_id)
-      );
-    `);
-  }
-
-  private migrateAssets(): void {
-    const columns = this.columns('message_assets');
-    if (!columns.size) {
-      this.createAssets();
-      return;
-    }
-    if (columns.has('account_id')) return;
-
-    this.db.exec('ALTER TABLE message_assets RENAME TO message_assets_legacy');
-    this.createAssets();
-    this.db.exec(`
-      INSERT INTO message_assets (account_id, group_id, message_id, asset_type, asset_key, url, title, raw_json, updated_at)
-      SELECT 'default', group_id, message_id, asset_type, asset_key, url, title, raw_json, updated_at
-      FROM message_assets_legacy
-    `);
-    this.db.exec('DROP TABLE message_assets_legacy');
-  }
-
-  private createAssets(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS message_assets (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        account_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        message_id TEXT NOT NULL,
-        asset_type TEXT NOT NULL,
-        asset_key TEXT NOT NULL,
-        url TEXT,
-        title TEXT,
-        raw_json TEXT,
-        updated_at INTEGER NOT NULL,
-        UNIQUE(account_id, group_id, message_id, asset_type, asset_key)
-      );
-    `);
-  }
-
-  private migrateState(): void {
-    const columns = this.columns('crawl_state');
-    if (!columns.size) {
-      this.createState();
-      return;
-    }
-    if (columns.has('account_id')) return;
-
-    this.db.exec('ALTER TABLE crawl_state RENAME TO crawl_state_legacy');
-    this.createState();
-    this.db.exec(`
-      INSERT INTO crawl_state (account_id, group_id, newest_mid, oldest_mid, last_history_at, last_poll_at, updated_at)
-      SELECT 'default', group_id, newest_mid, oldest_mid, last_history_at, last_poll_at, updated_at
-      FROM crawl_state_legacy
-    `);
-    this.db.exec('DROP TABLE crawl_state_legacy');
-  }
-
-  private createState(): void {
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS crawl_state (
-        account_id TEXT NOT NULL,
-        group_id TEXT NOT NULL,
-        newest_mid TEXT,
-        oldest_mid TEXT,
-        last_history_at INTEGER,
-        last_poll_at INTEGER,
-        updated_at INTEGER NOT NULL,
-        PRIMARY KEY (account_id, group_id)
-      );
-    `);
-    this.ensureMessageClassificationColumns();
-  }
-
-  private ensureMessageClassificationColumns(): void {
-    this.ensureColumn('messages', 'is_system', "INTEGER NOT NULL DEFAULT 0");
-    this.ensureColumn('messages', 'message_kind', "TEXT NOT NULL DEFAULT 'user_message'");
-    this.backfillMessageKinds();
-  }
-
-  private backfillMessageKinds(): void {
-    const rows = this.db.prepare(`
-      SELECT account_id, group_id, message_id, sender_uid, sender_name, sub_type, content, raw_json
-      FROM messages
-      WHERE message_kind = 'user_message' OR message_kind IS NULL
-    `).all() as Array<Record<string, unknown>>;
-
-    const update = this.db.prepare(`
-      UPDATE messages
-      SET is_system = ?, message_kind = ?
-      WHERE account_id = ? AND group_id = ? AND message_id = ?
-    `);
-
-    for (const row of rows) {
-      const classification = classifyMessage({
-        senderUid: row.sender_uid,
-        senderName: row.sender_name,
-        subType: row.sub_type,
-        content: row.content,
-        rawJson: row.raw_json,
-      });
-      if (classification.messageKind === 'user_message') continue;
-      update.run(1, classification.messageKind, String(row.account_id), String(row.group_id), String(row.message_id));
-    }
   }
 }

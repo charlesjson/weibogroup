@@ -118,6 +118,7 @@ export interface GroupMemberInfo {
 export interface GroupMembersResult {
   memberCount: number;
   members: GroupMemberInfo[];
+  allUids: string[];
 }
 
 function asString(v: unknown): string | undefined {
@@ -134,6 +135,10 @@ export async function queryGroupMembers(page: Page, groupId: string): Promise<Gr
   url.searchParams.set('query_member', '1');
   url.searchParams.set('sort_by_jp', '1');
   url.searchParams.set('query_member_count', '5000');
+  // Without query_all_member the API only returns a ~20-member preview slice in
+  // member_infos. With it, member_infos covers the full roster and `members`
+  // lists every member uid (observed: 988 infos / 1000 uids for a 1000-member group).
+  url.searchParams.set('query_all_member', '1');
   url.searchParams.set('id', groupId);
   url.searchParams.set('source', source);
   url.searchParams.set('t', String(Date.now()));
@@ -143,7 +148,13 @@ export async function queryGroupMembers(page: Page, groupId: string): Promise<Gr
   // Response may wrap in a 'group' key or be flat
   const group = isRecord(data.group) ? data.group : data;
   const memberInfos: unknown[] = Array.isArray(group.member_infos) ? group.member_infos : [];
-  const memberCount = typeof group.member_count === 'number' ? group.member_count : memberInfos.length;
+  // Flat list of every member uid — superset of member_infos (some uids carry no info).
+  const allUids: string[] = (Array.isArray(group.members) ? group.members : [])
+    .map((v) => String(v))
+    .filter((v) => v && v !== 'undefined');
+  const memberCount = typeof group.member_count === 'number'
+    ? group.member_count
+    : Math.max(memberInfos.length, allUids.length);
 
   const members: GroupMemberInfo[] = memberInfos
     .filter(isRecord)
@@ -156,7 +167,7 @@ export async function queryGroupMembers(page: Page, groupId: string): Promise<Gr
     }))
     .filter((m) => m.uid);
 
-  return { memberCount, members };
+  return { memberCount, members, allUids };
 }
 
 export async function queryUserShow(page: Page, uid: string): Promise<unknown> {

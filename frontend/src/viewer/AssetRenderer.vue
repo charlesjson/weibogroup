@@ -1,9 +1,17 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl } from '../utils/assets';
 import type { Asset, Message } from '../types';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
+
+// Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
+// Show a placeholder instead of a broken-image icon.
+const failedKeys = ref<Set<string>>(new Set());
+function onImageError(key: string): void {
+  if (failedKeys.value.has(key)) return;
+  failedKeys.value = new Set(failedKeys.value).add(key);
+}
 
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
 const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv|mp4|mov|avi|mkv|webm|flv|m4v|mp3|aac|wav|m4a)$/i;
@@ -166,13 +174,17 @@ const standaloneItems = computed(() => {
       target="_blank"
       rel="noreferrer"
     >
-      <img
-        v-if="item.isImage"
-        class="asset-image"
-        loading="lazy"
-        :src="item.displayUrl"
-        :alt="item.asset.title ?? item.asset.assetKey"
-      />
+      <template v-if="item.isImage">
+        <span v-if="failedKeys.has(item.key)" class="asset-missing">图片已过期或不可用</span>
+        <img
+          v-else
+          class="asset-image"
+          loading="lazy"
+          :src="item.displayUrl"
+          :alt="item.asset.title ?? item.asset.assetKey"
+          @error="onImageError(item.key)"
+        />
+      </template>
       <template v-else>{{ item.asset.title ?? item.asset.url }}</template>
     </a>
   </div>
@@ -207,6 +219,20 @@ const standaloneItems = computed(() => {
 
 .asset-image:hover {
   border-color: #b8c8b7;
+}
+
+.asset-missing {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 120px;
+  height: 90px;
+  padding: 0 16px;
+  border: 1px dashed var(--color-line);
+  border-radius: 8px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 12px;
 }
 
 /* File download card */

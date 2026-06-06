@@ -139,6 +139,11 @@ The web UI includes:
 - Search over content, sender name, sender id, and raw message JSON.
 - A dedicated admin page for adding accounts by `accountId` and `profileDir`.
 - Admin actions for enabling/disabling group tracking and deleting scraped messages for the current account or group.
+- An admin stats bar summarizing tracked groups, total messages, member records, and scraped users.
+- Logged-in accounts rendered as cards, each listing its groups with scraping status; expanding a group pages through its members and opens a profile modal per user.
+- A user database tab listing every captured Weibo user with profile details from the `users` table.
+
+See `CHANGELOG.md` for a dated history of admin/UI changes.
 
 ## Database
 
@@ -155,6 +160,16 @@ Tables:
 - `crawl_state`: newest and oldest message cursors for each group.
 
 The primary message key is `account_id + group_id + message_id`. Because every message is stored with full `raw_json`, unknown or new Weibo message types are preserved even if they are not fully normalized yet.
+
+### Schema and migrations
+
+The schema is defined with [Drizzle ORM](https://orm.drizzle.team/) in `src/schema.ts`, and queries run through `drizzle-orm/better-sqlite3` in `src/db.ts`. Migrations live in `drizzle/` and are generated from the schema:
+
+```bash
+npm run db:generate   # after editing src/schema.ts, regenerate the migration
+```
+
+Migrations are applied automatically at startup (the Drizzle migrator runs in the `ChatDatabase` constructor). A database created before Drizzle was adopted is **baselined** on first launch — the initial migration is recorded as already applied so existing tables are not recreated. Do not run `drizzle-kit push` against a populated database.
 
 ## Validation Commands
 

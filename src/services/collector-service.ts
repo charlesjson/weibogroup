@@ -41,8 +41,27 @@ function maxMid(messages: WeiboMessage[]): string | undefined {
   return ids.at(-1)?.toString();
 }
 
+async function gotoWithRetry(page: Page, url: string, attempts = 6): Promise<void> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      return;
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      // Weibo intermittently resets/refuses connections from server IPs
+      // (ERR_CONNECTION_CLOSED, timeouts). Retry with backoff instead of letting
+      // the worker crash and the whole container restart-loop.
+      console.warn(`[collector] navigation to ${url} failed (attempt ${i + 1}/${attempts}): ${msg}`);
+      await sleep(Math.min(3000 * (i + 1), 20000));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
-  await page.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
+  await gotoWithRetry(page, config.chatUrl);
 
   for (let i = 0; i < 180; i += 1) {
     const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');

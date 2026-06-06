@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import AccountForm from './AccountForm.vue';
 import AccountCard from './AccountCard.vue';
+import AccountGroupList from './AccountGroupList.vue';
 import UsersView from './UsersView.vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group, AdminStats } from '../types';
@@ -11,6 +12,10 @@ const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const activeTab = ref<'accounts' | 'users'>('accounts');
+const selectedAccountId = ref('');
+
+const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
+const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
 
 async function loadGroups(account: Account): Promise<void> {
   const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(account.accountId)}/groups`);
@@ -25,6 +30,7 @@ async function loadAll(): Promise<void> {
   accounts.value = accountData.accounts ?? [];
   stats.value = statsData;
   await Promise.all(accounts.value.map(loadGroups));
+  if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';
 }
 
 async function onAddAccount(payload: { accountId: string; profileDir: string; label: string }): Promise<void> {
@@ -122,16 +128,37 @@ onMounted(async () => {
 
     <template v-else-if="activeTab === 'accounts'">
       <div v-if="!accounts.length" class="empty-state">还没有账号，先添加一个账号</div>
-      <div class="admin-grid">
-        <AccountCard
-          v-for="account in accounts"
-          :key="account.accountId"
-          :account="account"
-          :groups="groupsByAccount.get(account.accountId) ?? []"
-          @set-tracked="(groupId, tracked) => onSetTracked(account.accountId, groupId, tracked)"
-          @delete-messages="onDeleteMessages"
-        />
-      </div>
+      <template v-else>
+        <div class="account-card-grid">
+          <AccountCard
+            v-for="account in accounts"
+            :key="account.accountId"
+            :account="account"
+            :groups="groupsByAccount.get(account.accountId) ?? []"
+            :selected="account.accountId === selectedAccountId"
+            @select="selectedAccountId = account.accountId"
+          />
+        </div>
+
+        <section v-if="selectedAccount" class="account-detail">
+          <header class="detail-head">
+            <div>
+              <div class="detail-title">{{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}</div>
+              <div class="detail-sub">{{ selectedAccount.accountId }} · {{ selectedGroups.length }} 个群组</div>
+            </div>
+            <button type="button" class="danger-button" @click="onDeleteMessages(selectedAccount.accountId, null)">
+              删除账号消息
+            </button>
+          </header>
+
+          <AccountGroupList
+            :account="selectedAccount"
+            :groups="selectedGroups"
+            @set-tracked="(groupId, tracked) => onSetTracked(selectedAccount!.accountId, groupId, tracked)"
+            @delete-messages="onDeleteMessages"
+          />
+        </section>
+      </template>
     </template>
 
     <div v-else-if="activeTab === 'users'" class="users-panel">
@@ -231,7 +258,45 @@ onMounted(async () => {
 .tab-btn.active { color: var(--color-accent); border-bottom-color: var(--color-accent); font-weight: 600; }
 
 /* Content areas */
-.admin-grid { display: grid; gap: 14px; }
+.account-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.account-detail {
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: var(--shadow-card);
+  padding: 18px 22px;
+  display: grid;
+  gap: 14px;
+}
+
+.detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.detail-title { font-weight: 700; font-size: 15px; }
+.detail-sub { color: var(--color-muted); font-size: 12px; margin-top: 2px; }
+
+.detail-head .danger-button {
+  border: none;
+  border-radius: 7px;
+  background: var(--color-danger);
+  color: white;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  transition: background 140ms ease;
+  white-space: nowrap;
+}
+
+.detail-head .danger-button:hover { background: var(--color-danger-h); }
 
 .users-panel {
   border: 1px solid var(--color-line);

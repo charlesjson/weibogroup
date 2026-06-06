@@ -43,10 +43,11 @@ export async function syncGroupMemberList(
 ): Promise<SyncMembersResult> {
   const result = await queryGroupMembers(page, groupId);
 
+  const seeded = new Set<string>();
   for (const member of result.members) {
     if (!member.uid) continue;
     db.upsertGroupMember(accountId, groupId, member.uid);
-    // Seed basic profile data from member_infos (partial, no full scrape needed here)
+    // Seed basic profile data from member_infos (partial; the full scrape below fills the rest)
     db.upsertUserProfile({
       uid: member.uid,
       screenName: member.screenName,
@@ -54,6 +55,11 @@ export async function syncGroupMemberList(
       verified: member.verified ? 1 : 0,
       avatarUrl: member.profileImageUrl,
     });
+    seeded.add(member.uid);
+  }
+  // Enroll roster uids that carried no member_info so they still get a full profile scrape.
+  for (const uid of result.allUids) {
+    if (uid && !seeded.has(uid)) db.upsertGroupMember(accountId, groupId, uid);
   }
 
   const dbMemberCount = db.getGroupMemberCount(accountId, groupId);
@@ -66,7 +72,7 @@ export async function syncGroupMemberList(
   return {
     apiMemberCount: result.memberCount,
     dbMemberCount,
-    newUids: result.members.length,
+    newUids: Math.max(result.members.length, result.allUids.length),
     uidsNeedingScrape,
   };
 }

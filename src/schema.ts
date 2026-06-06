@@ -1,0 +1,163 @@
+import { sqliteTable, text, integer, blob, primaryKey, index, unique } from 'drizzle-orm/sqlite-core';
+
+// Field names are camelCase and map to the existing snake_case columns, so
+// `db.select()` results keep the camelCase keys the API/frontend already read.
+// Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
+// NOT { mode: 'boolean' } — to preserve the exact return shapes consumers expect.
+
+export const accounts = sqliteTable('accounts', {
+  accountId: text('account_id').primaryKey(),
+  label: text('label'),
+  profileDir: text('profile_dir').notNull(),
+  uid: text('uid'),
+  screenName: text('screen_name'),
+  avatarUrl: text('avatar_url'),
+  enabled: integer('enabled').notNull().default(1),
+  rawJson: text('raw_json'),
+  cookiesJson: text('cookies_json'),
+  configId: text('config_id'),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const groups = sqliteTable(
+  'groups',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    name: text('name').notNull(),
+    tracked: integer('tracked').notNull().default(1),
+    rawJson: text('raw_json'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
+);
+
+export const users = sqliteTable(
+  'users',
+  {
+    accountId: text('account_id').notNull(),
+    uid: text('uid').notNull(),
+    screenName: text('screen_name'),
+    profileUrl: text('profile_url'),
+    avatarUrl: text('avatar_url'),
+    rawJson: text('raw_json').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.uid] })],
+);
+
+export const messages = sqliteTable(
+  'messages',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    messageTime: integer('message_time'),
+    senderUid: text('sender_uid'),
+    senderName: text('sender_name'),
+    content: text('content'),
+    messageType: integer('message_type'),
+    subType: integer('sub_type'),
+    mediaType: integer('media_type'),
+    recallStatus: integer('recall_status'),
+    isSystem: integer('is_system').notNull().default(0),
+    messageKind: text('message_kind').notNull().default('user_message'),
+    rawJson: text('raw_json').notNull(),
+    insertedAt: integer('inserted_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
+    index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
+    index('idx_messages_search').on(t.content, t.senderName, t.senderUid),
+    index('idx_messages_sender').on(t.accountId, t.senderUid),
+  ],
+);
+
+export const messageAssets = sqliteTable(
+  'message_assets',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    assetType: text('asset_type').notNull(),
+    assetKey: text('asset_key').notNull(),
+    url: text('url'),
+    title: text('title'),
+    rawJson: text('raw_json'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey)],
+);
+
+export const crawlState = sqliteTable(
+  'crawl_state',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    newestMid: text('newest_mid'),
+    oldestMid: text('oldest_mid'),
+    lastHistoryAt: integer('last_history_at'),
+    lastPollAt: integer('last_poll_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
+);
+
+export const userProfiles = sqliteTable(
+  'user_profiles',
+  {
+    uid: text('uid').primaryKey(),
+    screenName: text('screen_name'),
+    gender: text('gender'),
+    birthday: text('birthday'),
+    location: text('location'),
+    education: text('education'),
+    workExperience: text('work_experience'),
+    sunshineCredit: integer('sunshine_credit'),
+    registeredAt: text('registered_at'),
+    statusesCount: integer('statuses_count'),
+    friendsCount: integer('friends_count'),
+    followersCount: integer('followers_count'),
+    description: text('description'),
+    profileUrl: text('profile_url'),
+    avatarUrl: text('avatar_url'),
+    avatarHdUrl: text('avatar_hd_url'),
+    weiboLevel: integer('weibo_level'),
+    memberLevel: integer('member_level'),
+    verified: integer('verified').notNull().default(0),
+    verifiedType: integer('verified_type'),
+    verifiedReason: text('verified_reason'),
+    rawJson: text('raw_json'),
+    scrapedAt: integer('scraped_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('idx_user_profiles_screen_name').on(t.screenName)],
+);
+
+export const groupMembers = sqliteTable(
+  'group_members',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    uid: text('uid').notNull(),
+    firstSeenAt: integer('first_seen_at').notNull(),
+    lastSeenAt: integer('last_seen_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.uid] }),
+    index('idx_group_members_uid').on(t.uid),
+  ],
+);
+
+export const proxyCache = sqliteTable(
+  'proxy_cache',
+  {
+    cacheKey: text('cache_key').primaryKey(),
+    contentType: text('content_type').notNull(),
+    data: blob('data').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+  },
+  (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],
+);
