@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { GroupUpdateEvent } from '../../event-bus.js';
 import { parseLimit, withActiveFlag } from '../services/common.js';
-import { fetchOlderGroupMessages, proxyAsset, sendGroupTextMessage } from '../services/weibo-client.js';
+import { fetchOlderGroupMessages, proxyAsset, refetchMissingFidMeta, sendGroupTextMessage } from '../services/weibo-client.js';
 import type { ViewerContext } from '../context.js';
 
 function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
@@ -76,8 +76,8 @@ export async function registerApiRoutes(
       accountId: request.query.accountId || undefined,
       groupId: request.query.groupId || undefined,
       search: request.query.q || undefined,
-      limit: parseLimit(request.query.limit, 12, 20),
-    }).map((message) => ({
+      limit: parseLimit(request.query.limit, 100, 1000),
+    }).reverse().map((message) => ({
       accountId: message.accountId,
       groupId: message.groupId,
       groupName: message.groupName,
@@ -140,13 +140,18 @@ export async function registerApiRoutes(
     }
   });
 
-  app.get<{ Querystring: { accountId?: string; url?: string } }>('/api/assets/proxy', async (request, reply) => {
+  app.get<{ Querystring: { accountId?: string; url?: string; filename?: string } }>('/api/assets/proxy', async (request, reply) => {
     const accountId = request.query.accountId;
     const assetUrl = request.query.url;
     if (!accountId || !assetUrl) return reply.code(400).send({ error: 'accountId and url are required' });
     try {
       const proxied = await proxyAsset(context, accountId, assetUrl);
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
+      const filename = request.query.filename;
+      if (filename) {
+        const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
+        reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`);
+      }
       return reply.code(proxied.status).send(proxied.body);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -154,6 +159,47 @@ export async function registerApiRoutes(
       return reply.code(status).send({ error: message });
     }
   });
+
+  app.get('/api/admin/stats', async () => context.db.getAdminStats());
+
+  app.post('/api/admin/refetch-fid-meta', async () => {
+    const result = await refetchMissingFidMeta(context);
+    return { ok: true, ...result };
+  });
+
+  app.get<{ Querystring: { accountId?: string; groupId?: string; limit?: string; offset?: string } }>('/api/users', async (request) => {
+    const { accountId, groupId, limit, offset } = request.query;
+    const opts = {
+      accountId: accountId || undefined,
+      groupId: groupId || undefined,
+    };
+    const profiles = context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: offset ? Math.max(0, Number(offset)) : 0 });
+    const total = context.db.countUserProfiles(opts);
+    return { users: profiles, total };
+  });
+
+  app.get<{ Params: { uid: string } }>('/api/users/:uid', async (request, reply) => {
+    const profile = context.db.getUserProfile(decodeURIComponent(request.params.uid));
+    if (!profile) return reply.code(404).send({ error: 'User not found' });
+    return { user: profile };
+  });
+
+  app.get<{ Params: { groupId: string }; Querystring: { accountId?: string; limit?: string; offset?: string } }>(
+    '/api/groups/:groupId/members',
+    async (request, reply) => {
+      const { accountId, limit, offset } = request.query;
+      const groupId = decodeURIComponent(request.params.groupId);
+      if (!accountId) return reply.code(400).send({ error: 'accountId is required' });
+      const profiles = context.db.listUserProfiles({
+        accountId,
+        groupId,
+        limit: parseLimit(limit, 200, 2000),
+        offset: offset ? Math.max(0, Number(offset)) : 0,
+      });
+      const total = context.db.getGroupMemberCount(accountId, groupId);
+      return { members: profiles, total };
+    },
+  );
 
   app.delete<{ Querystring: { accountId?: string; groupId?: string } }>('/api/admin/messages', async (request, reply) => {
     const accountId = request.query.accountId;

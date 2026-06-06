@@ -1,0 +1,309 @@
+<script setup lang="ts">
+import { ref, computed, watch, onMounted } from 'vue';
+import type { Account, Group, UserProfile } from '../types';
+import { fetchJson } from '../utils/api';
+import { formatTime, fallbackAvatar } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
+import UserProfileModal from './UserProfileModal.vue';
+
+const props = defineProps<{ accounts: Account[] }>();
+
+const selectedAccountId = ref('');
+const selectedGroupId = ref('');
+const searchQuery = ref('');
+const groups = ref<Group[]>([]);
+const users = ref<UserProfile[]>([]);
+const total = ref(0);
+const offset = ref(0);
+const PAGE = 100;
+const loading = ref(false);
+const selectedProfile = ref<UserProfile | null>(null);
+
+watch(selectedAccountId, async (id) => {
+  selectedGroupId.value = '';
+  groups.value = [];
+  users.value = [];
+  if (!id) return;
+  const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(id)}/groups`);
+  groups.value = (data.groups ?? []).filter((g) => Number(g.tracked));
+});
+
+async function loadUsers(): Promise<void> {
+  loading.value = true;
+  try {
+    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
+    if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
+    if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
+    const url = selectedGroupId.value
+      ? `/api/groups/${encodeURIComponent(selectedGroupId.value)}/members?${params}`
+      : `/api/users?${params}`;
+    const data = await fetchJson<{ users?: UserProfile[]; members?: UserProfile[]; total?: number }>(url);
+    users.value = data.members ?? data.users ?? [];
+    total.value = data.total ?? users.value.length;
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch([selectedAccountId, selectedGroupId], () => { offset.value = 0; loadUsers(); });
+
+onMounted(loadUsers);
+
+function prevPage(): void { if (offset.value > 0) { offset.value -= PAGE; loadUsers(); } }
+function nextPage(): void { if (offset.value + PAGE < total.value) { offset.value += PAGE; loadUsers(); } }
+
+const filtered = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return users.value;
+  return users.value.filter((u) =>
+    (u.screenName ?? '').toLowerCase().includes(q) || u.uid.includes(q) || (u.location ?? '').includes(q),
+  );
+});
+
+function genderLabel(g: string | undefined): string {
+  if (g === 'm') return '男';
+  if (g === 'f') return '女';
+  return '-';
+}
+
+function fmt(n: number | undefined): string {
+  if (n == null) return '-';
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  return String(n);
+}
+</script>
+
+<template>
+  <div class="users-view">
+    <div class="users-toolbar">
+      <div class="filters">
+        <select v-model="selectedAccountId" class="filter-select">
+          <option value="">全部账号</option>
+          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+            {{ a.screenName ?? a.label ?? a.accountId }}
+          </option>
+        </select>
+        <select v-model="selectedGroupId" class="filter-select" :disabled="!selectedAccountId">
+          <option value="">全部群组</option>
+          <option v-for="g in groups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
+        </select>
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索昵称 / UID / 地区…"
+          class="search-input"
+        />
+      </div>
+      <div class="pager">
+        <span class="pager-info">共 {{ total }} 条</span>
+        <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
+        <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
+        <button :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
+      </div>
+    </div>
+
+    <div v-if="loading" class="loading-state">加载中…</div>
+    <div v-else-if="!filtered.length" class="empty-state">暂无用户数据</div>
+    <div v-else class="users-table-wrap">
+      <table class="users-table">
+        <thead>
+          <tr>
+            <th style="width:40px"></th>
+            <th>昵称</th>
+            <th>UID</th>
+            <th>性别</th>
+            <th>地区</th>
+            <th>关注</th>
+            <th>粉丝</th>
+            <th>等级</th>
+            <th>认证</th>
+            <th>抓取时间</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="u in filtered"
+            :key="u.uid"
+            class="user-row"
+            @click="selectedProfile = u"
+          >
+            <td>
+              <img
+                class="row-avatar"
+                :src="proxiedAvatarUrl(selectedAccountId || (accounts[0]?.accountId ?? ''), u.avatarUrl) || fallbackAvatar(u.screenName)"
+                :alt="u.screenName ?? u.uid"
+              />
+            </td>
+            <td>
+              <span class="row-name">{{ u.screenName ?? u.uid }}</span>
+              <span v-if="u.verified" class="badge-v">V</span>
+            </td>
+            <td class="uid-cell">{{ u.uid }}</td>
+            <td>{{ genderLabel(u.gender) }}</td>
+            <td>{{ u.location ?? '-' }}</td>
+            <td>{{ fmt(u.friendsCount) }}</td>
+            <td>{{ fmt(u.followersCount) }}</td>
+            <td>{{ u.weiboLevel != null ? `Lv.${u.weiboLevel}` : '-' }}</td>
+            <td>
+              <span v-if="u.verified" class="verified-badge">已认证</span>
+              <span v-else class="unverified">-</span>
+            </td>
+            <td class="time-cell">{{ u.scrapedAt ? formatTime(u.scrapedAt) : '-' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <UserProfileModal
+      v-if="selectedProfile"
+      :profile="selectedProfile"
+      :account-id="selectedAccountId || (accounts[0]?.accountId ?? '')"
+      @close="selectedProfile = null"
+    />
+  </div>
+</template>
+
+<style scoped>
+.users-view { display: grid; gap: 12px; }
+
+.users-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.filter-select, .search-input {
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 13px;
+  background: white;
+  color: var(--color-ink);
+  min-width: 0;
+}
+
+.filter-select:focus, .search-input:focus {
+  outline: 2px solid var(--color-accent-soft);
+  border-color: var(--color-accent);
+}
+
+.search-input { flex: 1; min-width: 160px; }
+
+.pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.pager-info { color: var(--color-muted); }
+
+.pager button {
+  border: 1px solid var(--color-line);
+  background: white;
+  color: var(--color-ink);
+  border-radius: 5px;
+  padding: 3px 10px;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pager button:disabled { opacity: 0.4; pointer-events: none; }
+
+.loading-state, .empty-state {
+  text-align: center;
+  padding: 40px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.users-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: white;
+}
+
+.users-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.users-table th {
+  text-align: left;
+  padding: 10px 12px;
+  color: var(--color-muted);
+  font-weight: 600;
+  font-size: 12px;
+  border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
+  background: var(--color-wash);
+}
+
+.users-table th:first-child { border-radius: 12px 0 0 0; }
+.users-table th:last-child { border-radius: 0 12px 0 0; }
+
+.user-row {
+  cursor: pointer;
+  border-bottom: 1px solid var(--color-line);
+  transition: background 100ms;
+}
+
+.user-row:last-child { border-bottom: none; }
+.user-row:hover { background: var(--color-wash); }
+
+.users-table td {
+  padding: 8px 12px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.row-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  background: var(--color-wash);
+}
+
+.row-name { font-weight: 500; }
+
+.badge-v {
+  display: inline-block;
+  background: var(--color-accent);
+  color: white;
+  font-size: 9px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 1px 4px;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+.uid-cell { color: var(--color-muted); font-family: monospace; font-size: 12px; }
+
+.verified-badge {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+
+.unverified { color: var(--color-muted); }
+.time-cell { color: var(--color-muted); font-size: 12px; }
+</style>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { buildMessageUrl } from '../composables/useUrlState';
+import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import type { Message } from '../types';
 
@@ -18,7 +19,7 @@ function onAnchorClick(event: MouseEvent): void {
     <img
       class="avatar"
       loading="lazy"
-      :src="message.senderAvatarUrl || fallbackAvatar(message.senderName ?? message.senderUid)"
+      :src="proxiedAvatarUrl(message.accountId, message.senderAvatarUrl) || fallbackAvatar(message.senderName ?? message.senderUid)"
       :alt="message.senderName ?? message.senderUid ?? '发送人'"
     />
     <div>

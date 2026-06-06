@@ -5,6 +5,7 @@ import { classifyMessage, type MessageKind } from './message-classifier.js';
 
 export interface StoredAccount {
   accountId: string;
+  configId?: string;
   label?: string;
   profileDir: string;
   uid?: string;
@@ -39,6 +40,37 @@ export interface StoredMessage {
   isSystem?: boolean;
   messageKind?: MessageKind;
   rawJson: unknown;
+}
+
+export interface StoredUserProfile {
+  uid: string;
+  screenName?: string;
+  gender?: string;
+  birthday?: string;
+  location?: string;
+  education?: string;       // JSON: [{name, start_year, end_year, ...}]
+  workExperience?: string;  // JSON: [{name, start_year, end_year, department, ...}]
+  sunshineCredit?: number;
+  registeredAt?: string;
+  statusesCount?: number;
+  friendsCount?: number;
+  followersCount?: number;
+  description?: string;
+  profileUrl?: string;
+  avatarUrl?: string;
+  avatarHdUrl?: string;
+  weiboLevel?: number;
+  memberLevel?: number;
+  verified?: number;
+  verifiedType?: number;
+  verifiedReason?: string;
+  rawJson?: unknown;
+}
+
+export interface CachedAsset {
+  contentType: string;
+  data: Buffer;
+  expiresAt: number;
 }
 
 export interface StoredAsset {
@@ -106,10 +138,11 @@ export class ChatDatabase {
   upsertAccount(account: StoredAccount): void {
     this.db.prepare(`
       INSERT INTO accounts (
-        account_id, label, profile_dir, uid, screen_name, avatar_url, enabled, raw_json, updated_at
+        account_id, config_id, label, profile_dir, uid, screen_name, avatar_url, enabled, raw_json, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch())
       ON CONFLICT(account_id) DO UPDATE SET
+        config_id = COALESCE(excluded.config_id, accounts.config_id),
         label = COALESCE(excluded.label, accounts.label),
         profile_dir = excluded.profile_dir,
         uid = COALESCE(excluded.uid, accounts.uid),
@@ -120,6 +153,7 @@ export class ChatDatabase {
         updated_at = unixepoch()
     `).run(
       account.accountId,
+      account.configId ?? null,
       account.label ?? null,
       account.profileDir,
       account.uid ?? null,
@@ -142,6 +176,7 @@ export class ChatDatabase {
     return this.db.prepare(`
       SELECT
         a.account_id AS accountId,
+        a.config_id AS configId,
         a.label,
         a.profile_dir AS profileDir,
         a.uid,
@@ -160,11 +195,34 @@ export class ChatDatabase {
 
   getAccount(accountId: string): Record<string, unknown> | undefined {
     return this.db.prepare(`
-      SELECT account_id AS accountId, label, profile_dir AS profileDir, uid, screen_name AS screenName,
+      SELECT account_id AS accountId, config_id AS configId, label, profile_dir AS profileDir, uid, screen_name AS screenName,
         avatar_url AS avatarUrl, enabled, cookies_json AS cookiesJson
       FROM accounts
       WHERE account_id = ?
     `).get(accountId) as Record<string, unknown> | undefined;
+  }
+
+  getAccountByConfigId(configId: string): Record<string, unknown> | undefined {
+    return this.db.prepare(`
+      SELECT account_id AS accountId, config_id AS configId
+      FROM accounts
+      WHERE config_id = ?
+    `).get(configId) as Record<string, unknown> | undefined;
+  }
+
+  renameAccount(oldId: string, newId: string): void {
+    if (oldId === newId) return;
+    this.db.exec('BEGIN TRANSACTION');
+    try {
+      for (const table of ['groups', 'messages', 'users', 'message_assets', 'crawl_state']) {
+        this.db.prepare(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`).run(newId, oldId);
+      }
+      this.db.prepare('UPDATE accounts SET account_id = ? WHERE account_id = ?').run(newId, oldId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): void {
@@ -306,6 +364,196 @@ export class ChatDatabase {
     return result.changes > 0;
   }
 
+  listBrokenFidAssets(): Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }> {
+    return this.db.prepare(`
+      SELECT account_id AS accountId, group_id AS groupId, message_id AS messageId, asset_key AS assetKey
+      FROM message_assets
+      WHERE asset_type = 'fid' AND (url IS NULL OR url = '')
+      ORDER BY message_id DESC
+    `).all() as Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>;
+  }
+
+  getCachedAsset(cacheKey: string): CachedAsset | undefined {
+    const now = Math.floor(Date.now() / 1000);
+    const row = this.db.prepare(`
+      SELECT content_type AS contentType, data, expires_at AS expiresAt
+      FROM proxy_cache WHERE cache_key = ? AND expires_at > ?
+    `).get(cacheKey, now) as { contentType: string; data: Buffer; expiresAt: number } | undefined;
+    if (!row) return undefined;
+    return { contentType: row.contentType, data: row.data, expiresAt: row.expiresAt };
+  }
+
+  setCachedAsset(cacheKey: string, entry: CachedAsset): void {
+    this.db.prepare(`
+      INSERT INTO proxy_cache (cache_key, content_type, data, expires_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(cache_key) DO UPDATE SET
+        content_type = excluded.content_type,
+        data = excluded.data,
+        expires_at = excluded.expires_at
+    `).run(cacheKey, entry.contentType, entry.data, Math.floor(entry.expiresAt / 1000));
+  }
+
+  evictExpiredCachedAssets(): number {
+    const now = Math.floor(Date.now() / 1000);
+    const result = this.db.prepare('DELETE FROM proxy_cache WHERE expires_at <= ?').run(now);
+    return Number(result.changes || 0);
+  }
+
+  upsertUserProfile(profile: StoredUserProfile): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db.prepare(`
+      INSERT INTO user_profiles (
+        uid, screen_name, gender, birthday, location, education, work_experience,
+        sunshine_credit, registered_at, statuses_count, friends_count, followers_count,
+        description, profile_url, avatar_url, avatar_hd_url,
+        weibo_level, member_level, verified, verified_type, verified_reason,
+        raw_json, scraped_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(uid) DO UPDATE SET
+        screen_name     = COALESCE(excluded.screen_name,     user_profiles.screen_name),
+        gender          = COALESCE(excluded.gender,          user_profiles.gender),
+        birthday        = COALESCE(excluded.birthday,        user_profiles.birthday),
+        location        = COALESCE(excluded.location,        user_profiles.location),
+        education       = COALESCE(excluded.education,       user_profiles.education),
+        work_experience = COALESCE(excluded.work_experience, user_profiles.work_experience),
+        sunshine_credit = COALESCE(excluded.sunshine_credit, user_profiles.sunshine_credit),
+        registered_at   = COALESCE(excluded.registered_at,   user_profiles.registered_at),
+        statuses_count  = COALESCE(excluded.statuses_count,  user_profiles.statuses_count),
+        friends_count   = COALESCE(excluded.friends_count,   user_profiles.friends_count),
+        followers_count = COALESCE(excluded.followers_count, user_profiles.followers_count),
+        description     = COALESCE(excluded.description,     user_profiles.description),
+        profile_url     = COALESCE(excluded.profile_url,     user_profiles.profile_url),
+        avatar_url      = COALESCE(excluded.avatar_url,      user_profiles.avatar_url),
+        avatar_hd_url   = COALESCE(excluded.avatar_hd_url,   user_profiles.avatar_hd_url),
+        weibo_level     = COALESCE(excluded.weibo_level,     user_profiles.weibo_level),
+        member_level    = COALESCE(excluded.member_level,    user_profiles.member_level),
+        verified        = COALESCE(excluded.verified,        user_profiles.verified),
+        verified_type   = COALESCE(excluded.verified_type,   user_profiles.verified_type),
+        verified_reason = COALESCE(excluded.verified_reason, user_profiles.verified_reason),
+        raw_json        = COALESCE(excluded.raw_json,        user_profiles.raw_json),
+        scraped_at      = excluded.scraped_at,
+        updated_at      = excluded.updated_at
+    `).run(
+      profile.uid,
+      profile.screenName ?? null,
+      profile.gender ?? null,
+      profile.birthday ?? null,
+      profile.location ?? null,
+      profile.education ?? null,
+      profile.workExperience ?? null,
+      profile.sunshineCredit ?? null,
+      profile.registeredAt ?? null,
+      profile.statusesCount ?? null,
+      profile.friendsCount ?? null,
+      profile.followersCount ?? null,
+      profile.description ?? null,
+      profile.profileUrl ?? null,
+      profile.avatarUrl ?? null,
+      profile.avatarHdUrl ?? null,
+      profile.weiboLevel ?? null,
+      profile.memberLevel ?? null,
+      profile.verified ?? null,
+      profile.verifiedType ?? null,
+      profile.verifiedReason ?? null,
+      profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
+      now, now,
+    );
+  }
+
+  getUserProfile(uid: string): Record<string, unknown> | undefined {
+    return this.db.prepare(`
+      SELECT uid, screen_name AS screenName, gender, birthday, location,
+        education, work_experience AS workExperience, sunshine_credit AS sunshineCredit,
+        registered_at AS registeredAt, statuses_count AS statusesCount,
+        friends_count AS friendsCount, followers_count AS followersCount,
+        description, profile_url AS profileUrl, avatar_url AS avatarUrl,
+        avatar_hd_url AS avatarHdUrl, weibo_level AS weiboLevel,
+        member_level AS memberLevel, verified, verified_type AS verifiedType,
+        verified_reason AS verifiedReason, scraped_at AS scrapedAt, updated_at AS updatedAt
+      FROM user_profiles WHERE uid = ?
+    `).get(uid) as Record<string, unknown> | undefined;
+  }
+
+  countUserProfiles(options: { groupId?: string; accountId?: string } = {}): number {
+    const { groupId, accountId } = options;
+    if (groupId && accountId) {
+      const row = this.db.prepare(
+        'SELECT COUNT(*) AS cnt FROM group_members gm JOIN user_profiles p ON p.uid = gm.uid WHERE gm.account_id = ? AND gm.group_id = ?',
+      ).get(accountId, groupId) as { cnt: number };
+      return Number(row.cnt);
+    }
+    const row = this.db.prepare('SELECT COUNT(*) AS cnt FROM user_profiles').get() as { cnt: number };
+    return Number(row.cnt);
+  }
+
+  listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Array<Record<string, unknown>> {
+    const { groupId, accountId, limit = 200, offset = 0 } = options;
+    if (groupId && accountId) {
+      return this.db.prepare(`
+        SELECT p.uid, p.screen_name AS screenName, p.gender, p.birthday, p.location,
+          p.education, p.work_experience AS workExperience, p.sunshine_credit AS sunshineCredit,
+          p.registered_at AS registeredAt, p.statuses_count AS statusesCount,
+          p.friends_count AS friendsCount, p.followers_count AS followersCount,
+          p.description, p.profile_url AS profileUrl, p.avatar_url AS avatarUrl,
+          p.avatar_hd_url AS avatarHdUrl, p.weibo_level AS weiboLevel,
+          p.member_level AS memberLevel, p.verified, p.verified_type AS verifiedType,
+          p.verified_reason AS verifiedReason, p.scraped_at AS scrapedAt
+        FROM group_members gm
+        JOIN user_profiles p ON p.uid = gm.uid
+        WHERE gm.account_id = ? AND gm.group_id = ?
+        ORDER BY gm.last_seen_at DESC
+        LIMIT ? OFFSET ?
+      `).all(accountId, groupId, limit, offset) as Array<Record<string, unknown>>;
+    }
+    return this.db.prepare(`
+      SELECT uid, screen_name AS screenName, gender, birthday, location,
+        education, work_experience AS workExperience, sunshine_credit AS sunshineCredit,
+        registered_at AS registeredAt, statuses_count AS statusesCount,
+        friends_count AS friendsCount, followers_count AS followersCount,
+        description, profile_url AS profileUrl, avatar_url AS avatarUrl,
+        avatar_hd_url AS avatarHdUrl, weibo_level AS weiboLevel,
+        member_level AS memberLevel, verified, verified_type AS verifiedType,
+        verified_reason AS verifiedReason, scraped_at AS scrapedAt
+      FROM user_profiles
+      ORDER BY updated_at DESC
+      LIMIT ? OFFSET ?
+    `).all(limit, offset) as Array<Record<string, unknown>>;
+  }
+
+  upsertGroupMember(accountId: string, groupId: string, uid: string): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db.prepare(`
+      INSERT INTO group_members (account_id, group_id, uid, first_seen_at, last_seen_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT(account_id, group_id, uid) DO UPDATE SET last_seen_at = excluded.last_seen_at
+    `).run(accountId, groupId, uid, now, now);
+  }
+
+  getGroupMemberCount(accountId: string, groupId: string): number {
+    const row = this.db.prepare(
+      'SELECT COUNT(*) AS cnt FROM group_members WHERE account_id = ? AND group_id = ?',
+    ).get(accountId, groupId) as { cnt: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  listGroupMemberUids(accountId: string, groupId: string): string[] {
+    return (this.db.prepare(
+      'SELECT uid FROM group_members WHERE account_id = ? AND group_id = ? ORDER BY last_seen_at DESC',
+    ).all(accountId, groupId) as Array<{ uid: string }>).map((r) => r.uid);
+  }
+
+  listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): string[] {
+    const staleTs = Math.floor(staleBefore / 1000);
+    return (this.db.prepare(`
+      SELECT gm.uid FROM group_members gm
+      LEFT JOIN user_profiles p ON p.uid = gm.uid
+      WHERE gm.account_id = ? AND gm.group_id = ?
+        AND (p.uid IS NULL OR p.scraped_at < ?)
+      ORDER BY gm.last_seen_at DESC
+    `).all(accountId, groupId, staleTs) as Array<{ uid: string }>).map((r) => r.uid);
+  }
+
   upsertAsset(asset: StoredAsset): void {
     this.db.prepare(`
       INSERT INTO message_assets (account_id, group_id, message_id, asset_type, asset_key, url, title, raw_json, updated_at)
@@ -345,6 +593,19 @@ export class ChatDatabase {
       | { newest_mid: string | null; oldest_mid: string | null }
       | undefined;
     return { newestMid: row?.newest_mid ?? undefined, oldestMid: row?.oldest_mid ?? undefined };
+  }
+
+  getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {
+    const groups = this.db.prepare('SELECT COUNT(*) AS cnt FROM chat_groups WHERE tracked = 1').get() as { cnt: number };
+    const messages = this.db.prepare('SELECT COUNT(*) AS cnt FROM messages').get() as { cnt: number };
+    const users = this.db.prepare('SELECT COUNT(*) AS cnt FROM user_profiles').get() as { cnt: number };
+    const members = this.db.prepare('SELECT COUNT(*) AS cnt FROM group_members').get() as { cnt: number };
+    return {
+      trackedGroups: Number(groups.cnt),
+      totalMessages: Number(messages.cnt),
+      scrapedUsers: Number(users.cnt),
+      totalMembers: Number(members.cnt),
+    };
   }
 
   oldestMessageId(accountId: string, groupId: string): string | undefined {
@@ -659,26 +920,62 @@ export class ChatDatabase {
       );
     `);
     this.ensureColumn('accounts', 'cookies_json', 'TEXT');
+    this.ensureColumn('accounts', 'config_id', 'TEXT');
+    this.db.exec("UPDATE accounts SET config_id = account_id WHERE config_id IS NULL");
 
-    this.ensureDefaultAccount();
     this.migrateGroups();
     this.migrateUsers();
     this.migrateMessages();
     this.migrateAssets();
     this.migrateState();
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS user_profiles (
+        uid TEXT PRIMARY KEY,
+        screen_name TEXT,
+        gender TEXT,
+        birthday TEXT,
+        location TEXT,
+        education TEXT,
+        work_experience TEXT,
+        sunshine_credit INTEGER,
+        registered_at TEXT,
+        statuses_count INTEGER,
+        friends_count INTEGER,
+        followers_count INTEGER,
+        description TEXT,
+        profile_url TEXT,
+        avatar_url TEXT,
+        avatar_hd_url TEXT,
+        weibo_level INTEGER,
+        member_level INTEGER,
+        verified INTEGER NOT NULL DEFAULT 0,
+        verified_type INTEGER,
+        verified_reason TEXT,
+        raw_json TEXT,
+        scraped_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS group_members (
+        account_id TEXT NOT NULL,
+        group_id TEXT NOT NULL,
+        uid TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, group_id, uid)
+      );
+      CREATE INDEX IF NOT EXISTS idx_group_members_uid ON group_members (uid);
+      CREATE INDEX IF NOT EXISTS idx_user_profiles_screen_name ON user_profiles (screen_name);
+      CREATE TABLE IF NOT EXISTS proxy_cache (
+        cache_key TEXT PRIMARY KEY,
+        content_type TEXT NOT NULL,
+        data BLOB NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_proxy_cache_expires ON proxy_cache (expires_at);
       CREATE INDEX IF NOT EXISTS idx_messages_account_group_time ON messages (account_id, group_id, message_time);
       CREATE INDEX IF NOT EXISTS idx_messages_search ON messages (content, sender_name, sender_uid);
       CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages (account_id, sender_uid);
     `);
-  }
-
-  private ensureDefaultAccount(): void {
-    this.db.prepare(`
-      INSERT INTO accounts (account_id, label, profile_dir, enabled, updated_at)
-      VALUES ('default', '默认账号', '.weibo-profile', 1, unixepoch())
-      ON CONFLICT(account_id) DO NOTHING
-    `).run();
   }
 
   private tableExists(table: string): boolean {

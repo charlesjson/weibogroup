@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { fallbackAvatar } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
 import type { Account } from '../types';
 
 defineProps<{ accounts: Account[]; activeAccountId: string | null }>();
@@ -32,7 +33,7 @@ function toggle(): void { collapsed.value = !collapsed.value; }
       >
         <img
           class="avatar"
-          :src="account.avatarUrl || fallbackAvatar(account.screenName ?? account.label ?? account.accountId)"
+          :src="proxiedAvatarUrl(account.accountId, account.avatarUrl) || fallbackAvatar(account.screenName ?? account.label ?? account.accountId)"
           :alt="account.screenName ?? account.accountId"
         />
         <div v-if="!collapsed" class="account-text">

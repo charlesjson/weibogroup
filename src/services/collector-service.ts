@@ -6,9 +6,11 @@ import { createEventPublisher, type EventPublisher } from '../event-bus.js';
 import { normalizeMessage } from '../normalizer.js';
 import { runRealtimeListener } from '../realtime.js';
 import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
+import { runGroupProfileSync } from '../user-profile-scraper.js';
 
 interface RuntimeAccount {
   id: string;
+  configId: string;
   label: string;
   profileDir: string;
   enabled: boolean;
@@ -59,8 +61,11 @@ function accountConfigsById(config: AppConfig): Map<string, AccountConfig> {
 
 function seedConfigAccounts(db: ChatDatabase, config: AppConfig): void {
   for (const account of config.accounts) {
+    const existing = db.getAccountByConfigId(account.id);
+    const effectiveId = existing ? String(existing.accountId) : account.id;
     db.upsertAccount({
-      accountId: account.id,
+      accountId: effectiveId,
+      configId: account.id,
       label: account.label || account.id,
       profileDir: account.profileDir,
       enabled: account.enabled !== false,
@@ -68,8 +73,8 @@ function seedConfigAccounts(db: ChatDatabase, config: AppConfig): void {
 
     for (const group of account.targetGroups || []) {
       if (!group.id) continue;
-      db.upsertGroup(account.id, group.id, group.name, undefined, group.tracked !== false);
-      if (group.tracked !== false) db.setGroupTracked(account.id, group.id, true);
+      db.upsertGroup(effectiveId, group.id, group.name, undefined, group.tracked !== false);
+      if (group.tracked !== false) db.setGroupTracked(effectiveId, group.id, true);
     }
   }
 }
@@ -82,9 +87,11 @@ function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): RuntimeAccoun
     .filter((row) => Number(row.enabled) !== 0)
     .map((row) => {
       const id = String(row.accountId);
-      const configured = configs.get(id);
+      const configId = String(row.configId || row.accountId);
+      const configured = configs.get(configId);
       return {
         id,
+        configId,
         label: String(row.screenName || row.label || id),
         profileDir: String(row.profileDir || configured?.profileDir || `.weibo-profile-${id}`),
         enabled: true,
@@ -100,6 +107,7 @@ async function syncAccountProfile(db: ChatDatabase, page: Page, account: Runtime
 
   db.upsertAccount({
     accountId: account.id,
+    configId: account.configId,
     label: account.label,
     profileDir: account.profileDir,
     uid,
@@ -197,6 +205,7 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
     try {
       const meta = await queryFileMeta(page, fid);
       const metaRecord = isRecord(meta) ? meta : {};
+      const thumbUrl = metaRecord.thumbnail_600 ?? metaRecord.thumbnail_240;
       for (const messageId of messageIds) {
         db.upsertAsset({
           accountId: group.accountId,
@@ -204,7 +213,7 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
           messageId,
           assetType: 'fid',
           assetKey: fid,
-          url: String(metaRecord.thumbnail_600 ?? metaRecord.thumbnail_240 ?? ''),
+          url: thumbUrl != null ? String(thumbUrl) : undefined,
           title: String(metaRecord.filename ?? fid),
           rawJson: meta,
         });
@@ -271,6 +280,42 @@ async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publi
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
 }
 
+async function catchUpGap(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup): Promise<void> {
+  const state = db.getState(group.accountId, group.id);
+  const knownNewest = state.newestMid;
+
+  if (!knownNewest) {
+    await pollLatest(db, page, config, publisher, group, 'startup');
+    return;
+  }
+
+  const knownNewestBigInt = BigInt(knownNewest);
+  const MAX_CATCHUP_PAGES = 50;
+  const allFetched: WeiboMessage[] = [];
+  let max = '0';
+
+  for (let pageNo = 0; pageNo < MAX_CATCHUP_PAGES; pageNo++) {
+    const result = await queryGroupMessages(page, group.id, max, config.queryCount);
+    const messages = result.messages || [];
+    if (!messages.length) break;
+
+    allFetched.push(...messages);
+    const oldest = minMid(messages);
+    const newest = maxMid(messages);
+    console.log(`[${group.accountId}/${group.name}] catch-up page ${pageNo + 1}: fetched=${messages.length} oldest=${oldest} newest=${newest} target=${knownNewest}`);
+
+    if (!oldest || BigInt(oldest) <= knownNewestBigInt) break;
+    if (oldest === max) break;
+    max = oldest;
+    await page.waitForTimeout(500);
+  }
+
+  if (!allFetched.length) return;
+  const saved = await persistMessages(db, page, group, allFetched);
+  console.log(`[${group.accountId}/${group.name}] catch-up done: total=${allFetched.length} saved=${saved}`);
+  if (saved > 0) await publishLatestUpdate(publisher, group, allFetched, 'startup-catchup');
+}
+
 function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount) {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
@@ -335,6 +380,10 @@ async function runAccountWorker(
     await waitForLogin(page, config);
     await syncAccountCookies(db, context, account.id);
     const userId = await syncAccountProfile(db, page, account);
+    if (userId && userId !== account.id) {
+      db.renameAccount(account.id, userId);
+      account.id = userId;
+    }
     await syncContactGroups(db, page, account);
 
     const scheduler = createLatestScheduler(db, page, config, publisher, account);
@@ -343,7 +392,14 @@ async function runAccountWorker(
     console.log(`[${account.id}] tracking ${groups.length} group(s)`);
 
     for (const group of groups) await crawlHistory(db, page, config, group);
-    await scheduler.triggerAll('startup');
+    for (const group of groups) await catchUpGap(db, page, config, publisher, group);
+
+    // Initial member profile sync (runs once at startup, non-blocking for polling loop)
+    for (const group of groups) {
+      await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
+        (err) => console.warn(`[${account.id}] profile sync failed for ${group.name}:`, err instanceof Error ? err.message : err),
+      );
+    }
 
     if (config.realtimeEnabled && userId) {
       realtimePage = await context.newPage();
@@ -362,12 +418,26 @@ async function runAccountWorker(
       });
     }
 
+    const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000; // every hour
+    let lastProfileSync = Date.now();
+
     while (!shouldStop()) {
       await sleep(config.pollIntervalMs);
       if (shouldStop()) break;
       await syncAccountCookies(db, context, account.id).catch(() => undefined);
       await syncContactGroups(db, page, account).catch(() => undefined);
       await scheduler.triggerAll('fallback-timer');
+
+      if (Date.now() - lastProfileSync >= PROFILE_SYNC_INTERVAL_MS) {
+        lastProfileSync = Date.now();
+        const currentGroups = scheduler.groups();
+        for (const group of currentGroups) {
+          await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
+            (err) => console.warn(`[${account.id}] profile sync failed for ${group.name}:`, err instanceof Error ? err.message : err),
+          );
+          if (shouldStop()) break;
+        }
+      }
     }
   } finally {
     await realtimePage?.close().catch(() => undefined);

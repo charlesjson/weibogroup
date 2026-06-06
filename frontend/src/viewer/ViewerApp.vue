@@ -116,14 +116,17 @@ async function onAnchorClick(message: Message): Promise<void> {
   await loadMessages();
 }
 
-async function onNavigateSearch(result: SearchResult): Promise<void> {
-  searchQuery.value = '';
+async function onNavigateSearch(result: SearchResult, sourceQuery = ''): Promise<void> {
+  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  const isFromSearch = sourceQuery.trim().toLowerCase().startsWith('from:');
+  if (!isFromSearch) searchQuery.value = '';
   activeAccountId.value = result.accountId;
   activeGroupId.value = result.groupId;
   focusMessageId.value = String(result.messageId);
   reset();
   syncToUrl();
   await refreshAccounts();
+  if (isFromSearch) searchQuery.value = sourceQuery;
   await loadMessages();
 }
 

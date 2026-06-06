@@ -8,10 +8,12 @@ export function useSearch() {
   const dropdownVisible = ref(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let requestToken = 0;
+  let lastSearchKey = '';
 
   function hideDropdown(): void {
     dropdownVisible.value = false;
     results.value = [];
+    lastSearchKey = '';
   }
 
   async function search(accountId: string, groupId: string | null): Promise<void> {
@@ -20,8 +22,11 @@ export function useSearch() {
       hideDropdown();
       return;
     }
+    const searchKey = `${accountId}|${groupId ?? ''}|${keyword}`;
+    if (searchKey === lastSearchKey) return;
+    lastSearchKey = searchKey;
     const token = ++requestToken;
-    const params = new URLSearchParams({ accountId, q: keyword, limit: '12' });
+    const params = new URLSearchParams({ accountId, q: keyword });
     if (groupId) params.set('groupId', groupId);
     try {
       const data = await fetchJson<{ messages: SearchResult[] }>(`/api/message-search?${params.toString()}`);

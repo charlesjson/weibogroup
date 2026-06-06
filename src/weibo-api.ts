@@ -107,6 +107,74 @@ export async function queryGroupInfo(page: Page, groupId: string): Promise<unkno
   return fetchJsonInPage<unknown>(page, url.toString());
 }
 
+export interface GroupMemberInfo {
+  uid: string;
+  screenName?: string;
+  level?: number;
+  verified?: boolean;
+  profileImageUrl?: string;
+}
+
+export interface GroupMembersResult {
+  memberCount: number;
+  members: GroupMemberInfo[];
+}
+
+function asString(v: unknown): string | undefined {
+  return v == null ? undefined : String(v);
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+export async function queryGroupMembers(page: Page, groupId: string): Promise<GroupMembersResult> {
+  const url = new URL('https://api.weibo.com/webim/query_group.json');
+  url.searchParams.set('is_pc', '1');
+  url.searchParams.set('query_member', '1');
+  url.searchParams.set('sort_by_jp', '1');
+  url.searchParams.set('query_member_count', '5000');
+  url.searchParams.set('id', groupId);
+  url.searchParams.set('source', source);
+  url.searchParams.set('t', String(Date.now()));
+
+  const result = await fetchJsonInPage<unknown>(page, url.toString());
+  const data = isRecord(result) ? result : {};
+  // Response may wrap in a 'group' key or be flat
+  const group = isRecord(data.group) ? data.group : data;
+  const memberInfos: unknown[] = Array.isArray(group.member_infos) ? group.member_infos : [];
+  const memberCount = typeof group.member_count === 'number' ? group.member_count : memberInfos.length;
+
+  const members: GroupMemberInfo[] = memberInfos
+    .filter(isRecord)
+    .map((m) => ({
+      uid: String(m.uid ?? m.id ?? ''),
+      screenName: asString(m.screen_name ?? m.name),
+      level: typeof m.level === 'number' ? m.level : undefined,
+      verified: Boolean(m.verified),
+      profileImageUrl: asString(m.profile_image_url),
+    }))
+    .filter((m) => m.uid);
+
+  return { memberCount, members };
+}
+
+export async function queryUserShow(page: Page, uid: string): Promise<unknown> {
+  const url = new URL('https://api.weibo.com/2/users/show.json');
+  url.searchParams.set('uid', uid);
+  url.searchParams.set('source', source);
+  url.searchParams.set('t', String(Date.now()));
+  return fetchJsonInPage<unknown>(page, url.toString());
+}
+
+export async function queryUserCareer(page: Page, uid: string): Promise<unknown> {
+  const url = new URL('https://api.weibo.com/2/profile/career.json');
+  url.searchParams.set('uid', uid);
+  url.searchParams.set('source', source);
+  url.searchParams.set('t', String(Date.now()));
+  return fetchJsonInPage<unknown>(page, url.toString());
+}
+
 export async function queryFileMeta(page: Page, fid: string): Promise<unknown> {
   const callback = `__codex_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const url = new URL('https://upload.api.weibo.com/2/mss/meta_query.json');

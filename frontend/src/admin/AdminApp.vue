@@ -2,12 +2,15 @@
 import { ref, onMounted } from 'vue';
 import AccountForm from './AccountForm.vue';
 import AccountCard from './AccountCard.vue';
+import UsersView from './UsersView.vue';
 import { fetchJson } from '../utils/api';
-import type { Account, Group } from '../types';
+import type { Account, Group, AdminStats } from '../types';
 
 const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
+const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
+const activeTab = ref<'accounts' | 'users'>('accounts');
 
 async function loadGroups(account: Account): Promise<void> {
   const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(account.accountId)}/groups`);
@@ -15,8 +18,12 @@ async function loadGroups(account: Account): Promise<void> {
 }
 
 async function loadAll(): Promise<void> {
-  const data = await fetchJson<{ accounts: Account[] }>('/api/accounts');
-  accounts.value = data.accounts ?? [];
+  const [accountData, statsData] = await Promise.all([
+    fetchJson<{ accounts: Account[] }>('/api/accounts'),
+    fetchJson<AdminStats>('/api/admin/stats'),
+  ]);
+  accounts.value = accountData.accounts ?? [];
+  stats.value = statsData;
   await Promise.all(accounts.value.map(loadGroups));
 }
 
@@ -37,7 +44,6 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
   });
   const account = accounts.value.find((a) => a.accountId === accountId);
   if (account) await loadGroups(account);
-  // trigger reactivity by re-assigning
   groupsByAccount.value = new Map(groupsByAccount.value);
 }
 
@@ -64,6 +70,7 @@ onMounted(async () => {
 
 <template>
   <div class="admin-shell">
+    <!-- Header -->
     <div class="admin-topbar">
       <div class="admin-header">
         <h1>微博群组管理后台</h1>
@@ -72,20 +79,63 @@ onMounted(async () => {
           <a href="/admin" class="nav-link active">管理</a>
         </nav>
       </div>
-      <AccountForm @submit="onAddAccount" />
+
+      <!-- Stats bar -->
+      <div v-if="stats" class="stats-bar">
+        <div class="stat-chip">
+          <span class="stat-num">{{ stats.trackedGroups }}</span>
+          <span class="stat-lbl">追踪群组</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-num">{{ stats.totalMessages.toLocaleString() }}</span>
+          <span class="stat-lbl">条消息</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-num">{{ stats.totalMembers.toLocaleString() }}</span>
+          <span class="stat-lbl">成员记录</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-num">{{ stats.scrapedUsers.toLocaleString() }}</span>
+          <span class="stat-lbl">已抓取用户</span>
+        </div>
+      </div>
+
+      <!-- Tabs -->
+      <div class="tab-bar">
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'accounts' }"
+          @click="activeTab = 'accounts'"
+        >账号管理</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'users' }"
+          @click="activeTab = 'users'"
+        >用户数据库</button>
+      </div>
+
+      <AccountForm v-if="activeTab === 'accounts'" @submit="onAddAccount" />
     </div>
 
-    <div class="admin-grid">
-      <div v-if="errorMsg" class="error-state">加载失败：{{ errorMsg }}</div>
-      <div v-else-if="!accounts.length" class="empty-state">还没有账号，先添加一个账号</div>
-      <AccountCard
-        v-for="account in accounts"
-        :key="account.accountId"
-        :account="account"
-        :groups="groupsByAccount.get(account.accountId) ?? []"
-        @set-tracked="(groupId, tracked) => onSetTracked(account.accountId, groupId, tracked)"
-        @delete-messages="onDeleteMessages"
-      />
+    <!-- Tab content -->
+    <div v-if="errorMsg" class="error-state">加载失败：{{ errorMsg }}</div>
+
+    <template v-else-if="activeTab === 'accounts'">
+      <div v-if="!accounts.length" class="empty-state">还没有账号，先添加一个账号</div>
+      <div class="admin-grid">
+        <AccountCard
+          v-for="account in accounts"
+          :key="account.accountId"
+          :account="account"
+          :groups="groupsByAccount.get(account.accountId) ?? []"
+          @set-tracked="(groupId, tracked) => onSetTracked(account.accountId, groupId, tracked)"
+          @delete-messages="onDeleteMessages"
+        />
+      </div>
+    </template>
+
+    <div v-else-if="activeTab === 'users'" class="users-panel">
+      <UsersView :accounts="accounts" />
     </div>
   </div>
 </template>
@@ -96,7 +146,7 @@ onMounted(async () => {
   gap: 16px;
   min-height: 100vh;
   padding: 20px;
-  max-width: 860px;
+  max-width: 1100px;
   margin: 0 auto;
 }
 
@@ -107,7 +157,7 @@ onMounted(async () => {
   box-shadow: var(--shadow-card);
   padding: 20px 24px;
   display: grid;
-  gap: 12px;
+  gap: 14px;
 }
 
 .admin-header {
@@ -134,7 +184,62 @@ onMounted(async () => {
 .nav-link:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
 .nav-link.active { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
 
+/* Stats bar */
+.stats-bar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.stat-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--color-wash);
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  padding: 10px 20px;
+  min-width: 90px;
+  gap: 2px;
+}
+
+.stat-num { font-size: 20px; font-weight: 700; color: var(--color-accent); }
+.stat-lbl { font-size: 11px; color: var(--color-muted); }
+
+/* Tab bar */
+.tab-bar {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--color-line);
+  padding-bottom: 0;
+}
+
+.tab-btn {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--color-muted);
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: -1px;
+  transition: color 140ms, border-color 140ms;
+}
+
+.tab-btn:hover { color: var(--color-ink); }
+.tab-btn.active { color: var(--color-accent); border-bottom-color: var(--color-accent); font-weight: 600; }
+
+/* Content areas */
 .admin-grid { display: grid; gap: 14px; }
+
+.users-panel {
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 92%);
+  box-shadow: var(--shadow-card);
+  padding: 18px 22px;
+}
 
 .empty-state {
   display: grid;

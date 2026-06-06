@@ -1,12 +1,20 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Account, Group } from '../types';
+import GroupMembersPanel from './GroupMembersPanel.vue';
 
-defineProps<{ account: Account; groups: Group[] }>();
+const props = defineProps<{ account: Account; groups: Group[] }>();
 const emit = defineEmits<{
   (e: 'set-tracked', groupId: string, tracked: boolean): void;
   (e: 'delete-messages', accountId: string, groupId: string | null): void;
 }>();
+
+const expandedGroup = ref<string | null>(null);
+
+function toggleMembers(groupId: string): void {
+  expandedGroup.value = expandedGroup.value === groupId ? null : groupId;
+}
 </script>
 
 <template>
@@ -24,22 +32,37 @@ const emit = defineEmits<{
 
     <div class="admin-groups">
       <div v-if="!groups.length" class="empty-state compact-empty">该账号还没有同步到群组</div>
-      <div v-for="group in groups" :key="group.groupId" class="admin-group-row">
-        <div>
-          <strong>{{ group.name }}</strong>
-          <div class="muted">{{ group.messageCount ?? 0 }} 条 · 最新 {{ formatTime(group.lastMessageTime) }}</div>
+      <div v-for="group in groups" :key="group.groupId" class="admin-group-wrap">
+        <div class="admin-group-row">
+          <div class="group-info">
+            <strong>{{ group.name }}</strong>
+            <div class="muted">{{ group.messageCount ?? 0 }} 条 · 最新 {{ formatTime(group.lastMessageTime) }}</div>
+          </div>
+          <div class="admin-actions">
+            <button
+              v-if="Number(group.tracked)"
+              type="button"
+              class="ghost-button"
+              @click="toggleMembers(group.groupId)"
+            >{{ expandedGroup === group.groupId ? '收起成员' : '查看成员' }}</button>
+            <button
+              type="button"
+              @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
+            >{{ Number(group.tracked) ? '停止抓取' : '开始抓取' }}</button>
+            <button
+              type="button"
+              class="danger-button"
+              @click="emit('delete-messages', account.accountId, group.groupId)"
+            >删除消息</button>
+          </div>
         </div>
-        <div class="admin-actions">
-          <button
-            type="button"
-            @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-          >{{ Number(group.tracked) ? '停止抓取' : '开始抓取' }}</button>
-          <button
-            type="button"
-            class="danger-button"
-            @click="emit('delete-messages', account.accountId, group.groupId)"
-          >删除消息</button>
-        </div>
+
+        <GroupMembersPanel
+          v-if="expandedGroup === group.groupId"
+          :account-id="account.accountId"
+          :group-id="group.groupId"
+          :group-name="group.name"
+        />
       </div>
     </div>
   </section>
@@ -68,6 +91,8 @@ const emit = defineEmits<{
 
 .admin-groups { display: grid; gap: 8px; }
 
+.admin-group-wrap { display: grid; gap: 0; }
+
 .admin-group-row {
   display: flex;
   gap: 12px;
@@ -79,6 +104,7 @@ const emit = defineEmits<{
   background: var(--color-wash);
 }
 
+.group-info { display: grid; gap: 2px; min-width: 0; }
 .muted { color: var(--color-muted); font-size: 12px; }
 
 .admin-actions {
@@ -101,9 +127,15 @@ button {
 
 button:hover { background: var(--color-accent-h); }
 
-.danger-button {
-  background: var(--color-danger);
+.ghost-button {
+  background: white;
+  color: var(--color-accent);
+  border: 1px solid var(--color-accent);
 }
+
+.ghost-button:hover { background: var(--color-accent-soft); }
+
+.danger-button { background: var(--color-danger); }
 .danger-button:hover { background: var(--color-danger-h); }
 
 .empty-state {

@@ -48,15 +48,15 @@ export function useMessages() {
     groupId: string,
     opts: { focusMessageId?: string | null; searchQuery?: string } = {},
   ): Promise<void> {
-    if (opts.focusMessageId) {
-      const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/message-context?${params.toString()}`);
-      setMessages(data.messages ?? [], 'replace');
-      return;
-    }
     if (opts.searchQuery) {
       const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
       const data = await fetchJson<{ messages: Message[] }>(`/api/messages?${params.toString()}`);
+      setMessages(data.messages ?? [], 'replace');
+      return;
+    }
+    if (opts.focusMessageId) {
+      const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
+      const data = await fetchJson<{ messages: Message[] }>(`/api/message-context?${params.toString()}`);
       setMessages(data.messages ?? [], 'replace');
       return;
     }

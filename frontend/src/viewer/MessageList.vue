@@ -18,6 +18,8 @@ const emit = defineEmits<{
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
+const showScrollToBottom = ref(false);
+const showScrollToTop = ref(false);
 let scrollSnapshot: ScrollSnapshot | null = null;
 let pendingFocusId: string | null = null;
 let forceBottom = false;
@@ -66,7 +68,7 @@ watch(
     if (!el) return;
     const isGrowing = newMsgs.length > (oldMsgs?.length ?? 0);
 
-    if (pendingFocusId) {
+    if (pendingFocusId && newMsgs.length > 0) {
       const focusId = pendingFocusId;
       pendingFocusId = null;
       emit('focus-consumed');
@@ -90,9 +92,25 @@ watch(
   { flush: 'post' },
 );
 
+function scrollToBottom(): void {
+  const el = containerRef.value;
+  if (!el) return;
+  el.scrollTop = el.scrollHeight;
+}
+
+function scrollToTop(): void {
+  const el = containerRef.value;
+  if (!el) return;
+  scrollSnapshot = captureSnapshot();
+  el.scrollTop = 0;
+  emit('load-older');
+}
+
 function onScroll(): void {
   const el = containerRef.value;
   if (!el) return;
+  showScrollToBottom.value = !isNearBottom();
+  showScrollToTop.value = el.scrollTop > 80;
   if (el.scrollTop <= 0) {
     const now = Date.now();
     if (now - lastTopLoadAt >= 800) {
@@ -138,22 +156,40 @@ defineExpose({ captureSnapshot, stickToBottom });
 </script>
 
 <template>
-  <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
-    <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
-    <div v-if="!messages.length" class="empty-state">没有匹配消息</div>
-    <template v-for="msg in messages" :key="msg.messageId">
-      <SystemMessage v-if="isSystemMessage(msg)" :message="msg" />
-      <MessageItem
-        v-else
-        :message="msg"
-        :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
-        @anchor-click="emit('anchor-click', $event)"
-      />
-    </template>
+  <div class="messages-wrapper">
+    <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
+      <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
+      <div v-if="!messages.length" class="empty-state">没有匹配消息</div>
+      <template v-for="msg in messages" :key="msg.messageId">
+        <SystemMessage v-if="isSystemMessage(msg)" :message="msg" />
+        <MessageItem
+          v-else
+          :message="msg"
+          :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+          @anchor-click="emit('anchor-click', $event)"
+        />
+      </template>
+    </div>
+    <Transition name="scroll-btn">
+      <button v-if="showScrollToTop" class="scroll-to-top" @click="scrollToTop" title="跳到最早消息">
+        ↑
+      </button>
+    </Transition>
+    <Transition name="scroll-btn">
+      <button v-if="showScrollToBottom" class="scroll-to-bottom" @click="scrollToBottom" title="跳到最新消息">
+        ↓
+      </button>
+    </Transition>
   </div>
 </template>
 
 <style scoped>
+.messages-wrapper {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+}
+
 .messages {
   height: 100%;
   overflow-y: auto;
@@ -175,5 +211,56 @@ defineExpose({ captureSnapshot, stickToBottom });
   place-items: center;
   color: var(--color-muted);
   font-size: 13px;
+}
+
+.scroll-to-top,
+.scroll-to-bottom {
+  position: absolute;
+  right: 20px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--color-line);
+  background: white;
+  color: var(--color-accent);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.scroll-to-top {
+  top: 16px;
+}
+
+.scroll-to-bottom {
+  bottom: 16px;
+}
+
+.scroll-to-top:hover,
+.scroll-to-bottom:hover {
+  background: var(--color-accent);
+  color: white;
+}
+
+.scroll-btn-enter-active,
+.scroll-btn-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.scroll-to-bottom.scroll-btn-enter-from,
+.scroll-to-bottom.scroll-btn-leave-to {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.scroll-to-top.scroll-btn-enter-from,
+.scroll-to-top.scroll-btn-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
 }
 </style>

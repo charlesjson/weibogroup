@@ -1,0 +1,196 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import type { UserProfile } from '../types';
+import { fetchJson } from '../utils/api';
+import { fallbackAvatar } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
+import UserProfileModal from './UserProfileModal.vue';
+
+const props = defineProps<{ accountId: string; groupId: string; groupName: string }>();
+
+const PAGE = 50;
+const members = ref<UserProfile[]>([]);
+const total = ref(0);
+const offset = ref(0);
+const loading = ref(false);
+const selectedProfile = ref<UserProfile | null>(null);
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    const params = new URLSearchParams({ accountId: props.accountId, limit: String(PAGE), offset: String(offset.value) });
+    const data = await fetchJson<{ members: UserProfile[]; total: number }>(
+      `/api/groups/${encodeURIComponent(props.groupId)}/members?${params}`,
+    );
+    members.value = data.members ?? [];
+    total.value = data.total ?? 0;
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch(() => [props.accountId, props.groupId], () => { offset.value = 0; load(); }, { immediate: true });
+
+function prevPage(): void { offset.value = Math.max(0, offset.value - PAGE); load(); }
+function nextPage(): void { if (offset.value + PAGE < total.value) { offset.value += PAGE; load(); } }
+
+function genderIcon(g: string | undefined): string {
+  if (g === 'm') return '♂';
+  if (g === 'f') return '♀';
+  return '';
+}
+</script>
+
+<template>
+  <div class="members-panel">
+    <div class="panel-head">
+      <span class="panel-title">{{ groupName }} · {{ total }} 位成员</span>
+      <div class="panel-pager">
+        <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
+        <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
+        <button :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
+      </div>
+    </div>
+
+    <div v-if="loading" class="panel-loading">加载中…</div>
+    <div v-else-if="!members.length" class="panel-empty">暂无成员数据，等待采集器抓取</div>
+    <div v-else class="member-table">
+      <div
+        v-for="m in members"
+        :key="m.uid"
+        class="member-row"
+        @click="selectedProfile = m"
+      >
+        <img
+          class="member-avatar"
+          :src="proxiedAvatarUrl(accountId, m.avatarUrl) || fallbackAvatar(m.screenName)"
+          :alt="m.screenName ?? m.uid"
+        />
+        <div class="member-info">
+          <span class="member-name">{{ m.screenName ?? m.uid }}</span>
+          <span v-if="m.verified" class="badge-v">V</span>
+          <span v-if="genderIcon(m.gender)" class="member-gender" :class="m.gender">{{ genderIcon(m.gender) }}</span>
+        </div>
+        <div class="member-meta">
+          <span v-if="m.location" class="meta-tag">{{ m.location }}</span>
+          <span v-if="m.weiboLevel != null" class="meta-tag">Lv.{{ m.weiboLevel }}</span>
+          <span v-if="m.followersCount != null" class="meta-tag">{{ m.followersCount >= 10000 ? `${(m.followersCount / 10000).toFixed(1)}万粉` : `${m.followersCount}粉` }}</span>
+        </div>
+      </div>
+    </div>
+
+    <UserProfileModal
+      v-if="selectedProfile"
+      :profile="selectedProfile"
+      :account-id="accountId"
+      @close="selectedProfile = null"
+    />
+  </div>
+</template>
+
+<style scoped>
+.members-panel {
+  border-top: 1px solid var(--color-line);
+  padding-top: 10px;
+  display: grid;
+  gap: 8px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-title { font-size: 12px; font-weight: 600; color: var(--color-muted); }
+
+.panel-pager {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--color-muted);
+}
+
+.panel-pager button {
+  border: 1px solid var(--color-line);
+  background: white;
+  color: var(--color-ink);
+  border-radius: 5px;
+  padding: 2px 8px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.panel-pager button:disabled { opacity: 0.4; pointer-events: none; }
+
+.panel-loading, .panel-empty {
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 12px;
+  padding: 16px 0;
+}
+
+.member-table { display: grid; gap: 4px; }
+
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 120ms;
+}
+
+.member-row:hover { background: var(--color-wash); }
+
+.member-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--color-wash);
+}
+
+.member-info {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 100px;
+  flex-shrink: 0;
+}
+
+.member-name { font-size: 13px; font-weight: 500; }
+
+.badge-v {
+  background: var(--color-accent);
+  color: white;
+  font-size: 9px;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 1px 4px;
+}
+
+.member-gender { font-size: 12px; }
+.member-gender.m { color: #3b82f6; }
+.member-gender.f { color: #ec4899; }
+
+.member-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.meta-tag {
+  font-size: 11px;
+  color: var(--color-muted);
+  background: var(--color-line);
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+</style>

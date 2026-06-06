@@ -53,6 +53,39 @@ export interface GroupUpdateEvent {
   source?: string;
 }
 
+export interface UserProfile {
+  uid: string;
+  screenName?: string;
+  gender?: string;
+  birthday?: string;
+  location?: string;
+  education?: string;
+  workExperience?: string;
+  sunshineCredit?: number;
+  registeredAt?: string;
+  statusesCount?: number;
+  friendsCount?: number;
+  followersCount?: number;
+  description?: string;
+  profileUrl?: string;
+  avatarUrl?: string;
+  avatarHdUrl?: string;
+  weiboLevel?: number;
+  memberLevel?: number;
+  verified?: number;
+  verifiedType?: number;
+  verifiedReason?: string;
+  scrapedAt?: number;
+  updatedAt?: number;
+}
+
+export interface AdminStats {
+  trackedGroups: number;
+  totalMessages: number;
+  scrapedUsers: number;
+  totalMembers: number;
+}
+
 export interface ScrollSnapshot {
   previousHeight: number;
   previousTop: number;

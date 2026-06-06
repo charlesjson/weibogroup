@@ -20,3 +20,21 @@ export function resolvedAssetUrl(asset: Asset, message: Message): string {
   const url = asset.url ?? '';
   return shouldProxyAsset(asset, url) ? proxiedAssetUrl(message.accountId, url) : url;
 }
+
+export function fidDirectUrl(accountId: string, assetKey: string): string {
+  return proxiedAssetUrl(
+    accountId,
+    `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(assetKey)}&source=209678993`,
+  );
+}
+
+export function proxiedAvatarUrl(accountId: string, url: string | undefined | null): string {
+  if (!url) return '';
+  try {
+    const { hostname } = new URL(url);
+    if (hostname.endsWith('.sinaimg.cn') || hostname.endsWith('.weibo.com')) {
+      return proxiedAssetUrl(accountId, url);
+    }
+  } catch { /* ignore malformed URLs */ }
+  return url;
+}

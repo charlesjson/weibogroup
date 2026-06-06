@@ -10,7 +10,7 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult): void;
+  (e: 'navigate', result: SearchResult, sourceQuery: string): void;
   (e: 'query-change', q: string): void;
 }>();
 </script>
@@ -26,7 +26,7 @@ const emit = defineEmits<{
       <p class="meta">{{ meta }}</p>
     </div>
     <div class="search-row">
-      <SearchBox :account-id="accountId" :group-id="groupId" @navigate="emit('navigate', $event)" @query-change="emit('query-change', $event)" />
+      <SearchBox :account-id="accountId" :group-id="groupId" @navigate="(r, sq) => emit('navigate', r, sq)" @query-change="emit('query-change', $event)" />
     </div>
   </header>
 </template>

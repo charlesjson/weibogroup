@@ -10,7 +10,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult): void;
+  (e: 'navigate', result: SearchResult, sourceQuery: string): void;
   (e: 'query-change', query: string): void;
 }>();
 
@@ -33,9 +33,13 @@ function onKeydown(event: KeyboardEvent): void {
 
 function onResultClick(result: SearchResult): void {
   hideDropdown();
-  query.value = '';
-  emit('query-change', '');
-  emit('navigate', result);
+  const sourceQuery = query.value;
+  const isFromSearch = sourceQuery.trim().toLowerCase().startsWith('from:');
+  if (!isFromSearch) {
+    query.value = '';
+    emit('query-change', '');
+  }
+  emit('navigate', result, sourceQuery);
 }
 
 defineExpose({ clear: () => { query.value = ''; hideDropdown(); } });

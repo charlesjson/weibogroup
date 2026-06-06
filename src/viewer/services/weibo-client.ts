@@ -174,6 +174,95 @@ export async function sendGroupTextMessage(context: ViewerContext, accountId: st
   };
 }
 
+function parseJsonOrJsonp(raw: string): unknown {
+  if (!raw) return null;
+  const jsonpMatch = raw.match(/^\s*\w[\w.]*\s*\((.+)\)\s*;?\s*$/s);
+  return JSON.parse(jsonpMatch ? jsonpMatch[1] : raw);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function fetchFidMeta(
+  context: ViewerContext,
+  accountId: string,
+  fid: string,
+): Promise<Record<string, unknown>> {
+  const account = context.db.getAccount(accountId);
+  if (!account) throw new Error('Account not found');
+
+  const url = new URL('https://upload.api.weibo.com/2/mss/meta_query.json');
+  url.searchParams.set('source', '209678993');
+  url.searchParams.set('fid', fid);
+  url.searchParams.set('replace', 'false');
+
+  const cookie = cookieHeaderFor(account, url);
+  if (!cookie) throw new Error('No cookies for account');
+
+  const response = await fetch(url, {
+    headers: {
+      cookie,
+      referer: 'https://api.weibo.com/chat',
+      'user-agent': 'Mozilla/5.0',
+      accept: 'application/json, */*',
+    },
+  });
+
+  const raw = await response.text();
+  const parsed = parseJsonOrJsonp(raw);
+  if (!isRecord(parsed)) throw new Error(`Unexpected response: ${raw.slice(0, 100)}`);
+  return parsed;
+}
+
+export interface FidRefetchResult {
+  total: number;
+  updated: number;
+  failed: number;
+}
+
+export async function refetchMissingFidMeta(context: ViewerContext): Promise<FidRefetchResult> {
+  const broken = context.db.listBrokenFidAssets();
+  if (broken.length === 0) return { total: 0, updated: 0, failed: 0 };
+
+  console.log(`[fid-refetch] ${broken.length} fid asset(s) with no URL — fetching metadata`);
+  let updated = 0;
+  let failed = 0;
+
+  for (const asset of broken) {
+    try {
+      const meta = await fetchFidMeta(context, asset.accountId, asset.assetKey);
+      const thumbUrl = meta.thumbnail_600 ?? meta.thumbnail_240;
+      if (thumbUrl) {
+        context.db.upsertAsset({
+          accountId: asset.accountId,
+          groupId: asset.groupId,
+          messageId: asset.messageId,
+          assetType: 'fid',
+          assetKey: asset.assetKey,
+          url: String(thumbUrl),
+          title: meta.filename ? String(meta.filename) : undefined,
+          rawJson: meta,
+        });
+        updated++;
+      } else {
+        failed++;
+      }
+    } catch {
+      failed++;
+    }
+    // Small delay to avoid hammering the API
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }
+
+  console.log(`[fid-refetch] done — updated=${updated} failed=${failed}`);
+  return { total: broken.length, updated, failed };
+}
+
+function isCacheableHost(assetUrl: URL): boolean {
+  return assetUrl.hostname.endsWith('.sinaimg.cn');
+}
+
 export async function proxyAsset(
   context: ViewerContext,
   accountId: string,
@@ -184,6 +273,18 @@ export async function proxyAsset(
 
   const assetUrl = new URL(rawUrl);
   if (!isAllowedAssetUrl(assetUrl)) throw new Error('Asset host is not allowed');
+
+  const cacheable = isCacheableHost(assetUrl);
+  if (cacheable) {
+    const cached = await context.assetCache.get(rawUrl);
+    if (cached) {
+      return {
+        status: 200,
+        headers: { 'content-type': cached.contentType, 'cache-control': 'private, max-age=3600' },
+        body: cached.data,
+      };
+    }
+  }
 
   const cookie = cookieHeaderFor(account, assetUrl);
   if (requiresWeiboCookie(assetUrl) && !cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
@@ -197,18 +298,30 @@ export async function proxyAsset(
     headers: {
       cookie,
       referer: 'https://api.weibo.com/chat',
-      'user-agent': 'Mozilla/5.0',
+      origin: 'https://api.weibo.com',
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      'sec-fetch-dest': 'image',
+      'sec-fetch-mode': 'no-cors',
+      'sec-fetch-site': 'same-site',
     },
   });
 
   const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+  const isImage = contentType.startsWith('image/');
+  const body = Buffer.from(await upstream.arrayBuffer());
+
+  if (cacheable && upstream.status === 200 && isImage) {
+    context.assetCache.set(rawUrl, { contentType, data: body }).catch(() => undefined);
+  }
+
   return {
     status: upstream.status,
     headers: {
       'content-type': contentType,
-      'cache-control': contentType.startsWith('image/') ? 'private, max-age=300' : 'no-store',
+      'cache-control': isImage ? 'private, max-age=3600' : 'no-store',
     },
-    body: Buffer.from(await upstream.arrayBuffer()),
+    body,
   };
 }
