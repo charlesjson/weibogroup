@@ -1,8 +1,12 @@
 node_modules
-npm-debug.log
+.git
+.claude
+.weibo-profile
+.weibo-profile-*
 data
 profiles
 captures
+public
+config/config.json
 *.log
-.weibo-profile
-.weibo-profile-*
+open-weibo.js

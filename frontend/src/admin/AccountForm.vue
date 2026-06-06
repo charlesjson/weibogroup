@@ -1,0 +1,70 @@
+<script setup lang="ts">
+import { ref } from 'vue';
+
+const emit = defineEmits<{
+  (e: 'submit', payload: { accountId: string; profileDir: string; label: string }): void;
+}>();
+
+const accountId = ref('');
+const profileDir = ref('');
+const label = ref('');
+
+function onSubmit(): void {
+  if (!accountId.value.trim()) return;
+  emit('submit', { accountId: accountId.value.trim(), profileDir: profileDir.value.trim(), label: label.value.trim() });
+  accountId.value = '';
+  profileDir.value = '';
+  label.value = '';
+}
+</script>
+
+<template>
+  <form class="account-form" @submit.prevent="onSubmit">
+    <input v-model="accountId" name="accountId" placeholder="账号 ID（UID）" required />
+    <input v-model="profileDir" name="profileDir" placeholder="Profile 目录（可选）" />
+    <input v-model="label" name="label" placeholder="备注（可选）" />
+    <button type="submit">添加账号</button>
+  </form>
+</template>
+
+<style scoped>
+.account-form {
+  display: grid;
+  grid-template-columns: 160px 160px minmax(220px, 1fr) auto;
+  gap: 8px;
+}
+
+input {
+  min-width: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: white;
+  color: var(--color-ink);
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgb(15 107 92 / 10%);
+}
+
+button {
+  border: none;
+  border-radius: 7px;
+  background: var(--color-accent);
+  color: white;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  transition: background 140ms ease;
+  white-space: nowrap;
+}
+
+button:hover { background: var(--color-accent-h); }
+
+@media (max-width: 980px) {
+  .account-form { grid-template-columns: 1fr; }
+}
+</style>

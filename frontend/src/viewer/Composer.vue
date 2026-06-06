@@ -1,0 +1,109 @@
+<script setup lang="ts">
+import { ref, watch } from 'vue';
+import { useComposer } from '../composables/useComposer';
+
+const props = defineProps<{
+  accountId: string | null;
+  groupId: string | null;
+  groupName: string;
+}>();
+
+const emit = defineEmits<{ (e: 'sent'): void }>();
+
+const { value, sending, status, send } = useComposer();
+const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const enabled = () => Boolean(props.accountId && props.groupId);
+
+watch([() => props.accountId, () => props.groupId, () => props.groupName], () => {
+  status.value = enabled() ? `发送到 ${props.groupName}` : '仅支持发送文本消息';
+}, { immediate: true });
+
+async function submit(): Promise<void> {
+  if (!enabled() || !value.value.trim()) return;
+  await send(props.accountId!, props.groupId!, props.groupName);
+  emit('sent');
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    void submit();
+  }
+}
+</script>
+
+<template>
+  <form class="composer" @submit.prevent="submit">
+    <textarea
+      ref="textareaRef"
+      v-model="value"
+      :disabled="!enabled() || sending"
+      :placeholder="enabled() ? `发送到 ${groupName}` : '选择群组后可发送文本消息'"
+      @keydown="onKeydown"
+    />
+    <div class="composer-actions">
+      <span class="composer-status">{{ status }}</span>
+      <button type="submit" :disabled="!enabled() || sending || !value.trim()">发送</button>
+    </div>
+  </form>
+</template>
+
+<style scoped>
+.composer {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--color-line);
+  background: rgb(248 251 246 / 80%);
+}
+
+textarea {
+  width: 100%;
+  min-height: 70px;
+  resize: vertical;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  padding: 8px 12px;
+  outline: none;
+  background: white;
+  color: var(--color-ink);
+  line-height: 1.55;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+textarea:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgb(15 107 92 / 10%);
+}
+
+textarea:disabled {
+  background: var(--color-wash);
+  cursor: not-allowed;
+}
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.composer-status {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+button {
+  border: none;
+  border-radius: 7px;
+  background: var(--color-accent);
+  color: white;
+  padding: 7px 20px;
+  font-weight: 600;
+  font-size: 13px;
+  transition: background 140ms ease, opacity 140ms ease;
+}
+
+button:hover:not(:disabled) { background: var(--color-accent-h); }
+button:disabled { opacity: 0.4; cursor: not-allowed; }
+</style>

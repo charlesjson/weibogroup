@@ -1,0 +1,150 @@
+<script setup lang="ts">
+import { ref, onMounted, onUnmounted } from 'vue';
+import { useSearch } from '../composables/useSearch';
+import { formatTime } from '../utils/format';
+import type { SearchResult } from '../types';
+
+const props = defineProps<{
+  accountId: string | null;
+  groupId: string | null;
+}>();
+
+const emit = defineEmits<{
+  (e: 'navigate', result: SearchResult): void;
+  (e: 'query-change', query: string): void;
+}>();
+
+const { query, results, dropdownVisible, hideDropdown, scheduleSearch } = useSearch();
+const inputRef = ref<HTMLInputElement | null>(null);
+
+function onInput(): void {
+  emit('query-change', query.value);
+  if (!query.value.trim()) { hideDropdown(); return; }
+  scheduleSearch(props.accountId ?? '', props.groupId);
+}
+
+function onFocus(): void {
+  if (query.value.trim() && props.accountId) scheduleSearch(props.accountId, props.groupId);
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') { hideDropdown(); inputRef.value?.blur(); }
+}
+
+function onResultClick(result: SearchResult): void {
+  hideDropdown();
+  query.value = '';
+  emit('query-change', '');
+  emit('navigate', result);
+}
+
+defineExpose({ clear: () => { query.value = ''; hideDropdown(); } });
+
+function onDocClick(event: MouseEvent): void {
+  const root = inputRef.value?.closest('.search-box');
+  if (!root?.contains(event.target as Node)) hideDropdown();
+}
+
+onMounted(() => document.addEventListener('click', onDocClick));
+onUnmounted(() => document.removeEventListener('click', onDocClick));
+</script>
+
+<template>
+  <div class="search-box">
+    <input
+      ref="inputRef"
+      v-model="query"
+      type="search"
+      placeholder="搜索消息… (支持 from:昵称)"
+      @input="onInput"
+      @focus="onFocus"
+      @keydown="onKeydown"
+    />
+    <div v-if="dropdownVisible" class="search-dropdown">
+      <button
+        v-for="result in results"
+        :key="result.messageId"
+        type="button"
+        class="search-result"
+        @click="onResultClick(result)"
+      >
+        <div class="search-result-meta">
+          {{ result.senderName ?? result.senderUid ?? '未知发送人' }} · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
+        </div>
+        <div class="search-result-content">
+          {{ result.content ?? `[media_type=${result.mediaType ?? 'unknown'}]` }}
+        </div>
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.search-box {
+  position: relative;
+  flex: 1;
+}
+
+input {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: white;
+  color: var(--color-ink);
+  padding: 7px 10px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgb(15 107 92 / 10%);
+}
+
+.search-dropdown {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  display: grid;
+  gap: 1px;
+  padding: 4px;
+  max-height: 400px;
+  overflow-y: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: white;
+  box-shadow: var(--shadow-card);
+}
+
+.search-result {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.search-result:hover {
+  background: var(--color-accent-soft);
+}
+
+.search-result-meta {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.search-result-content {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+</style>

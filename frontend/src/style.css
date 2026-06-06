@@ -1,0 +1,67 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #17211b;
+  --color-muted: #6b756b;
+  --color-line: #dde4dc;
+  --color-panel: #ffffff;
+  --color-wash: #f3f7f0;
+  --color-accent: #0f6b5c;
+  --color-accent-h: #0b5a4d;
+  --color-accent-soft: #dcefe8;
+  --color-danger: #a13e22;
+  --color-danger-h: #8a3420;
+  --radius-sm: 7px;
+  --radius-md: 14px;
+  --font-family-ui: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+
+:root {
+  --shadow-card: 0 1px 3px rgb(20 32 24 / 6%), 0 10px 36px rgb(20 32 24 / 10%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar { width: 4px; height: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 999px; }
+::-webkit-scrollbar-thumb:hover { background: #bfcbbf; }
+
+body {
+  margin: 0;
+  height: 100vh;
+  overflow: hidden;
+  color: var(--color-ink);
+  background:
+    linear-gradient(135deg, rgb(226 236 221 / 96%), rgb(248 251 244 / 90%)),
+    repeating-linear-gradient(90deg, rgb(15 107 92 / 5%) 0 1px, transparent 1px 42px);
+  font-family: var(--font-family-ui);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select, textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+h1, h2, p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+h2 {
+  font-size: 14px;
+  font-weight: 600;
+}

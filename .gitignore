@@ -3,3 +3,12 @@ node_modules/
 data/
 captures/
 *.log
+
+# Runtime config (contains credentials — use config.example.json as template)
+config/config.json
+
+# Claude Code
+.claude/
+
+# Vite build output
+public/
