@@ -145,7 +145,7 @@ export async function sendGroupTextMessage(context: ViewerContext, accountId: st
 
   const body = new URLSearchParams({
     id: groupId,
-    fids: '',
+    fids: '0',
     content,
     media_type: '0',
     annotations: JSON.stringify({}),

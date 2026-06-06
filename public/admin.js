@@ -73,11 +73,18 @@ function renderAccounts() {
     const groups = state.groupsByAccount.get(account.accountId) || [];
     const header = document.createElement('div');
     header.className = 'admin-card-head';
-    header.innerHTML = `<div>
-      <div class="account-name">${account.screenName || account.label || account.accountId}</div>
-      <div class="account-meta">${account.accountId} · ${account.groupCount || 0} 个群组 · ${account.messageCount || 0} 条消息</div>
-      <div class="account-meta">Profile: ${account.profileDir || '-'}</div>
-    </div>`;
+    const info = document.createElement('div');
+    const nameEl = document.createElement('div');
+    nameEl.className = 'account-name';
+    nameEl.textContent = account.screenName || account.label || account.accountId;
+    const metaEl = document.createElement('div');
+    metaEl.className = 'account-meta';
+    metaEl.textContent = `${account.accountId} · ${account.groupCount || 0} 个群组 · ${account.messageCount || 0} 条消息`;
+    const profileEl = document.createElement('div');
+    profileEl.className = 'account-meta';
+    profileEl.textContent = `Profile: ${account.profileDir || '-'}`;
+    info.append(nameEl, metaEl, profileEl);
+    header.append(info);
 
     const deleteAccountMessages = document.createElement('button');
     deleteAccountMessages.type = 'button';
@@ -95,10 +102,14 @@ function renderAccounts() {
       for (const group of groups) {
         const row = document.createElement('div');
         row.className = 'admin-group-row';
-        row.innerHTML = `<div>
-          <strong>${group.name}</strong>
-          <div class="muted">${group.messageCount || 0} 条 · 最新 ${formatTime(group.lastMessageTime)}</div>
-        </div>`;
+        const groupInfo = document.createElement('div');
+        const groupNameEl = document.createElement('strong');
+        groupNameEl.textContent = group.name;
+        const groupMetaEl = document.createElement('div');
+        groupMetaEl.className = 'muted';
+        groupMetaEl.textContent = `${group.messageCount || 0} 条 · 最新 ${formatTime(group.lastMessageTime)}`;
+        groupInfo.append(groupNameEl, groupMetaEl);
+        row.append(groupInfo);
 
         const actions = document.createElement('div');
         actions.className = 'admin-actions';

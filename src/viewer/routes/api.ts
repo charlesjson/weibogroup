@@ -4,6 +4,11 @@ import { parseLimit, withActiveFlag } from '../services/common.js';
 import { fetchOlderGroupMessages, proxyAsset, sendGroupTextMessage } from '../services/weibo-client.js';
 import type { ViewerContext } from '../context.js';
 
+function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
+  if (includeRaw) return messages;
+  return messages.map(({ rawJson, ...message }) => message);
+}
+
 export async function registerApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
@@ -39,14 +44,32 @@ export async function registerApiRoutes(
     groups: withActiveFlag(context, context.db.listGroups(request.query.accountId || undefined)),
   }));
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string } }>('/api/messages', async (request) => ({
-    messages: context.db.listMessages({
+  app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string; raw?: string } }>('/api/messages', async (request) => ({
+    messages: compactMessages(context.db.listMessages({
       accountId: request.query.accountId || undefined,
       groupId: request.query.groupId || undefined,
       search: request.query.q || undefined,
       limit: parseLimit(request.query.limit),
-    }),
+    }), request.query.raw === '1'),
   }));
+
+  app.get<{ Querystring: { accountId?: string; groupId?: string; limit?: string; beforeMessageId?: string; afterMessageId?: string } }>(
+    '/api/messages/window',
+    async (request, reply) => {
+      const accountId = request.query.accountId || '';
+      const groupId = request.query.groupId || '';
+      if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
+      return {
+        messages: compactMessages(context.db.messageWindow({
+          accountId,
+          groupId,
+          limit: parseLimit(request.query.limit, 80, 200),
+          beforeMessageId: request.query.beforeMessageId || undefined,
+          afterMessageId: request.query.afterMessageId || undefined,
+        })),
+      };
+    },
+  );
 
   app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string } }>('/api/message-search', async (request) => ({
     messages: context.db.listMessages({
@@ -67,19 +90,19 @@ export async function registerApiRoutes(
     })),
   }));
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; messageId?: string; before?: string; after?: string } }>(
+  app.get<{ Querystring: { accountId?: string; groupId?: string; messageId?: string; before?: string; after?: string; raw?: string } }>(
     '/api/message-context',
     async (request, reply) => {
       const { accountId = '', groupId = '', messageId = '' } = request.query;
       if (!accountId || !groupId || !messageId) return reply.code(400).send({ error: 'accountId, groupId and messageId are required' });
       return {
-        messages: context.db.messageContext({
+        messages: compactMessages(context.db.messageContext({
           accountId,
           groupId,
           messageId,
           before: Number(request.query.before || 30),
           after: Number(request.query.after || 30),
-        }),
+        }), request.query.raw === '1'),
         targetMessageId: messageId,
       };
     },
@@ -99,10 +122,22 @@ export async function registerApiRoutes(
     const accountId = request.body?.accountId?.trim();
     const groupId = request.body?.groupId?.trim();
     if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
-    return {
-      ok: true,
-      ...(await fetchOlderGroupMessages(context, accountId, groupId, parseLimit(request.body?.count, 20, 100))),
-    };
+    try {
+      return {
+        ok: true,
+        ...(await fetchOlderGroupMessages(context, accountId, groupId, parseLimit(request.body?.count, 20, 100))),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      request.log.warn({ err: error }, 'history-more failed');
+      return {
+        ok: false,
+        fetched: 0,
+        exhausted: false,
+        retryable: true,
+        error: message,
+      };
+    }
   });
 
   app.get<{ Querystring: { accountId?: string; url?: string } }>('/api/assets/proxy', async (request, reply) => {

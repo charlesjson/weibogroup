@@ -67,12 +67,25 @@ export interface MessageContextQuery {
   after?: number;
 }
 
+export interface MessageWindowQuery {
+  accountId: string;
+  groupId: string;
+  limit: number;
+  beforeMessageId?: string;
+  afterMessageId?: string;
+}
+
 export interface GroupRealtimeState {
   accountId: string;
   groupId: string;
   newestMessageId?: string;
   lastMessageTime?: number;
   messageCount: number;
+}
+
+interface ParsedSearchQuery {
+  senderTerms: string[];
+  textTerms: string[];
 }
 
 export class ChatDatabase {
@@ -358,9 +371,17 @@ export class ChatDatabase {
       args.push(query.groupId);
     }
     if (query.search?.trim()) {
-      filters.push('(content LIKE ? OR sender_name LIKE ? OR sender_uid LIKE ? OR raw_json LIKE ?)');
-      const like = `%${query.search.trim()}%`;
-      args.push(like, like, like, like);
+      const parsed = this.parseSearchQuery(query.search);
+      for (const senderTerm of parsed.senderTerms) {
+        filters.push('(sender_name LIKE ? OR sender_uid IN (SELECT uid FROM users WHERE screen_name LIKE ?))');
+        const like = `%${senderTerm}%`;
+        args.push(like, like);
+      }
+      for (const textTerm of parsed.textTerms) {
+        filters.push('(content LIKE ? OR sender_name LIKE ? OR sender_uid LIKE ? OR raw_json LIKE ?)');
+        const like = `%${textTerm}%`;
+        args.push(like, like, like, like);
+      }
     }
 
     const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
@@ -440,6 +461,55 @@ export class ChatDatabase {
       const idB = BigInt(String(b.messageId));
       return idA < idB ? -1 : idA > idB ? 1 : 0;
     }));
+  }
+
+  messageWindow(query: MessageWindowQuery): Array<Record<string, unknown>> {
+    const limit = Math.max(1, query.limit);
+
+    if (query.beforeMessageId) {
+      const cursor = this.db.prepare(`
+        SELECT message_time AS messageTime
+        FROM messages
+        WHERE account_id = ? AND group_id = ? AND message_id = ?
+      `).get(query.accountId, query.groupId, query.beforeMessageId) as { messageTime: number | null } | undefined;
+      if (!cursor) return [];
+      const rows = this.selectMessageRows(`
+        SELECT *
+        FROM messages
+        WHERE account_id = ? AND group_id = ?
+          AND (message_time < ? OR (message_time = ? AND CAST(message_id AS INTEGER) < CAST(? AS INTEGER)))
+        ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
+        LIMIT ?
+      `, [query.accountId, query.groupId, cursor.messageTime ?? 0, cursor.messageTime ?? 0, query.beforeMessageId, limit]).reverse();
+      return this.hydrateMessageRows(rows);
+    }
+
+    if (query.afterMessageId) {
+      const cursor = this.db.prepare(`
+        SELECT message_time AS messageTime
+        FROM messages
+        WHERE account_id = ? AND group_id = ? AND message_id = ?
+      `).get(query.accountId, query.groupId, query.afterMessageId) as { messageTime: number | null } | undefined;
+      if (!cursor) return [];
+      const rows = this.selectMessageRows(`
+        SELECT *
+        FROM messages
+        WHERE account_id = ? AND group_id = ?
+          AND (message_time > ? OR (message_time = ? AND CAST(message_id AS INTEGER) > CAST(? AS INTEGER)))
+        ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
+        LIMIT ?
+      `, [query.accountId, query.groupId, cursor.messageTime ?? 0, cursor.messageTime ?? 0, query.afterMessageId, limit]);
+      return this.hydrateMessageRows(rows);
+    }
+
+    const rows = this.selectMessageRows(`
+      SELECT *
+      FROM messages
+      WHERE account_id = ? AND group_id = ?
+      ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
+      LIMIT ?
+    `, [query.accountId, query.groupId, limit]).reverse();
+    return this.hydrateMessageRows(rows);
   }
 
   deleteMessages(accountId: string, groupId?: string): number {
@@ -549,6 +619,28 @@ export class ChatDatabase {
     } catch {
       return null;
     }
+  }
+
+  private parseSearchQuery(raw: string): ParsedSearchQuery {
+    const tokens = raw.match(/"[^"]+"|\S+/g) || [];
+    const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [] };
+
+    for (const token of tokens) {
+      const normalized = token.replace(/^"|"$/g, '').trim();
+      if (!normalized) continue;
+      if (normalized.toLowerCase().startsWith('from:')) {
+        const value = normalized.slice(5).trim();
+        if (value) parsed.senderTerms.push(value);
+        continue;
+      }
+      parsed.textTerms.push(normalized);
+    }
+
+    if (!parsed.senderTerms.length && !parsed.textTerms.length && raw.trim()) {
+      parsed.textTerms.push(raw.trim());
+    }
+
+    return parsed;
   }
 
   private migrate(): void {

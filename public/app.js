@@ -5,8 +5,11 @@ const state = {
   activeGroupId: null,
   collapsed: false,
   focusMessageId: null,
-  extraHistoryLimit: 0,
+  loadedMessages: [],
+  oldestLoadedMessageId: null,
+  newestLoadedMessageId: null,
   loadingOlder: false,
+  loadingNewer: false,
   hasMoreHistory: true,
 };
 
@@ -15,6 +18,7 @@ const accountList = document.querySelector('#accountList');
 const groupList = document.querySelector('#groupList');
 const activeTitle = document.querySelector('#activeTitle');
 const activeMeta = document.querySelector('#activeMeta');
+const historyHint = document.querySelector('#historyHint');
 const messagesEl = document.querySelector('#messages');
 const searchInput = document.querySelector('#searchInput');
 const searchDropdown = document.querySelector('#searchDropdown');
@@ -23,31 +27,28 @@ const composerForm = document.querySelector('#composerForm');
 const composerInput = document.querySelector('#composerInput');
 const composerSend = document.querySelector('#composerSend');
 const composerStatus = document.querySelector('#composerStatus');
+
 let socket;
-let reloadTimer;
-let pendingScrollRestore = null;
 let searchRequestToken = 0;
+let restoreScrollSnapshot = null;
+let lastTopLoadAt = 0;
+let lastBottomLoadAt = 0;
+
 const INITIAL_MESSAGE_LIMIT = 120;
 const HISTORY_PAGE_SIZE = 80;
+
+function compareMessages(a, b) {
+  const timeA = Number(a.messageTime || 0);
+  const timeB = Number(b.messageTime || 0);
+  if (timeA !== timeB) return timeA - timeB;
+  const idA = BigInt(String(a.messageId));
+  const idB = BigInt(String(b.messageId));
+  return idA < idB ? -1 : idA > idB ? 1 : 0;
+}
 
 function isNearBottom() {
   const threshold = 80;
   return messagesEl.scrollTop + messagesEl.clientHeight >= messagesEl.scrollHeight - threshold;
-}
-
-function captureScrollRestore() {
-  if (state.focusMessageId) return null;
-  if (!messagesEl.childElementCount) return null;
-  if (isNearBottom()) return null;
-  return {
-    previousHeight: messagesEl.scrollHeight,
-    previousTop: messagesEl.scrollTop,
-  };
-}
-
-function queueScrollRestore(snapshot) {
-  if (!snapshot) return;
-  pendingScrollRestore = snapshot;
 }
 
 function currentMessageLink(message) {
@@ -85,6 +86,87 @@ async function fetchJson(url, options) {
   return response.json();
 }
 
+function activeAccount() {
+  return state.accounts.find((account) => account.accountId === state.activeAccountId);
+}
+
+function activeGroup() {
+  return state.groups.find((group) => group.groupId === state.activeGroupId);
+}
+
+function setHistoryHint(text = '') {
+  if (!text) {
+    historyHint.hidden = true;
+    historyHint.textContent = '';
+    return;
+  }
+  historyHint.hidden = false;
+  historyHint.textContent = text;
+}
+
+function syncStateFromUrl() {
+  const url = new URL(window.location.href);
+  state.activeAccountId = url.searchParams.get('accountId') || state.activeAccountId;
+  state.activeGroupId = url.searchParams.get('groupId') || state.activeGroupId;
+  state.focusMessageId = url.searchParams.get('messageId');
+}
+
+function syncUrlFromState() {
+  const url = new URL(window.location.href);
+  if (state.activeAccountId) url.searchParams.set('accountId', state.activeAccountId);
+  else url.searchParams.delete('accountId');
+  if (state.activeGroupId) url.searchParams.set('groupId', state.activeGroupId);
+  else url.searchParams.delete('groupId');
+  if (state.focusMessageId) url.searchParams.set('messageId', state.focusMessageId);
+  else url.searchParams.delete('messageId');
+  window.history.replaceState({}, '', url);
+}
+
+function resetLoadedMessages() {
+  state.loadedMessages = [];
+  state.oldestLoadedMessageId = null;
+  state.newestLoadedMessageId = null;
+  state.hasMoreHistory = true;
+}
+
+function setLoadedMessages(messages, mode = 'replace') {
+  if (mode === 'replace') {
+    state.loadedMessages = [...messages].sort(compareMessages);
+  } else {
+    const merged = new Map(state.loadedMessages.map((message) => [String(message.messageId), message]));
+    for (const message of messages) merged.set(String(message.messageId), message);
+    state.loadedMessages = [...merged.values()].sort(compareMessages);
+  }
+  state.oldestLoadedMessageId = state.loadedMessages[0]?.messageId || null;
+  state.newestLoadedMessageId = state.loadedMessages.at(-1)?.messageId || null;
+}
+
+function captureScrollRestore() {
+  if (!messagesEl.childElementCount || isNearBottom()) return null;
+  return {
+    previousHeight: messagesEl.scrollHeight,
+    previousTop: messagesEl.scrollTop,
+  };
+}
+
+function queueScrollRestore(snapshot) {
+  restoreScrollSnapshot = snapshot;
+}
+
+function maybeTriggerOlderFromTopIntent() {
+  const now = Date.now();
+  if (now - lastTopLoadAt < 800) return;
+  lastTopLoadAt = now;
+  void loadOlderHistoryIfNeeded();
+}
+
+function maybeTriggerNewerFromBottomIntent() {
+  const now = Date.now();
+  if (now - lastBottomLoadAt < 800) return;
+  lastBottomLoadAt = now;
+  void loadNewerMessages(false);
+}
+
 function hideSearchDropdown() {
   searchDropdown.hidden = true;
   searchDropdown.replaceChildren();
@@ -101,31 +183,28 @@ function renderSearchDropdown(results) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'search-result';
-    button.innerHTML = `<div class="search-result-meta">${result.senderName || result.senderUid || '未知发送人'} · ${result.groupName || ''} · ${formatTime(result.messageTime)}</div>
-      <div class="search-result-content">${result.content || `[media_type=${result.mediaType ?? 'unknown'}]`}</div>`;
+    const resultMeta = document.createElement('div');
+    resultMeta.className = 'search-result-meta';
+    resultMeta.textContent = `${result.senderName || result.senderUid || '未知发送人'} · ${result.groupName || ''} · ${formatTime(result.messageTime)}`;
+    const resultContent = document.createElement('div');
+    resultContent.className = 'search-result-content';
+    resultContent.textContent = result.content || `[media_type=${result.mediaType ?? 'unknown'}]`;
+    button.append(resultMeta, resultContent);
     button.addEventListener('click', async () => {
       hideSearchDropdown();
+      searchInput.value = '';
       searchInput.blur();
       state.activeAccountId = result.accountId;
       state.activeGroupId = result.groupId;
       state.focusMessageId = result.messageId;
-      state.extraHistoryLimit = 0;
-      state.hasMoreHistory = true;
+      resetLoadedMessages();
       syncUrlFromState();
-      await refreshCurrentView();
+      await refreshCurrentView(true);
     });
     searchDropdown.append(button);
   }
 
   searchDropdown.hidden = false;
-}
-
-function activeAccount() {
-  return state.accounts.find((account) => account.accountId === state.activeAccountId);
-}
-
-function activeGroup() {
-  return state.groups.find((group) => group.groupId === state.activeGroupId);
 }
 
 function updateComposer() {
@@ -154,8 +233,13 @@ function renderAccounts() {
 
     const text = document.createElement('div');
     text.className = 'account-text';
-    text.innerHTML = `<div class="account-name">${account.screenName || account.label || account.accountId}</div>
-      <div class="account-meta">${account.groupCount || 0} 个群组 · ${account.messageCount || 0} 条消息</div>`;
+    const accountNameEl = document.createElement('div');
+    accountNameEl.className = 'account-name';
+    accountNameEl.textContent = account.screenName || account.label || account.accountId;
+    const accountMetaEl = document.createElement('div');
+    accountMetaEl.className = 'account-meta';
+    accountMetaEl.textContent = `${account.groupCount || 0} 个群组 · ${account.messageCount || 0} 条消息`;
+    text.append(accountNameEl, accountMetaEl);
 
     button.append(avatar, text);
     accountList.append(button);
@@ -175,10 +259,15 @@ function renderGroups() {
     button.className = `group-button${group.groupId === state.activeGroupId ? ' active' : ''}`;
     button.addEventListener('click', () => selectGroup(group.groupId));
 
-    const mark = group.active ? '✅' : Number(group.tracked) ? '◌' : '□';
-    button.innerHTML = `<span class="tracked-mark">${mark}</span>
-      <strong>${group.name}</strong>
-      <div class="muted">${group.messageCount || 0} 条 · ${group.lastMessageTime ? formatTime(group.lastMessageTime) : '暂无消息'}</div>`;
+    const trackedMark = document.createElement('span');
+    trackedMark.className = 'tracked-mark';
+    trackedMark.textContent = group.active ? '✅' : Number(group.tracked) ? '◌' : '□';
+    const groupNameEl = document.createElement('strong');
+    groupNameEl.textContent = group.name;
+    const groupMetaEl = document.createElement('div');
+    groupMetaEl.className = 'muted';
+    groupMetaEl.textContent = `${group.messageCount || 0} 条 · ${group.lastMessageTime ? formatTime(group.lastMessageTime) : '暂无消息'}`;
+    button.append(trackedMark, groupNameEl, groupMetaEl);
 
     const toggle = document.createElement('button');
     toggle.type = 'button';
@@ -191,9 +280,7 @@ function renderGroups() {
     });
 
     const wrapper = document.createElement('div');
-    wrapper.style.display = 'grid';
-    wrapper.style.gridTemplateColumns = '1fr 42px';
-    wrapper.style.gap = '6px';
+    wrapper.className = 'group-row';
     wrapper.append(button, toggle);
     groupList.append(wrapper);
   }
@@ -256,7 +343,9 @@ function renderAssets(message, assets) {
   return wrapper.childElementCount ? wrapper : null;
 }
 
-function renderMessages(messages) {
+function renderMessages() {
+  const wasNearBottom = !restoreScrollSnapshot && !state.focusMessageId && isNearBottom();
+  const messages = state.loadedMessages;
   messagesEl.replaceChildren();
   if (!messages.length) {
     messagesEl.innerHTML = '<div class="empty-state">没有匹配消息</div>';
@@ -268,9 +357,7 @@ function renderMessages(messages) {
     const item = document.createElement('article');
     item.className = isSystem ? 'message system-message' : 'message';
     item.id = `message-${message.messageId}`;
-    if (state.focusMessageId && String(state.focusMessageId) === String(message.messageId)) {
-      item.classList.add('message-highlight');
-    }
+    if (state.focusMessageId && String(state.focusMessageId) === String(message.messageId)) item.classList.add('message-highlight');
 
     if (isSystem) {
       const notice = document.createElement('div');
@@ -316,6 +403,22 @@ function renderMessages(messages) {
     anchor.href = currentMessageLink(message);
     anchor.textContent = '#';
     anchor.title = '复制或打开这条消息的链接';
+    anchor.addEventListener('click', async (event) => {
+      event.preventDefault();
+      const target = document.querySelector(`#message-${CSS.escape(String(message.messageId))}`);
+      if (target) {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        target.classList.add('message-highlight');
+        window.setTimeout(() => target.classList.remove('message-highlight'), 3000);
+        return;
+      }
+      state.activeAccountId = message.accountId;
+      state.activeGroupId = message.groupId;
+      state.focusMessageId = message.messageId;
+      resetLoadedMessages();
+      syncUrlFromState();
+      await refreshCurrentView(true);
+    });
 
     head.append(sender, time, groupName, anchor);
 
@@ -329,18 +432,23 @@ function renderMessages(messages) {
     item.append(avatar, body);
     messagesEl.append(item);
   }
+
   if (state.focusMessageId) {
-    const target = document.querySelector(`#message-${CSS.escape(String(state.focusMessageId))}`);
-    if (target) {
-      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      window.setTimeout(() => target.classList.remove('message-highlight'), 3000);
-      state.focusMessageId = null;
-      syncUrlFromState();
-    }
-  } else if (pendingScrollRestore) {
-    messagesEl.scrollTop = Math.max(0, messagesEl.scrollHeight - pendingScrollRestore.previousHeight + pendingScrollRestore.previousTop);
-    pendingScrollRestore = null;
-  } else {
+    const focusId = state.focusMessageId;
+    state.focusMessageId = null;
+    restoreScrollSnapshot = null;
+    syncUrlFromState();
+    requestAnimationFrame(() => {
+      const target = document.querySelector(`#message-${CSS.escape(String(focusId))}`);
+      if (target) {
+        target.scrollIntoView({ block: 'center', behavior: 'instant' });
+        window.setTimeout(() => target.classList.remove('message-highlight'), 3000);
+      }
+    });
+  } else if (restoreScrollSnapshot) {
+    messagesEl.scrollTop = Math.max(0, messagesEl.scrollHeight - restoreScrollSnapshot.previousHeight + restoreScrollSnapshot.previousTop);
+    restoreScrollSnapshot = null;
+  } else if (wasNearBottom) {
     messagesEl.scrollTop = messagesEl.scrollHeight;
   }
 }
@@ -350,55 +458,6 @@ async function loadAccounts() {
   state.accounts = data.accounts || [];
   if (!state.activeAccountId && state.accounts[0]) state.activeAccountId = state.accounts[0].accountId;
   renderAccounts();
-}
-
-async function selectAccount(accountId) {
-  state.activeAccountId = accountId;
-  state.activeGroupId = null;
-  state.extraHistoryLimit = 0;
-  state.hasMoreHistory = true;
-  renderAccounts();
-  await loadGroups(accountId);
-  state.activeGroupId = state.groups[0]?.groupId || null;
-  renderGroups();
-  updateComposer();
-  syncUrlFromState();
-  await loadMessages();
-}
-
-async function selectGroup(groupId) {
-  state.activeGroupId = groupId;
-  state.extraHistoryLimit = 0;
-  state.hasMoreHistory = true;
-  renderGroups();
-  updateComposer();
-  syncUrlFromState();
-  await loadMessages();
-}
-
-async function loadMessages() {
-  const account = activeAccount();
-  const group = activeGroup();
-  if (!account) return;
-  activeTitle.textContent = group ? group.name : account.screenName || account.label || account.accountId;
-  activeMeta.textContent = group
-    ? `${account.screenName || account.label || account.accountId} · ${group.messageCount || 0} 条消息`
-    : '展示该账号所有已抓取消息';
-
-  const hasFocusedMessage = Boolean(group && state.focusMessageId);
-  const params = new URLSearchParams({ accountId: account.accountId });
-  let data;
-  if (hasFocusedMessage) {
-    params.set('groupId', group.groupId);
-    params.set('messageId', state.focusMessageId);
-    data = await fetchJson(`/api/message-context?${params.toString()}`);
-  } else {
-    params.set('limit', String(INITIAL_MESSAGE_LIMIT + state.extraHistoryLimit));
-    if (group) params.set('groupId', group.groupId);
-    if (searchInput.value.trim()) params.set('q', searchInput.value.trim());
-    data = await fetchJson(`/api/messages?${params.toString()}`);
-  }
-  renderMessages(data.messages || []);
 }
 
 async function loadGroups(accountId = state.activeAccountId) {
@@ -411,25 +470,179 @@ async function loadGroups(accountId = state.activeAccountId) {
   state.groups = data.groups || [];
 }
 
-async function refreshCurrentView() {
+async function fetchInitialWindow() {
+  const account = activeAccount();
+  const group = activeGroup();
+  if (!account || !group) return;
+  activeTitle.textContent = group.name;
+  activeMeta.textContent = `${account.screenName || account.label || account.accountId} · ${group.messageCount || 0} 条消息`;
+
+  if (state.focusMessageId) {
+    const params = new URLSearchParams({
+      accountId: account.accountId,
+      groupId: group.groupId,
+      messageId: state.focusMessageId,
+    });
+    const data = await fetchJson(`/api/message-context?${params.toString()}`);
+    setLoadedMessages(data.messages || [], 'replace');
+    renderMessages();
+    return;
+  }
+
+  if (searchInput.value.trim()) {
+    const params = new URLSearchParams({
+      accountId: account.accountId,
+      groupId: group.groupId,
+      q: searchInput.value.trim(),
+      limit: String(INITIAL_MESSAGE_LIMIT),
+    });
+    const data = await fetchJson(`/api/messages?${params.toString()}`);
+    setLoadedMessages(data.messages || [], 'replace');
+    renderMessages();
+    return;
+  }
+
+  const params = new URLSearchParams({
+    accountId: account.accountId,
+    groupId: group.groupId,
+    limit: String(INITIAL_MESSAGE_LIMIT),
+  });
+  const data = await fetchJson(`/api/messages/window?${params.toString()}`);
+  setLoadedMessages(data.messages || [], 'replace');
+  renderMessages();
+}
+
+async function refreshCurrentView(resetWindow = false) {
   const accountId = state.activeAccountId;
-  const currentGroupId = state.activeGroupId;
-  const preservedScroll = captureScrollRestore();
+  const groupId = state.activeGroupId;
+  const preserved = captureScrollRestore();
   await loadAccounts();
   if (!accountId) return;
-  state.activeAccountId = state.accounts.some((account) => account.accountId === accountId)
-    ? accountId
-    : state.accounts[0]?.accountId || null;
+  state.activeAccountId = state.accounts.some((account) => account.accountId === accountId) ? accountId : state.accounts[0]?.accountId || null;
   await loadGroups(state.activeAccountId);
-  state.activeGroupId = state.groups.some((group) => group.groupId === currentGroupId)
-    ? currentGroupId
-    : state.groups[0]?.groupId || null;
+  state.activeGroupId = state.groups.some((group) => group.groupId === groupId) ? groupId : state.groups[0]?.groupId || null;
   renderAccounts();
   renderGroups();
   updateComposer();
   syncUrlFromState();
-  if (!pendingScrollRestore && preservedScroll) queueScrollRestore(preservedScroll);
-  await loadMessages();
+  if (preserved) queueScrollRestore(preserved);
+  if (resetWindow || !state.loadedMessages.length || searchInput.value.trim() || state.focusMessageId) {
+    await fetchInitialWindow();
+  } else {
+    renderMessages();
+  }
+}
+
+async function selectAccount(accountId) {
+  state.activeAccountId = accountId;
+  state.activeGroupId = null;
+  resetLoadedMessages();
+  setHistoryHint('');
+  await loadGroups(accountId);
+  state.activeGroupId = state.groups[0]?.groupId || null;
+  renderAccounts();
+  renderGroups();
+  updateComposer();
+  syncUrlFromState();
+  await fetchInitialWindow();
+}
+
+async function selectGroup(groupId) {
+  state.activeGroupId = groupId;
+  resetLoadedMessages();
+  setHistoryHint('');
+  renderGroups();
+  updateComposer();
+  syncUrlFromState();
+  await fetchInitialWindow();
+}
+
+async function loadOlderHistoryIfNeeded() {
+  const account = activeAccount();
+  const group = activeGroup();
+  if (!account || !group || state.loadingOlder || !state.hasMoreHistory || state.focusMessageId || searchInput.value.trim()) return;
+  if (messagesEl.scrollTop > 24 || !state.oldestLoadedMessageId) return;
+
+  state.loadingOlder = true;
+  const snapshot = { previousHeight: messagesEl.scrollHeight, previousTop: messagesEl.scrollTop };
+
+  try {
+    const params = new URLSearchParams({
+      accountId: account.accountId,
+      groupId: group.groupId,
+      beforeMessageId: state.oldestLoadedMessageId,
+      limit: String(HISTORY_PAGE_SIZE),
+    });
+    let data = await fetchJson(`/api/messages/window?${params.toString()}`);
+    let older = data.messages || [];
+
+    if (!older.length) {
+      const result = await fetchJson('/api/messages/history-more', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          accountId: account.accountId,
+          groupId: group.groupId,
+          count: HISTORY_PAGE_SIZE,
+        }),
+      });
+      await loadGroups(state.activeAccountId);
+      renderGroups();
+      if (result.ok === false) {
+        setHistoryHint(`历史抓取失败：${result.error || '未知错误'}，可稍后再试`);
+        return;
+      }
+      if (Number(result.fetched || 0) === 0 || result.exhausted) {
+        state.hasMoreHistory = false;
+        setHistoryHint('已经没有更早的消息了');
+      } else {
+        setHistoryHint('');
+      }
+      data = await fetchJson(`/api/messages/window?${params.toString()}`);
+      older = data.messages || [];
+    }
+
+    if (older.length) {
+      setHistoryHint('');
+      setLoadedMessages(older, 'merge');
+      queueScrollRestore(snapshot);
+      renderMessages();
+    }
+  } catch (error) {
+    console.error('load older history failed', error);
+  } finally {
+    state.loadingOlder = false;
+  }
+}
+
+async function loadNewerMessages(forceStickBottom = false) {
+  const account = activeAccount();
+  const group = activeGroup();
+  if (!account || !group || state.loadingNewer || searchInput.value.trim() || !state.newestLoadedMessageId) return;
+
+  state.loadingNewer = true;
+  try {
+    const params = new URLSearchParams({
+      accountId: account.accountId,
+      groupId: group.groupId,
+      afterMessageId: state.newestLoadedMessageId,
+      limit: String(HISTORY_PAGE_SIZE),
+    });
+    const data = await fetchJson(`/api/messages/window?${params.toString()}`);
+    const newer = data.messages || [];
+    if (newer.length) {
+      const stickBottom = forceStickBottom || isNearBottom();
+      setLoadedMessages(newer, 'merge');
+      renderMessages();
+      if (stickBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+      await loadGroups(state.activeAccountId);
+      renderGroups();
+    }
+  } catch (error) {
+    console.error('load newer messages failed', error);
+  } finally {
+    state.loadingNewer = false;
+  }
 }
 
 async function searchSuggestions() {
@@ -459,24 +672,6 @@ async function searchSuggestions() {
   }
 }
 
-function syncStateFromUrl() {
-  const url = new URL(window.location.href);
-  state.activeAccountId = url.searchParams.get('accountId') || state.activeAccountId;
-  state.activeGroupId = url.searchParams.get('groupId') || state.activeGroupId;
-  state.focusMessageId = url.searchParams.get('messageId');
-}
-
-function syncUrlFromState() {
-  const url = new URL(window.location.href);
-  if (state.activeAccountId) url.searchParams.set('accountId', state.activeAccountId);
-  else url.searchParams.delete('accountId');
-  if (state.activeGroupId) url.searchParams.set('groupId', state.activeGroupId);
-  else url.searchParams.delete('groupId');
-  if (state.focusMessageId) url.searchParams.set('messageId', state.focusMessageId);
-  else url.searchParams.delete('messageId');
-  window.history.replaceState({}, '', url);
-}
-
 async function sendMessage() {
   const account = activeAccount();
   const group = activeGroup();
@@ -499,69 +694,12 @@ async function sendMessage() {
     });
     composerInput.value = '';
     composerStatus.textContent = '已发送';
-    await refreshCurrentView();
+    await loadNewerMessages(true);
   } catch (error) {
     composerStatus.textContent = `发送失败：${error.message}`;
   } finally {
     updateComposer();
   }
-}
-
-async function loadOlderHistoryIfNeeded() {
-  const account = activeAccount();
-  const group = activeGroup();
-  if (!account || !group || state.loadingOlder || !state.hasMoreHistory || state.focusMessageId) return;
-  if (messagesEl.scrollTop > 24) return;
-
-  state.loadingOlder = true;
-  const previousHeight = messagesEl.scrollHeight;
-  const previousTop = messagesEl.scrollTop;
-
-  try {
-    const visibleCount = INITIAL_MESSAGE_LIMIT + state.extraHistoryLimit;
-    const totalLoaded = Number(group.messageCount || 0);
-    if (totalLoaded > visibleCount) {
-      state.extraHistoryLimit += Math.min(HISTORY_PAGE_SIZE, totalLoaded - visibleCount);
-      queueScrollRestore({ previousHeight, previousTop });
-      await loadMessages();
-      return;
-    }
-
-    const result = await fetchJson('/api/messages/history-more', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        accountId: account.accountId,
-        groupId: group.groupId,
-        count: HISTORY_PAGE_SIZE,
-      }),
-    });
-
-    if (Number(result.fetched || 0) > 0) {
-      state.extraHistoryLimit += Number(result.fetched || 0);
-      await loadGroups(state.activeAccountId);
-      renderGroups();
-      queueScrollRestore({ previousHeight, previousTop });
-      await loadMessages();
-    }
-
-    if (Number(result.fetched || 0) === 0 || result.exhausted) {
-      state.hasMoreHistory = false;
-    }
-  } catch (error) {
-    console.error('load older history failed', error);
-  } finally {
-    state.loadingOlder = false;
-  }
-}
-
-function scheduleRefresh() {
-  clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(() => {
-    void refreshCurrentView().catch((error) => {
-      messagesEl.innerHTML = `<div class="error-state">实时刷新失败：${error.message}</div>`;
-    });
-  }, 150);
 }
 
 function connectRealtime() {
@@ -576,7 +714,10 @@ function connectRealtime() {
       void loadGroups(state.activeAccountId).then(renderGroups).catch(() => undefined);
       return;
     }
-    scheduleRefresh();
+    if (!searchInput.value.trim()) {
+      if (isNearBottom()) void loadNewerMessages(true);
+      else void loadGroups(state.activeAccountId).then(renderGroups).catch(() => undefined);
+    }
   });
 
   socket.addEventListener('close', () => {
@@ -590,20 +731,7 @@ async function setTracked(groupId, tracked) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ tracked }),
   });
-  await selectAccount(state.activeAccountId);
-}
-
-async function deleteCurrentMessages() {
-  const account = activeAccount();
-  if (!account) return;
-  const group = activeGroup();
-  const scope = group ? `群组「${group.name}」` : `账号「${account.screenName || account.label || account.accountId}」`;
-  if (!confirm(`确认删除${scope}的已抓取消息？`)) return;
-  const params = new URLSearchParams({ accountId: account.accountId });
-  if (group) params.set('groupId', group.groupId);
-  await fetchJson(`/api/admin/messages?${params.toString()}`, { method: 'DELETE' });
-  await loadAccounts();
-  await selectAccount(account.accountId);
+  await refreshCurrentView(true);
 }
 
 let searchTimer;
@@ -614,9 +742,8 @@ searchInput.addEventListener('input', () => {
   }
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => {
-    state.extraHistoryLimit = 0;
-    state.hasMoreHistory = true;
-    void loadMessages();
+    resetLoadedMessages();
+    void fetchInitialWindow();
     void searchSuggestions();
   }, 250);
 });
@@ -629,13 +756,24 @@ searchInput.addEventListener('keydown', (event) => {
     searchInput.blur();
   }
 });
+
 document.addEventListener('click', (event) => {
   if (event.target === searchInput || searchDropdown.contains(event.target)) return;
   hideSearchDropdown();
 });
+
 messagesEl.addEventListener('scroll', () => {
   void loadOlderHistoryIfNeeded();
+  if (isNearBottom()) void loadNewerMessages(false);
 });
+messagesEl.addEventListener('wheel', (event) => {
+  if (event.deltaY < 0 && messagesEl.scrollTop <= 0) {
+    maybeTriggerOlderFromTopIntent();
+  }
+  if (event.deltaY > 0 && isNearBottom()) {
+    maybeTriggerNewerFromBottomIntent();
+  }
+}, { passive: true });
 
 composerForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -659,20 +797,23 @@ async function init() {
     syncStateFromUrl();
     await loadAccounts();
     if (state.activeAccountId) {
-      renderAccounts();
       await loadGroups(state.activeAccountId);
       if (!state.activeGroupId) state.activeGroupId = state.groups[0]?.groupId || null;
+      renderAccounts();
       renderGroups();
       updateComposer();
       syncUrlFromState();
-      await loadMessages();
+      await fetchInitialWindow();
     } else {
       messagesEl.innerHTML = '<div class="empty-state">请先在管理后台添加账号</div>';
       updateComposer();
     }
     connectRealtime();
   } catch (error) {
-    messagesEl.innerHTML = `<div class="error-state">加载失败：${error.message}</div>`;
+    const errEl = document.createElement('div');
+    errEl.className = 'error-state';
+    errEl.textContent = `加载失败：${error.message}`;
+    messagesEl.replaceChildren(errEl);
     updateComposer();
   }
 }
