@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from 'vue';
-import type { GroupUpdateEvent } from '../types';
+import type { RealtimeEvent } from '../types';
 
-export function useWebSocket(onGroupUpdated: (event: GroupUpdateEvent) => void) {
+export function useWebSocket(onEvent: (event: RealtimeEvent) => void) {
   let socket: WebSocket | null = null;
   let destroyed = false;
 
@@ -12,8 +12,8 @@ export function useWebSocket(onGroupUpdated: (event: GroupUpdateEvent) => void) 
 
     socket.addEventListener('message', (event) => {
       try {
-        const payload = JSON.parse(event.data as string) as GroupUpdateEvent;
-        if (payload.type === 'group-updated') onGroupUpdated(payload);
+        const payload = JSON.parse(event.data as string) as RealtimeEvent;
+        if (payload.type === 'group-updated' || payload.type === 'history-job-updated') onEvent(payload);
       } catch {
         // ignore malformed frames
       }

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
-import type { GroupUpdateEvent } from '../../event-bus.js';
+import type { RealtimeEvent } from '../../event-bus.js';
 import { parseLimit, withActiveFlag } from '../services/common.js';
-import { fetchOlderGroupMessages, proxyAsset, refetchMissingFidMeta, sendGroupTextMessage } from '../services/weibo-client.js';
+import { proxyAsset, refetchMissingFidMeta, sendGroupTextMessage } from '../services/weibo-client.js';
 import type { ViewerContext } from '../context.js';
 
 function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
@@ -9,10 +9,15 @@ function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = 
   return messages.map(({ rawJson, ...message }) => message);
 }
 
+function parseSafeInt(value: string | undefined, defaultVal: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultVal;
+}
+
 export async function registerApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
-  broadcast: (payload: GroupUpdateEvent | { type: 'ready' }) => void,
+  broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): Promise<void> {
   app.get('/api/accounts', async () => ({ accounts: context.db.listAccounts() }));
 
@@ -100,8 +105,8 @@ export async function registerApiRoutes(
           accountId,
           groupId,
           messageId,
-          before: Number(request.query.before || 30),
-          after: Number(request.query.after || 30),
+          before: parseSafeInt(request.query.before, 30),
+          after: parseSafeInt(request.query.after, 30),
         }), request.query.raw === '1'),
         targetMessageId: messageId,
       };
@@ -118,26 +123,42 @@ export async function registerApiRoutes(
     return { ok: true, event };
   });
 
-  app.post<{ Body: { accountId?: string; groupId?: string; count?: number } }>('/api/messages/history-more', async (request, reply) => {
+  app.post<{ Body: { accountId?: string; groupId?: string; count?: number; pages?: number } }>('/api/history/jobs', async (request, reply) => {
     const accountId = request.body?.accountId?.trim();
     const groupId = request.body?.groupId?.trim();
     if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
-    try {
-      return {
-        ok: true,
-        ...(await fetchOlderGroupMessages(context, accountId, groupId, parseLimit(request.body?.count, 20, 100))),
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      request.log.warn({ err: error }, 'history-more failed');
-      return {
-        ok: false,
-        fetched: 0,
-        exhausted: false,
-        retryable: true,
-        error: message,
-      };
-    }
+    const count = parseLimit(request.body?.count, 20, 100);
+    const pages = parseLimit(request.body?.pages, 1, 5);
+    const job = context.db.enqueueHistoryJob(accountId, groupId, count, pages);
+    const payload = {
+      type: 'history-job-updated' as const,
+      id: job.id,
+      accountId: job.accountId,
+      groupId: job.groupId,
+      status: job.status,
+      fetchedCount: job.fetchedCount,
+      savedCount: job.savedCount,
+      exhausted: job.exhausted,
+      cursorMid: job.cursorMid,
+      error: job.error,
+    };
+    broadcast(payload);
+    return { ok: true, job };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/history/jobs/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isFinite(id) || id <= 0) return reply.code(400).send({ error: 'invalid job id' });
+    const job = context.db.getHistoryJob(id);
+    if (!job) return reply.code(404).send({ error: 'job not found' });
+    return { job };
+  });
+
+  app.get<{ Querystring: { accountId?: string; groupId?: string } }>('/api/history/jobs/current', async (request, reply) => {
+    const accountId = request.query.accountId?.trim();
+    const groupId = request.query.groupId?.trim();
+    if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
+    return { job: context.db.getActiveHistoryJob(accountId, groupId) ?? null };
   });
 
   app.get<{ Querystring: { accountId?: string; url?: string; filename?: string } }>('/api/assets/proxy', async (request, reply) => {
@@ -173,7 +194,7 @@ export async function registerApiRoutes(
       accountId: accountId || undefined,
       groupId: groupId || undefined,
     };
-    const profiles = context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: offset ? Math.max(0, Number(offset)) : 0 });
+    const profiles = context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0) });
     const total = context.db.countUserProfiles(opts);
     return { users: profiles, total };
   });
@@ -194,7 +215,7 @@ export async function registerApiRoutes(
         accountId,
         groupId,
         limit: parseLimit(limit, 200, 2000),
-        offset: offset ? Math.max(0, Number(offset)) : 0,
+        offset: parseSafeInt(offset, 0),
       });
       const total = context.db.getGroupMemberCount(accountId, groupId);
       return { members: profiles, total };

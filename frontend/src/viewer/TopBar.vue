@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import SearchBox from './SearchBox.vue';
 import type { SearchResult } from '../types';
 
@@ -13,6 +14,14 @@ const emit = defineEmits<{
   (e: 'navigate', result: SearchResult, sourceQuery: string): void;
   (e: 'query-change', q: string): void;
 }>();
+
+const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
+
+function focusSearch(select = true): void {
+  searchBoxRef.value?.focus(select);
+}
+
+defineExpose({ focusSearch });
 </script>
 
 <template>
@@ -26,7 +35,13 @@ const emit = defineEmits<{
       <p class="meta">{{ meta }}</p>
     </div>
     <div class="search-row">
-      <SearchBox :account-id="accountId" :group-id="groupId" @navigate="(r, sq) => emit('navigate', r, sq)" @query-change="emit('query-change', $event)" />
+      <SearchBox
+        ref="searchBoxRef"
+        :account-id="accountId"
+        :group-id="groupId"
+        @navigate="(r, sq) => emit('navigate', r, sq)"
+        @query-change="emit('query-change', $event)"
+      />
     </div>
   </header>
 </template>

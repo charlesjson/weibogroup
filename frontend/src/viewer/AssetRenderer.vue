@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl } from '../utils/assets';
+import { useLightbox } from '../composables/useLightbox';
 import type { Asset, Message } from '../types';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
@@ -67,6 +68,8 @@ interface ProcessedItem {
   isImage: boolean;
   key: string;
 }
+
+const { openLightbox } = useLightbox();
 
 const processed = computed((): ProcessedItem[] => {
   const seen = new Set<string>();
@@ -166,15 +169,16 @@ const standaloneItems = computed(() => {
       </div>
     </a>
 
-    <a
-      v-for="item in standaloneItems"
-      :key="item.key"
-      class="asset"
-      :href="item.displayUrl"
-      target="_blank"
-      rel="noreferrer"
-    >
-      <template v-if="item.isImage">
+    <template v-for="item in standaloneItems" :key="item.key">
+      <span
+        v-if="item.isImage"
+        class="asset asset-image-wrap"
+        role="button"
+        tabindex="0"
+        :aria-label="item.asset.title ?? item.asset.assetKey"
+        @click="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        @keydown.enter="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+      >
         <span v-if="failedKeys.has(item.key)" class="asset-missing">图片已过期或不可用</span>
         <img
           v-else
@@ -184,9 +188,15 @@ const standaloneItems = computed(() => {
           :alt="item.asset.title ?? item.asset.assetKey"
           @error="onImageError(item.key)"
         />
-      </template>
-      <template v-else>{{ item.asset.title ?? item.asset.url }}</template>
-    </a>
+      </span>
+      <a
+        v-else
+        class="asset"
+        :href="item.displayUrl"
+        target="_blank"
+        rel="noreferrer"
+      >{{ item.asset.title ?? item.asset.url }}</a>
+    </template>
   </div>
 </template>
 
@@ -327,5 +337,10 @@ const standaloneItems = computed(() => {
 .link-url-only {
   font-size: 12px;
   color: var(--color-accent);
+}
+
+/* Clickable image wrapper */
+.asset-image-wrap {
+  cursor: zoom-in;
 }
 </style>

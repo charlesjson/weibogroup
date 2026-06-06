@@ -42,7 +42,15 @@ function onResultClick(result: SearchResult): void {
   emit('navigate', result, sourceQuery);
 }
 
-defineExpose({ clear: () => { query.value = ''; hideDropdown(); } });
+function focus(select = true): void {
+  inputRef.value?.focus();
+  if (select) inputRef.value?.select();
+}
+
+defineExpose({
+  clear: () => { query.value = ''; hideDropdown(); },
+  focus,
+});
 
 function onDocClick(event: MouseEvent): void {
   const root = inputRef.value?.closest('.search-box');

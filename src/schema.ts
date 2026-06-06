@@ -61,6 +61,7 @@ export const messages = sqliteTable(
     mediaType: integer('media_type'),
     recallStatus: integer('recall_status'),
     isSystem: integer('is_system').notNull().default(0),
+    isDeleted: integer('is_deleted').notNull().default(0),
     messageKind: text('message_kind').notNull().default('user_message'),
     rawJson: text('raw_json').notNull(),
     insertedAt: integer('inserted_at').notNull(),
@@ -103,6 +104,31 @@ export const crawlState = sqliteTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
+);
+
+export const historyJobs = sqliteTable(
+  'history_jobs',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    status: text('status').notNull().default('queued'),
+    requestCount: integer('request_count').notNull().default(20),
+    requestedPages: integer('requested_pages').notNull().default(1),
+    fetchedCount: integer('fetched_count').notNull().default(0),
+    savedCount: integer('saved_count').notNull().default(0),
+    exhausted: integer('exhausted').notNull().default(0),
+    cursorMid: text('cursor_mid'),
+    error: text('error'),
+    createdAt: integer('created_at').notNull(),
+    startedAt: integer('started_at'),
+    finishedAt: integer('finished_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_history_jobs_status_created').on(t.status, t.createdAt),
+    index('idx_history_jobs_account_group_updated').on(t.accountId, t.groupId, t.updatedAt),
+  ],
 );
 
 export const userProfiles = sqliteTable(

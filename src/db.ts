@@ -15,6 +15,7 @@ const {
   messages,
   messageAssets,
   crawlState,
+  historyJobs,
   userProfiles,
   groupMembers,
   proxyCache,
@@ -132,9 +133,50 @@ export interface GroupRealtimeState {
   messageCount: number;
 }
 
+export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface HistoryJobRecord {
+  id: number;
+  accountId: string;
+  groupId: string;
+  status: HistoryJobStatus;
+  requestCount: number;
+  requestedPages: number;
+  fetchedCount: number;
+  savedCount: number;
+  exhausted: boolean;
+  cursorMid?: string;
+  error?: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  updatedAt: number;
+}
+
 interface ParsedSearchQuery {
   senderTerms: string[];
   textTerms: string[];
+}
+
+function mapHistoryJobRow(row: Record<string, unknown> | undefined): HistoryJobRecord | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    accountId: String(row.accountId),
+    groupId: String(row.groupId),
+    status: String(row.status) as HistoryJobStatus,
+    requestCount: Number(row.requestCount || 0),
+    requestedPages: Number(row.requestedPages || 0),
+    fetchedCount: Number(row.fetchedCount || 0),
+    savedCount: Number(row.savedCount || 0),
+    exhausted: Number(row.exhausted || 0) !== 0,
+    cursorMid: row.cursorMid == null ? undefined : String(row.cursorMid),
+    error: row.error == null ? undefined : String(row.error),
+    createdAt: Number(row.createdAt || 0),
+    startedAt: row.startedAt == null ? undefined : Number(row.startedAt),
+    finishedAt: row.finishedAt == null ? undefined : Number(row.finishedAt),
+    updatedAt: Number(row.updatedAt || 0),
+  };
 }
 
 // Column set returned by the user-profile read endpoints (camelCase keys the API
@@ -296,17 +338,12 @@ export class ChatDatabase {
 
   renameAccount(oldId: string, newId: string): void {
     if (oldId === newId) return;
-    this.sqlite.exec('BEGIN TRANSACTION');
-    try {
-      for (const table of ['groups', 'messages', 'users', 'message_assets', 'crawl_state']) {
+    this.sqlite.transaction(() => {
+      for (const table of ['groups', 'messages', 'users', 'message_assets', 'crawl_state', 'history_jobs']) {
         this.sqlite.prepare(`UPDATE ${table} SET account_id = ? WHERE account_id = ?`).run(newId, oldId);
       }
       this.sqlite.prepare('UPDATE accounts SET account_id = ? WHERE account_id = ?').run(newId, oldId);
-      this.sqlite.exec('COMMIT');
-    } catch (error) {
-      this.sqlite.exec('ROLLBACK');
-      throw error;
-    }
+    })();
   }
 
   upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): void {
@@ -356,7 +393,7 @@ export class ChatDatabase {
         s.oldest_mid AS oldestMid,
         s.last_poll_at AS lastPollAt
       FROM groups g
-      LEFT JOIN messages m ON m.account_id = g.account_id AND m.group_id = g.group_id
+      LEFT JOIN messages m ON m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0
       LEFT JOIN crawl_state s ON s.account_id = g.account_id AND s.group_id = g.group_id
       ${where}
       GROUP BY g.account_id, g.group_id
@@ -376,12 +413,12 @@ export class ChatDatabase {
         (
           SELECT m2.message_id
           FROM messages m2
-          WHERE m2.account_id = g.account_id AND m2.group_id = g.group_id
+          WHERE m2.account_id = g.account_id AND m2.group_id = g.group_id AND m2.is_deleted = 0
           ORDER BY m2.message_time DESC, CAST(m2.message_id AS INTEGER) DESC
           LIMIT 1
         ) AS newestMessageId
       FROM groups g
-      LEFT JOIN messages m ON m.account_id = g.account_id AND m.group_id = g.group_id
+      LEFT JOIN messages m ON m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0
       ${where}
       GROUP BY g.account_id, g.group_id
       ORDER BY g.account_id, g.group_id
@@ -496,7 +533,7 @@ export class ChatDatabase {
       .where(and(eq(proxyCache.cacheKey, cacheKey), gt(proxyCache.expiresAt, now)))
       .get();
     if (!row) return undefined;
-    return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt };
+    return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt * 1000 };
   }
 
   setCachedAsset(cacheKey: string, entry: CachedAsset): void {
@@ -743,10 +780,209 @@ export class ChatDatabase {
     return { newestMid: row?.newestMid ?? undefined, oldestMid: row?.oldestMid ?? undefined };
   }
 
+  getActiveHistoryJob(accountId: string, groupId: string): HistoryJobRecord | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT
+        id,
+        account_id AS accountId,
+        group_id AS groupId,
+        status,
+        request_count AS requestCount,
+        requested_pages AS requestedPages,
+        fetched_count AS fetchedCount,
+        saved_count AS savedCount,
+        exhausted,
+        cursor_mid AS cursorMid,
+        error,
+        created_at AS createdAt,
+        started_at AS startedAt,
+        finished_at AS finishedAt,
+        updated_at AS updatedAt
+      FROM history_jobs
+      WHERE account_id = ? AND group_id = ? AND status IN ('queued', 'running')
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1
+    `).get(accountId, groupId) as Record<string, unknown> | undefined;
+    return mapHistoryJobRow(row);
+  }
+
+  enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): HistoryJobRecord {
+    const now = Math.floor(Date.now() / 1000);
+    const existing = this.getActiveHistoryJob(accountId, groupId);
+    if (existing) return existing;
+
+    const state = this.getState(accountId, groupId);
+    const cursorMid = state.oldestMid || this.oldestMessageId(accountId, groupId) || '0';
+    const result = this.db
+      .insert(historyJobs)
+      .values({
+        accountId,
+        groupId,
+        status: 'queued',
+        requestCount,
+        requestedPages,
+        fetchedCount: 0,
+        savedCount: 0,
+        exhausted: 0,
+        cursorMid,
+        error: null,
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        updatedAt: now,
+      })
+      .run();
+
+    return this.getHistoryJob(Number(result.lastInsertRowid)) as HistoryJobRecord;
+  }
+
+  claimNextHistoryJob(accountId: string): HistoryJobRecord | undefined {
+    const now = Math.floor(Date.now() / 1000);
+    this.sqlite.exec('BEGIN IMMEDIATE TRANSACTION');
+    try {
+      const row = this.sqlite.prepare(`
+        SELECT
+          id,
+          account_id AS accountId,
+          group_id AS groupId,
+          status,
+          request_count AS requestCount,
+          requested_pages AS requestedPages,
+          fetched_count AS fetchedCount,
+          saved_count AS savedCount,
+          exhausted,
+          cursor_mid AS cursorMid,
+          error,
+          created_at AS createdAt,
+          started_at AS startedAt,
+          finished_at AS finishedAt,
+          updated_at AS updatedAt
+        FROM history_jobs
+        WHERE account_id = ? AND status = 'queued'
+        ORDER BY created_at ASC, id ASC
+        LIMIT 1
+      `).get(accountId) as Record<string, unknown> | undefined;
+      if (!row) {
+        this.sqlite.exec('COMMIT');
+        return undefined;
+      }
+
+      this.sqlite.prepare(`
+        UPDATE history_jobs
+        SET status = 'running',
+            started_at = coalesce(started_at, ?),
+            finished_at = NULL,
+            error = NULL,
+            updated_at = ?
+        WHERE id = ?
+      `).run(now, now, Number(row.id));
+
+      this.sqlite.exec('COMMIT');
+      return this.getHistoryJob(Number(row.id));
+    } catch (error) {
+      this.sqlite.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  completeHistoryJob(
+    id: number,
+    patch: { fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string; error?: string },
+  ): HistoryJobRecord | undefined {
+    const now = Math.floor(Date.now() / 1000);
+    const status = patch.error ? 'failed' : 'succeeded';
+    this.sqlite.prepare(`
+      UPDATE history_jobs
+      SET status = ?,
+          fetched_count = ?,
+          saved_count = ?,
+          exhausted = ?,
+          cursor_mid = ?,
+          error = ?,
+          finished_at = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(
+      status,
+      patch.fetchedCount,
+      patch.savedCount,
+      patch.exhausted ? 1 : 0,
+      patch.cursorMid ?? null,
+      patch.error ?? null,
+      now,
+      now,
+      id,
+    );
+    return this.getHistoryJob(id);
+  }
+
+  failHistoryJob(id: number, error: string): HistoryJobRecord | undefined {
+    const now = Math.floor(Date.now() / 1000);
+    this.sqlite.prepare(`
+      UPDATE history_jobs
+      SET status = 'failed',
+          error = ?,
+          finished_at = ?,
+          updated_at = ?
+      WHERE id = ?
+    `).run(error, now, now, id);
+    return this.getHistoryJob(id);
+  }
+
+  getHistoryJob(id: number): HistoryJobRecord | undefined {
+    const row = this.sqlite.prepare(`
+      SELECT
+        id,
+        account_id AS accountId,
+        group_id AS groupId,
+        status,
+        request_count AS requestCount,
+        requested_pages AS requestedPages,
+        fetched_count AS fetchedCount,
+        saved_count AS savedCount,
+        exhausted,
+        cursor_mid AS cursorMid,
+        error,
+        created_at AS createdAt,
+        started_at AS startedAt,
+        finished_at AS finishedAt,
+        updated_at AS updatedAt
+      FROM history_jobs
+      WHERE id = ?
+      LIMIT 1
+    `).get(id) as Record<string, unknown> | undefined;
+    return mapHistoryJobRow(row);
+  }
+
+  listRecentHistoryJobs(sinceUpdatedAt?: number): HistoryJobRecord[] {
+    const rows = this.sqlite.prepare(`
+      SELECT
+        id,
+        account_id AS accountId,
+        group_id AS groupId,
+        status,
+        request_count AS requestCount,
+        requested_pages AS requestedPages,
+        fetched_count AS fetchedCount,
+        saved_count AS savedCount,
+        exhausted,
+        cursor_mid AS cursorMid,
+        error,
+        created_at AS createdAt,
+        started_at AS startedAt,
+        finished_at AS finishedAt,
+        updated_at AS updatedAt
+      FROM history_jobs
+      WHERE updated_at > ?
+      ORDER BY updated_at ASC, id ASC
+    `).all(sinceUpdatedAt ?? 0) as Array<Record<string, unknown>>;
+    return rows.map((row) => mapHistoryJobRow(row)).filter((row): row is HistoryJobRecord => Boolean(row));
+  }
+
   getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {
     const cnt = sql<number>`count(*)`;
     const trackedGroups = this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).get();
-    const totalMessages = this.db.select({ cnt }).from(messages).get();
+    const totalMessages = this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).get();
     const scrapedUsers = this.db.select({ cnt }).from(userProfiles).get();
     const totalMembers = this.db.select({ cnt }).from(groupMembers).get();
     return {
@@ -761,7 +997,7 @@ export class ChatDatabase {
     const row = this.db
       .select({ messageId: messages.messageId })
       .from(messages)
-      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId)))
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
       .orderBy(asc(messages.messageTime), sql`CAST(message_id AS INTEGER) ASC`)
       .limit(1)
       .get();
@@ -769,7 +1005,7 @@ export class ChatDatabase {
   }
 
   listMessages(query: MessageQuery): Array<Record<string, unknown>> {
-    const filters: string[] = [];
+    const filters: string[] = ['is_deleted = 0'];
     const args: Array<string | number> = [];
 
     if (query.accountId) {
@@ -846,7 +1082,7 @@ export class ChatDatabase {
     const older = this.selectMessageRows(`
       SELECT *
       FROM messages
-      WHERE account_id = ? AND group_id = ?
+      WHERE account_id = ? AND group_id = ? AND is_deleted = 0
         AND (message_time < ? OR (message_time = ? AND CAST(message_id AS INTEGER) <= CAST(? AS INTEGER)))
       ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
       LIMIT ?
@@ -855,7 +1091,7 @@ export class ChatDatabase {
     const newer = this.selectMessageRows(`
       SELECT *
       FROM messages
-      WHERE account_id = ? AND group_id = ?
+      WHERE account_id = ? AND group_id = ? AND is_deleted = 0
         AND (message_time > ? OR (message_time = ? AND CAST(message_id AS INTEGER) > CAST(? AS INTEGER)))
       ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
       LIMIT ?
@@ -886,7 +1122,7 @@ export class ChatDatabase {
       const rows = this.selectMessageRows(`
         SELECT *
         FROM messages
-        WHERE account_id = ? AND group_id = ?
+        WHERE account_id = ? AND group_id = ? AND is_deleted = 0
           AND (message_time < ? OR (message_time = ? AND CAST(message_id AS INTEGER) < CAST(? AS INTEGER)))
         ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
         LIMIT ?
@@ -904,7 +1140,7 @@ export class ChatDatabase {
       const rows = this.selectMessageRows(`
         SELECT *
         FROM messages
-        WHERE account_id = ? AND group_id = ?
+        WHERE account_id = ? AND group_id = ? AND is_deleted = 0
           AND (message_time > ? OR (message_time = ? AND CAST(message_id AS INTEGER) > CAST(? AS INTEGER)))
         ORDER BY message_time ASC, CAST(message_id AS INTEGER) ASC
         LIMIT ?
@@ -915,7 +1151,7 @@ export class ChatDatabase {
     const rows = this.selectMessageRows(`
       SELECT *
       FROM messages
-      WHERE account_id = ? AND group_id = ?
+      WHERE account_id = ? AND group_id = ? AND is_deleted = 0
       ORDER BY message_time DESC, CAST(message_id AS INTEGER) DESC
       LIMIT ?
     `, [query.accountId, query.groupId, limit]).reverse();
@@ -923,20 +1159,15 @@ export class ChatDatabase {
   }
 
   deleteMessages(accountId: string, groupId?: string): number {
-    const assetWhere = groupId
-      ? and(eq(messageAssets.accountId, accountId), eq(messageAssets.groupId, groupId))
-      : eq(messageAssets.accountId, accountId);
     const messageWhere = groupId
-      ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId))
-      : eq(messages.accountId, accountId);
-    const assetResult = this.db.delete(messageAssets).where(assetWhere).run();
-    const messageResult = this.db.delete(messages).where(messageWhere).run();
-    if (groupId) {
-      this.db.delete(crawlState).where(and(eq(crawlState.accountId, accountId), eq(crawlState.groupId, groupId))).run();
-    } else {
-      this.db.delete(crawlState).where(eq(crawlState.accountId, accountId)).run();
-    }
-    return Number(messageResult.changes || assetResult.changes || 0);
+      ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0))
+      : and(eq(messages.accountId, accountId), eq(messages.isDeleted, 0));
+    const result = this.db
+      .update(messages)
+      .set({ isDeleted: 1, updatedAt: sql`unixepoch()` })
+      .where(messageWhere)
+      .run();
+    return Number(result.changes);
   }
 
   pruneNonGroupConversations(accountId: string): number {
@@ -946,7 +1177,7 @@ export class ChatDatabase {
       WHERE g.account_id = ? AND g.tracked = 0
         AND NOT EXISTS (
           SELECT 1 FROM messages m
-          WHERE m.account_id = g.account_id AND m.group_id = g.group_id
+          WHERE m.account_id = g.account_id AND m.group_id = g.group_id AND m.is_deleted = 0
         )
     `).all(accountId) as Array<{ accountId: string; groupId: string; rawJson: string | null }>;
 

@@ -89,6 +89,11 @@ function isTransientRealtimeError(error: unknown): boolean {
   return error.message.includes('AbortError') || error.message.includes('Failed to fetch');
 }
 
+function isClosedTargetError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return error.message.includes('Target page, context or browser has been closed');
+}
+
 async function handshake(page: Page, timeoutMs: number): Promise<string> {
   const response = await postBayeux(
     page,
@@ -159,6 +164,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
   let consecutiveFailures = 0;
 
   while (!options.shouldStop()) {
+    if (page.isClosed()) return;
     try {
       if (!clientId) {
         clientId = await handshake(page, options.connectTimeoutMs);
@@ -183,7 +189,13 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
 
       for (const message of response) {
         const event = extractGroupEvent(message, isTrackedGroup);
-        if (event) await options.onGroupEvent(event);
+        if (event) {
+          try {
+            await options.onGroupEvent(event);
+          } catch (eventError) {
+            options.onError?.(eventError);
+          }
+        }
       }
 
       const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
@@ -191,7 +203,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       consecutiveFailures = 0;
       if (advice?.interval) await delay(advice.interval);
     } catch (error) {
-      if (options.shouldStop()) return;
+      if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) return;
       consecutiveFailures += 1;
       if (isTransientRealtimeError(error)) {
         options.onStatus?.(`Realtime connect interrupted, retrying (${consecutiveFailures})`);

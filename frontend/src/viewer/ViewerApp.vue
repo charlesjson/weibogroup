@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onBeforeUnmount } from 'vue';
 import AccountRail from './AccountRail.vue';
 import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
@@ -10,11 +10,13 @@ import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { readUrlState, syncUrlToState } from '../composables/useUrlState';
-import type { Account, Group, Message, SearchResult } from '../types';
+import { useLightbox } from '../composables/useLightbox';
+import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts } = useAccounts();
 const { groups, loadGroups, setTracked } = useGroups();
-const { messages, historyHint, reset, fetchWindow, loadOlder, loadNewer } = useMessages();
+const { messages, historyHint, reset, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
+const { lightboxUrl, closeLightbox } = useLightbox();
 
 const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
@@ -22,7 +24,9 @@ const focusMessageId = ref<string | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
+let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
+const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 
 const activeAccount = computed<Account | undefined>(() => accounts.value.find((a) => a.accountId === activeAccountId.value));
 const activeGroup = computed<Group | undefined>(() => groups.value.find((g) => g.groupId === activeGroupId.value));
@@ -59,10 +63,12 @@ async function refreshAccounts(): Promise<void> {
 }
 
 async function selectAccount(accountId: string): Promise<void> {
+  const gen = ++accountLoadGen;
   activeAccountId.value = accountId;
   activeGroupId.value = null;
   reset();
   await loadGroups(accountId);
+  if (gen !== accountLoadGen) return; // a newer selectAccount call already ran
   activeGroupId.value = groups.value[0]?.groupId ?? null;
   syncToUrl();
   await loadMessages();
@@ -126,6 +132,9 @@ async function onNavigateSearch(result: SearchResult, sourceQuery = ''): Promise
   reset();
   syncToUrl();
   await refreshAccounts();
+  // Restore the intended group: refreshAccounts may have overwritten it if the group
+  // wasn't found in the freshly-loaded list (e.g. cross-account search result)
+  activeGroupId.value = result.groupId;
   if (isFromSearch) searchQuery.value = sourceQuery;
   await loadMessages();
 }
@@ -148,10 +157,42 @@ function onFocusConsumed(): void {
   syncToUrl();
 }
 
-useWebSocket((event) => {
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    closeLightbox();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    if (isTypingTarget(event.target)) return;
+    event.preventDefault();
+    topBarRef.value?.focusSearch(true);
+  }
+}
+
+useWebSocket((event: RealtimeEvent) => {
   if (event.accountId !== activeAccountId.value) return;
+
+  if (event.type === 'history-job-updated') {
+    if (!activeGroupId.value || event.groupId !== activeGroupId.value) return;
+    const outcome = handleHistoryJobUpdate(event, event.accountId, event.groupId);
+    void loadGroups(event.accountId).catch(() => undefined);
+    if (outcome.shouldRefresh) void onLoadOlder();
+    return;
+  }
+
   if (activeGroupId.value && event.groupId !== activeGroupId.value) {
     void loadGroups(activeAccountId.value!).catch(() => undefined);
+    return;
+  }
+  if (event.source === 'history-job') {
+    void loadGroups(event.accountId).catch(() => undefined);
     return;
   }
   if (!searchQuery.value) void onLoadNewer(false);
@@ -169,9 +210,20 @@ onMounted(async () => {
     errorMsg.value = error instanceof Error ? error.message : String(error);
   }
 });
+
+onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
+onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown));
+onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
 </script>
 
 <template>
+  <Teleport to="body">
+    <div v-if="lightboxUrl" class="lightbox-overlay" @click.self="closeLightbox">
+      <button class="lightbox-close" aria-label="关闭" @click="closeLightbox">✕</button>
+      <img class="lightbox-img" :src="lightboxUrl" alt="" />
+    </div>
+  </Teleport>
+
   <div v-if="errorMsg" class="error-banner">加载失败：{{ errorMsg }}</div>
   <div v-else class="app-shell">
     <AccountRail
@@ -181,6 +233,7 @@ onMounted(async () => {
     />
     <div class="workspace">
       <TopBar
+        ref="topBarRef"
         :title="topbarTitle"
         :meta="topbarMeta"
         :account-id="activeAccountId"
@@ -257,5 +310,49 @@ onMounted(async () => {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
+}
+
+/* Singleton image lightbox (shared across all AssetRenderer instances) */
+.lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgb(0 0 0 / 82%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.lightbox-img {
+  max-width: 92vw;
+  max-height: 92vh;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 8px 40px rgb(0 0 0 / 50%);
+  display: block;
+}
+
+.lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 15%);
+  color: #fff;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 140ms ease;
+  z-index: 10000;
+}
+
+.lightbox-close:hover {
+  background: rgb(255 255 255 / 28%);
 }
 </style>

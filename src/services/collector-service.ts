@@ -310,18 +310,23 @@ async function catchUpGap(db: ChatDatabase, page: Page, config: AppConfig, publi
 
   const knownNewestBigInt = BigInt(knownNewest);
   const MAX_CATCHUP_PAGES = 50;
-  const allFetched: WeiboMessage[] = [];
   let max = '0';
+  let totalFetched = 0;
+  let totalSaved = 0;
+  let firstBatch: WeiboMessage[] | null = null;
 
   for (let pageNo = 0; pageNo < MAX_CATCHUP_PAGES; pageNo++) {
     const result = await queryGroupMessages(page, group.id, max, config.queryCount);
     const messages = result.messages || [];
     if (!messages.length) break;
 
-    allFetched.push(...messages);
+    if (firstBatch === null) firstBatch = messages;
+    totalFetched += messages.length;
+    const saved = await persistMessages(db, page, group, messages);
+    totalSaved += saved;
     const oldest = minMid(messages);
     const newest = maxMid(messages);
-    console.log(`[${group.accountId}/${group.name}] catch-up page ${pageNo + 1}: fetched=${messages.length} oldest=${oldest} newest=${newest} target=${knownNewest}`);
+    console.log(`[${group.accountId}/${group.name}] catch-up page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest} newest=${newest} target=${knownNewest}`);
 
     if (!oldest || BigInt(oldest) <= knownNewestBigInt) break;
     if (oldest === max) break;
@@ -329,10 +334,145 @@ async function catchUpGap(db: ChatDatabase, page: Page, config: AppConfig, publi
     await page.waitForTimeout(500);
   }
 
-  if (!allFetched.length) return;
-  const saved = await persistMessages(db, page, group, allFetched);
-  console.log(`[${group.accountId}/${group.name}] catch-up done: total=${allFetched.length} saved=${saved}`);
-  if (saved > 0) await publishLatestUpdate(publisher, group, allFetched, 'startup-catchup');
+  console.log(`[${group.accountId}/${group.name}] catch-up done: total=${totalFetched} saved=${totalSaved}`);
+  if (totalSaved > 0 && firstBatch) await publishLatestUpdate(publisher, group, firstBatch, 'startup-catchup');
+}
+
+async function publishHistoryJobUpdate(
+  publisher: EventPublisher,
+  job: {
+    id: number;
+    accountId: string;
+    groupId: string;
+    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    fetchedCount: number;
+    savedCount: number;
+    exhausted: boolean;
+    cursorMid?: string;
+    error?: string;
+  },
+): Promise<void> {
+  await publisher.publishHistoryJobUpdated({
+    type: 'history-job-updated',
+    id: job.id,
+    accountId: job.accountId,
+    groupId: job.groupId,
+    status: job.status,
+    fetchedCount: job.fetchedCount,
+    savedCount: job.savedCount,
+    exhausted: job.exhausted,
+    cursorMid: job.cursorMid,
+    error: job.error,
+  });
+}
+
+async function processHistoryJobs(
+  db: ChatDatabase,
+  page: Page,
+  config: AppConfig,
+  publisher: EventPublisher,
+  account: RuntimeAccount,
+  shouldStop: () => boolean,
+): Promise<void> {
+  for (;;) {
+    if (shouldStop()) return;
+    const job = db.claimNextHistoryJob(account.id);
+    if (!job) return;
+
+    const groupRow = db.listGroups(account.id).find((row) => String(row.groupId) === job.groupId);
+    const group: ResolvedGroup = {
+      accountId: account.id,
+      id: job.groupId,
+      name: String(groupRow?.name ?? job.groupId),
+    };
+    let cursor = job.cursorMid || db.getState(account.id, group.id).oldestMid || db.oldestMessageId(account.id, group.id) || '0';
+    let fetchedCount = 0;
+    let savedCount = 0;
+    let exhausted = false;
+    let lastBatch: WeiboMessage[] = [];
+
+    try {
+      console.log(`[${account.id}/${group.name}] history job ${job.id} started at oldest_mid=${cursor}`);
+      await publishHistoryJobUpdate(publisher, {
+        id: job.id,
+        accountId: account.id,
+        groupId: group.id,
+        status: 'running',
+        fetchedCount: 0,
+        savedCount: 0,
+        exhausted: false,
+        cursorMid: cursor,
+      });
+
+      for (let pageNo = 0; pageNo < job.requestedPages; pageNo += 1) {
+        if (shouldStop()) break;
+        let result = await queryGroupMessages(page, group.id, cursor, job.requestCount);
+        let messages = result.messages || [];
+        if (!messages.length && job.requestCount !== 30) {
+          result = await queryGroupMessages(page, group.id, cursor, 30);
+          messages = result.messages || [];
+        }
+        if (!messages.length) {
+          exhausted = true;
+          break;
+        }
+
+        lastBatch = messages;
+        fetchedCount += messages.length;
+        const saved = await persistMessages(db, page, group, messages);
+        savedCount += saved;
+        const oldest = minMid(messages);
+        console.log(`[${account.id}/${group.name}] history job ${job.id} page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest}`);
+
+        if (!oldest || oldest === cursor) {
+          exhausted = true;
+          cursor = oldest || cursor;
+          break;
+        }
+
+        cursor = oldest;
+        db.updateState(group.accountId, group.id, {
+          oldestMid: cursor,
+          lastHistoryAt: Math.floor(Date.now() / 1000),
+        });
+
+        if (pageNo + 1 < job.requestedPages) await page.waitForTimeout(1200);
+      }
+
+      const completed = db.completeHistoryJob(job.id, {
+        fetchedCount,
+        savedCount,
+        exhausted,
+        cursorMid: cursor,
+      });
+      if (savedCount > 0) {
+        const state = db.getState(group.accountId, group.id);
+        await publisher.publishGroupUpdated({
+          type: 'group-updated',
+          accountId: group.accountId,
+          groupId: group.id,
+          newestMessageId: state.newestMid ?? undefined,
+          lastMessageTime: lastBatch
+            .map((message) => (typeof message.time === 'number' ? message.time : Number(message.time || 0)))
+            .filter((value) => Number.isFinite(value))
+            .sort((a, b) => a - b)
+            .at(-1),
+          source: 'history-job',
+        });
+      }
+      if (completed) {
+        await publishHistoryJobUpdate(publisher, completed);
+        console.log(`[${account.id}/${group.name}] history job ${job.id} finished: fetched=${completed.fetchedCount} saved=${completed.savedCount} exhausted=${completed.exhausted}`);
+      }
+      await page.waitForTimeout(800);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[${account.id}/${group.name}] history job ${job.id} failed: ${message}`);
+      const failed = db.failHistoryJob(job.id, message);
+      if (failed) await publishHistoryJobUpdate(publisher, failed);
+      await page.waitForTimeout(3000);
+    }
+  }
 }
 
 function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount) {
@@ -392,6 +532,7 @@ async function runAccountWorker(
   let context: BrowserContext | undefined;
   let realtimePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
+  let stopRealtime = false;
 
   try {
     context = await launchWeiboContext(config, account.profileDir);
@@ -427,7 +568,7 @@ async function runAccountWorker(
         userId,
         isTrackedGroup: (groupId) => scheduler.has(groupId),
         connectTimeoutMs: config.realtimeConnectTimeoutMs,
-        shouldStop,
+        shouldStop: () => stopRealtime || shouldStop(),
         onStatus: (message) => console.log(`[${account.id}] ${message}`),
         onError: (error) => console.warn(`[${account.id}] realtime listener error:`, error instanceof Error ? error.message : error),
         onGroupEvent: async (event) => {
@@ -438,17 +579,25 @@ async function runAccountWorker(
     }
 
     const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000; // every hour
-    let lastProfileSync = Date.now();
+    let nextPollAt = Date.now() + config.pollIntervalMs;
+    let nextProfileSyncAt = Date.now() + PROFILE_SYNC_INTERVAL_MS;
 
     while (!shouldStop()) {
-      await sleep(config.pollIntervalMs);
+      await processHistoryJobs(db, page, config, publisher, account, shouldStop).catch((error) => {
+        console.warn(`[${account.id}] history job loop error:`, error instanceof Error ? error.message : error);
+      });
       if (shouldStop()) break;
-      await syncAccountCookies(db, context, account.id).catch(() => undefined);
-      await syncContactGroups(db, page, account).catch(() => undefined);
-      await scheduler.triggerAll('fallback-timer');
 
-      if (Date.now() - lastProfileSync >= PROFILE_SYNC_INTERVAL_MS) {
-        lastProfileSync = Date.now();
+      const now = Date.now();
+      if (now >= nextPollAt) {
+        nextPollAt = now + config.pollIntervalMs;
+        await syncAccountCookies(db, context, account.id).catch(() => undefined);
+        await syncContactGroups(db, page, account).catch(() => undefined);
+        await scheduler.triggerAll('fallback-timer');
+      }
+
+      if (now >= nextProfileSyncAt) {
+        nextProfileSyncAt = now + PROFILE_SYNC_INTERVAL_MS;
         const currentGroups = scheduler.groups();
         for (const group of currentGroups) {
           await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
@@ -457,10 +606,13 @@ async function runAccountWorker(
           if (shouldStop()) break;
         }
       }
+
+      await sleep(1000);
     }
   } finally {
-    await realtimePage?.close().catch(() => undefined);
+    stopRealtime = true;
     await realtimeDone?.catch(() => undefined);
+    await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
   }
 }

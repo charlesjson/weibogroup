@@ -1,5 +1,5 @@
 import type { WebSocket } from 'ws';
-import { createEventSubscriber, type GroupUpdateEvent } from '../../event-bus.js';
+import { createEventSubscriber, type RealtimeEvent } from '../../event-bus.js';
 import type { ViewerContext } from '../context.js';
 
 export function sendSocket(ws: WebSocket, body: unknown): void {
@@ -8,14 +8,15 @@ export function sendSocket(ws: WebSocket, body: unknown): void {
 }
 
 export function createRealtimeBroadcaster(context: ViewerContext): {
-  broadcast(payload: GroupUpdateEvent | { type: 'ready' }): void;
+  broadcast(payload: RealtimeEvent | { type: 'ready' }): void;
   registerConnection(socket: WebSocket): void;
   startPollingFallback(): NodeJS.Timeout;
   startSubscriber(): Promise<{ available: boolean; close(): Promise<void> }>;
 } {
   const realtimeStateCache = new Map<string, string>();
+  let lastHistoryJobUpdatedAt = 0;
 
-  function broadcast(payload: GroupUpdateEvent | { type: 'ready' }): void {
+  function broadcast(payload: RealtimeEvent | { type: 'ready' }): void {
     for (const ws of context.websocketClients) sendSocket(ws, payload);
   }
 
@@ -52,12 +53,37 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     }
   }
 
+  function refreshHistoryJobs(): void {
+    const jobs = context.db.listRecentHistoryJobs(lastHistoryJobUpdatedAt);
+    for (const job of jobs) {
+      lastHistoryJobUpdatedAt = Math.max(lastHistoryJobUpdatedAt, job.updatedAt);
+      broadcast({
+        type: 'history-job-updated',
+        id: job.id,
+        accountId: job.accountId,
+        groupId: job.groupId,
+        status: job.status,
+        fetchedCount: job.fetchedCount,
+        savedCount: job.savedCount,
+        exhausted: job.exhausted,
+        cursorMid: job.cursorMid,
+        error: job.error,
+      });
+    }
+  }
+
   return {
     broadcast,
     registerConnection,
     startPollingFallback(): NodeJS.Timeout {
       refreshRealtimeStates();
-      return setInterval(refreshRealtimeStates, 2000);
+      // Advance the job cursor to now so we don't re-broadcast historical jobs
+      // (only changes that occur after polling starts should be sent to clients)
+      lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
+      return setInterval(() => {
+        refreshRealtimeStates();
+        refreshHistoryJobs();
+      }, 2000);
     },
     async startSubscriber() {
       return createEventSubscriber(context.config, (event) => {

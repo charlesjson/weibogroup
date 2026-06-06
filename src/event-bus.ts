@@ -10,8 +10,24 @@ export interface GroupUpdateEvent {
   source?: string;
 }
 
+export interface HistoryJobUpdateEvent {
+  type: 'history-job-updated';
+  id: number;
+  accountId: string;
+  groupId: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  fetchedCount?: number;
+  savedCount?: number;
+  exhausted?: boolean;
+  cursorMid?: string;
+  error?: string;
+}
+
+export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent;
+
 export interface EventPublisher {
   publishGroupUpdated(event: GroupUpdateEvent): Promise<void>;
+  publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -45,6 +61,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     onStatus?.('event publisher disabled: redisUrl is not configured');
     return {
       async publishGroupUpdated() {},
+      async publishHistoryJobUpdated() {},
       async close() {},
     };
   }
@@ -62,12 +79,17 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     client.destroy();
     return {
       async publishGroupUpdated() {},
+      async publishHistoryJobUpdated() {},
       async close() {},
     };
   }
 
   return {
     async publishGroupUpdated(event: GroupUpdateEvent): Promise<void> {
+      if (!client.isOpen) return;
+      await client.publish(config.redisChannel, JSON.stringify(event));
+    },
+    async publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void> {
       if (!client.isOpen) return;
       await client.publish(config.redisChannel, JSON.stringify(event));
     },
@@ -79,7 +101,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
 
 export async function createEventSubscriber(
   config: AppConfig,
-  onEvent: (event: GroupUpdateEvent) => void,
+  onEvent: (event: RealtimeEvent) => void,
   onStatus?: (message: string) => void,
 ): Promise<EventSubscriber> {
   if (!config.redisUrl) {
@@ -96,8 +118,21 @@ export async function createEventSubscriber(
     await connectWithTimeout(client, 2000);
     await client.subscribe(config.redisChannel, (raw) => {
       try {
-        const payload = JSON.parse(raw) as GroupUpdateEvent;
-        if (payload?.type === 'group-updated' && payload.accountId && payload.groupId) onEvent(payload);
+        const payload = JSON.parse(raw) as RealtimeEvent;
+        if (
+          payload?.type === 'group-updated'
+          && payload.accountId
+          && payload.groupId
+        ) {
+          onEvent(payload);
+          return;
+        }
+        if (
+          payload?.type === 'history-job-updated'
+          && typeof payload.id === 'number'
+          && payload.accountId
+          && payload.groupId
+        ) onEvent(payload);
       } catch (error) {
         onStatus?.(`event subscriber payload error: ${error instanceof Error ? error.message : String(error)}`);
       }

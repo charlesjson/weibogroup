@@ -87,6 +87,34 @@ function fmtTime(seconds: number | undefined): string {
   return new Date(seconds * 1000).toISOString().replace('T', ' ').slice(0, 19);
 }
 
+function fmtDate(seconds: number | undefined): string {
+  if (!seconds) return '?';
+  return new Date(seconds * 1000).toISOString().slice(0, 10);
+}
+
+function clip(text: string | undefined, max = 48): string {
+  if (!text) return '';
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function logSampleMessages(pageNo: number, messages: WeiboMessage[]): void {
+  if (!messages.length) return;
+  const picks = Array.from(
+    new Set(
+      [0, Math.floor(messages.length / 2), messages.length - 1]
+        .filter((i) => i >= 0 && i < messages.length),
+    ),
+  );
+  console.log(`[history] page ${pageNo} samples:`);
+  for (const idx of picks) {
+    const msg = messages[idx];
+    console.log(
+      `  ${fmtTime(Number(msg.time || 0))} ${msg.from_user?.screen_name || msg.from_uid || 'unknown'}: ` +
+        `${clip(String(msg.content || ''))}`,
+    );
+  }
+}
+
 /** Persist one page of messages. Deliberately does NOT fetch fid/image metadata
  *  (that would add requests to the rate-limited upload API); the viewer fetches
  *  images lazily on demand. */
@@ -202,6 +230,7 @@ async function main(): Promise<void> {
   let consecutiveErrors = 0;
   let pagesSinceRest = 0;
   let nextRestAt = randInt(Math.max(3, opts.restEvery - 4), opts.restEvery + 4);
+  let lastLoggedDate: string | undefined;
 
   try {
     context = await launchWeiboContext(config, target.profileDir);
@@ -217,6 +246,7 @@ async function main(): Promise<void> {
         const result = await queryGroupMessages(page, target.groupId, maxMid, pageSize);
         messages = result.messages || [];
         if (!Array.isArray(result.messages)) {
+          console.error('[history] unexpected query_messages payload:', JSON.stringify(result));
           // No messages array → almost always not logged in / session expired.
           if (pageNo === 0) {
             console.error('[history] API returned no messages array — the session is likely not logged in.');
@@ -239,13 +269,30 @@ async function main(): Promise<void> {
       }
 
       if (!messages.length) {
-        console.log('[history] no more messages — history fully crawled for this group. 🎉');
-        break;
+        // Weibo sometimes signals "no earlier messages" at a cursor that still has
+        // records reachable with a smaller, fixed-size request. Try once more with
+        // exactly 30 messages before concluding the history is truly exhausted.
+        console.log('[history] empty page — attempting one more fetch of 30 messages…');
+        await sleep(randInt(opts.minDelayMs, opts.maxDelayMs));
+        let retryMessages: WeiboMessage[] = [];
+        try {
+          const retryResult = await queryGroupMessages(page, target.groupId, maxMid, 30);
+          retryMessages = retryResult.messages || [];
+        } catch (retryError) {
+          console.warn(`[history] retry fetch failed: ${retryError instanceof Error ? retryError.message : retryError}`);
+        }
+        if (!retryMessages.length) {
+          console.log('[history] no more messages — history fully crawled for this group. 🎉');
+          break;
+        }
+        messages = retryMessages;
       }
 
       const saved = persistPage(db, target.accountId, target.groupId, messages);
       const oldest = minMid(messages);
-      const oldestTime = Math.min(...messages.map((m) => Number(m.time || 0)).filter((n) => n > 0));
+      const pageTimes = messages.map((m) => Number(m.time || 0)).filter((n) => n > 0);
+      const oldestTime = pageTimes.length ? Math.min(...pageTimes) : undefined;
+      const newestTime = pageTimes.length ? Math.max(...pageTimes) : undefined;
       totalFetched += messages.length;
       totalSaved += saved;
       pageNo += 1;
@@ -253,8 +300,17 @@ async function main(): Promise<void> {
 
       console.log(
         `[history] page ${pageNo}: fetched=${messages.length} new=${saved} oldest=${oldest} ` +
-          `(${fmtTime(Number.isFinite(oldestTime) ? oldestTime : undefined)}) · total new=${totalSaved}`,
+          `range=${fmtTime(newestTime)} -> ${fmtTime(oldestTime)} · total new=${totalSaved}`,
       );
+
+      const currentDate = fmtDate(oldestTime);
+      const shouldLogSamples = pageNo === 1 || pageNo % 10 === 0 || currentDate !== lastLoggedDate;
+      if (shouldLogSamples) {
+        const reason = pageNo === 1 ? 'start' : currentDate !== lastLoggedDate ? `date=${currentDate}` : 'interval';
+        console.log(`[history] sample log (${reason})`);
+        logSampleMessages(pageNo, messages);
+      }
+      lastLoggedDate = currentDate;
 
       // Reached the bottom: no older page available.
       if (!oldest || oldest === maxMid) {

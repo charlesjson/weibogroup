@@ -53,6 +53,39 @@ export interface GroupUpdateEvent {
   source?: string;
 }
 
+export interface HistoryJob {
+  id: number;
+  accountId: string;
+  groupId: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  requestCount: number;
+  requestedPages: number;
+  fetchedCount: number;
+  savedCount: number;
+  exhausted: boolean;
+  cursorMid?: string;
+  error?: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  updatedAt: number;
+}
+
+export interface HistoryJobUpdateEvent {
+  type: 'history-job-updated';
+  id: number;
+  accountId: string;
+  groupId: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  fetchedCount?: number;
+  savedCount?: number;
+  exhausted?: boolean;
+  cursorMid?: string;
+  error?: string;
+}
+
+export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent;
+
 export interface UserProfile {
   uid: string;
   screenName?: string;

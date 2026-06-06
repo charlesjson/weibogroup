@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import { fetchJson } from '../utils/api';
-import type { Message } from '../types';
+import type { HistoryJob, HistoryJobUpdateEvent, Message } from '../types';
 
 const INITIAL_LIMIT = 120;
 const PAGE_SIZE = 80;
@@ -22,6 +22,7 @@ export function useMessages() {
   const loadingNewer = ref(false);
   const hasMoreHistory = ref(true);
   const historyHint = ref('');
+  const pendingHistoryJobId = ref<number | null>(null);
 
   function reset(): void {
     messages.value = [];
@@ -29,6 +30,7 @@ export function useMessages() {
     newestId.value = null;
     hasMoreHistory.value = true;
     historyHint.value = '';
+    pendingHistoryJobId.value = null;
   }
 
   function setMessages(incoming: Message[], mode: 'replace' | 'merge'): void {
@@ -75,26 +77,24 @@ export function useMessages() {
       let older = data.messages ?? [];
 
       if (!older.length) {
-        const result = await fetchJson<{ ok?: boolean; fetched?: number; exhausted?: boolean; error?: string }>(
-          '/api/messages/history-more',
+        if (pendingHistoryJobId.value !== null) return { snapshot: null }; // already waiting
+        const result = await fetchJson<{ ok?: boolean; job?: HistoryJob }>(
+          '/api/history/jobs',
           {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ accountId, groupId, count: PAGE_SIZE }),
+            body: JSON.stringify({ accountId, groupId, count: PAGE_SIZE, pages: 1 }),
           },
         );
-        if (result.ok === false) {
-          historyHint.value = `历史抓取失败：${result.error ?? '未知错误'}，可稍后再试`;
+        if (!result.ok || !result.job) {
+          historyHint.value = '历史抓取任务提交失败，可稍后再试';
           return { snapshot: null };
         }
-        if (!result.fetched || result.exhausted) {
-          hasMoreHistory.value = false;
-          historyHint.value = '已经没有更早的消息了';
-        } else {
-          historyHint.value = '';
-        }
-        data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
-        older = data.messages ?? [];
+        pendingHistoryJobId.value = result.job.id;
+        historyHint.value = result.job.status === 'running'
+          ? '正在抓取更早的消息…'
+          : '已提交历史抓取任务，等待返回…';
+        return { snapshot: null };
       }
 
       if (older.length) {
@@ -108,6 +108,36 @@ export function useMessages() {
       loadingOlder.value = false;
     }
     return { snapshot: null };
+  }
+
+  function handleHistoryJobUpdate(event: HistoryJobUpdateEvent, accountId: string, groupId: string): { shouldRefresh: boolean } {
+    if (event.accountId !== accountId || event.groupId !== groupId) return { shouldRefresh: false };
+    if (pendingHistoryJobId.value == null) return { shouldRefresh: false };
+    if (event.id !== pendingHistoryJobId.value) return { shouldRefresh: false };
+
+    if (event.status === 'queued' || event.status === 'running') {
+      loadingOlder.value = true;
+      pendingHistoryJobId.value = event.id;
+      historyHint.value = event.status === 'running' ? '正在抓取更早的消息…' : '历史抓取任务排队中…';
+      return { shouldRefresh: false };
+    }
+
+    loadingOlder.value = false;
+    pendingHistoryJobId.value = null;
+
+    if (event.status === 'failed') {
+      historyHint.value = `历史抓取失败：${event.error ?? '未知错误'}，可稍后再试`;
+      return { shouldRefresh: false };
+    }
+
+    if (event.exhausted) {
+      hasMoreHistory.value = false;
+      historyHint.value = '已经没有更早的消息了';
+      return { shouldRefresh: Boolean(event.fetchedCount) };
+    }
+
+    historyHint.value = '';
+    return { shouldRefresh: Boolean(event.fetchedCount) };
   }
 
   async function loadNewer(accountId: string, groupId: string): Promise<boolean> {
@@ -137,10 +167,12 @@ export function useMessages() {
     loadingNewer,
     hasMoreHistory,
     historyHint,
+    pendingHistoryJobId,
     reset,
     setMessages,
     fetchWindow,
     loadOlder,
+    handleHistoryJobUpdate,
     loadNewer,
   };
 }
