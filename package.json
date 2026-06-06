@@ -18,6 +18,7 @@
     "build": "vite build",
     "db:generate": "drizzle-kit generate",
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/web.ts\" \"vite\"",
+    "test": "tsx --test src/db.test.ts",
     "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit",
     "viewer": "tsx src/web.ts",
     "web": "tsx src/web.ts"
