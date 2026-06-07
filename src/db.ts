@@ -14,8 +14,8 @@ const {
   users,
   messages,
   messageAssets,
-  crawlState,
   historyJobs,
+  crawlSessions,
   userProfiles,
   groupMembers,
   proxyCache,
@@ -140,12 +140,15 @@ export interface HistoryJobRecord {
   accountId: string;
   groupId: string;
   status: HistoryJobStatus;
+  jobKind: string;
   requestCount: number;
   requestedPages: number;
   fetchedCount: number;
   savedCount: number;
   exhausted: boolean;
   cursorMid?: string;
+  targetMid?: string;
+  sessionId?: number;
   error?: string;
   createdAt: number;
   startedAt?: number;
@@ -153,9 +156,44 @@ export interface HistoryJobRecord {
   updatedAt: number;
 }
 
+export interface CrawlSessionRecord {
+  id: number;
+  accountId: string;
+  groupId: string;
+  sessionNewest: string;
+  sessionOldest: string;
+  gapFilledAt?: number;
+  lastPollAt?: number;
+  lastHistoryAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GapRecord {
+  sessionId: number;
+  cursorMid: string;
+  targetMid: string;
+}
+
 interface ParsedSearchQuery {
   senderTerms: string[];
   textTerms: string[];
+}
+
+function mapCrawlSessionRow(row: Record<string, unknown> | undefined): CrawlSessionRecord | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    accountId: String(row.accountId),
+    groupId: String(row.groupId),
+    sessionNewest: String(row.sessionNewest),
+    sessionOldest: String(row.sessionOldest),
+    gapFilledAt: row.gapFilledAt == null ? undefined : Number(row.gapFilledAt),
+    lastPollAt: row.lastPollAt == null ? undefined : Number(row.lastPollAt),
+    lastHistoryAt: row.lastHistoryAt == null ? undefined : Number(row.lastHistoryAt),
+    createdAt: Number(row.createdAt || 0),
+    updatedAt: Number(row.updatedAt || 0),
+  };
 }
 
 function mapHistoryJobRow(row: Record<string, unknown> | undefined): HistoryJobRecord | undefined {
@@ -165,12 +203,15 @@ function mapHistoryJobRow(row: Record<string, unknown> | undefined): HistoryJobR
     accountId: String(row.accountId),
     groupId: String(row.groupId),
     status: String(row.status) as HistoryJobStatus,
+    jobKind: row.jobKind == null ? 'manual' : String(row.jobKind),
     requestCount: Number(row.requestCount || 0),
     requestedPages: Number(row.requestedPages || 0),
     fetchedCount: Number(row.fetchedCount || 0),
     savedCount: Number(row.savedCount || 0),
     exhausted: Number(row.exhausted || 0) !== 0,
     cursorMid: row.cursorMid == null ? undefined : String(row.cursorMid),
+    targetMid: row.targetMid == null ? undefined : String(row.targetMid),
+    sessionId: row.sessionId == null ? undefined : Number(row.sessionId),
     error: row.error == null ? undefined : String(row.error),
     createdAt: Number(row.createdAt || 0),
     startedAt: row.startedAt == null ? undefined : Number(row.startedAt),
@@ -344,7 +385,7 @@ export class ChatDatabase {
       this.db.update(messages).set({ accountId: newId }).where(eq(messages.accountId, oldId)).run();
       this.db.update(users).set({ accountId: newId }).where(eq(users.accountId, oldId)).run();
       this.db.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).run();
-      this.db.update(crawlState).set({ accountId: newId }).where(eq(crawlState.accountId, oldId)).run();
+      this.db.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).run();
       this.db.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).run();
       this.db.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).run();
     })();
@@ -382,6 +423,16 @@ export class ChatDatabase {
   }
 
   listGroups(accountId?: string): Array<Record<string, unknown>> {
+    const latestSessionSq = this.db
+      .select({
+        maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
+        accountId: crawlSessions.accountId,
+        groupId: crawlSessions.groupId,
+      })
+      .from(crawlSessions)
+      .groupBy(crawlSessions.accountId, crawlSessions.groupId)
+      .as('latest_sess');
+
     return this.db
       .select({
         accountId: groups.accountId,
@@ -391,19 +442,21 @@ export class ChatDatabase {
         messageCount: sql<number>`count(${messages.messageId})`,
         firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
-        newestMid: crawlState.newestMid,
-        oldestMid: crawlState.oldestMid,
-        lastPollAt: crawlState.lastPollAt,
+        newestMid: crawlSessions.sessionNewest,
+        oldestMid: crawlSessions.sessionOldest,
+        lastPollAt: crawlSessions.lastPollAt,
+        gapFilledAt: crawlSessions.gapFilledAt,
       })
       .from(groups)
       .leftJoin(
         messages,
         and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
       )
-      .leftJoin(
-        crawlState,
-        and(eq(crawlState.accountId, groups.accountId), eq(crawlState.groupId, groups.groupId)),
-      )
+      .leftJoin(latestSessionSq, and(
+        eq(latestSessionSq.accountId, groups.accountId),
+        eq(latestSessionSq.groupId, groups.groupId),
+      ))
+      .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
       .where(accountId ? eq(groups.accountId, accountId) : undefined)
       .groupBy(groups.accountId, groups.groupId)
       .orderBy(asc(groups.name))
@@ -760,38 +813,84 @@ export class ChatDatabase {
       .run();
   }
 
+  latestSession(accountId: string, groupId: string): CrawlSessionRecord | undefined {
+    const row = this.db
+      .select()
+      .from(crawlSessions)
+      .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
+      .orderBy(desc(crawlSessions.createdAt), desc(crawlSessions.id))
+      .limit(1)
+      .get();
+    return mapCrawlSessionRow(row as unknown as Record<string, unknown> | undefined);
+  }
+
+  newestMessageId(accountId: string, groupId: string): string | undefined {
+    const row = this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
+      .orderBy(desc(messages.messageTime), sql`CAST(message_id AS INTEGER) DESC`)
+      .limit(1)
+      .get();
+    return row?.messageId;
+  }
+
+  // newestMid is intentionally ignored — session_newest is immutable; the actual
+  // running newest is always read live from the messages table via newestMessageId().
+  // oldestMid only moves backward (MIN semantics).
   updateState(accountId: string, groupId: string, patch: { newestMid?: string; oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): void {
+    const session = this.latestSession(accountId, groupId);
+    if (!session) return;
+    const now = Math.floor(Date.now() / 1000);
+
+    const sessionOldest =
+      patch.oldestMid != null && BigInt(patch.oldestMid) < BigInt(session.sessionOldest)
+        ? patch.oldestMid
+        : undefined;
+
+    if (sessionOldest == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
+
     this.db
-      .insert(crawlState)
-      .values({
-        accountId,
-        groupId,
-        newestMid: patch.newestMid ?? null,
-        oldestMid: patch.oldestMid ?? null,
-        lastHistoryAt: patch.lastHistoryAt ?? null,
-        lastPollAt: patch.lastPollAt ?? null,
-        updatedAt: sql`unixepoch()`,
+      .update(crawlSessions)
+      .set({
+        ...(sessionOldest != null ? { sessionOldest } : {}),
+        ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
+        ...(patch.lastPollAt != null ? { lastPollAt: patch.lastPollAt } : {}),
+        updatedAt: now,
       })
-      .onConflictDoUpdate({
-        target: [crawlState.accountId, crawlState.groupId],
-        set: {
-          newestMid: sql`coalesce(excluded.newest_mid, crawl_state.newest_mid)`,
-          oldestMid: sql`coalesce(excluded.oldest_mid, crawl_state.oldest_mid)`,
-          lastHistoryAt: sql`coalesce(excluded.last_history_at, crawl_state.last_history_at)`,
-          lastPollAt: sql`coalesce(excluded.last_poll_at, crawl_state.last_poll_at)`,
-          updatedAt: sql`unixepoch()`,
-        },
-      })
+      .where(eq(crawlSessions.id, session.id))
       .run();
   }
 
-  getState(accountId: string, groupId: string): { newestMid?: string; oldestMid?: string } {
-    const row = this.db
-      .select({ newestMid: crawlState.newestMid, oldestMid: crawlState.oldestMid })
-      .from(crawlState)
-      .where(and(eq(crawlState.accountId, accountId), eq(crawlState.groupId, groupId)))
-      .get();
-    return { newestMid: row?.newestMid ?? undefined, oldestMid: row?.oldestMid ?? undefined };
+  getState(accountId: string, groupId: string): { newestMid?: string; oldestMid?: string; lastPollAt?: number; lastHistoryAt?: number } {
+    const session = this.latestSession(accountId, groupId);
+    if (!session) return {};
+    return {
+      newestMid: session.sessionNewest,
+      oldestMid: session.sessionOldest,
+      lastPollAt: session.lastPollAt,
+      lastHistoryAt: session.lastHistoryAt,
+    };
+  }
+
+  sealGap(sessionId: number): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db
+      .update(crawlSessions)
+      .set({ gapFilledAt: now, updatedAt: now })
+      .where(eq(crawlSessions.id, sessionId))
+      .run();
+  }
+
+  pruneOldSessions(accountId: string, groupId: string, keepCount = 10): void {
+    const sessions = this.listSessions(accountId, groupId);
+    if (sessions.length <= keepCount) return;
+    const candidates = sessions.slice(0, sessions.length - keepCount);
+    for (const s of candidates) {
+      if (s.gapFilledAt != null) {
+        this.db.delete(crawlSessions).where(eq(crawlSessions.id, s.id)).run();
+      }
+    }
   }
 
   getActiveHistoryJob(accountId: string, groupId: string): HistoryJobRecord | undefined {
@@ -816,8 +915,7 @@ export class ChatDatabase {
     const existing = this.getActiveHistoryJob(accountId, groupId);
     if (existing) return existing;
 
-    const state = this.getState(accountId, groupId);
-    const cursorMid = state.oldestMid || this.oldestMessageId(accountId, groupId) || '0';
+    const cursorMid = this.oldestMessageId(accountId, groupId) || '0';
     const result = this.db
       .insert(historyJobs)
       .values({
@@ -849,7 +947,11 @@ export class ChatDatabase {
         .select({ id: historyJobs.id })
         .from(historyJobs)
         .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'queued')))
-        .orderBy(asc(historyJobs.createdAt), asc(historyJobs.id))
+        .orderBy(
+          sql`CASE WHEN ${historyJobs.jobKind} = 'catchup' THEN 0 ELSE 1 END`,
+          asc(historyJobs.createdAt),
+          asc(historyJobs.id),
+        )
         .limit(1)
         .get();
       if (!row) return;
@@ -923,6 +1025,132 @@ export class ChatDatabase {
     return rows
       .map((row) => mapHistoryJobRow(row as unknown as Record<string, unknown>))
       .filter((row): row is HistoryJobRecord => Boolean(row));
+  }
+
+  updateHistoryJobCursor(id: number, cursorMid: string): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db
+      .update(historyJobs)
+      .set({ cursorMid, updatedAt: now })
+      .where(eq(historyJobs.id, id))
+      .run();
+  }
+
+  resetRunningJobs(accountId: string): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db
+      .update(historyJobs)
+      .set({ status: 'queued', startedAt: null, updatedAt: now })
+      .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'running')))
+      .run();
+  }
+
+  createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): CrawlSessionRecord {
+    const now = Math.floor(Date.now() / 1000);
+    const prev = this.latestSession(accountId, groupId);
+    // Seal immediately when: first session ever, or first page already covers the gap.
+    const gapFilledAt = (!prev || BigInt(sessionOldest) <= BigInt(prev.sessionNewest)) ? now : null;
+
+    const result = this.db
+      .insert(crawlSessions)
+      .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: now, updatedAt: now })
+      .run();
+    const row = this.db
+      .select()
+      .from(crawlSessions)
+      .where(eq(crawlSessions.id, Number(result.lastInsertRowid)))
+      .get();
+    const session = mapCrawlSessionRow(row as unknown as Record<string, unknown>) as CrawlSessionRecord;
+    this.pruneOldSessions(accountId, groupId);
+    return session;
+  }
+
+  updateSessionOldest(sessionId: number, sessionOldest: string): void {
+    const now = Math.floor(Date.now() / 1000);
+    this.db
+      .update(crawlSessions)
+      .set({ sessionOldest, updatedAt: now })
+      .where(eq(crawlSessions.id, sessionId))
+      .run();
+  }
+
+  listSessions(accountId: string, groupId: string): CrawlSessionRecord[] {
+    const rows = this.db
+      .select()
+      .from(crawlSessions)
+      .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
+      .orderBy(asc(crawlSessions.createdAt), asc(crawlSessions.id))
+      .all();
+    return rows
+      .map((row) => mapCrawlSessionRow(row as unknown as Record<string, unknown>))
+      .filter((row): row is CrawlSessionRecord => Boolean(row));
+  }
+
+  findGaps(accountId: string, groupId: string): GapRecord[] {
+    const sessions = this.listSessions(accountId, groupId);
+    const gaps: GapRecord[] = [];
+    for (let i = 1; i < sessions.length; i++) {
+      if (sessions[i].gapFilledAt == null) {
+        gaps.push({
+          sessionId: sessions[i].id,
+          cursorMid: sessions[i].sessionOldest,
+          targetMid: sessions[i - 1].sessionNewest,
+        });
+      }
+    }
+    return gaps;
+  }
+
+  enqueueCatchupJob(opts: {
+    accountId: string;
+    groupId: string;
+    cursorMid: string;
+    targetMid: string;
+    sessionId: number;
+    requestCount: number;
+  }): HistoryJobRecord {
+    const existing = this.getActiveCatchupJobForSession(opts.sessionId);
+    if (existing) return existing;
+
+    const now = Math.floor(Date.now() / 1000);
+    const result = this.db
+      .insert(historyJobs)
+      .values({
+        accountId: opts.accountId,
+        groupId: opts.groupId,
+        status: 'queued',
+        jobKind: 'catchup',
+        requestCount: opts.requestCount,
+        requestedPages: 0,
+        fetchedCount: 0,
+        savedCount: 0,
+        exhausted: 0,
+        cursorMid: opts.cursorMid,
+        targetMid: opts.targetMid,
+        sessionId: opts.sessionId,
+        error: null,
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        updatedAt: now,
+      })
+      .run();
+    return this.getHistoryJob(Number(result.lastInsertRowid)) as HistoryJobRecord;
+  }
+
+  getActiveCatchupJobForSession(sessionId: number): HistoryJobRecord | undefined {
+    const row = this.db
+      .select()
+      .from(historyJobs)
+      .where(
+        and(
+          eq(historyJobs.sessionId, sessionId),
+          inArray(historyJobs.status, ['queued', 'running']),
+        ),
+      )
+      .limit(1)
+      .get();
+    return mapHistoryJobRow(row as unknown as Record<string, unknown> | undefined);
   }
 
   getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {

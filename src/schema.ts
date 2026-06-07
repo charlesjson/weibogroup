@@ -92,19 +92,6 @@ export const messageAssets = sqliteTable(
   (t) => [unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey)],
 );
 
-export const crawlState = sqliteTable(
-  'crawl_state',
-  {
-    accountId: text('account_id').notNull(),
-    groupId: text('group_id').notNull(),
-    newestMid: text('newest_mid'),
-    oldestMid: text('oldest_mid'),
-    lastHistoryAt: integer('last_history_at'),
-    lastPollAt: integer('last_poll_at'),
-    updatedAt: integer('updated_at').notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
-);
 
 export const historyJobs = sqliteTable(
   'history_jobs',
@@ -113,12 +100,15 @@ export const historyJobs = sqliteTable(
     accountId: text('account_id').notNull(),
     groupId: text('group_id').notNull(),
     status: text('status').notNull().default('queued'),
+    jobKind: text('job_kind').notNull().default('manual'),
     requestCount: integer('request_count').notNull().default(20),
     requestedPages: integer('requested_pages').notNull().default(1),
     fetchedCount: integer('fetched_count').notNull().default(0),
     savedCount: integer('saved_count').notNull().default(0),
     exhausted: integer('exhausted').notNull().default(0),
     cursorMid: text('cursor_mid'),
+    targetMid: text('target_mid'),
+    sessionId: integer('session_id'),
     error: text('error'),
     createdAt: integer('created_at').notNull(),
     startedAt: integer('started_at'),
@@ -128,6 +118,29 @@ export const historyJobs = sqliteTable(
   (t) => [
     index('idx_history_jobs_status_created').on(t.status, t.createdAt),
     index('idx_history_jobs_account_group_updated').on(t.accountId, t.groupId, t.updatedAt),
+  ],
+);
+
+export const crawlSessions = sqliteTable(
+  'crawl_sessions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    // A: newest message ID when this session started — immutable after creation.
+    sessionNewest: text('session_newest').notNull(),
+    // B: oldest message ID reached so far; decreases as history / gap-fill progresses.
+    sessionOldest: text('session_oldest').notNull(),
+    // NULL  → gap to the previous session is not yet filled.
+    // non-NULL → gap is sealed; value is the unix timestamp when it was confirmed.
+    gapFilledAt: integer('gap_filled_at'),
+    lastPollAt: integer('last_poll_at'),
+    lastHistoryAt: integer('last_history_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_crawl_sessions_account_group').on(t.accountId, t.groupId, t.createdAt),
   ],
 );
 

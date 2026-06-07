@@ -427,7 +427,7 @@ describe('renameAccount', () => {
     db.upsertAccount({ accountId: 'old', profileDir: '/tmp' });
     db.upsertGroup('old', 'g1', 'G1');
     db.upsertMessage({ accountId: 'old', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'x', rawJson: {} });
-    db.updateState('old', 'g1', { newestMid: '1' });
+    db.createSession('old', 'g1', '1', '1');
 
     db.renameAccount('old', 'new');
 
@@ -477,7 +477,7 @@ describe('listGroups', () => {
   test('includes crawl state fields when present', () => {
     const db = makeDb();
     seedAccount(db); seedGroup(db);
-    db.updateState('acc1', 'g1', { newestMid: '500', oldestMid: '100' });
+    db.createSession('acc1', 'g1', '500', '100');
     const g = db.listGroups('acc1')[0];
     assert.equal(g.newestMid, '500');
     assert.equal(g.oldestMid, '100');

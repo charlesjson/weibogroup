@@ -252,8 +252,9 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
 }
 
 async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup): Promise<void> {
-  const state = db.getState(group.accountId, group.id);
-  let max = state.oldestMid || '0';
+  // Always start from the actual oldest message in the DB (not a cached value), so
+  // every restart continues exactly where the previous history crawl left off.
+  let max = db.oldestMessageId(group.accountId, group.id) || '0';
 
   for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
     const result = await queryGroupMessages(page, group.id, max, config.queryCount);
@@ -299,43 +300,41 @@ async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publi
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
 }
 
-async function catchUpGap(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup): Promise<void> {
-  const state = db.getState(group.accountId, group.id);
-  const knownNewest = state.newestMid;
+async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup): Promise<void> {
+  const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
+  const messages = result.messages || [];
+  if (!messages.length) return;
 
-  if (!knownNewest) {
-    await pollLatest(db, page, config, publisher, group, 'startup');
-    return;
+  // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
+  const saved = await persistMessages(db, page, group, messages);
+  if (saved > 0) await publishLatestUpdate(publisher, group, messages, 'startup');
+
+  const A_new = maxMid(messages);
+  const oldest1 = minMid(messages);
+  if (!A_new || !oldest1) return;
+
+  // Record this startup as a new session row: A = newest now, B = oldest in first page.
+  // B will decrease toward A of the previous session as the catch-up job runs.
+  db.createSession(group.accountId, group.id, A_new, oldest1);
+
+  // Detect gaps between every pair of adjacent sessions and queue fill jobs.
+  const gaps = db.findGaps(group.accountId, group.id);
+  for (const gap of gaps) {
+    const existing = db.getActiveCatchupJobForSession(gap.sessionId);
+    if (existing) {
+      console.log(`[${group.accountId}/${group.name}] session #${gap.sessionId} catch-up already active (job #${existing.id})`);
+      continue;
+    }
+    const job = db.enqueueCatchupJob({
+      accountId: group.accountId,
+      groupId: group.id,
+      cursorMid: gap.cursorMid,
+      targetMid: gap.targetMid,
+      sessionId: gap.sessionId,
+      requestCount: config.queryCount,
+    });
+    console.log(`[${group.accountId}/${group.name}] gap session #${gap.sessionId} [target=${gap.targetMid} cursor=${gap.cursorMid}], catch-up job #${job.id} queued`);
   }
-
-  const knownNewestBigInt = BigInt(knownNewest);
-  const MAX_CATCHUP_PAGES = 50;
-  let max = '0';
-  let totalFetched = 0;
-  let totalSaved = 0;
-  let firstBatch: WeiboMessage[] | null = null;
-
-  for (let pageNo = 0; pageNo < MAX_CATCHUP_PAGES; pageNo++) {
-    const result = await queryGroupMessages(page, group.id, max, config.queryCount);
-    const messages = result.messages || [];
-    if (!messages.length) break;
-
-    if (firstBatch === null) firstBatch = messages;
-    totalFetched += messages.length;
-    const saved = await persistMessages(db, page, group, messages);
-    totalSaved += saved;
-    const oldest = minMid(messages);
-    const newest = maxMid(messages);
-    console.log(`[${group.accountId}/${group.name}] catch-up page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest} newest=${newest} target=${knownNewest}`);
-
-    if (!oldest || BigInt(oldest) <= knownNewestBigInt) break;
-    if (oldest === max) break;
-    max = oldest;
-    await page.waitForTimeout(500);
-  }
-
-  console.log(`[${group.accountId}/${group.name}] catch-up done: total=${totalFetched} saved=${totalSaved}`);
-  if (totalSaved > 0 && firstBatch) await publishLatestUpdate(publisher, group, firstBatch, 'startup-catchup');
 }
 
 async function publishHistoryJobUpdate(
@@ -404,7 +403,9 @@ async function processHistoryJobs(
         cursorMid: cursor,
       });
 
-      for (let pageNo = 0; pageNo < job.requestedPages; pageNo += 1) {
+      // catchup jobs run until targetMid is reached, ignoring requestedPages.
+      const maxPages = job.jobKind === 'catchup' ? Number.MAX_SAFE_INTEGER : job.requestedPages;
+      for (let pageNo = 0; pageNo < maxPages; pageNo += 1) {
         if (shouldStop()) break;
         let result = await queryGroupMessages(page, group.id, cursor, job.requestCount);
         let messages = result.messages || [];
@@ -430,11 +431,25 @@ async function processHistoryJobs(
           break;
         }
 
+        // For catch-up jobs: stop when we reach (or pass) the target session's newest mid.
+        if (job.jobKind === 'catchup' && job.targetMid && BigInt(oldest) <= BigInt(job.targetMid)) {
+          exhausted = true;
+          cursor = job.targetMid;
+          break;
+        }
+
         cursor = oldest;
-        db.updateState(group.accountId, group.id, {
-          oldestMid: cursor,
-          lastHistoryAt: Math.floor(Date.now() / 1000),
-        });
+
+        if (job.jobKind === 'catchup') {
+          // Track cursor in the job row itself (crash-safe) and update session_oldest.
+          db.updateHistoryJobCursor(job.id, cursor);
+          if (job.sessionId != null) db.updateSessionOldest(job.sessionId, cursor);
+        } else {
+          db.updateState(group.accountId, group.id, {
+            oldestMid: cursor,
+            lastHistoryAt: Math.floor(Date.now() / 1000),
+          });
+        }
 
         if (pageNo + 1 < job.requestedPages) await page.waitForTimeout(1200);
       }
@@ -445,19 +460,30 @@ async function processHistoryJobs(
         exhausted,
         cursorMid: cursor,
       });
+
+      // For catch-up jobs: seal gap_filled_at so findGaps() stops treating this pair as a gap.
+      if (job.jobKind === 'catchup' && exhausted && job.sessionId != null) {
+        db.sealGap(job.sessionId);
+        console.log(
+          `[${account.id}/${group.name}] gap sealed:` +
+          ` session #${job.sessionId}` +
+          ` [${job.targetMid} → ${job.cursorMid ?? '?'}]` +
+          ` fetched=${fetchedCount} saved=${savedCount}`,
+        );
+      }
+
       if (savedCount > 0) {
-        const state = db.getState(group.accountId, group.id);
         await publisher.publishGroupUpdated({
           type: 'group-updated',
           accountId: group.accountId,
           groupId: group.id,
-          newestMessageId: state.newestMid ?? undefined,
+          newestMessageId: db.newestMessageId(group.accountId, group.id),
           lastMessageTime: lastBatch
             .map((message) => (typeof message.time === 'number' ? message.time : Number(message.time || 0)))
             .filter((value) => Number.isFinite(value))
             .sort((a, b) => a - b)
             .at(-1),
-          source: 'history-job',
+          source: job.jobKind === 'catchup' ? 'catchup-job' : 'history-job',
         });
       }
       if (completed) {
@@ -551,8 +577,11 @@ async function runAccountWorker(
     const groups = scheduler.groups();
     console.log(`[${account.id}] tracking ${groups.length} group(s)`);
 
+    db.resetRunningJobs(account.id);
+    // initSession first: creates session row and queues gap-fill jobs before crawlHistory
+    // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
+    for (const group of groups) await initSessionAndQueueGapFills(db, page, config, publisher, group);
     for (const group of groups) await crawlHistory(db, page, config, group);
-    for (const group of groups) await catchUpGap(db, page, config, publisher, group);
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
     for (const group of groups) {
