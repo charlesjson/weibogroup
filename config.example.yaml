@@ -1,0 +1,41 @@
+# 微博群聊爬虫配置
+
+chatUrl: "https://api.weibo.com/chat#/chat"
+
+accounts:
+  - id: default
+    label: 默认账号
+    profileDir: .weibo-profile   # 浏览器 profile 目录（相对路径或绝对路径）
+    enabled: true
+    targetGroups:
+      - name: 茧房建筑师协会
+        id: "4761715839862414"
+        tracked: true
+
+databasePath: data/weibo-chat.sqlite
+captureDir: captures
+
+# 轮询间隔（毫秒），realtime 模式下作为兜底
+pollIntervalMs: 15000
+
+# 是否启用 Bayeux long-polling 实时监听
+realtimeEnabled: true
+realtimeConnectTimeoutMs: 30000
+
+# 每次启动向历史翻的最大页数（每页 queryCount 条）
+historyScrollPages: 300
+
+# 每次 API 请求拉取的消息数
+queryCount: 20
+
+webPort: 8787
+headless: true
+
+# 指定 Chromium 路径（留空则由 Playwright 自动查找）
+# executablePath: /usr/bin/chromium
+
+chromiumArgs: []
+
+# Redis（可选，用于 collector → viewer 实时推送）
+# redisUrl: redis://localhost:6379
+redisChannel: weibogroup:group-updates

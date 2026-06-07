@@ -12,7 +12,7 @@ services:
     depends_on:
       - redis
     environment:
-      WEIBO_CHAT_CONFIG: /app/config/config.json
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "collector", "--", "--no-history"]
     volumes:
       - ./config:/app/config
@@ -27,7 +27,7 @@ services:
     depends_on:
       - redis
     environment:
-      WEIBO_CHAT_CONFIG: /app/config/config.json
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "viewer"]
     volumes:
       - ./config:/app/config:ro

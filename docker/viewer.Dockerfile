@@ -19,6 +19,6 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY drizzle ./drizzle
 COPY --from=builder /app/public ./public
-COPY config.example.json README.md ./
+COPY config.example.yaml README.md ./
 RUN mkdir -p /app/config /app/data
 CMD ["npm", "run", "viewer"]

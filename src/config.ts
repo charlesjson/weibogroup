@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { load as loadYaml } from 'js-yaml';
 
 export interface TargetGroupConfig {
   name: string;
@@ -34,8 +35,9 @@ export interface AppConfig {
   redisChannel: string;
 }
 
-export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.example.json'): AppConfig {
-  const raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<AppConfig>;
+export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.example.yaml'): AppConfig {
+  const text = readFileSync(path, 'utf8');
+  const raw = (path.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig>;
   const legacyGroups = raw.targetGroups?.length ? raw.targetGroups : [{ name: '茧房建筑师协会', id: '4761715839862414' }];
   const accounts = raw.accounts?.length
     ? raw.accounts
