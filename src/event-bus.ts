@@ -23,11 +23,18 @@ export interface HistoryJobUpdateEvent {
   error?: string;
 }
 
-export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent;
+export interface AccountStatusEvent {
+  type: 'account-status';
+  accountId: string;
+  online: boolean;
+}
+
+export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountStatusEvent;
 
 export interface EventPublisher {
   publishGroupUpdated(event: GroupUpdateEvent): Promise<void>;
   publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void>;
+  publishAccountStatus(event: AccountStatusEvent): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -62,6 +69,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     return {
       async publishGroupUpdated() {},
       async publishHistoryJobUpdated() {},
+      async publishAccountStatus() {},
       async close() {},
     };
   }
@@ -80,6 +88,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     return {
       async publishGroupUpdated() {},
       async publishHistoryJobUpdated() {},
+      async publishAccountStatus() {},
       async close() {},
     };
   }
@@ -90,6 +99,10 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
       await client.publish(config.redisChannel, JSON.stringify(event));
     },
     async publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void> {
+      if (!client.isOpen) return;
+      await client.publish(config.redisChannel, JSON.stringify(event));
+    },
+    async publishAccountStatus(event: AccountStatusEvent): Promise<void> {
       if (!client.isOpen) return;
       await client.publish(config.redisChannel, JSON.stringify(event));
     },
@@ -133,6 +146,7 @@ export async function createEventSubscriber(
           && payload.accountId
           && payload.groupId
         ) onEvent(payload);
+        if (payload?.type === 'account-status' && payload.accountId) onEvent(payload);
       } catch (error) {
         onStatus?.(`event subscriber payload error: ${error instanceof Error ? error.message : String(error)}`);
       }

@@ -13,7 +13,7 @@ import { readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
-const { accounts, loadAccounts } = useAccounts();
+const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
 const { groups, loadGroups, setTracked } = useGroups();
 const { messages, historyHint, reset, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
@@ -177,6 +177,11 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 }
 
 useWebSocket((event: RealtimeEvent) => {
+  if (event.type === 'account-status') {
+    handleAccountStatus(event);
+    return;
+  }
+
   if (event.accountId !== activeAccountId.value) return;
 
   if (event.type === 'history-job-updated') {

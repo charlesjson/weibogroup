@@ -111,7 +111,8 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     if (!isRecord(value)) return;
 
     const fid = asString(value.fid ?? value.fidstr);
-    if (fid) {
+    // _mblog fids (e.g. "232532_mblog") are hot-page blog references, not file uploads.
+    if (fid && !fid.endsWith('_mblog')) {
       add({ assetType: 'fid', assetKey: fid, rawJson: value });
     }
 

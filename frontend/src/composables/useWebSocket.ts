@@ -13,7 +13,11 @@ export function useWebSocket(onEvent: (event: RealtimeEvent) => void) {
     socket.addEventListener('message', (event) => {
       try {
         const payload = JSON.parse(event.data as string) as RealtimeEvent;
-        if (payload.type === 'group-updated' || payload.type === 'history-job-updated') onEvent(payload);
+        if (
+          payload.type === 'group-updated' ||
+          payload.type === 'history-job-updated' ||
+          payload.type === 'account-status'
+        ) onEvent(payload);
       } catch {
         // ignore malformed frames
       }

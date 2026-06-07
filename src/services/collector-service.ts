@@ -571,6 +571,8 @@ async function runAccountWorker(
       account.id = userId;
     }
     await syncContactGroups(db, page, account);
+    await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true });
+    console.log(`[${account.id}] session online`);
 
     const scheduler = createLatestScheduler(db, page, config, publisher, account);
     await scheduler.refreshGroups();
@@ -607,9 +609,11 @@ async function runAccountWorker(
       });
     }
 
-    const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000; // every hour
+    const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000;
+    const HEARTBEAT_INTERVAL_MS = 30_000;
     let nextPollAt = Date.now() + config.pollIntervalMs;
     let nextProfileSyncAt = Date.now() + PROFILE_SYNC_INTERVAL_MS;
+    let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
 
     while (!shouldStop()) {
       await processHistoryJobs(db, page, config, publisher, account, shouldStop).catch((error) => {
@@ -623,6 +627,11 @@ async function runAccountWorker(
         await syncAccountCookies(db, context, account.id).catch(() => undefined);
         await syncContactGroups(db, page, account).catch(() => undefined);
         await scheduler.triggerAll('fallback-timer');
+      }
+
+      if (now >= nextHeartbeatAt) {
+        nextHeartbeatAt = now + HEARTBEAT_INTERVAL_MS;
+        await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true }).catch(() => undefined);
       }
 
       if (now >= nextProfileSyncAt) {
@@ -643,6 +652,8 @@ async function runAccountWorker(
     await realtimeDone?.catch(() => undefined);
     await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
+    await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: false }).catch(() => undefined);
+    console.log(`[${account.id}] session offline`);
   }
 }
 

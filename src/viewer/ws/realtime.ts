@@ -15,6 +15,8 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
 } {
   const realtimeStateCache = new Map<string, string>();
   let lastHistoryJobUpdatedAt = 0;
+  const accountLastHeartbeat = new Map<string, number>(); // accountId → ms timestamp
+  const ACCOUNT_OFFLINE_MS = 90_000;
 
   function broadcast(payload: RealtimeEvent | { type: 'ready' }): void {
     for (const ws of context.websocketClients) sendSocket(ws, payload);
@@ -77,16 +79,26 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     registerConnection,
     startPollingFallback(): NodeJS.Timeout {
       refreshRealtimeStates();
-      // Advance the job cursor to now so we don't re-broadcast historical jobs
-      // (only changes that occur after polling starts should be sent to clients)
       lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
       return setInterval(() => {
         refreshRealtimeStates();
         refreshHistoryJobs();
+        // Emit offline for accounts whose heartbeat has gone stale.
+        const now = Date.now();
+        for (const [accountId, lastSeen] of accountLastHeartbeat) {
+          if (now - lastSeen > ACCOUNT_OFFLINE_MS) {
+            accountLastHeartbeat.delete(accountId);
+            broadcast({ type: 'account-status', accountId, online: false });
+          }
+        }
       }, 2000);
     },
     async startSubscriber() {
       return createEventSubscriber(context.config, (event) => {
+        if (event.type === 'account-status') {
+          if (event.online) accountLastHeartbeat.set(event.accountId, Date.now());
+          else accountLastHeartbeat.delete(event.accountId);
+        }
         broadcast(event);
       }, (message) => console.log(`[viewer] ${message}`));
     },

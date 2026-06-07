@@ -6,6 +6,7 @@ export interface Account {
   profileDir?: string;
   groupCount?: number;
   messageCount?: number;
+  online?: boolean;
 }
 
 export interface Group {
@@ -84,7 +85,13 @@ export interface HistoryJobUpdateEvent {
   error?: string;
 }
 
-export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent;
+export interface AccountStatusEvent {
+  type: 'account-status';
+  accountId: string;
+  online: boolean;
+}
+
+export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountStatusEvent;
 
 export interface UserProfile {
   uid: string;

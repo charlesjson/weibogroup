@@ -27,8 +27,8 @@ function toggle(): void { collapsed.value = !collapsed.value; }
         :key="account.accountId"
         type="button"
         class="account-button"
-        :class="{ active: account.accountId === activeAccountId }"
-        :title="account.screenName ?? account.label ?? account.accountId"
+        :class="{ active: account.accountId === activeAccountId, offline: account.online === false }"
+        :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ' (离线)' : '')"
         @click="emit('select', account.accountId)"
       >
         <img
@@ -126,6 +126,8 @@ function toggle(): void { collapsed.value = !collapsed.value; }
 
 .account-button:hover:not(.active) { background: var(--color-wash); }
 .account-button.active { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.account-button.offline { opacity: 0.45; filter: grayscale(0.8); }
+.account-button.offline:hover:not(.active) { opacity: 0.65; }
 
 .avatar {
   width: 34px;

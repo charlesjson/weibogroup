@@ -1,6 +1,6 @@
 import { ref } from 'vue';
 import { fetchJson } from '../utils/api';
-import type { Account } from '../types';
+import type { Account, AccountStatusEvent } from '../types';
 
 export function useAccounts() {
   const accounts = ref<Account[]>([]);
@@ -10,5 +10,10 @@ export function useAccounts() {
     accounts.value = data.accounts ?? [];
   }
 
-  return { accounts, loadAccounts };
+  function handleAccountStatus(event: AccountStatusEvent): void {
+    const account = accounts.value.find((a) => a.accountId === event.accountId);
+    if (account) account.online = event.online;
+  }
+
+  return { accounts, loadAccounts, handleAccountStatus };
 }
