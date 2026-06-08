@@ -1,10 +1,9 @@
-import { normalizeMessage } from '../../normalizer.js';
-import type { GroupUpdateEvent } from '../../event-bus.js';
+import type { GroupUpdateEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
+import { queryMessagesUrl, sendMessageUrl, metaQueryUrl } from '../../weibo/urls.js';
+import { persistBatch } from '../../weibo/persist.js';
 
-function isAllowedAssetUrl(assetUrl: URL): boolean {
-  return assetUrl.hostname === 'upload.api.weibo.com' || assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com');
-}
+// ── Cookie helpers (viewer-specific — collector uses browser cookies) ─────────
 
 function cookieHeaderFor(account: Record<string, unknown>, assetUrl: URL): string {
   const raw = account.cookiesJson;
@@ -63,34 +62,15 @@ export async function fetchWeiboJson(
   return parsed;
 }
 
-export async function syncLatestGroupMessages(context: ViewerContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
-  const url = new URL('https://api.weibo.com/webim/groupchat/query_messages.json');
-  url.searchParams.set('convert_emoji', '1');
-  url.searchParams.set('query_sender', '1');
-  url.searchParams.set('count', '20');
-  url.searchParams.set('id', groupId);
-  url.searchParams.set('max_mid', '0');
-  url.searchParams.set('source', '209678993');
-  url.searchParams.set('t', String(Date.now()));
+// ── Message sync / fetch (shared persistBatch replaces inline loops) ──────────
 
+export async function syncLatestGroupMessages(context: ViewerContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
+  const url = queryMessagesUrl(groupId, '0', 20);
   const result = await fetchWeiboJson(context, accountId, url);
   const messages = Array.isArray(result?.messages) ? result.messages : [];
-  let newestMessageId: string | undefined;
-  let lastMessageTime: number | undefined;
 
-  for (const raw of messages) {
-    const normalized = normalizeMessage(accountId, groupId, raw);
-    if (normalized.user) context.db.upsertUser(normalized.user);
-    context.db.upsertMessage(normalized.message);
-    for (const asset of normalized.assets) context.db.upsertAsset(asset);
-
-    const messageId = String(normalized.message.messageId);
-    const messageTime = normalized.message.messageTime;
-    if (!newestMessageId || BigInt(messageId) > BigInt(newestMessageId)) newestMessageId = messageId;
-    if (typeof messageTime === 'number' && (!lastMessageTime || messageTime > lastMessageTime)) lastMessageTime = messageTime;
-  }
-
-  return { newestMessageId, lastMessageTime };
+  const p = persistBatch(context.db, accountId, groupId, messages);
+  return { newestMessageId: p.newestMid, lastMessageTime: p.lastMessageTime };
 }
 
 export async function fetchOlderGroupMessages(
@@ -101,47 +81,30 @@ export async function fetchOlderGroupMessages(
 ): Promise<{ fetched: number; oldestMid?: string; exhausted: boolean }> {
   const state = context.db.getState(accountId, groupId);
   const maxMid = state.oldestMid || context.db.oldestMessageId(accountId, groupId) || '0';
-  const url = new URL('https://api.weibo.com/webim/groupchat/query_messages.json');
-  url.searchParams.set('convert_emoji', '1');
-  url.searchParams.set('query_sender', '1');
-  url.searchParams.set('count', String(count));
-  url.searchParams.set('id', groupId);
-  url.searchParams.set('max_mid', maxMid);
-  url.searchParams.set('source', '209678993');
-  url.searchParams.set('t', String(Date.now()));
-
+  const url = queryMessagesUrl(groupId, maxMid, count);
   const result = await fetchWeiboJson(context, accountId, url);
   const messages = Array.isArray(result?.messages) ? result.messages : [];
+
   if (!messages.length) return { fetched: 0, oldestMid: maxMid, exhausted: true };
 
-  let oldestMid: string | undefined;
-  for (const raw of messages) {
-    const normalized = normalizeMessage(accountId, groupId, raw);
-    if (normalized.user) context.db.upsertUser(normalized.user);
-    context.db.upsertMessage(normalized.message);
-    for (const asset of normalized.assets) context.db.upsertAsset(asset);
-    const messageId = String(normalized.message.messageId);
-    if (!oldestMid || BigInt(messageId) < BigInt(oldestMid)) oldestMid = messageId;
-  }
+  const p = persistBatch(context.db, accountId, groupId, messages);
 
-  if (oldestMid && oldestMid !== maxMid) {
+  if (p.oldestMid && p.oldestMid !== maxMid) {
     context.db.updateState(accountId, groupId, {
-      oldestMid,
+      oldestMid: p.oldestMid,
       lastHistoryAt: Math.floor(Date.now() / 1000),
     });
   }
 
   return {
     fetched: messages.length,
-    oldestMid,
-    exhausted: !oldestMid || oldestMid === maxMid,
+    oldestMid: p.oldestMid,
+    exhausted: !p.oldestMid || p.oldestMid === maxMid,
   };
 }
 
 export async function sendGroupTextMessage(context: ViewerContext, accountId: string, groupId: string, content: string): Promise<GroupUpdateEvent> {
-  const url = new URL('https://api.weibo.com/webim/groupchat/send_message.json');
-  url.searchParams.set('source', '209678993');
-  url.searchParams.set('t', String(Date.now()));
+  const url = sendMessageUrl(groupId);
 
   const body = new URLSearchParams({
     id: groupId,
@@ -174,6 +137,8 @@ export async function sendGroupTextMessage(context: ViewerContext, accountId: st
   };
 }
 
+// ── Fid metadata repair ──────────────────────────────────────────────────────
+
 function parseJsonOrJsonp(raw: string): unknown {
   if (!raw) return null;
   const jsonpMatch = raw.match(/^\s*\w[\w.]*\s*\((.+)\)\s*;?\s*$/s);
@@ -192,11 +157,7 @@ async function fetchFidMeta(
   const account = context.db.getAccount(accountId);
   if (!account) throw new Error('Account not found');
 
-  const url = new URL('https://upload.api.weibo.com/2/mss/meta_query.json');
-  url.searchParams.set('source', '209678993');
-  url.searchParams.set('fid', fid);
-  url.searchParams.set('replace', 'false');
-
+  const url = metaQueryUrl(fid);
   const cookie = cookieHeaderFor(account, url);
   if (!cookie) throw new Error('No cookies for account');
 
@@ -251,7 +212,6 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
     } catch {
       failed++;
     }
-    // Small delay to avoid hammering the API
     await new Promise((resolve) => setTimeout(resolve, 120));
   }
 
@@ -259,22 +219,20 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
   return { total: broken.length, updated, failed };
 }
 
+// ── Asset proxy (viewer-specific — needs cookie + cache) ─────────────────────
+
 function isCacheableHost(assetUrl: URL): boolean {
   if (assetUrl.hostname.endsWith('.sinaimg.cn')) return true;
-  // MSS image responses are immutable per fid. Cache them so we don't re-fetch
-  // the same image from Weibo's WAF-protected upload API on every group view —
-  // those bursts are what get throttled with HTTP 418.
   if (assetUrl.hostname === 'upload.api.weibo.com' && assetUrl.pathname.includes('/mss/msget')) return true;
   return false;
 }
 
-// Weibo's upload API throttles request bursts with 418 (and occasionally 429/5xx).
-// Retry a few times with backoff so a transient block doesn't break the image.
+function isAllowedAssetUrl(assetUrl: URL): boolean {
+  return assetUrl.hostname === 'upload.api.weibo.com' || assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com');
+}
+
 const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
 
-// Cap concurrent upstream asset fetches. A group view requests many images at
-// once; firing them all in parallel is what trips Weibo's rate-limiter (418).
-// Serializing to a few at a time keeps us under the threshold.
 const MAX_CONCURRENT_FETCHES = 3;
 let activeFetches = 0;
 const fetchWaiters: Array<() => void> = [];
@@ -355,9 +313,6 @@ export async function proxyAsset(
   const body = Buffer.from(await upstream.arrayBuffer());
 
   if (!upstream.ok) {
-    // Weibo fids expire — once gone, msget/msget_thumbnail/meta_query all return
-    // `{"error":"file doesnot exist",...,"error_code":20345}`. Map that to a clean,
-    // uncacheable 404 so the client renders its placeholder instead of a broken image.
     const expired = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));
     return {
       status: expired ? 404 : upstream.status,

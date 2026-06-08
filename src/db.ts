@@ -6,6 +6,7 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { and, asc, desc, eq, gt, gte, inArray, isNull, like, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { classifyMessage, type MessageKind } from './message-classifier.js';
+import { compareMessageId } from './utils/message-id.js';
 import * as schema from './schema.js';
 
 const {
@@ -844,7 +845,7 @@ export class ChatDatabase {
     const now = Math.floor(Date.now() / 1000);
 
     const sessionOldest =
-      patch.oldestMid != null && BigInt(patch.oldestMid) < BigInt(session.sessionOldest)
+      patch.oldestMid != null && compareMessageId(patch.oldestMid, session.sessionOldest) < 0
         ? patch.oldestMid
         : undefined;
 
@@ -1049,7 +1050,7 @@ export class ChatDatabase {
     const now = Math.floor(Date.now() / 1000);
     const prev = this.latestSession(accountId, groupId);
     // Seal immediately when: first session ever, or first page already covers the gap.
-    const gapFilledAt = (!prev || BigInt(sessionOldest) <= BigInt(prev.sessionNewest)) ? now : null;
+    const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? now : null;
 
     const result = this.db
       .insert(crawlSessions)
@@ -1439,9 +1440,7 @@ export class ChatDatabase {
       const timeA = Number(a.messageTime || 0);
       const timeB = Number(b.messageTime || 0);
       if (timeA !== timeB) return timeA - timeB;
-      const idA = BigInt(String(a.messageId));
-      const idB = BigInt(String(b.messageId));
-      return idA < idB ? -1 : idA > idB ? 1 : 0;
+      return compareMessageId(String(a.messageId), String(b.messageId));
     }));
   }
 

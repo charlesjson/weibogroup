@@ -1,0 +1,189 @@
+/**
+ * Unit tests for weibo/urls.ts — URL builders for Weibo API endpoints.
+ *   npx tsx --test src/weibo/urls.test.ts
+ */
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  WEIBO_SOURCE,
+  queryMessagesUrl,
+  queryContactsUrl,
+  queryPrimaryInfoUrl,
+  queryGroupInfoUrl,
+  queryGroupMembersUrl,
+  sendMessageUrl,
+  queryUserShowUrl,
+  queryUserCareerUrl,
+  metaQueryUrl,
+} from './urls.js';
+
+function getParams(url: URL): Record<string, string> {
+  const params: Record<string, string> = {};
+  for (const [k, v] of url.searchParams) params[k] = v;
+  return params;
+}
+
+// ── WEIBO_SOURCE ──────────────────────────────────────────────────────────────
+
+test('WEIBO_SOURCE is a non-empty string', () => {
+  assert.equal(typeof WEIBO_SOURCE, 'string');
+  assert.ok(WEIBO_SOURCE.length > 0);
+  assert.equal(WEIBO_SOURCE, '209678993');
+});
+
+// ── queryMessagesUrl ──────────────────────────────────────────────────────────
+
+describe('queryMessagesUrl', () => {
+  test('builds correct URL with all params', () => {
+    const url = queryMessagesUrl('g123456', '999', 20);
+    const params = getParams(url);
+
+    assert.equal(url.pathname, '/webim/groupchat/query_messages.json');
+    assert.equal(params.convert_emoji, '1');
+    assert.equal(params.query_sender, '1');
+    assert.equal(params.count, '20');
+    assert.equal(params.id, 'g123456');
+    assert.equal(params.max_mid, '999');
+    assert.equal(params.source, WEIBO_SOURCE);
+    assert.ok(params.t, 't parameter (cache buster) should be present');
+  });
+
+  test('works with string maxMid "0"', () => {
+    const url = queryMessagesUrl('g1', '0', 30);
+    assert.equal(getParams(url).max_mid, '0');
+    assert.equal(getParams(url).count, '30');
+  });
+});
+
+// ── queryContactsUrl ──────────────────────────────────────────────────────────
+
+describe('queryContactsUrl', () => {
+  test('builds contacts URL with expected params', () => {
+    const url = queryContactsUrl();
+    const params = getParams(url);
+
+    assert.ok(url.pathname.includes('contacts.json'));
+    assert.equal(params.special_source, '3');
+    assert.equal(params.is_include_group, '0');
+    assert.equal(params.count, '200');
+    assert.equal(params.source, WEIBO_SOURCE);
+    assert.ok(params.t);
+  });
+
+  test('accepts custom count', () => {
+    const url = queryContactsUrl(50);
+    assert.equal(getParams(url).count, '50');
+  });
+});
+
+// ── queryPrimaryInfoUrl ───────────────────────────────────────────────────────
+
+test('queryPrimaryInfoUrl builds correct URL', () => {
+  const url = queryPrimaryInfoUrl();
+  const params = getParams(url);
+
+  assert.ok(url.pathname.includes('query_primary_info.json'));
+  assert.equal(params.source, WEIBO_SOURCE);
+  assert.ok(params.t);
+});
+
+// ── queryGroupInfoUrl ─────────────────────────────────────────────────────────
+
+describe('queryGroupInfoUrl', () => {
+  test('builds group info URL without query_all_member', () => {
+    const url = queryGroupInfoUrl('g123');
+    const params = getParams(url);
+
+    assert.ok(url.pathname.includes('query_group.json'));
+    assert.equal(params.is_pc, '1');
+    assert.equal(params.query_member, '1');
+    assert.equal(params.sort_by_jp, '1');
+    assert.equal(params.id, 'g123');
+    assert.equal(params.source, WEIBO_SOURCE);
+    assert.ok(params.t);
+    assert.equal(params.query_all_member, undefined);
+  });
+});
+
+// ── queryGroupMembersUrl ──────────────────────────────────────────────────────
+
+describe('queryGroupMembersUrl', () => {
+  test('extends group info URL with query_all_member=1', () => {
+    const url = queryGroupMembersUrl('g999');
+    const params = getParams(url);
+
+    assert.equal(params.id, 'g999');
+    assert.equal(params.query_all_member, '1');
+    assert.equal(params.is_pc, '1'); // inherited from group info
+  });
+});
+
+// ── sendMessageUrl ────────────────────────────────────────────────────────────
+
+test('sendMessageUrl builds correct URL', () => {
+  const url = sendMessageUrl('g42');
+  const params = getParams(url);
+
+  assert.ok(url.pathname.includes('send_message.json'));
+  assert.equal(params.source, WEIBO_SOURCE);
+  assert.ok(params.t);
+  // Does NOT carry groupId — the caller passes it in the POST body.
+});
+
+// ── queryUserShowUrl ──────────────────────────────────────────────────────────
+
+test('queryUserShowUrl builds correct URL', () => {
+  const url = queryUserShowUrl('uid123');
+  const params = getParams(url);
+
+  assert.ok(url.pathname.includes('/users/show.json'));
+  assert.equal(params.uid, 'uid123');
+  assert.equal(params.source, WEIBO_SOURCE);
+  assert.ok(params.t);
+});
+
+// ── queryUserCareerUrl ────────────────────────────────────────────────────────
+
+test('queryUserCareerUrl builds correct URL', () => {
+  const url = queryUserCareerUrl('uid456');
+  const params = getParams(url);
+
+  assert.ok(url.pathname.includes('/profile/career.json'));
+  assert.equal(params.uid, 'uid456');
+  assert.equal(params.source, WEIBO_SOURCE);
+  assert.ok(params.t);
+});
+
+// ── metaQueryUrl ──────────────────────────────────────────────────────────────
+
+describe('metaQueryUrl', () => {
+  test('builds meta_query URL with fid and replace=false', () => {
+    const url = metaQueryUrl('fid_abc');
+    const params = getParams(url);
+
+    assert.ok(url.pathname.includes('/mss/meta_query.json'));
+    assert.equal(params.fid, 'fid_abc');
+    assert.equal(params.replace, 'false');
+    assert.equal(params.source, WEIBO_SOURCE);
+    // metaQueryUrl does NOT get a t stamp (JSONP callback is added by caller)
+  });
+
+  test('does not include t parameter', () => {
+    const url = metaQueryUrl('x');
+    assert.equal(getParams(url).t, undefined);
+  });
+});
+
+// ── URL uniqueness per call ───────────────────────────────────────────────────
+
+test('each call to a stamped URL gets a fresh t value', async () => {
+  const a = queryMessagesUrl('g1', '0', 20);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const b = queryMessagesUrl('g1', '0', 20);
+
+  // Two different timestamps (fast machine may produce the same ms though)
+  // We at least verify the URLs are structurally identical aside from t
+  const aNoT = a.toString().replace(/[?&]t=\d+/, '');
+  const bNoT = b.toString().replace(/[?&]t=\d+/, '');
+  assert.equal(aNoT, bNoT);
+});

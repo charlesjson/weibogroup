@@ -1,0 +1,27 @@
+/**
+ * Unit tests for navigation.ts — sleep and gotoWithRetry stop semantics.
+ *   npx tsx --test src/utils/navigation.test.ts
+ */
+import { describe, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { sleep } from './navigation.js';
+
+describe('sleep', () => {
+  test('resolves after roughly the specified duration', async () => {
+    const start = Date.now();
+    await sleep(80);
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed >= 70, `expected >=70ms, got ${elapsed}ms`);
+  });
+
+  test('resolves immediately for 0ms', async () => {
+    const start = Date.now();
+    await sleep(0);
+    const elapsed = Date.now() - start;
+    assert.ok(elapsed < 50, `expected <50ms, got ${elapsed}ms`);
+  });
+});
+
+// gotoWithRetry requires a Playwright Page and is tested via integration /
+// manual smoke checks. The shouldStop parameter is exercised by history-crawler's
+// SIGINT handler wiring — see src/history-crawler.ts:216.

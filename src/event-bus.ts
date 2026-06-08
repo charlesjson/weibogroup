@@ -1,35 +1,13 @@
 import { createClient, type RedisClientType } from 'redis';
 import type { AppConfig } from './config.js';
+import type {
+  GroupUpdateEvent,
+  HistoryJobUpdateEvent,
+  AccountStatusEvent,
+  RealtimeEvent,
+} from './types.js';
 
-export interface GroupUpdateEvent {
-  type: 'group-updated';
-  accountId: string;
-  groupId: string;
-  newestMessageId?: string;
-  lastMessageTime?: number;
-  source?: string;
-}
-
-export interface HistoryJobUpdateEvent {
-  type: 'history-job-updated';
-  id: number;
-  accountId: string;
-  groupId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed';
-  fetchedCount?: number;
-  savedCount?: number;
-  exhausted?: boolean;
-  cursorMid?: string;
-  error?: string;
-}
-
-export interface AccountStatusEvent {
-  type: 'account-status';
-  accountId: string;
-  online: boolean;
-}
-
-export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountStatusEvent;
+export type { GroupUpdateEvent, HistoryJobUpdateEvent, AccountStatusEvent, RealtimeEvent };
 
 export interface EventPublisher {
   publishGroupUpdated(event: GroupUpdateEvent): Promise<void>;

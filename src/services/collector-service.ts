@@ -4,10 +4,12 @@ import { loadConfig, type AccountConfig, type AppConfig, type TargetGroupConfig 
 import { ChatDatabase } from '../db.js';
 import { createEventPublisher, type EventPublisher } from '../event-bus.js';
 import { childLogger, rootLogger, type Logger } from '../logger.js';
-import { normalizeMessage } from '../normalizer.js';
 import { runRealtimeListener } from '../realtime.js';
 import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
 import { runGroupProfileSync } from '../user-profile-scraper.js';
+import { gotoWithRetry, sleep } from '../utils/navigation.js';
+import { compareMessageId, maxMessageId, minMessageId } from '../utils/message-id.js';
+import { persistBatch } from '../weibo/persist.js';
 
 interface RuntimeAccount {
   id: string;
@@ -28,41 +30,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function minMid(messages: WeiboMessage[]): string | undefined {
-  const ids = messages.map((message) => BigInt(String(message.id))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return ids[0]?.toString();
-}
-
-function maxMid(messages: WeiboMessage[]): string | undefined {
-  const ids = messages.map((message) => BigInt(String(message.id))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return ids.at(-1)?.toString();
-}
-
-async function gotoWithRetry(page: Page, url: string, attempts = 6): Promise<void> {
-  let lastError: unknown;
-  for (let i = 0; i < attempts; i += 1) {
-    try {
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
-      return;
-    } catch (error) {
-      lastError = error;
-      const msg = error instanceof Error ? error.message : String(error);
-      // Weibo intermittently resets/refuses connections from server IPs
-      // (ERR_CONNECTION_CLOSED, timeouts). Retry with backoff instead of letting
-      // the worker crash and the whole container restart-loop.
-      console.warn(`[collector] navigation to ${url} failed (attempt ${i + 1}/${attempts}): ${msg}`);
-      await sleep(Math.min(3000 * (i + 1), 20000));
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
-  await gotoWithRetry(page, config.chatUrl);
+  await gotoWithRetry(page, config.chatUrl, 6, 'collector');
 
   for (let i = 0; i < 180; i += 1) {
     const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
@@ -220,22 +189,10 @@ async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccou
 }
 
 async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGroup, messages: WeiboMessage[], log: Logger): Promise<number> {
-  let saved = 0;
-  const fidOwners = new Map<string, Set<string>>();
+  const result = persistBatch(db, group.accountId, group.id, messages);
 
-  for (const raw of messages) {
-    const normalized = normalizeMessage(group.accountId, group.id, raw);
-    if (normalized.user) db.upsertUser(normalized.user);
-    if (db.upsertMessage(normalized.message)) saved += 1;
-
-    for (const asset of normalized.assets) db.upsertAsset(asset);
-    for (const fid of normalized.fids) {
-      if (!fidOwners.has(fid)) fidOwners.set(fid, new Set());
-      fidOwners.get(fid)?.add(normalized.message.messageId);
-    }
-  }
-
-  for (const [fid, messageIds] of fidOwners) {
+  // Fetch fid metadata (requires Playwright page — not part of the shared batch)
+  for (const [fid, messageIds] of result.fidOwners) {
     try {
       const meta = await queryFileMeta(page, fid);
       const metaRecord = isRecord(meta) ? meta : {};
@@ -257,13 +214,12 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
     }
   }
 
-  const newest = maxMid(messages);
   db.updateState(group.accountId, group.id, {
-    newestMid: newest,
+    newestMid: result.newestMid,
     lastPollAt: Math.floor(Date.now() / 1000),
   });
 
-  return saved;
+  return result.saved;
 }
 
 async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, log: Logger): Promise<void> {
@@ -277,7 +233,7 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
     if (!messages.length) break;
 
     const saved = await persistMessages(db, page, group, messages, log);
-    const oldest = minMid(messages);
+    const oldest = minMessageId(messages.map((m) => m.id));
     log.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history page');
 
     if (!oldest || oldest === max) break;
@@ -288,7 +244,7 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
 }
 
 async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, messages: WeiboMessage[], source: string): Promise<void> {
-  const newestMessageId = maxMid(messages);
+  const newestMessageId = maxMessageId(messages.map((m) => m.id));
   if (!newestMessageId) return;
 
   const latestTime = messages
@@ -311,7 +267,7 @@ async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publi
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
   const saved = await persistMessages(db, page, group, messages, log);
-  log.info({ source, fetched: messages.length, saved, newest: maxMid(messages) ?? null }, 'latest poll');
+  log.info({ source, fetched: messages.length, saved, newest: maxMessageId(messages.map((m) => m.id)) ?? null }, 'latest poll');
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
 }
 
@@ -324,8 +280,8 @@ async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config:
   const saved = await persistMessages(db, page, group, messages, log);
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, 'startup');
 
-  const A_new = maxMid(messages);
-  const oldest1 = minMid(messages);
+  const A_new = maxMessageId(messages.map((m) => m.id));
+  const oldest1 = minMessageId(messages.map((m) => m.id));
   if (!A_new || !oldest1) return;
 
   // Record this startup as a new session row: A = newest now, B = oldest in first page.
@@ -440,7 +396,7 @@ async function processHistoryJobs(
         fetchedCount += messages.length;
         const saved = await persistMessages(db, page, group, messages, jobLog);
         savedCount += saved;
-        const oldest = minMid(messages);
+        const oldest = minMessageId(messages.map((m) => m.id));
         jobLog.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history job page');
 
         if (!oldest || oldest === cursor) {
@@ -450,7 +406,7 @@ async function processHistoryJobs(
         }
 
         // For catch-up jobs: stop when we reach (or pass) the target session's newest mid.
-        if (job.jobKind === 'catchup' && job.targetMid && BigInt(oldest) <= BigInt(job.targetMid)) {
+        if (job.jobKind === 'catchup' && job.targetMid && oldest && compareMessageId(oldest, job.targetMid) <= 0) {
           exhausted = true;
           cursor = job.targetMid;
           break;

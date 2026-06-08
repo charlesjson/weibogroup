@@ -1,0 +1,374 @@
+/**
+ * Integration tests for weibo/persist.ts — shared message persistence helper.
+ * Runs against in-memory SQLite (same pattern as db.test.ts).
+ *   npx tsx --test src/weibo/persist.test.ts
+ */
+import { describe, test, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { ChatDatabase } from '../db.js';
+import { persistBatch } from './persist.js';
+import type { WeiboMessage } from '../weibo-api.js';
+
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+function makeDb(): ChatDatabase {
+  return new ChatDatabase(':memory:');
+}
+
+function seedAccount(db: ChatDatabase, accountId = 'acc1'): void {
+  db.upsertAccount({ accountId, profileDir: '/tmp/test' });
+}
+
+function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): void {
+  db.upsertGroup(accountId, groupId, name);
+}
+
+/** Minimal WeiboMessage stub sufficient for normalizeMessage to work. */
+function rawMsg(
+  id: number | string,
+  time: number,
+  uid: string,
+  name: string,
+  content: string,
+  overrides: Partial<WeiboMessage> = {},
+): WeiboMessage {
+  return {
+    id,
+    time,
+    from_uid: uid,
+    from_user: { id: uid, screen_name: name },
+    content,
+    sub_type: 0,
+    ...overrides,
+  };
+}
+
+// ── Basic persistence ────────────────────────────────────────────────────────
+
+describe('persistBatch', () => {
+  test('saves messages and counts new inserts', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'hello'),
+      rawMsg('2', 2000, 'u2', 'Bob', 'world'),
+    ]);
+
+    assert.equal(result.saved, 2);
+    assert.equal(result.oldestMid, '1');
+    assert.equal(result.newestMid, '2');
+    assert.equal(result.lastMessageTime, 2000);
+    db.close();
+  });
+
+  test('upsert preserves idempotent semantics (duplicate call does not create duplicate rows)', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    // First pass
+    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+
+    // Second pass — same message ID, same data
+    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+
+    // Only one row should exist (upsert, not duplicate insert)
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '1');
+
+    db.close();
+  });
+
+  test('upsert updates existing message content', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
+    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
+
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].content, 'revised');
+
+    db.close();
+  });
+
+  test('updated fields count as new insert via upsert changes', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'hello')]);
+
+    // Different content but same messageId — upsert updates, so changes > 0
+    const result = persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'updated text')]);
+    // The upsertMessage returns true when changes > 0. Content changed, so it counts.
+    assert.equal(result.saved, 1);
+
+    db.close();
+  });
+
+  test('saves sender users from from_user', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
+
+    // User data lands in the `users` table — verify via message senderName resolution
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].senderUid, 'u99');
+    assert.equal(msgs[0].senderName, 'Charlie');
+
+    db.close();
+  });
+});
+
+// ── ID aggregation ───────────────────────────────────────────────────────────
+
+describe('persistBatch ID aggregation', () => {
+  test('oldestMid and newestMid with 3 messages', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('300', 3000, 'u', 'X', 'c'),
+      rawMsg('100', 1000, 'u', 'X', 'a'),
+      rawMsg('500', 5000, 'u', 'X', 'e'),
+    ]);
+
+    assert.equal(result.oldestMid, '100');
+    assert.equal(result.newestMid, '500');
+    assert.equal(result.lastMessageTime, 5000);
+    db.close();
+  });
+
+  test('single message: oldest == newest', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('42', 4200, 'u1', 'Alice', 'solo'),
+    ]);
+
+    assert.equal(result.oldestMid, '42');
+    assert.equal(result.newestMid, '42');
+    assert.equal(result.lastMessageTime, 4200);
+    db.close();
+  });
+
+  test('IDs with mixed numeric and string types', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg(300, 3000, 'u1', 'X', 'x'),
+      rawMsg('100', 1000, 'u2', 'Y', 'y'),
+    ]);
+
+    assert.equal(result.oldestMid, '100');
+    assert.equal(result.newestMid, '300');
+    db.close();
+  });
+});
+
+// ── fidOwners ────────────────────────────────────────────────────────────────
+
+describe('persistBatch fidOwners', () => {
+  test('collects fids with message IDs', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'with file', { fids: ['fid_abc', 'fid_xyz'] }),
+      rawMsg('2', 2000, 'u2', 'Bob', 'no files'),
+      rawMsg('3', 3000, 'u1', 'Alice', 'another file', { fids: ['fid_abc'] }),
+    ]);
+
+    assert.equal(result.fidOwners.size, 2);
+
+    const abcOwners = result.fidOwners.get('fid_abc');
+    assert.ok(abcOwners);
+    assert.equal(abcOwners!.size, 2);
+    assert.ok(abcOwners!.has('1'));
+    assert.ok(abcOwners!.has('3'));
+
+    const xyzOwners = result.fidOwners.get('fid_xyz');
+    assert.ok(xyzOwners);
+    assert.equal(xyzOwners!.size, 1);
+    assert.ok(xyzOwners!.has('1'));
+
+    db.close();
+  });
+
+  test('empty fids array (no files)', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'plain text'),
+      rawMsg('2', 2000, 'u2', 'Bob', 'also plain'),
+    ]);
+
+    assert.equal(result.fidOwners.size, 0);
+    db.close();
+  });
+
+  test('fidOwner map is empty when fids array is missing', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'no fids at all'), // no fids key
+    ]);
+
+    assert.equal(result.fidOwners.size, 0);
+    db.close();
+  });
+});
+
+// ── Edge cases ───────────────────────────────────────────────────────────────
+
+describe('persistBatch edge cases', () => {
+  test('empty batch returns 0 saved', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', []);
+
+    assert.equal(result.saved, 0);
+    assert.equal(result.oldestMid, undefined);
+    assert.equal(result.newestMid, undefined);
+    assert.equal(result.lastMessageTime, undefined);
+    assert.equal(result.fidOwners.size, 0);
+    db.close();
+  });
+
+  test('messages with no senderUid still save', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const msg: WeiboMessage = {
+      id: '77',
+      time: 7700,
+      content: 'no sender',
+      sub_type: 0,
+    };
+
+    const result = persistBatch(db, 'acc1', 'g1', [msg]);
+    assert.equal(result.saved, 1);
+    assert.equal(result.oldestMid, '77');
+
+    // Verify the message actually landed in the DB
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '77');
+    assert.equal(msgs[0].content, 'no sender');
+
+    db.close();
+  });
+
+  test('handles system messages (sub_type=101)', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const sysMsg: WeiboMessage = {
+      id: '99',
+      time: 9900,
+      from_uid: '5394206608',
+      from_user: { id: '5394206608', screen_name: '粉丝群', profile_url: 'fansgroups' },
+      content: '谨防诈骗信息',
+      sub_type: 101,
+    };
+
+    const result = persistBatch(db, 'acc1', 'g1', [sysMsg]);
+    assert.equal(result.saved, 1);
+
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageKind, 'system_notice');
+    assert.equal(Number(msgs[0].isSystem), 1);
+
+    db.close();
+  });
+
+  test('message classification: regular user message is not system', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'normal message'),
+    ]);
+
+    assert.equal(result.saved, 1);
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs[0].messageKind, 'user_message');
+    assert.equal(Number(msgs[0].isSystem), 0);
+
+    db.close();
+  });
+
+  test('mixed batch: system + user messages in one pass', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    const result = persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'chat'),
+      {
+        id: '2',
+        time: 2000,
+        from_uid: '5394206608',
+        from_user: { id: '5394206608', screen_name: '粉丝群', profile_url: 'fansgroups' },
+        content: '谨防诈骗',
+        sub_type: 101,
+      },
+    ]);
+
+    // Both should save — system notice is not filtered out, just tagged
+    assert.equal(result.saved, 2);
+
+    db.close();
+  });
+});
+
+// ── Regression: verify DB is not corrupted ──────────────────────────────────
+
+describe('persistBatch DB integrity', () => {
+  test('messages are queryable after persistBatch', () => {
+    const db = makeDb();
+    seedAccount(db);
+    seedGroup(db);
+
+    persistBatch(db, 'acc1', 'g1', [
+      rawMsg('10', 10000, 'u1', 'Alice', 'first'),
+      rawMsg('20', 20000, 'u2', 'Bob', 'second'),
+      rawMsg('30', 30000, 'u1', 'Alice', 'third'),
+    ]);
+
+    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 3);
+    assert.equal(msgs[0].messageId, '10'); // ASC order
+    assert.equal(msgs[2].messageId, '30');
+
+    const alice = msgs.filter((m) => m.senderName === 'Alice');
+    assert.equal(alice.length, 2);
+
+    db.close();
+  });
+});

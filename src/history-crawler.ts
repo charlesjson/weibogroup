@@ -16,8 +16,10 @@ import type { BrowserContext, Page } from 'playwright';
 import { launchWeiboContext } from './browser.js';
 import { loadConfig, type AppConfig, type AccountConfig } from './config.js';
 import { ChatDatabase } from './db.js';
-import { normalizeMessage } from './normalizer.js';
 import { queryGroupMessages, type WeiboMessage } from './weibo-api.js';
+import { gotoWithRetry } from './utils/navigation.js';
+import { minMessageId } from './utils/message-id.js';
+import { persistBatch } from './weibo/persist.js';
 
 interface Options {
   account?: string;
@@ -77,11 +79,6 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-function minMid(messages: WeiboMessage[]): string | undefined {
-  const ids = messages.map((m) => BigInt(String(m.id))).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return ids[0]?.toString();
-}
-
 function fmtTime(seconds: number | undefined): string {
   if (!seconds) return '?';
   return new Date(seconds * 1000).toISOString().replace('T', ' ').slice(0, 19);
@@ -115,18 +112,11 @@ function logSampleMessages(pageNo: number, messages: WeiboMessage[]): void {
   }
 }
 
-/** Persist one page of messages. Deliberately does NOT fetch fid/image metadata
- *  (that would add requests to the rate-limited upload API); the viewer fetches
- *  images lazily on demand. */
+/** Persist one page of messages via the shared batch helper.
+ *  Deliberately does NOT fetch fid/image metadata (that would add requests to the
+ *  rate-limited upload API); the viewer fetches images lazily on demand. */
 function persistPage(db: ChatDatabase, accountId: string, groupId: string, messages: WeiboMessage[]): number {
-  let saved = 0;
-  for (const raw of messages) {
-    const normalized = normalizeMessage(accountId, groupId, raw);
-    if (normalized.user) db.upsertUser(normalized.user);
-    if (db.upsertMessage(normalized.message)) saved += 1;
-    for (const asset of normalized.assets) db.upsertAsset(asset);
-  }
-  return saved;
+  return persistBatch(db, accountId, groupId, messages).saved;
 }
 
 interface Target {
@@ -177,21 +167,6 @@ function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options): Targ
   };
 }
 
-async function gotoWithRetry(page: Page, url: string, attempts = 6): Promise<void> {
-  let lastError: unknown;
-  for (let i = 0; i < attempts && !control.stopping; i += 1) {
-    try {
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
-      return;
-    } catch (error) {
-      lastError = error;
-      console.warn(`[history] navigation failed (attempt ${i + 1}/${attempts}): ${error instanceof Error ? error.message : error}`);
-      await sleep(Math.min(3000 * (i + 1), 20000));
-    }
-  }
-  throw lastError instanceof Error ? lastError : new Error(String(lastError));
-}
-
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const config = loadConfig();
@@ -238,7 +213,7 @@ async function main(): Promise<void> {
     // Establish api.weibo.com origin so the in-page fetch carries session cookies,
     // without loading the chat SPA (which would start a realtime IM session).
     const origin = new URL(config.chatUrl).origin;
-    await gotoWithRetry(page, `${origin}/robots.txt`);
+    await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'history', () => control.stopping);
 
     while (!control.stopping) {
       let messages: WeiboMessage[];
@@ -289,7 +264,7 @@ async function main(): Promise<void> {
       }
 
       const saved = persistPage(db, target.accountId, target.groupId, messages);
-      const oldest = minMid(messages);
+      const oldest = minMessageId(messages.map((m) => m.id));
       const pageTimes = messages.map((m) => Number(m.time || 0)).filter((n) => n > 0);
       const oldestTime = pageTimes.length ? Math.min(...pageTimes) : undefined;
       const newestTime = pageTimes.length ? Math.max(...pageTimes) : undefined;

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 
 export interface TargetGroupConfig {
@@ -35,21 +35,47 @@ export interface AppConfig {
   redisChannel: string;
 }
 
-export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.example.yaml'): AppConfig {
-  const text = readFileSync(path, 'utf8');
-  const raw = (path.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig>;
-  const legacyGroups = raw.targetGroups?.length ? raw.targetGroups : [{ name: '茧房建筑师协会', id: '4761715839862414' }];
+function resolveConfigPath(envPath?: string): string {
+  if (envPath && existsSync(envPath)) return envPath;
+
+  // Search in order: config/config.yaml (Docker), config.yaml (local), then fail.
+  const candidates = ['config/config.yaml', 'config.yaml'];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+
+  throw new Error(
+    `No config file found. Searched: ${candidates.join(', ')}.\n` +
+      'Set WEIBO_CHAT_CONFIG=/path/to/config.yaml or copy config.example.yaml to config.yaml.',
+  );
+}
+
+export function loadConfig(path?: string): AppConfig {
+  const resolved = resolveConfigPath(path ?? process.env.WEIBO_CHAT_CONFIG);
+  const text = readFileSync(resolved, 'utf8');
+  const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig>;
+
   const accounts = raw.accounts?.length
     ? raw.accounts
-    : [
-        {
-          id: 'default',
-          label: '默认账号',
-          profileDir: raw.profileDir || '.weibo-profile',
-          enabled: true,
-          targetGroups: legacyGroups,
-        },
-      ];
+    : raw.targetGroups?.length
+      ? [
+          {
+            id: 'default',
+            label: '默认账号',
+            profileDir: raw.profileDir || '.weibo-profile',
+            enabled: true,
+            targetGroups: raw.targetGroups,
+          },
+        ]
+      : undefined;
+
+  if (!accounts || !accounts.length) {
+    const pathHint = resolved ? ` (loaded from ${resolved})` : '';
+    throw new Error(
+      `No accounts configured${pathHint}. ` +
+        'Define at least one account with targetGroups in your config file.',
+    );
+  }
 
   return {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -57,7 +83,7 @@ export function loadConfig(path = process.env.WEIBO_CHAT_CONFIG || 'config.examp
     accounts,
     databasePath: raw.databasePath || 'data/weibo-chat.sqlite',
     captureDir: raw.captureDir || 'captures',
-    targetGroups: raw.targetGroups?.length ? raw.targetGroups : [{ name: '茧房建筑师协会' }],
+    targetGroups: raw.targetGroups || [],
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,
     realtimeEnabled: raw.realtimeEnabled ?? true,
     realtimeConnectTimeoutMs: raw.realtimeConnectTimeoutMs ?? 30_000,
