@@ -55,11 +55,20 @@ export function useMessages() {
   async function fetchWindow(
     accountId: string,
     groupId: string,
-    opts: { focusMessageId?: string | null; searchQuery?: string } = {},
+    opts: { focusMessageId?: string | null; searchQuery?: string; jumpFromId?: string } = {},
   ): Promise<void> {
     if (opts.searchQuery) {
       const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
       const data = await fetchJson<{ messages: Message[] }>(`/api/messages?${params.toString()}`);
+      setMessages(data.messages ?? [], 'replace');
+      return;
+    }
+    if (opts.jumpFromId) {
+      // Load window starting AT the target message (not centered around it).
+      // Subtract 1 from the ID so the window endpoint's `> afterMessageId` includes the target.
+      const startBefore = (BigInt(opts.jumpFromId) - 1n).toString();
+      const params = new URLSearchParams({ accountId, groupId, afterMessageId: startBefore, limit: String(INITIAL_LIMIT) });
+      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
       setMessages(data.messages ?? [], 'replace');
       return;
     }
