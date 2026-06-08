@@ -1190,7 +1190,7 @@ export class ChatDatabase {
     }));
   }
 
-  findMessageNearDate(accountId: string, groupId: string, afterTs: number): string | undefined {
+  findFirstMessageOnDate(accountId: string, groupId: string, date: string): string | undefined {
     const row = this.db
       .select({ messageId: messages.messageId })
       .from(messages)
@@ -1198,7 +1198,7 @@ export class ChatDatabase {
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
         eq(messages.isDeleted, 0),
-        gte(messages.messageTime, afterTs),
+        sql`strftime('%Y-%m-%d', ${messages.messageTime}, 'unixepoch', '+8 hours') = ${date}`,
       ))
       .orderBy(asc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) ASC`)
       .limit(1)

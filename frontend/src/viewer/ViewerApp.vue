@@ -157,18 +157,16 @@ async function onJumpToDate(date: string): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
-  // Hardcode UTC+8 (CST) — all users are in China, so the date picker always means CST.
-  const afterTs = Math.floor(new Date(date + 'T00:00:00+08:00').getTime() / 1000);
-  const params = new URLSearchParams({ accountId, groupId, after: String(afterTs) });
+  const params = new URLSearchParams({ accountId, groupId, date });
   const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
   if (!data?.messageId) {
     setHint('该日期没有消息');
     return;
   }
-  // Use jumpFromId — loads the window starting AT the target, not centered around it,
-  // so no previous-day messages appear above the fold.
+  focusMessageId.value = data.messageId;
+  syncToUrl();
   reset();
-  await fetchWindow(accountId, groupId, { jumpFromId: data.messageId });
+  await loadMessages();
 }
 
 function onFocusConsumed(): void {
