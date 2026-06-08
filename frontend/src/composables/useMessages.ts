@@ -58,7 +58,7 @@ export function useMessages() {
     }
     if (opts.focusMessageId) {
       const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/message-context?${params.toString()}`);
+      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/context?${params.toString()}`);
       setMessages(data.messages ?? [], 'replace');
       return;
     }

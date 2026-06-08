@@ -20,6 +20,10 @@ export async function registerApiRoutes(
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): Promise<void> {
+  // ---------------------------------------------------------------------------
+  // Accounts
+  // ---------------------------------------------------------------------------
+
   app.get('/api/accounts', async () => ({ accounts: context.db.listAccounts() }));
 
   app.post<{ Body: { accountId?: string; label?: string; profileDir?: string; enabled?: boolean } }>('/api/admin/accounts', async (request, reply) => {
@@ -34,6 +38,10 @@ export async function registerApiRoutes(
     return { ok: true, account: context.db.getAccount(body.accountId) };
   });
 
+  // ---------------------------------------------------------------------------
+  // Groups
+  // ---------------------------------------------------------------------------
+
   app.get<{ Params: { accountId: string } }>('/api/accounts/:accountId/groups', async (request) => ({
     groups: withActiveFlag(context, context.db.listGroups(decodeURIComponent(request.params.accountId))),
   }));
@@ -46,9 +54,35 @@ export async function registerApiRoutes(
     },
   );
 
+  // Flat list — kept for the viewer's group column which doesn't always have accountId in scope
   app.get<{ Querystring: { accountId?: string } }>('/api/groups', async (request) => ({
     groups: withActiveFlag(context, context.db.listGroups(request.query.accountId || undefined)),
   }));
+
+  // ---------------------------------------------------------------------------
+  // Members — accountId is part of the composite key, so it belongs in the path
+  // ---------------------------------------------------------------------------
+
+  app.get<{ Params: { accountId: string; groupId: string }; Querystring: { limit?: string; offset?: string } }>(
+    '/api/accounts/:accountId/groups/:groupId/members',
+    async (request, reply) => {
+      const accountId = decodeURIComponent(request.params.accountId);
+      const groupId = decodeURIComponent(request.params.groupId);
+      const { limit, offset } = request.query;
+      const profiles = context.db.listUserProfiles({
+        accountId,
+        groupId,
+        limit: parseLimit(limit, 200, 2000),
+        offset: parseSafeInt(offset, 0),
+      });
+      const total = context.db.getGroupMemberCount(accountId, groupId);
+      return { members: profiles, total };
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // Messages
+  // ---------------------------------------------------------------------------
 
   app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string; raw?: string } }>('/api/messages', async (request) => ({
     messages: compactMessages(context.db.listMessages({
@@ -77,27 +111,30 @@ export async function registerApiRoutes(
     },
   );
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string } }>('/api/message-search', async (request) => ({
-    messages: context.db.listMessages({
-      accountId: request.query.accountId || undefined,
-      groupId: request.query.groupId || undefined,
-      search: request.query.q || undefined,
-      limit: parseLimit(request.query.limit, 100, 1000),
-    }).reverse().map((message) => ({
-      accountId: message.accountId,
-      groupId: message.groupId,
-      groupName: message.groupName,
-      messageId: message.messageId,
-      messageTime: message.messageTime,
-      senderUid: message.senderUid,
-      senderName: message.senderName,
-      content: message.content,
-      mediaType: message.mediaType,
-    })),
-  }));
+  app.get<{ Querystring: { accountId?: string; groupId?: string; q?: string; limit?: string } }>(
+    '/api/messages/search',
+    async (request) => ({
+      messages: context.db.listMessages({
+        accountId: request.query.accountId || undefined,
+        groupId: request.query.groupId || undefined,
+        search: request.query.q || undefined,
+        limit: parseLimit(request.query.limit, 100, 1000),
+      }).reverse().map((message) => ({
+        accountId: message.accountId,
+        groupId: message.groupId,
+        groupName: message.groupName,
+        messageId: message.messageId,
+        messageTime: message.messageTime,
+        senderUid: message.senderUid,
+        senderName: message.senderName,
+        content: message.content,
+        mediaType: message.mediaType,
+      })),
+    }),
+  );
 
   app.get<{ Querystring: { accountId?: string; groupId?: string; messageId?: string; before?: string; after?: string; raw?: string } }>(
-    '/api/message-context',
+    '/api/messages/context',
     async (request, reply) => {
       const { accountId = '', groupId = '', messageId = '' } = request.query;
       if (!accountId || !groupId || !messageId) return reply.code(400).send({ error: 'accountId, groupId and messageId are required' });
@@ -125,6 +162,25 @@ export async function registerApiRoutes(
     return { ok: true, event };
   });
 
+  // ---------------------------------------------------------------------------
+  // History jobs — static route (/active) must be registered before /:id
+  // ---------------------------------------------------------------------------
+
+  app.get<{ Querystring: { accountId?: string; groupId?: string } }>('/api/history/jobs/active', async (request, reply) => {
+    const accountId = request.query.accountId?.trim();
+    const groupId = request.query.groupId?.trim();
+    if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
+    return { job: context.db.getActiveHistoryJob(accountId, groupId) ?? null };
+  });
+
+  app.get<{ Params: { id: string } }>('/api/history/jobs/:id', async (request, reply) => {
+    const id = Number(request.params.id);
+    if (!Number.isFinite(id) || id <= 0) return reply.code(400).send({ error: 'invalid job id' });
+    const job = context.db.getHistoryJob(id);
+    if (!job) return reply.code(404).send({ error: 'job not found' });
+    return { job };
+  });
+
   app.post<{ Body: { accountId?: string; groupId?: string; count?: number; pages?: number } }>('/api/history/jobs', async (request, reply) => {
     const accountId = request.body?.accountId?.trim();
     const groupId = request.body?.groupId?.trim();
@@ -149,20 +205,9 @@ export async function registerApiRoutes(
     return { ok: true, job };
   });
 
-  app.get<{ Params: { id: string } }>('/api/history/jobs/:id', async (request, reply) => {
-    const id = Number(request.params.id);
-    if (!Number.isFinite(id) || id <= 0) return reply.code(400).send({ error: 'invalid job id' });
-    const job = context.db.getHistoryJob(id);
-    if (!job) return reply.code(404).send({ error: 'job not found' });
-    return { job };
-  });
-
-  app.get<{ Querystring: { accountId?: string; groupId?: string } }>('/api/history/jobs/current', async (request, reply) => {
-    const accountId = request.query.accountId?.trim();
-    const groupId = request.query.groupId?.trim();
-    if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
-    return { job: context.db.getActiveHistoryJob(accountId, groupId) ?? null };
-  });
+  // ---------------------------------------------------------------------------
+  // Assets
+  // ---------------------------------------------------------------------------
 
   app.get<{ Querystring: { accountId?: string; url?: string; filename?: string } }>('/api/assets/proxy', async (request, reply) => {
     const accountId = request.query.accountId;
@@ -184,6 +229,10 @@ export async function registerApiRoutes(
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Admin — stats, export, jobs log, users
+  // ---------------------------------------------------------------------------
+
   app.get('/api/admin/stats', async () => context.db.getAdminStats());
 
   app.get<{ Querystring: { period?: string; accountId?: string; groupId?: string } }>(
@@ -195,13 +244,24 @@ export async function registerApiRoutes(
     },
   );
 
+  app.get<{ Querystring: { keyword?: string; period?: string; accountId?: string; groupId?: string } }>(
+    '/api/admin/stats/keyword',
+    async (request, reply) => {
+      const { keyword = '', period = 'daily', accountId, groupId } = request.query;
+      if (!keyword.trim()) return reply.code(400).send({ error: 'keyword is required' });
+      const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+      return { buckets: context.db.getKeywordTimeSeries(keyword.trim(), p, accountId, groupId) };
+    },
+  );
+
   app.get<{ Querystring: { accountId?: string; groupId?: string; from?: string; to?: string } }>(
     '/api/admin/export',
     async (request, reply) => {
       const { accountId = '', groupId = '', from, to } = request.query;
       if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
-      const fromTs = from ? Math.floor(new Date(from + 'T00:00:00').getTime() / 1000) : undefined;
-      const toTs = to ? Math.floor(new Date(to + 'T23:59:59').getTime() / 1000) : undefined;
+      // Append 'Z' so dates are interpreted as UTC midnight, not server-local time
+      const fromTs = from ? Math.floor(new Date(from + 'T00:00:00Z').getTime() / 1000) : undefined;
+      const toTs = to ? Math.floor(new Date(to + 'T23:59:59Z').getTime() / 1000) : undefined;
       const rows = context.db.exportMessages({ accountId, groupId, from: fromTs, to: toTs });
       rootLogger.info({ accountId, groupId, from, to, rows: rows.length }, 'csv export');
       const csvEscape = (v: string | null | undefined) => {
@@ -226,16 +286,6 @@ export async function registerApiRoutes(
     },
   );
 
-  app.get<{ Querystring: { keyword?: string; period?: string; accountId?: string; groupId?: string } }>(
-    '/api/admin/stats/keyword',
-    async (request, reply) => {
-      const { keyword = '', period = 'daily', accountId, groupId } = request.query;
-      if (!keyword.trim()) return reply.code(400).send({ error: 'keyword is required' });
-      const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
-      return { buckets: context.db.getKeywordTimeSeries(keyword.trim(), p, accountId, groupId) };
-    },
-  );
-
   app.get<{ Querystring: { accountId?: string; status?: string; limit?: string; offset?: string } }>(
     '/api/admin/history-jobs',
     async (request) => {
@@ -254,6 +304,25 @@ export async function registerApiRoutes(
     return { ok: true, ...result };
   });
 
+  // ---------------------------------------------------------------------------
+  // Admin — destructive: accountId belongs in the path, not the query string
+  // ---------------------------------------------------------------------------
+
+  app.delete<{ Params: { accountId: string }; Querystring: { groupId?: string } }>(
+    '/api/admin/accounts/:accountId/messages',
+    async (request) => {
+      const accountId = decodeURIComponent(request.params.accountId);
+      const groupId = request.query.groupId || undefined;
+      const deleted = context.db.deleteMessages(accountId, groupId);
+      rootLogger.info({ accountId, groupId: groupId ?? null, deleted }, 'messages deleted');
+      return { ok: true, deleted };
+    },
+  );
+
+  // ---------------------------------------------------------------------------
+  // Users
+  // ---------------------------------------------------------------------------
+
   app.get<{ Querystring: { accountId?: string; groupId?: string; limit?: string; offset?: string } }>('/api/users', async (request) => {
     const { accountId, groupId, limit, offset } = request.query;
     const opts = {
@@ -269,30 +338,5 @@ export async function registerApiRoutes(
     const profile = context.db.getUserProfile(decodeURIComponent(request.params.uid));
     if (!profile) return reply.code(404).send({ error: 'User not found' });
     return { user: profile };
-  });
-
-  app.get<{ Params: { groupId: string }; Querystring: { accountId?: string; limit?: string; offset?: string } }>(
-    '/api/groups/:groupId/members',
-    async (request, reply) => {
-      const { accountId, limit, offset } = request.query;
-      const groupId = decodeURIComponent(request.params.groupId);
-      if (!accountId) return reply.code(400).send({ error: 'accountId is required' });
-      const profiles = context.db.listUserProfiles({
-        accountId,
-        groupId,
-        limit: parseLimit(limit, 200, 2000),
-        offset: parseSafeInt(offset, 0),
-      });
-      const total = context.db.getGroupMemberCount(accountId, groupId);
-      return { members: profiles, total };
-    },
-  );
-
-  app.delete<{ Querystring: { accountId?: string; groupId?: string } }>('/api/admin/messages', async (request, reply) => {
-    const accountId = request.query.accountId;
-    if (!accountId) return reply.code(400).send({ error: 'accountId is required' });
-    const deleted = context.db.deleteMessages(accountId, request.query.groupId || undefined);
-    rootLogger.info({ accountId, groupId: request.query.groupId ?? null, deleted }, 'messages deleted');
-    return { ok: true, deleted };
   });
 }

@@ -29,7 +29,7 @@ export function useSearch() {
     const params = new URLSearchParams({ accountId, q: keyword });
     if (groupId) params.set('groupId', groupId);
     try {
-      const data = await fetchJson<{ messages: SearchResult[] }>(`/api/message-search?${params.toString()}`);
+      const data = await fetchJson<{ messages: SearchResult[] }>(`/api/messages/search?${params.toString()}`);
       if (token !== requestToken) return;
       results.value = data.messages ?? [];
       dropdownVisible.value = results.value.length > 0;

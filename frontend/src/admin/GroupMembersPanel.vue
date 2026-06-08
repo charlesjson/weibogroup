@@ -18,9 +18,9 @@ const selectedProfile = ref<UserProfile | null>(null);
 async function load(): Promise<void> {
   loading.value = true;
   try {
-    const params = new URLSearchParams({ accountId: props.accountId, limit: String(PAGE), offset: String(offset.value) });
+    const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
     const data = await fetchJson<{ members: UserProfile[]; total: number }>(
-      `/api/groups/${encodeURIComponent(props.groupId)}/members?${params}`,
+      `/api/accounts/${encodeURIComponent(props.accountId)}/groups/${encodeURIComponent(props.groupId)}/members?${params}`,
     );
     members.value = data.members ?? [];
     total.value = data.total ?? 0;

@@ -63,9 +63,10 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
     ? (groupsByAccount.value.get(accountId)?.find((g) => g.groupId === groupId)?.name ?? groupId)
     : (account?.screenName ?? account?.label ?? accountId);
   if (!confirm(`确认删除「${label}」的已抓取消息？`)) return;
-  const params = new URLSearchParams({ accountId });
-  if (groupId) params.set('groupId', groupId);
-  await fetchJson(`/api/admin/messages?${params.toString()}`, { method: 'DELETE' });
+  const deletePath = groupId
+    ? `/api/admin/accounts/${encodeURIComponent(accountId)}/messages?groupId=${encodeURIComponent(groupId)}`
+    : `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;
+  await fetchJson(deletePath, { method: 'DELETE' });
   await loadAll();
 }
 

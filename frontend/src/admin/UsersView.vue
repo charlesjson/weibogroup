@@ -35,7 +35,7 @@ async function loadUsers(): Promise<void> {
     if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
     if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
     const url = selectedGroupId.value
-      ? `/api/groups/${encodeURIComponent(selectedGroupId.value)}/members?${params}`
+      ? `/api/accounts/${encodeURIComponent(selectedAccountId.value)}/groups/${encodeURIComponent(selectedGroupId.value)}/members?${params}`
       : `/api/users?${params}`;
     const data = await fetchJson<{ users?: UserProfile[]; members?: UserProfile[]; total?: number }>(url);
     users.value = data.members ?? data.users ?? [];
