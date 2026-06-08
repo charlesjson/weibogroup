@@ -11,6 +11,7 @@ import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
+import { fetchJson } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
