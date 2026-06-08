@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import * as XLSX from 'xlsx';
 import type { RealtimeEvent } from '../../event-bus.js';
 import { rootLogger } from '../../logger.js';
 import { parseLimit, withActiveFlag } from '../services/common.js';
@@ -151,6 +152,19 @@ export async function registerApiRoutes(
     },
   );
 
+  app.get<{ Querystring: { accountId?: string; groupId?: string; date?: string } }>(
+    '/api/messages/jump',
+    async (request, reply) => {
+      const { accountId = '', groupId = '', date = '' } = request.query;
+      if (!accountId || !groupId || !date) return reply.code(400).send({ error: 'accountId, groupId and date are required' });
+      // End of selected date in UTC (23:59:59Z), so we land on the last message of that day
+      const beforeTs = Math.floor(new Date(date + 'T23:59:59Z').getTime() / 1000);
+      if (isNaN(beforeTs)) return reply.code(400).send({ error: 'invalid date format, expected YYYY-MM-DD' });
+      const messageId = context.db.findMessageNearDate(accountId, groupId, beforeTs);
+      return { messageId: messageId ?? null };
+    },
+  );
+
   app.post<{ Body: { accountId?: string; groupId?: string; content?: string } }>('/api/messages/send', async (request, reply) => {
     const accountId = request.body?.accountId?.trim();
     const groupId = request.body?.groupId?.trim();
@@ -254,34 +268,53 @@ export async function registerApiRoutes(
     },
   );
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; from?: string; to?: string } }>(
+  app.get<{ Querystring: { accountId?: string; groupId?: string; from?: string; to?: string; format?: string } }>(
     '/api/admin/export',
     async (request, reply) => {
-      const { accountId = '', groupId = '', from, to } = request.query;
+      const { accountId = '', groupId = '', from, to, format = 'csv' } = request.query;
       if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
       // Append 'Z' so dates are interpreted as UTC midnight, not server-local time
       const fromTs = from ? Math.floor(new Date(from + 'T00:00:00Z').getTime() / 1000) : undefined;
       const toTs = to ? Math.floor(new Date(to + 'T23:59:59Z').getTime() / 1000) : undefined;
       const rows = context.db.exportMessages({ accountId, groupId, from: fromTs, to: toTs });
-      rootLogger.info({ accountId, groupId, from, to, rows: rows.length }, 'csv export');
+      rootLogger.info({ accountId, groupId, from, to, format, rows: rows.length }, 'export');
+
+      const fmtTime = (ts: number | null) => {
+        if (ts == null) return '';
+        return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
+      };
+      const baseFilename = `messages_${groupId}_${from ?? 'all'}_${to ?? 'now'}`;
+      const safeBase = baseFilename.replace(/[^\w\-_.]/g, '_');
+
+      if (format === 'xlsx') {
+        const sheetData = [
+          ['消息ID', '时间', '发送者UID', '发送者昵称', '消息类型', '内容'],
+          ...rows.map((r) => [r.messageId, fmtTime(r.messageTime), r.senderUid ?? '', r.senderName ?? '', r.messageKind, r.content ?? '']),
+        ];
+        const ws = XLSX.utils.aoa_to_sheet(sheetData);
+        // Auto-width: cap content column at 60 chars
+        ws['!cols'] = [12, 20, 16, 16, 14, 60].map((w) => ({ wch: w }));
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, '消息');
+        const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+        reply.header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeBase + '.xlsx')}`);
+        return reply.send(buf);
+      }
+
+      // Default: CSV with UTF-8 BOM
       const csvEscape = (v: string | null | undefined) => {
         if (v == null) return '';
         const s = String(v).replace(/\r\n?|\n/g, ' ');
         return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
-      };
-      const fmtTime = (ts: number | null) => {
-        if (ts == null) return '';
-        return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
       };
       const header = '消息ID,时间,发送者UID,发送者昵称,消息类型,内容\n';
       const body = rows
         .map((r) => [r.messageId, fmtTime(r.messageTime), r.senderUid, r.senderName, r.messageKind, r.content]
           .map(csvEscape).join(','))
         .join('\n');
-      const filename = `messages_${groupId}_${from ?? 'all'}_${to ?? 'now'}.csv`;
-      const safe = filename.replace(/[^\w\-_.]/g, '_');
       reply.header('content-type', 'text/csv; charset=utf-8');
-      reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`);
+      reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safeBase + '.csv')}`);
       return '﻿' + header + body;
     },
   );

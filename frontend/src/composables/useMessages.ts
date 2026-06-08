@@ -33,6 +33,13 @@ export function useMessages() {
     pendingHistoryJobId.value = null;
   }
 
+  let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  function setHint(msg: string, ttlMs = 3000): void {
+    if (hintTimer !== null) clearTimeout(hintTimer);
+    historyHint.value = msg;
+    if (ttlMs > 0) hintTimer = setTimeout(() => { historyHint.value = ''; hintTimer = null; }, ttlMs);
+  }
+
   function setMessages(incoming: Message[], mode: 'replace' | 'merge'): void {
     if (mode === 'replace') {
       messages.value = [...incoming].sort(compareMessages);
@@ -170,6 +177,7 @@ export function useMessages() {
     pendingHistoryJobId,
     reset,
     setMessages,
+    setHint,
     fetchWindow,
     loadOlder,
     handleHistoryJobUpdate,

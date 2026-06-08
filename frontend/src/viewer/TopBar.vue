@@ -3,7 +3,7 @@ import { ref } from 'vue';
 import SearchBox from './SearchBox.vue';
 import type { SearchResult } from '../types';
 
-defineProps<{
+const props = defineProps<{
   title: string;
   meta: string;
   accountId: string | null;
@@ -13,12 +13,19 @@ defineProps<{
 const emit = defineEmits<{
   (e: 'navigate', result: SearchResult, sourceQuery: string): void;
   (e: 'query-change', q: string): void;
+  (e: 'jump-to-date', date: string): void;
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
+const jumpDate = ref('');
 
 function focusSearch(select = true): void {
   searchBoxRef.value?.focus(select);
+}
+
+function onJump(): void {
+  if (!jumpDate.value || !props.accountId || !props.groupId) return;
+  emit('jump-to-date', jumpDate.value);
 }
 
 defineExpose({ focusSearch });
@@ -35,6 +42,22 @@ defineExpose({ focusSearch });
       <p class="meta">{{ meta }}</p>
     </div>
     <div class="search-row">
+      <div class="date-jump" :class="{ disabled: !accountId || !groupId }">
+        <input
+          v-model="jumpDate"
+          type="date"
+          class="date-input"
+          :disabled="!accountId || !groupId"
+          title="跳转到指定日期"
+          @keydown.enter="onJump"
+        />
+        <button
+          class="jump-btn"
+          :disabled="!jumpDate || !accountId || !groupId"
+          title="跳转到该日期最新消息"
+          @click="onJump"
+        >跳转</button>
+      </div>
       <SearchBox
         ref="searchBoxRef"
         :account-id="accountId"
@@ -94,7 +117,59 @@ defineExpose({ focusSearch });
 
 .search-row {
   display: flex;
+  align-items: center;
   gap: 8px;
   min-width: min(400px, 40vw);
+}
+
+.date-jump {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: white;
+  flex-shrink: 0;
+}
+
+.date-jump.disabled {
+  opacity: 0.45;
+}
+
+.date-input {
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-ink);
+  font-size: 12px;
+  padding: 5px 8px;
+  width: 126px;
+  cursor: pointer;
+}
+
+.date-input:disabled {
+  cursor: default;
+}
+
+.jump-btn {
+  border: none;
+  border-left: 1px solid var(--color-line);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  transition: background 120ms, color 120ms;
+  white-space: nowrap;
+}
+
+.jump-btn:hover:not(:disabled) {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.jump-btn:disabled {
+  opacity: 0.5;
 }
 </style>

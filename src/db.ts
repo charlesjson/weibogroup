@@ -1190,6 +1190,22 @@ export class ChatDatabase {
     }));
   }
 
+  findMessageNearDate(accountId: string, groupId: string, beforeTs: number): string | undefined {
+    const row = this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        eq(messages.isDeleted, 0),
+        lte(messages.messageTime, beforeTs),
+      ))
+      .orderBy(desc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) DESC`)
+      .limit(1)
+      .get();
+    return row?.messageId;
+  }
+
   getKeywordTimeSeries(
     keyword: string,
     period: 'daily' | 'weekly' | 'monthly',

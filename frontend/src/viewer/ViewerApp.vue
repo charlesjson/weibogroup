@@ -15,7 +15,7 @@ import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../ty
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
 const { groups, loadGroups, setTracked } = useGroups();
-const { messages, historyHint, reset, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
+const { messages, historyHint, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
 
 const activeAccountId = ref<string | null>(null);
@@ -152,6 +152,22 @@ function onSearchQueryChange(q: string): void {
   }, 250);
 }
 
+async function onJumpToDate(date: string): Promise<void> {
+  const accountId = activeAccountId.value;
+  const groupId = activeGroupId.value;
+  if (!accountId || !groupId) return;
+  const params = new URLSearchParams({ accountId, groupId, date });
+  const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
+  if (!data?.messageId) {
+    setHint('该日期及以前没有消息');
+    return;
+  }
+  focusMessageId.value = data.messageId;
+  syncToUrl();
+  reset();
+  await loadMessages();
+}
+
 function onFocusConsumed(): void {
   focusMessageId.value = null;
   syncToUrl();
@@ -245,6 +261,7 @@ onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
         :group-id="activeGroupId"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
+        @jump-to-date="onJumpToDate"
       />
       <div class="main-grid">
         <GroupColumn

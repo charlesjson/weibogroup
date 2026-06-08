@@ -11,6 +11,7 @@ const accountId = ref('');
 const groupId = ref('');
 const fromDate = ref('');
 const toDate = ref('');
+const format = ref<'csv' | 'xlsx'>('xlsx');
 const downloading = ref(false);
 const feedback = ref('');
 
@@ -21,7 +22,7 @@ const groups = computed(() =>
 watch(() => accountId.value, () => { groupId.value = ''; });
 
 function buildUrl() {
-  const params = new URLSearchParams({ accountId: accountId.value, groupId: groupId.value });
+  const params = new URLSearchParams({ accountId: accountId.value, groupId: groupId.value, format: format.value });
   if (fromDate.value) params.set('from', fromDate.value);
   if (toDate.value) params.set('to', toDate.value);
   return `/api/admin/export?${params}`;
@@ -38,15 +39,14 @@ async function onDownload() {
     const res = await fetch(buildUrl());
     if (!res.ok) { feedback.value = `下载失败 (${res.status})`; return; }
     const blob = await res.blob();
-    const count = (await blob.text()).split('\n').length - 2; // minus header + trailing
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     const disp = res.headers.get('content-disposition') ?? '';
     const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
-    a.download = match ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, '')) : 'export.csv';
+    a.download = match ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, '')) : `export.${format.value}`;
     a.click();
     URL.revokeObjectURL(a.href);
-    feedback.value = `已导出 ${count} 条消息`;
+    feedback.value = '导出成功';
   } catch {
     feedback.value = '网络错误，请重试';
   } finally {
@@ -57,7 +57,7 @@ async function onDownload() {
 
 <template>
   <div class="export-panel">
-    <div class="panel-title">导出消息为 CSV</div>
+    <div class="panel-title">导出消息</div>
 
     <div class="form-grid">
       <label class="form-label">账号</label>
@@ -81,6 +81,16 @@ async function onDownload() {
 
       <label class="form-label">结束日期</label>
       <input v-model="toDate" type="date" class="form-input" :min="fromDate || undefined" placeholder="不限" />
+
+      <label class="form-label">格式</label>
+      <div class="format-switch">
+        <button :class="{ active: format === 'xlsx' }" @click="format = 'xlsx'">
+          Excel (.xlsx)
+        </button>
+        <button :class="{ active: format === 'csv' }" @click="format = 'csv'">
+          CSV (.csv)
+        </button>
+      </div>
     </div>
 
     <div class="form-footer">
@@ -89,7 +99,7 @@ async function onDownload() {
         :disabled="!accountId || !groupId || downloading"
         @click="onDownload"
       >
-        {{ downloading ? '导出中…' : '下载 CSV' }}
+        {{ downloading ? '导出中…' : `下载 ${format.toUpperCase()}` }}
       </button>
       <span v-if="feedback" class="feedback" :class="{ error: feedback.startsWith('下载失败') || feedback.startsWith('网络') }">
         {{ feedback }}
@@ -98,7 +108,7 @@ async function onDownload() {
 
     <div class="export-hint">
       导出字段：消息ID、时间、发送者UID、发送者昵称、消息类型、内容。
-      文件以 UTF-8 编码保存，Excel 可直接打开。
+      Excel 格式可直接用 Microsoft Excel / WPS 打开；CSV 为 UTF-8 编码。
     </div>
   </div>
 </template>
@@ -140,6 +150,29 @@ async function onDownload() {
 }
 
 .form-select:disabled { opacity: 0.5; }
+
+.format-switch {
+  display: flex;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  overflow: hidden;
+  width: fit-content;
+}
+
+.format-switch button {
+  border: none;
+  border-right: 1px solid var(--color-line);
+  background: transparent;
+  color: var(--color-muted);
+  padding: 5px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  transition: background 120ms, color 120ms;
+}
+
+.format-switch button:last-child { border-right: none; }
+.format-switch button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
+.format-switch button.active { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
 
 .form-footer {
   display: flex;
