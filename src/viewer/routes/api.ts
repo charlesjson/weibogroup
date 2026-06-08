@@ -152,14 +152,13 @@ export async function registerApiRoutes(
     },
   );
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; date?: string } }>(
+  app.get<{ Querystring: { accountId?: string; groupId?: string; before?: string } }>(
     '/api/messages/jump',
     async (request, reply) => {
-      const { accountId = '', groupId = '', date = '' } = request.query;
-      if (!accountId || !groupId || !date) return reply.code(400).send({ error: 'accountId, groupId and date are required' });
-      // End of selected date in UTC (23:59:59Z), so we land on the last message of that day
-      const beforeTs = Math.floor(new Date(date + 'T23:59:59Z').getTime() / 1000);
-      if (isNaN(beforeTs)) return reply.code(400).send({ error: 'invalid date format, expected YYYY-MM-DD' });
+      const { accountId = '', groupId = '', before = '' } = request.query;
+      if (!accountId || !groupId || !before) return reply.code(400).send({ error: 'accountId, groupId and before are required' });
+      const beforeTs = parseSafeInt(before, 0);
+      if (!beforeTs) return reply.code(400).send({ error: 'invalid before timestamp' });
       const messageId = context.db.findMessageNearDate(accountId, groupId, beforeTs);
       return { messageId: messageId ?? null };
     },
