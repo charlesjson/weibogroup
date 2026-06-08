@@ -157,10 +157,10 @@ async function onJumpToDate(date: string): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
-  // Compute end-of-day in the *browser's* local timezone (no Z suffix = local time).
+  // Compute start-of-day in the browser's local timezone (no Z suffix = local time).
   // Sending a Unix timestamp avoids server-side timezone guessing.
-  const beforeTs = Math.floor(new Date(date + 'T23:59:59').getTime() / 1000);
-  const params = new URLSearchParams({ accountId, groupId, before: String(beforeTs) });
+  const afterTs = Math.floor(new Date(date + 'T00:00:00').getTime() / 1000);
+  const params = new URLSearchParams({ accountId, groupId, after: String(afterTs) });
   const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
   if (!data?.messageId) {
     setHint('该日期及以前没有消息');

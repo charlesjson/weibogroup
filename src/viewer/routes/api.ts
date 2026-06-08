@@ -152,14 +152,14 @@ export async function registerApiRoutes(
     },
   );
 
-  app.get<{ Querystring: { accountId?: string; groupId?: string; before?: string } }>(
+  app.get<{ Querystring: { accountId?: string; groupId?: string; after?: string } }>(
     '/api/messages/jump',
     async (request, reply) => {
-      const { accountId = '', groupId = '', before = '' } = request.query;
-      if (!accountId || !groupId || !before) return reply.code(400).send({ error: 'accountId, groupId and before are required' });
-      const beforeTs = parseSafeInt(before, 0);
-      if (!beforeTs) return reply.code(400).send({ error: 'invalid before timestamp' });
-      const messageId = context.db.findMessageNearDate(accountId, groupId, beforeTs);
+      const { accountId = '', groupId = '', after = '' } = request.query;
+      if (!accountId || !groupId || !after) return reply.code(400).send({ error: 'accountId, groupId and after are required' });
+      const afterTs = parseSafeInt(after, 0);
+      if (!afterTs) return reply.code(400).send({ error: 'invalid after timestamp' });
+      const messageId = context.db.findMessageNearDate(accountId, groupId, afterTs);
       return { messageId: messageId ?? null };
     },
   );
