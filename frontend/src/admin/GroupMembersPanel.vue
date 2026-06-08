@@ -133,7 +133,7 @@ function genderIcon(g: string | undefined): string {
   padding: 16px 0;
 }
 
-.member-table { display: grid; gap: 4px; }
+.member-table { display: grid; gap: 4px; max-height: 380px; overflow-y: auto; }
 
 .member-row {
   display: flex;

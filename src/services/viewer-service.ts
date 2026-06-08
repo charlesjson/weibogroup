@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db.js';
+import { rootLogger } from '../logger.js';
 import { createAssetCache } from '../viewer/services/asset-cache.js';
 import { refetchMissingFidMeta } from '../viewer/services/weibo-client.js';
 import { registerApiRoutes } from '../viewer/routes/api.js';
@@ -13,9 +14,14 @@ import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
-  const app = Fastify({ logger: false });
+  rootLogger.info({ db: config.databasePath, port: config.webPort }, 'viewer starting');
+
+  const app = Fastify({ logger: false }); // request logging handled per-endpoint where useful
   const db = new ChatDatabase(config.databasePath);
+
+  rootLogger.info({ redisUrl: config.redisUrl ?? '(sqlite fallback)' }, 'initialising asset cache');
   const assetCache = await createAssetCache(db, config.redisUrl);
+  rootLogger.info('asset cache ready');
 
   // Evict stale entries on startup, then daily
   assetCache.evictExpired();
@@ -39,11 +45,12 @@ export async function startViewer(): Promise<void> {
   const realtime = createRealtimeBroadcaster(context);
   const subscriber = await realtime.startSubscriber();
   const realtimeInterval = subscriber.available ? undefined : realtime.startPollingFallback();
+  rootLogger.info({ mode: subscriber.available ? 'redis-subscriber' : 'db-polling' }, 'realtime broadcaster ready');
 
   // Background: fetch missing fid metadata without blocking server startup
   setImmediate(() => {
     refetchMissingFidMeta(context).catch((err) => {
-      console.warn('[fid-refetch] error:', err instanceof Error ? err.message : String(err));
+      rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'fid-refetch error');
     });
   });
 
@@ -54,6 +61,7 @@ export async function startViewer(): Promise<void> {
   await registerStaticRoutes(app, context);
 
   app.addHook('onClose', async () => {
+    rootLogger.info('viewer shutting down');
     clearInterval(evictInterval);
     if (realtimeInterval) clearInterval(realtimeInterval);
     for (const ws of context.websocketClients) ws.close();
@@ -63,5 +71,5 @@ export async function startViewer(): Promise<void> {
   });
 
   await app.listen({ host: '0.0.0.0', port: config.webPort });
-  console.log(`Weibo chat web UI listening on http://localhost:${config.webPort}`);
+  rootLogger.info({ port: config.webPort }, 'viewer listening');
 }

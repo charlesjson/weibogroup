@@ -3,6 +3,7 @@ import { launchWeiboContext } from '../browser.js';
 import { loadConfig, type AccountConfig, type AppConfig, type TargetGroupConfig } from '../config.js';
 import { ChatDatabase } from '../db.js';
 import { createEventPublisher, type EventPublisher } from '../event-bus.js';
+import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { normalizeMessage } from '../normalizer.js';
 import { runRealtimeListener } from '../realtime.js';
 import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
@@ -102,7 +103,7 @@ function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): RuntimeAccoun
   seedConfigAccounts(db, config);
   const configs = accountConfigsById(config);
 
-  return db.listAccounts()
+  const accounts = db.listAccounts()
     .filter((row) => Number(row.enabled) !== 0)
     .map((row) => {
       const id = String(row.accountId);
@@ -117,9 +118,12 @@ function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): RuntimeAccoun
         configuredGroups: configured?.targetGroups || [],
       };
     });
+  rootLogger.info({ count: accounts.length }, 'accounts loaded');
+  return accounts;
 }
 
-async function syncAccountProfile(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<string | undefined> {
+async function syncAccountProfile(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<string | undefined> {
+  log.info('syncing account profile');
   const primary = await queryPrimaryInfo(page);
   const profile = primary.profile;
   const uid = profile?.id == null ? undefined : String(profile.id);
@@ -136,10 +140,11 @@ async function syncAccountProfile(db: ChatDatabase, page: Page, account: Runtime
     rawJson: primary,
   });
 
+  log.info({ uid, screenName: profile?.screen_name }, 'account profile synced');
   return uid;
 }
 
-async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, accountId: string): Promise<void> {
+async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, accountId: string, log?: Logger): Promise<void> {
   const cookies = await context.cookies([
     'https://weibo.com',
     'https://api.weibo.com',
@@ -147,12 +152,18 @@ async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, acc
     'https://web.im.weibo.com',
   ]);
   db.updateAccountCookies(accountId, cookies);
+  log?.info({ count: cookies.length }, 'cookies synced');
 }
 
-async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<void> {
+async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<void> {
+  log.info('syncing contact groups');
   const contacts = await queryContacts(page, 200);
-  if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) return;
+  if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) {
+    log.warn('contacts response missing or malformed');
+    return;
+  }
 
+  let groupCount = 0;
   for (const contact of contacts.contacts) {
     if (!isRecord(contact) || !isRecord(contact.user)) continue;
     const user = contact.user;
@@ -161,6 +172,7 @@ async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeA
     const isGroupConversation = Number(user.type) === 2;
     if (id == null || name == null || !isGroupConversation) continue;
     db.upsertGroup(account.id, String(id), String(name), user, false);
+    groupCount += 1;
   }
 
   for (const group of account.configuredGroups) {
@@ -170,7 +182,7 @@ async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeA
   }
 
   const pruned = db.pruneNonGroupConversations(account.id);
-  if (pruned) console.log(`[${account.id}] pruned ${pruned} non-group conversation(s)`);
+  log.info({ groupCount, pruned }, 'contact groups synced');
 }
 
 async function resolveConfiguredGroup(page: Page, account: RuntimeAccount, group: TargetGroupConfig): Promise<ResolvedGroup> {
@@ -190,21 +202,24 @@ async function resolveConfiguredGroup(page: Page, account: RuntimeAccount, group
   throw new Error(`Could not resolve group id for "${group.name}" in account "${account.id}".`);
 }
 
-async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccount): Promise<ResolvedGroup[]> {
+async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<ResolvedGroup[]> {
   for (const group of account.configuredGroups) {
     const resolved = await resolveConfiguredGroup(page, account, group);
+    log.info({ groupId: resolved.id, name: resolved.name }, 'configured group resolved');
     db.upsertGroup(account.id, resolved.id, resolved.name, undefined, group.tracked !== false);
     if (group.tracked !== false) db.setGroupTracked(account.id, resolved.id, true);
   }
 
-  return db.trackedGroups(account.id).map((group) => ({
+  const groups = db.trackedGroups(account.id).map((group) => ({
     accountId: account.id,
     id: group.groupId,
     name: group.name,
   }));
+  log.info({ count: groups.length, groups: groups.map((g) => g.name) }, 'tracked groups resolved');
+  return groups;
 }
 
-async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGroup, messages: WeiboMessage[]): Promise<number> {
+async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGroup, messages: WeiboMessage[], log: Logger): Promise<number> {
   let saved = 0;
   const fidOwners = new Map<string, Set<string>>();
 
@@ -238,7 +253,7 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
         });
       }
     } catch (error) {
-      console.warn(`[${group.accountId}/${group.name}] failed to fetch fid meta ${fid}:`, error instanceof Error ? error.message : error);
+      log.warn({ fid, err: error instanceof Error ? error.message : String(error) }, 'failed to fetch fid meta');
     }
   }
 
@@ -251,7 +266,7 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
   return saved;
 }
 
-async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup): Promise<void> {
+async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, log: Logger): Promise<void> {
   // Always start from the actual oldest message in the DB (not a cached value), so
   // every restart continues exactly where the previous history crawl left off.
   let max = db.oldestMessageId(group.accountId, group.id) || '0';
@@ -261,9 +276,9 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
     const messages = result.messages || [];
     if (!messages.length) break;
 
-    const saved = await persistMessages(db, page, group, messages);
+    const saved = await persistMessages(db, page, group, messages, log);
     const oldest = minMid(messages);
-    console.log(`[${group.accountId}/${group.name}] history page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest}`);
+    log.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history page');
 
     if (!oldest || oldest === max) break;
     max = oldest;
@@ -292,21 +307,21 @@ async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGro
   });
 }
 
-async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string): Promise<void> {
+async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  const saved = await persistMessages(db, page, group, messages);
-  console.log(`[${group.accountId}/${group.name}] latest: fetched=${messages.length} saved=${saved} newest=${maxMid(messages) ?? 'none'}`);
+  const saved = await persistMessages(db, page, group, messages, log);
+  log.info({ source, fetched: messages.length, saved, newest: maxMid(messages) ?? null }, 'latest poll');
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
 }
 
-async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup): Promise<void> {
+async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
   if (!messages.length) return;
 
   // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const saved = await persistMessages(db, page, group, messages);
+  const saved = await persistMessages(db, page, group, messages, log);
   if (saved > 0) await publishLatestUpdate(publisher, group, messages, 'startup');
 
   const A_new = maxMid(messages);
@@ -315,14 +330,15 @@ async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config:
 
   // Record this startup as a new session row: A = newest now, B = oldest in first page.
   // B will decrease toward A of the previous session as the catch-up job runs.
-  db.createSession(group.accountId, group.id, A_new, oldest1);
+  const session = db.createSession(group.accountId, group.id, A_new, oldest1);
+  log.info({ sessionId: session.id, newest: A_new, oldest: oldest1 }, 'session created');
 
   // Detect gaps between every pair of adjacent sessions and queue fill jobs.
   const gaps = db.findGaps(group.accountId, group.id);
   for (const gap of gaps) {
     const existing = db.getActiveCatchupJobForSession(gap.sessionId);
     if (existing) {
-      console.log(`[${group.accountId}/${group.name}] session #${gap.sessionId} catch-up already active (job #${existing.id})`);
+      log.info({ sessionId: gap.sessionId, jobId: existing.id }, 'catch-up already active');
       continue;
     }
     const job = db.enqueueCatchupJob({
@@ -333,7 +349,7 @@ async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config:
       sessionId: gap.sessionId,
       requestCount: config.queryCount,
     });
-    console.log(`[${group.accountId}/${group.name}] gap session #${gap.sessionId} [target=${gap.targetMid} cursor=${gap.cursorMid}], catch-up job #${job.id} queued`);
+    log.info({ sessionId: gap.sessionId, target: gap.targetMid, cursor: gap.cursorMid, jobId: job.id }, 'catch-up job queued');
   }
 }
 
@@ -372,6 +388,7 @@ async function processHistoryJobs(
   publisher: EventPublisher,
   account: RuntimeAccount,
   shouldStop: () => boolean,
+  log: Logger,
 ): Promise<void> {
   for (;;) {
     if (shouldStop()) return;
@@ -390,8 +407,9 @@ async function processHistoryJobs(
     let exhausted = false;
     let lastBatch: WeiboMessage[] = [];
 
+    const jobLog = log.child({ jobId: job.id, jobKind: job.jobKind });
     try {
-      console.log(`[${account.id}/${group.name}] history job ${job.id} started at oldest_mid=${cursor}`);
+      jobLog.info({ cursor }, 'history job started');
       await publishHistoryJobUpdate(publisher, {
         id: job.id,
         accountId: account.id,
@@ -420,10 +438,10 @@ async function processHistoryJobs(
 
         lastBatch = messages;
         fetchedCount += messages.length;
-        const saved = await persistMessages(db, page, group, messages);
+        const saved = await persistMessages(db, page, group, messages, jobLog);
         savedCount += saved;
         const oldest = minMid(messages);
-        console.log(`[${account.id}/${group.name}] history job ${job.id} page ${pageNo + 1}: fetched=${messages.length} saved=${saved} oldest=${oldest}`);
+        jobLog.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history job page');
 
         if (!oldest || oldest === cursor) {
           exhausted = true;
@@ -464,12 +482,7 @@ async function processHistoryJobs(
       // For catch-up jobs: seal gap_filled_at so findGaps() stops treating this pair as a gap.
       if (job.jobKind === 'catchup' && exhausted && job.sessionId != null) {
         db.sealGap(job.sessionId);
-        console.log(
-          `[${account.id}/${group.name}] gap sealed:` +
-          ` session #${job.sessionId}` +
-          ` [${job.targetMid} → ${job.cursorMid ?? '?'}]` +
-          ` fetched=${fetchedCount} saved=${savedCount}`,
-        );
+        jobLog.info({ sessionId: job.sessionId, target: job.targetMid, cursor: job.cursorMid, fetchedCount, savedCount }, 'gap sealed');
       }
 
       if (savedCount > 0) {
@@ -488,12 +501,12 @@ async function processHistoryJobs(
       }
       if (completed) {
         await publishHistoryJobUpdate(publisher, completed);
-        console.log(`[${account.id}/${group.name}] history job ${job.id} finished: fetched=${completed.fetchedCount} saved=${completed.savedCount} exhausted=${completed.exhausted}`);
+        jobLog.info({ fetched: completed.fetchedCount, saved: completed.savedCount, exhausted: completed.exhausted }, 'history job finished');
       }
       await page.waitForTimeout(800);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.warn(`[${account.id}/${group.name}] history job ${job.id} failed: ${message}`);
+      jobLog.warn({ err: message }, 'history job failed');
       const failed = db.failHistoryJob(job.id, message);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
       await page.waitForTimeout(3000);
@@ -501,13 +514,13 @@ async function processHistoryJobs(
   }
 }
 
-function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount) {
+function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount, log: Logger) {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
   const pending = new Set<string>();
 
   async function refreshGroups(): Promise<void> {
-    const groups = await trackedGroups(db, page, account);
+    const groups = await trackedGroups(db, page, account, log);
     for (const group of groups) byId.set(group.id, group);
   }
 
@@ -518,9 +531,10 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
     }
 
     running.add(group.id);
+    const gLog = log.child({ group: group.name });
     try {
-      console.log(`[${group.accountId}/${group.name}] latest refresh triggered by ${reason}`);
-      await pollLatest(db, page, config, publisher, group, reason);
+      gLog.info({ reason }, 'latest refresh triggered');
+      await pollLatest(db, page, config, publisher, group, reason, gLog);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');
@@ -555,44 +569,55 @@ async function runAccountWorker(
   account: RuntimeAccount,
   shouldStop: () => boolean,
 ): Promise<void> {
+  const log = childLogger({ account: account.label || account.id });
   let context: BrowserContext | undefined;
   let realtimePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
   let stopRealtime = false;
 
   try {
-    context = await launchWeiboContext(config, account.profileDir);
+    context = await launchWeiboContext(config, account.profileDir, log);
     const page = context.pages()[0] || await context.newPage();
+    log.info('waiting for login');
     await waitForLogin(page, config);
-    await syncAccountCookies(db, context, account.id);
-    const userId = await syncAccountProfile(db, page, account);
+    log.info('login confirmed');
+    await syncAccountCookies(db, context, account.id, log);
+    const userId = await syncAccountProfile(db, page, account, log);
     if (userId && userId !== account.id) {
+      log.info({ oldId: account.id, newId: userId }, 'account id updated from profile');
       db.renameAccount(account.id, userId);
       account.id = userId;
     }
-    await syncContactGroups(db, page, account);
+    await syncContactGroups(db, page, account, log);
     await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true });
-    console.log(`[${account.id}] session online`);
+    log.info('session online');
 
-    const scheduler = createLatestScheduler(db, page, config, publisher, account);
+    const scheduler = createLatestScheduler(db, page, config, publisher, account, log);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
-    console.log(`[${account.id}] tracking ${groups.length} group(s)`);
+    log.info({ count: groups.length }, 'tracking groups');
 
     db.resetRunningJobs(account.id);
     // initSession first: creates session row and queues gap-fill jobs before crawlHistory
     // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
-    for (const group of groups) await initSessionAndQueueGapFills(db, page, config, publisher, group);
-    for (const group of groups) await crawlHistory(db, page, config, group);
+    for (const group of groups) {
+      const gLog = log.child({ group: group.name });
+      await initSessionAndQueueGapFills(db, page, config, publisher, group, gLog);
+    }
+    for (const group of groups) {
+      const gLog = log.child({ group: group.name });
+      await crawlHistory(db, page, config, group, gLog);
+    }
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
     for (const group of groups) {
       await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
-        (err) => console.warn(`[${account.id}] profile sync failed for ${group.name}:`, err instanceof Error ? err.message : err),
+        (err) => log.warn({ group: group.name, err: err instanceof Error ? err.message : String(err) }, 'profile sync failed'),
       );
     }
 
     if (config.realtimeEnabled && userId) {
+      log.info('starting realtime listener');
       realtimePage = await context.newPage();
       await realtimePage.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
       realtimeDone = runRealtimeListener(realtimePage, {
@@ -600,10 +625,10 @@ async function runAccountWorker(
         isTrackedGroup: (groupId) => scheduler.has(groupId),
         connectTimeoutMs: config.realtimeConnectTimeoutMs,
         shouldStop: () => stopRealtime || shouldStop(),
-        onStatus: (message) => console.log(`[${account.id}] ${message}`),
-        onError: (error) => console.warn(`[${account.id}] realtime listener error:`, error instanceof Error ? error.message : error),
+        onStatus: (message) => log.info({ msg: message }, 'realtime'),
+        onError: (error) => log.warn({ err: error instanceof Error ? error.message : String(error) }, 'realtime error'),
         onGroupEvent: async (event) => {
-          console.log(`[${account.id}] realtime group update received: ${event.groupId}`);
+          log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
           await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
         },
       });
@@ -616,16 +641,17 @@ async function runAccountWorker(
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
 
     while (!shouldStop()) {
-      await processHistoryJobs(db, page, config, publisher, account, shouldStop).catch((error) => {
-        console.warn(`[${account.id}] history job loop error:`, error instanceof Error ? error.message : error);
+      await processHistoryJobs(db, page, config, publisher, account, shouldStop, log).catch((error) => {
+        log.warn({ err: error instanceof Error ? error.message : String(error) }, 'history job loop error');
       });
       if (shouldStop()) break;
 
       const now = Date.now();
       if (now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
+        log.info('fallback poll triggered');
         await syncAccountCookies(db, context, account.id).catch(() => undefined);
-        await syncContactGroups(db, page, account).catch(() => undefined);
+        await syncContactGroups(db, page, account, log).catch(() => undefined);
         await scheduler.triggerAll('fallback-timer');
       }
 
@@ -636,10 +662,11 @@ async function runAccountWorker(
 
       if (now >= nextProfileSyncAt) {
         nextProfileSyncAt = now + PROFILE_SYNC_INTERVAL_MS;
+        log.info('periodic profile sync triggered');
         const currentGroups = scheduler.groups();
         for (const group of currentGroups) {
           await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
-            (err) => console.warn(`[${account.id}] profile sync failed for ${group.name}:`, err instanceof Error ? err.message : err),
+            (err) => log.warn({ group: group.name, err: err instanceof Error ? err.message : String(err) }, 'profile sync failed'),
           );
           if (shouldStop()) break;
         }
@@ -653,7 +680,7 @@ async function runAccountWorker(
     await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
     await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: false }).catch(() => undefined);
-    console.log(`[${account.id}] session offline`);
+    log.info('session offline');
   }
 }
 
@@ -669,8 +696,9 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   if (headed) config.headless = false;
   if (headless) config.headless = true;
 
+  rootLogger.info({ db: config.databasePath, headless: config.headless, realtime: config.realtimeEnabled }, 'collector starting');
   const db = new ChatDatabase(config.databasePath);
-  const publisher = await createEventPublisher(config, (message) => console.log(`[collector] ${message}`));
+  const publisher = await createEventPublisher(config, (message) => rootLogger.info({ msg: message }, 'event-bus'));
   let shuttingDown = false;
   const stop = () => {
     shuttingDown = true;

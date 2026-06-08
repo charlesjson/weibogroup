@@ -95,7 +95,7 @@ watch(
 function scrollToBottom(): void {
   const el = containerRef.value;
   if (!el) return;
-  el.scrollTop = el.scrollHeight;
+  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
 }
 
 function scrollToTop(): void {

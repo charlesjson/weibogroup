@@ -1,0 +1,30 @@
+chatUrl: "https://api.weibo.com/chat#/chat"
+
+accounts:
+  - id: default
+    label: 默认账号
+    profileDir: /app/profiles/default
+    enabled: true
+    targetGroups:
+      - name: 茧房建筑师协会
+        id: "4761715839862414"
+        tracked: true
+
+databasePath: /app/data/weibo-chat.sqlite
+captureDir: /app/data/captures
+
+pollIntervalMs: 15000
+realtimeEnabled: true
+realtimeConnectTimeoutMs: 30000
+historyScrollPages: 30
+queryCount: 20
+
+webPort: 8787
+headless: true
+
+chromiumArgs:
+  - --no-sandbox
+  - --disable-dev-shm-usage
+
+redisUrl: redis://redis:6379
+redisChannel: weibogroup:group-updates

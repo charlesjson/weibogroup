@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
-import { and, asc, desc, eq, gt, inArray, isNull, like, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, like, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
 import { classifyMessage, type MessageKind } from './message-classifier.js';
 import * as schema from './schema.js';
 
@@ -1151,6 +1151,152 @@ export class ChatDatabase {
       .limit(1)
       .get();
     return mapHistoryJobRow(row as unknown as Record<string, unknown> | undefined);
+  }
+
+  exportMessages(opts: {
+    accountId: string;
+    groupId: string;
+    from?: number;
+    to?: number;
+  }): Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }> {
+    const conditions: (SQL<unknown> | undefined)[] = [
+      eq(messages.isDeleted, 0),
+      eq(messages.accountId, opts.accountId),
+      eq(messages.groupId, opts.groupId),
+    ];
+    if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
+    if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
+    const rows = this.db
+      .select({
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+        senderUid: messages.senderUid,
+        senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+        content: messages.content,
+        messageKind: messages.messageKind,
+      })
+      .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(and(...conditions))
+      .orderBy(asc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) ASC`)
+      .all();
+    return rows.map((row) => ({
+      messageId: String(row.messageId),
+      messageTime: row.messageTime != null ? Number(row.messageTime) : null,
+      senderUid: row.senderUid != null ? String(row.senderUid) : null,
+      senderName: row.senderName != null ? String(row.senderName) : null,
+      content: row.content != null ? String(row.content) : null,
+      messageKind: String(row.messageKind),
+    }));
+  }
+
+  getKeywordTimeSeries(
+    keyword: string,
+    period: 'daily' | 'weekly' | 'monthly',
+    accountId?: string,
+    groupId?: string,
+  ): Array<{ label: string; count: number }> {
+    const fmt = period === 'daily' ? '%Y-%m-%d' : period === 'weekly' ? '%Y-W%W' : '%Y-%m';
+    const bucket = sql<string>`strftime(${fmt}, message_time, 'unixepoch')`;
+    const cnt = sql<number>`count(*)`;
+    const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
+    const conditions: (SQL<unknown> | undefined)[] = [
+      eq(messages.isDeleted, 0),
+      sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`,
+    ];
+    if (accountId) conditions.push(eq(messages.accountId, accountId));
+    if (groupId) conditions.push(eq(messages.groupId, groupId));
+    return this.db
+      .select({ label: bucket, count: cnt })
+      .from(messages)
+      .where(and(...conditions))
+      .groupBy(bucket)
+      .orderBy(asc(bucket))
+      .all()
+      .filter((row) => row.label !== null)
+      .map((row) => ({ label: String(row.label), count: Number(row.count) }));
+  }
+
+  listHistoryJobsAdmin(opts: {
+    accountId?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  }): { jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number } {
+    const lim = Math.min(opts.limit ?? 50, 200);
+    const off = opts.offset ?? 0;
+    const conditions: (SQL<unknown> | undefined)[] = [];
+    if (opts.accountId) conditions.push(eq(historyJobs.accountId, opts.accountId));
+    if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));
+    const where = conditions.length ? and(...conditions) : undefined;
+    const cnt = sql<number>`count(*)`;
+    const totalRow = this.db.select({ cnt }).from(historyJobs).where(where).get();
+    const total = Number(totalRow?.cnt ?? 0);
+    const rows = this.db
+      .select({
+        id: historyJobs.id,
+        accountId: historyJobs.accountId,
+        groupId: historyJobs.groupId,
+        status: historyJobs.status,
+        jobKind: historyJobs.jobKind,
+        requestCount: historyJobs.requestCount,
+        requestedPages: historyJobs.requestedPages,
+        fetchedCount: historyJobs.fetchedCount,
+        savedCount: historyJobs.savedCount,
+        exhausted: historyJobs.exhausted,
+        cursorMid: historyJobs.cursorMid,
+        targetMid: historyJobs.targetMid,
+        sessionId: historyJobs.sessionId,
+        error: historyJobs.error,
+        createdAt: historyJobs.createdAt,
+        startedAt: historyJobs.startedAt,
+        finishedAt: historyJobs.finishedAt,
+        updatedAt: historyJobs.updatedAt,
+        groupName: groups.name,
+        accountLabel: sql<string | null>`coalesce(${accounts.screenName}, ${accounts.label}, ${historyJobs.accountId})`,
+      })
+      .from(historyJobs)
+      .leftJoin(groups, and(eq(groups.accountId, historyJobs.accountId), eq(groups.groupId, historyJobs.groupId)))
+      .leftJoin(accounts, eq(accounts.accountId, historyJobs.accountId))
+      .where(where)
+      .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
+      .limit(lim)
+      .offset(off)
+      .all();
+    const jobs = rows
+      .map((row) => {
+        const base = mapHistoryJobRow(row as unknown as Record<string, unknown>);
+        if (!base) return null;
+        return {
+          ...base,
+          groupName: (row as { groupName?: string | null }).groupName ?? undefined,
+          accountLabel: (row as { accountLabel?: string | null }).accountLabel ?? undefined,
+        };
+      })
+      .filter((j): j is NonNullable<typeof j> => j !== null);
+    return { jobs, total };
+  }
+
+  getMessageTimeSeries(
+    period: 'daily' | 'weekly' | 'monthly',
+    accountId?: string,
+    groupId?: string,
+  ): Array<{ label: string; count: number }> {
+    const fmt = period === 'daily' ? '%Y-%m-%d' : period === 'weekly' ? '%Y-W%W' : '%Y-%m';
+    const bucket = sql<string>`strftime(${fmt}, message_time, 'unixepoch')`;
+    const cnt = sql<number>`count(*)`;
+    const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
+    if (accountId) conditions.push(eq(messages.accountId, accountId));
+    if (groupId) conditions.push(eq(messages.groupId, groupId));
+    return this.db
+      .select({ label: bucket, count: cnt })
+      .from(messages)
+      .where(and(...conditions))
+      .groupBy(bucket)
+      .orderBy(asc(bucket))
+      .all()
+      .filter((row) => row.label !== null)
+      .map((row) => ({ label: String(row.label), count: Number(row.count) }));
   }
 
   getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {

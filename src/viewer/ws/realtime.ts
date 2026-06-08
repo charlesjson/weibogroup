@@ -1,5 +1,6 @@
 import type { WebSocket } from 'ws';
 import { createEventSubscriber, type RealtimeEvent } from '../../event-bus.js';
+import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
 
 export function sendSocket(ws: WebSocket, body: unknown): void {
@@ -25,8 +26,10 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   function registerConnection(socket: WebSocket): void {
     context.websocketClients.add(socket);
     sendSocket(socket, { type: 'ready' });
+    rootLogger.info({ clients: context.websocketClients.size }, 'ws client connected');
     socket.on('close', () => {
       context.websocketClients.delete(socket);
+      rootLogger.info({ clients: context.websocketClients.size }, 'ws client disconnected');
     });
   }
 
@@ -100,7 +103,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
           else accountLastHeartbeat.delete(event.accountId);
         }
         broadcast(event);
-      }, (message) => console.log(`[viewer] ${message}`));
+      }, (message) => rootLogger.info({ msg: message }, 'event-bus'));
     },
   };
 }

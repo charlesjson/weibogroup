@@ -167,9 +167,11 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
     if (page.isClosed()) return;
     try {
       if (!clientId) {
+        options.onStatus?.('Realtime handshake starting');
         clientId = await handshake(page, options.connectTimeoutMs);
+        options.onStatus?.(`Realtime handshake complete (clientId=${clientId})`);
         await subscribe(page, clientId, options.userId, options.connectTimeoutMs);
-        options.onStatus?.(`Realtime listener subscribed to /im/${options.userId}`);
+        options.onStatus?.(`Realtime subscribed to /im/${options.userId}`);
       }
 
       const response = await postBayeux(
@@ -187,9 +189,11 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       );
       nextId += 1;
 
+      let groupEvents = 0;
       for (const message of response) {
         const event = extractGroupEvent(message, isTrackedGroup);
         if (event) {
+          groupEvents += 1;
           try {
             await options.onGroupEvent(event);
           } catch (eventError) {
@@ -197,9 +201,13 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
           }
         }
       }
+      if (groupEvents > 0) options.onStatus?.(`Realtime received ${groupEvents} group event(s)`);
 
       const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
-      if (advice?.reconnect === 'handshake') clientId = '';
+      if (advice?.reconnect === 'handshake') {
+        options.onStatus?.('Realtime server requested re-handshake');
+        clientId = '';
+      }
       consecutiveFailures = 0;
       if (advice?.interval) await delay(advice.interval);
     } catch (error) {

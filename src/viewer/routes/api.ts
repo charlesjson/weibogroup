@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { RealtimeEvent } from '../../event-bus.js';
+import { rootLogger } from '../../logger.js';
 import { parseLimit, withActiveFlag } from '../services/common.js';
 import { proxyAsset, refetchMissingFidMeta, sendGroupTextMessage } from '../services/weibo-client.js';
 import type { ViewerContext } from '../context.js';
@@ -118,6 +119,7 @@ export async function registerApiRoutes(
     const groupId = request.body?.groupId?.trim();
     const content = request.body?.content?.trim();
     if (!accountId || !groupId || !content) return reply.code(400).send({ error: 'accountId, groupId and content are required' });
+    rootLogger.info({ accountId, groupId, len: content.length }, 'message send');
     const event = await sendGroupTextMessage(context, accountId, groupId, content);
     broadcast(event);
     return { ok: true, event };
@@ -129,6 +131,7 @@ export async function registerApiRoutes(
     if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
     const count = parseLimit(request.body?.count, 20, 100);
     const pages = parseLimit(request.body?.pages, 1, 5);
+    rootLogger.info({ accountId, groupId, count, pages }, 'history job enqueued');
     const job = context.db.enqueueHistoryJob(accountId, groupId, count, pages);
     const payload = {
       type: 'history-job-updated' as const,
@@ -183,6 +186,69 @@ export async function registerApiRoutes(
 
   app.get('/api/admin/stats', async () => context.db.getAdminStats());
 
+  app.get<{ Querystring: { period?: string; accountId?: string; groupId?: string } }>(
+    '/api/admin/stats/timeseries',
+    async (request) => {
+      const { period = 'daily', accountId, groupId } = request.query;
+      const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+      return { buckets: context.db.getMessageTimeSeries(p, accountId, groupId) };
+    },
+  );
+
+  app.get<{ Querystring: { accountId?: string; groupId?: string; from?: string; to?: string } }>(
+    '/api/admin/export',
+    async (request, reply) => {
+      const { accountId = '', groupId = '', from, to } = request.query;
+      if (!accountId || !groupId) return reply.code(400).send({ error: 'accountId and groupId are required' });
+      const fromTs = from ? Math.floor(new Date(from + 'T00:00:00').getTime() / 1000) : undefined;
+      const toTs = to ? Math.floor(new Date(to + 'T23:59:59').getTime() / 1000) : undefined;
+      const rows = context.db.exportMessages({ accountId, groupId, from: fromTs, to: toTs });
+      rootLogger.info({ accountId, groupId, from, to, rows: rows.length }, 'csv export');
+      const csvEscape = (v: string | null | undefined) => {
+        if (v == null) return '';
+        const s = String(v).replace(/\r\n?|\n/g, ' ');
+        return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const fmtTime = (ts: number | null) => {
+        if (ts == null) return '';
+        return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
+      };
+      const header = '消息ID,时间,发送者UID,发送者昵称,消息类型,内容\n';
+      const body = rows
+        .map((r) => [r.messageId, fmtTime(r.messageTime), r.senderUid, r.senderName, r.messageKind, r.content]
+          .map(csvEscape).join(','))
+        .join('\n');
+      const filename = `messages_${groupId}_${from ?? 'all'}_${to ?? 'now'}.csv`;
+      const safe = filename.replace(/[^\w\-_.]/g, '_');
+      reply.header('content-type', 'text/csv; charset=utf-8');
+      reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`);
+      return '﻿' + header + body;
+    },
+  );
+
+  app.get<{ Querystring: { keyword?: string; period?: string; accountId?: string; groupId?: string } }>(
+    '/api/admin/stats/keyword',
+    async (request, reply) => {
+      const { keyword = '', period = 'daily', accountId, groupId } = request.query;
+      if (!keyword.trim()) return reply.code(400).send({ error: 'keyword is required' });
+      const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+      return { buckets: context.db.getKeywordTimeSeries(keyword.trim(), p, accountId, groupId) };
+    },
+  );
+
+  app.get<{ Querystring: { accountId?: string; status?: string; limit?: string; offset?: string } }>(
+    '/api/admin/history-jobs',
+    async (request) => {
+      const { accountId, status, limit, offset } = request.query;
+      return context.db.listHistoryJobsAdmin({
+        accountId: accountId || undefined,
+        status: status || undefined,
+        limit: parseSafeInt(limit, 50),
+        offset: parseSafeInt(offset, 0),
+      });
+    },
+  );
+
   app.post('/api/admin/refetch-fid-meta', async () => {
     const result = await refetchMissingFidMeta(context);
     return { ok: true, ...result };
@@ -225,6 +291,8 @@ export async function registerApiRoutes(
   app.delete<{ Querystring: { accountId?: string; groupId?: string } }>('/api/admin/messages', async (request, reply) => {
     const accountId = request.query.accountId;
     if (!accountId) return reply.code(400).send({ error: 'accountId is required' });
-    return { ok: true, deleted: context.db.deleteMessages(accountId, request.query.groupId || undefined) };
+    const deleted = context.db.deleteMessages(accountId, request.query.groupId || undefined);
+    rootLogger.info({ accountId, groupId: request.query.groupId ?? null, deleted }, 'messages deleted');
+    return { ok: true, deleted };
   });
 }

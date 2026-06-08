@@ -4,6 +4,10 @@ import AccountForm from './AccountForm.vue';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
 import UsersView from './UsersView.vue';
+import StatsChart from './StatsChart.vue';
+import ExportPanel from './ExportPanel.vue';
+import KeywordStats from './KeywordStats.vue';
+import JobsLog from './JobsLog.vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group, AdminStats } from '../types';
 
@@ -11,7 +15,7 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
-const activeTab = ref<'accounts' | 'users'>('accounts');
+const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'export' | 'jobs'>('accounts');
 const selectedAccountId = ref('');
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
@@ -118,6 +122,26 @@ onMounted(async () => {
           :class="{ active: activeTab === 'users' }"
           @click="activeTab = 'users'"
         >用户数据库</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'stats' }"
+          @click="activeTab = 'stats'"
+        >消息统计</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'keywords' }"
+          @click="activeTab = 'keywords'"
+        >关键词统计</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'export' }"
+          @click="activeTab = 'export'"
+        >导出数据</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'jobs' }"
+          @click="activeTab = 'jobs'"
+        >抓取日志</button>
       </div>
 
       <AccountForm v-if="activeTab === 'accounts'" @submit="onAddAccount" />
@@ -163,6 +187,22 @@ onMounted(async () => {
 
     <div v-else-if="activeTab === 'users'" class="users-panel">
       <UsersView :accounts="accounts" />
+    </div>
+
+    <div v-else-if="activeTab === 'stats'" class="users-panel">
+      <StatsChart :accounts="accounts" :groups-by-account="groupsByAccount" />
+    </div>
+
+    <div v-else-if="activeTab === 'keywords'" class="users-panel">
+      <KeywordStats :accounts="accounts" :groups-by-account="groupsByAccount" />
+    </div>
+
+    <div v-else-if="activeTab === 'export'" class="users-panel">
+      <ExportPanel :accounts="accounts" :groups-by-account="groupsByAccount" />
+    </div>
+
+    <div v-else-if="activeTab === 'jobs'" class="users-panel">
+      <JobsLog :accounts="accounts" />
     </div>
   </div>
 </template>
