@@ -193,17 +193,23 @@ export async function registerApiRoutes(
     schema: {
       querystring: {
         type: 'object',
-        required: ['accountId', 'groupId', 'date'],
+        required: ['accountId', 'groupId', 'fromTs', 'toTs'],
         properties: {
           accountId: accountIdParam,
           groupId: groupIdParam,
-          date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          fromTs: { type: 'string', pattern: '^\\d+$' },
+          toTs: { type: 'string', pattern: '^\\d+$' },
         },
       },
     },
   }, async (request) => {
-    const { accountId, groupId, date } = (request.query || {}) as Record<string, string>;
-    const messageId = context.db.findFirstMessageOnDate(accountId, groupId, date);
+    const { accountId, groupId, fromTs, toTs } = (request.query || {}) as Record<string, string>;
+    const from = Number(fromTs);
+    const to = Number(toTs);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
+      return { messageId: null };
+    }
+    const messageId = context.db.findFirstMessageInRange(accountId, groupId, from, to);
     return { messageId: messageId ?? null };
   });
 

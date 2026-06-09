@@ -8,8 +8,8 @@ import { runRealtimeListener } from '../realtime.js';
 import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
 import { runGroupProfileSync } from '../user-profile-scraper.js';
 import { gotoWithRetry, sleep } from '../utils/navigation.js';
-import { compareMessageId, maxMessageId, minMessageId } from '../utils/message-id.js';
-import { persistBatch } from '../weibo/persist.js';
+import { compareMessageId } from '../utils/message-id.js';
+import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
 
 interface RuntimeAccount {
   id: string;
@@ -188,19 +188,44 @@ async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccou
   return groups;
 }
 
-async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGroup, messages: WeiboMessage[], log: Logger): Promise<number> {
-  const result = persistBatch(db, group.accountId, group.id, messages);
+/**
+ * Per-page bounded queue for fid metadata fetches.
+ *
+ * `queryFileMeta(page, fid)` calls `page.evaluate`, which Playwright serialises
+ * per-page. Without a concurrency cap, fire-and-forget background tasks from
+ * successive batches pile up competing page.evaluate calls that contend with
+ * the main queryGroupMessages fetches on the same page.
+ *
+ * This semaphore caps concurrent in-flight `queryFileMeta` calls to a small
+ * number (2) so the page stays responsive for polling + history crawling.
+ */
+function createFidWorkQueue(
+  db: ChatDatabase,
+  page: Page,
+  log: Logger,
+): {
+  enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void;
+  drain(): Promise<void>;
+} {
+  const MAX_CONCURRENT = 2;
+  let active = 0;
+  const pending: Array<() => Promise<void>> = [];
 
-  // Fetch fid metadata (requires Playwright page — not part of the shared batch)
-  for (const [fid, messageIds] of result.fidOwners) {
+  async function runOne(
+    db: ChatDatabase,
+    accountId: string,
+    groupId: string,
+    fid: string,
+    messageIds: Set<string>,
+  ): Promise<void> {
     try {
       const meta = await queryFileMeta(page, fid);
       const metaRecord = isRecord(meta) ? meta : {};
       const thumbUrl = metaRecord.thumbnail_600 ?? metaRecord.thumbnail_240;
       for (const messageId of messageIds) {
         db.upsertAsset({
-          accountId: group.accountId,
-          groupId: group.id,
+          accountId,
+          groupId,
           messageId,
           assetType: 'fid',
           assetKey: fid,
@@ -214,80 +239,112 @@ async function persistMessages(db: ChatDatabase, page: Page, group: ResolvedGrou
     }
   }
 
+  function next(): void {
+    if (!pending.length) return;
+    const task = pending.shift()!;
+    active += 1;
+    task().finally(() => {
+      active -= 1;
+      next();
+    });
+  }
+
+  return {
+    enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void {
+      pending.push(() => runOne(db, accountId, groupId, fid, messageIds));
+      if (active < MAX_CONCURRENT) next();
+    },
+    async drain(): Promise<void> {
+      // Wait until all pending + active work is done, ignoring errors.
+      while (pending.length > 0 || active > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+  };
+}
+
+/**
+ * Persist a batch of messages to the DB. Fid metadata is enqueued to the
+ * bounded background queue instead of blocking the caller.
+ */
+function persistMessages(
+  db: ChatDatabase,
+  group: ResolvedGroup,
+  messages: WeiboMessage[],
+  fidQueue: ReturnType<typeof createFidWorkQueue> | undefined,
+): PersistBatchResult {
+  const result = persistBatch(db, group.accountId, group.id, messages);
+
+  if (fidQueue && result.fidOwners.size > 0) {
+    for (const [fid, messageIds] of result.fidOwners) {
+      fidQueue.enqueue(group.accountId, group.id, fid, messageIds);
+    }
+  }
+
   db.updateState(group.accountId, group.id, {
     newestMid: result.newestMid,
     lastPollAt: Math.floor(Date.now() / 1000),
   });
 
-  return result.saved;
+  return result;
 }
 
-async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, log: Logger): Promise<void> {
+async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   // Always start from the actual oldest message in the DB (not a cached value), so
   // every restart continues exactly where the previous history crawl left off.
   let max = db.oldestMessageId(group.accountId, group.id) || '0';
 
   for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
-    const result = await queryGroupMessages(page, group.id, max, config.queryCount);
-    const messages = result.messages || [];
+    const apiResult = await queryGroupMessages(page, group.id, max, config.queryCount);
+    const messages = apiResult.messages || [];
     if (!messages.length) break;
 
-    const saved = await persistMessages(db, page, group, messages, log);
-    const oldest = minMessageId(messages.map((m) => m.id));
-    log.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history page');
+    const p = persistMessages(db, group, messages, fidQueue);
+    log.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history page');
 
-    if (!oldest || oldest === max) break;
-    max = oldest;
-    db.updateState(group.accountId, group.id, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
+    if (!p.oldestMid || p.oldestMid === max) break;
+    max = p.oldestMid;
+    db.updateState(group.accountId, group.id, { oldestMid: p.oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
     await page.waitForTimeout(1000);
   }
 }
 
-async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, messages: WeiboMessage[], source: string): Promise<void> {
-  const newestMessageId = maxMessageId(messages.map((m) => m.id));
-  if (!newestMessageId) return;
-
-  const latestTime = messages
-    .map((message) => (typeof message.time === 'number' ? message.time : Number(message.time || 0)))
-    .filter((value) => Number.isFinite(value))
-    .sort((a, b) => a - b)
-    .at(-1);
+async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, p: PersistBatchResult, source: string): Promise<void> {
+  if (!p.newestMid) return;
 
   await publisher.publishGroupUpdated({
     type: 'group-updated',
     accountId: group.accountId,
     groupId: group.id,
-    newestMessageId,
-    lastMessageTime: latestTime && Number.isFinite(latestTime) ? latestTime : undefined,
+    newestMessageId: p.newestMid,
+    lastMessageTime: p.lastMessageTime,
     source,
   });
 }
 
-async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, log: Logger): Promise<void> {
+async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  const saved = await persistMessages(db, page, group, messages, log);
-  log.info({ source, fetched: messages.length, saved, newest: maxMessageId(messages.map((m) => m.id)) ?? null }, 'latest poll');
-  if (saved > 0) await publishLatestUpdate(publisher, group, messages, source);
+  const p = persistMessages(db, group, messages, fidQueue);
+  log.info({ source, fetched: messages.length, saved: p.saved, newest: p.newestMid ?? null }, 'latest poll');
+  if (p.saved > 0) await publishLatestUpdate(publisher, group, p, source);
 }
 
-async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, log: Logger): Promise<void> {
+async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
   if (!messages.length) return;
 
   // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const saved = await persistMessages(db, page, group, messages, log);
-  if (saved > 0) await publishLatestUpdate(publisher, group, messages, 'startup');
+  const p = persistMessages(db, group, messages, fidQueue);
+  if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
 
-  const A_new = maxMessageId(messages.map((m) => m.id));
-  const oldest1 = minMessageId(messages.map((m) => m.id));
-  if (!A_new || !oldest1) return;
+  if (!p.newestMid || !p.oldestMid) return;
 
   // Record this startup as a new session row: A = newest now, B = oldest in first page.
   // B will decrease toward A of the previous session as the catch-up job runs.
-  const session = db.createSession(group.accountId, group.id, A_new, oldest1);
-  log.info({ sessionId: session.id, newest: A_new, oldest: oldest1 }, 'session created');
+  const session = db.createSession(group.accountId, group.id, p.newestMid, p.oldestMid);
+  log.info({ sessionId: session.id, newest: p.newestMid, oldest: p.oldestMid }, 'session created');
 
   // Detect gaps between every pair of adjacent sessions and queue fill jobs.
   const gaps = db.findGaps(group.accountId, group.id);
@@ -343,6 +400,7 @@ async function processHistoryJobs(
   config: AppConfig,
   publisher: EventPublisher,
   account: RuntimeAccount,
+  fidQueue: ReturnType<typeof createFidWorkQueue>,
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<void> {
@@ -361,7 +419,7 @@ async function processHistoryJobs(
     let fetchedCount = 0;
     let savedCount = 0;
     let exhausted = false;
-    let lastBatch: WeiboMessage[] = [];
+    let lastLastMessageTime: number | undefined;
 
     const jobLog = log.child({ jobId: job.id, jobKind: job.jobKind });
     try {
@@ -392,27 +450,26 @@ async function processHistoryJobs(
           break;
         }
 
-        lastBatch = messages;
         fetchedCount += messages.length;
-        const saved = await persistMessages(db, page, group, messages, jobLog);
-        savedCount += saved;
-        const oldest = minMessageId(messages.map((m) => m.id));
-        jobLog.info({ page: pageNo + 1, fetched: messages.length, saved, oldest }, 'history job page');
+        const p = persistMessages(db, group, messages, fidQueue);
+        savedCount += p.saved;
+        lastLastMessageTime = p.lastMessageTime;
+        jobLog.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history job page');
 
-        if (!oldest || oldest === cursor) {
+        if (!p.oldestMid || p.oldestMid === cursor) {
           exhausted = true;
-          cursor = oldest || cursor;
+          cursor = p.oldestMid || cursor;
           break;
         }
 
         // For catch-up jobs: stop when we reach (or pass) the target session's newest mid.
-        if (job.jobKind === 'catchup' && job.targetMid && oldest && compareMessageId(oldest, job.targetMid) <= 0) {
+        if (job.jobKind === 'catchup' && job.targetMid && compareMessageId(p.oldestMid, job.targetMid) <= 0) {
           exhausted = true;
           cursor = job.targetMid;
           break;
         }
 
-        cursor = oldest;
+        cursor = p.oldestMid;
 
         if (job.jobKind === 'catchup') {
           // Track cursor in the job row itself (crash-safe) and update session_oldest.
@@ -447,11 +504,7 @@ async function processHistoryJobs(
           accountId: group.accountId,
           groupId: group.id,
           newestMessageId: db.newestMessageId(group.accountId, group.id),
-          lastMessageTime: lastBatch
-            .map((message) => (typeof message.time === 'number' ? message.time : Number(message.time || 0)))
-            .filter((value) => Number.isFinite(value))
-            .sort((a, b) => a - b)
-            .at(-1),
+          lastMessageTime: lastLastMessageTime,
           source: job.jobKind === 'catchup' ? 'catchup-job' : 'history-job',
         });
       }
@@ -470,7 +523,7 @@ async function processHistoryJobs(
   }
 }
 
-function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, account: RuntimeAccount, log: Logger) {
+function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, fidQueue: ReturnType<typeof createFidWorkQueue>, account: RuntimeAccount, log: Logger) {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
   const pending = new Set<string>();
@@ -490,7 +543,7 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, page, config, publisher, group, reason, gLog);
+      await pollLatest(db, page, config, publisher, group, reason, fidQueue, gLog);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');
@@ -530,6 +583,7 @@ async function runAccountWorker(
   let realtimePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
   let stopRealtime = false;
+  let fidQueue: ReturnType<typeof createFidWorkQueue> | undefined;
 
   try {
     context = await launchWeiboContext(config, account.profileDir, log);
@@ -548,7 +602,11 @@ async function runAccountWorker(
     await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true });
     log.info('session online');
 
-    const scheduler = createLatestScheduler(db, page, config, publisher, account, log);
+    // Bounded fid-metadata queue — shared across all groups under this account so
+    // every batch enqueues work into the same semaphore-guarded consumer.
+    fidQueue = createFidWorkQueue(db, page, log);
+
+    const scheduler = createLatestScheduler(db, page, config, publisher, fidQueue, account, log);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
@@ -558,11 +616,11 @@ async function runAccountWorker(
     // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await initSessionAndQueueGapFills(db, page, config, publisher, group, gLog);
+      await initSessionAndQueueGapFills(db, page, config, publisher, group, fidQueue, gLog);
     }
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await crawlHistory(db, page, config, group, gLog);
+      await crawlHistory(db, page, config, group, fidQueue, gLog);
     }
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
@@ -597,7 +655,7 @@ async function runAccountWorker(
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
 
     while (!shouldStop()) {
-      await processHistoryJobs(db, page, config, publisher, account, shouldStop, log).catch((error) => {
+      await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
         log.warn({ err: error instanceof Error ? error.message : String(error) }, 'history job loop error');
       });
       if (shouldStop()) break;
@@ -632,6 +690,7 @@ async function runAccountWorker(
     }
   } finally {
     stopRealtime = true;
+    await fidQueue?.drain();
     await realtimeDone?.catch(() => undefined);
     await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
@@ -671,7 +730,25 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
       return;
     }
 
-    await Promise.all(accounts.map((account) => runAccountWorker(db, config, publisher, account, () => shuttingDown)));
+    // Each account runs in its own crash-recovery loop: if a browser context
+    // dies or the worker throws, wait 5 s and restart it. Only permanent exit
+    // is via SIGINT / SIGTERM which sets shuttingDown = true.
+    await Promise.all(accounts.map((account) =>
+      (async () => {
+        while (!shuttingDown) {
+          try {
+            await runAccountWorker(db, config, publisher, account, () => shuttingDown);
+            return; // clean exit (once mode or normal shutdown)
+          } catch (error) {
+            rootLogger.error(
+              { account: account.id, err: error instanceof Error ? error.message : String(error) },
+              'account worker crashed — restarting in 5 s',
+            );
+            if (!shuttingDown) await sleep(5000);
+          }
+        }
+      })(),
+    ));
   } finally {
     await publisher.close().catch(() => undefined);
     db.close();

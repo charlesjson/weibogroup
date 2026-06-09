@@ -161,7 +161,11 @@ defineExpose({ captureSnapshot, stickToBottom });
       <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
       <div v-if="!messages.length" class="empty-state">没有匹配消息</div>
       <template v-for="msg in messages" :key="msg.messageId">
-        <SystemMessage v-if="isSystemMessage(msg)" :message="msg" />
+        <SystemMessage
+          v-if="isSystemMessage(msg)"
+          :message="msg"
+          :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+        />
         <MessageItem
           v-else
           :message="msg"

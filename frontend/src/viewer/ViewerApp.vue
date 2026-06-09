@@ -157,7 +157,25 @@ async function onJumpToDate(date: string): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
-  const params = new URLSearchParams({ accountId, groupId, date });
+
+  const match = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) {
+    setHint('日期格式无效');
+    return;
+  }
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  const day = Number(match[3]);
+  const start = new Date(year, monthIndex, day, 0, 0, 0, 0);
+  const nextDay = new Date(year, monthIndex, day + 1, 0, 0, 0, 0);
+  const fromTs = Math.floor(start.getTime() / 1000);
+  const toTs = Math.floor(nextDay.getTime() / 1000) - 1;
+  const params = new URLSearchParams({
+    accountId,
+    groupId,
+    fromTs: String(fromTs),
+    toTs: String(toTs),
+  });
   const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
   if (!data?.messageId) {
     setHint('该日期没有消息');

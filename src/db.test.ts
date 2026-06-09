@@ -535,6 +535,36 @@ describe('listGroupRealtimeStates', () => {
 });
 
 // ---------------------------------------------------------------------------
+// findFirstMessageInRange
+// ---------------------------------------------------------------------------
+
+describe('findFirstMessageInRange', () => {
+  test('returns the first non-deleted message within the inclusive time range', () => {
+    const db = makeDb();
+    seedAccount(db); seedGroup(db);
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'target-a', rawJson: {} });
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'target-b', rawJson: {} });
+
+    assert.equal(db.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '2');
+    db.close();
+  });
+
+  test('skips soft-deleted messages in the range', () => {
+    const db = makeDb();
+    seedAccount(db); seedGroup(db);
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'deleted', rawJson: {} });
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'live', rawJson: {} });
+    db.deleteMessages('acc1', 'g1');
+    db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '4', messageTime: 3000, content: 'replacement', rawJson: {} });
+
+    assert.equal(db.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '4');
+    db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // pruneNonGroupConversations
 // ---------------------------------------------------------------------------
 

@@ -2,11 +2,11 @@
 import { formatTime } from '../utils/format';
 import type { Message } from '../types';
 
-defineProps<{ message: Message }>();
+defineProps<{ message: Message; highlighted?: boolean }>();
 </script>
 
 <template>
-  <article class="system-message">
+  <article :id="`message-${message.messageId}`" class="system-message" :class="{ 'message-highlight': highlighted }">
     <div class="system-notice">
       <span class="system-label">系统提示</span>
       <span class="message-time">{{ formatTime(message.messageTime) }}</span>
@@ -20,6 +20,14 @@ defineProps<{ message: Message }>();
   display: block;
   padding: 10px 0;
   text-align: center;
+}
+
+.message-highlight {
+  background: linear-gradient(90deg, rgb(220 239 232 / 65%), transparent);
+  border-radius: 6px;
+  margin: 0 -10px;
+  padding-left: 10px;
+  padding-right: 10px;
 }
 
 .system-notice {

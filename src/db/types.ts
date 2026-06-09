@@ -1,0 +1,226 @@
+import type { MessageKind } from '../message-classifier.js';
+import { userProfiles } from '../schema.js';
+
+export interface StoredAccount {
+  accountId: string;
+  configId?: string;
+  label?: string;
+  profileDir: string;
+  uid?: string;
+  screenName?: string;
+  avatarUrl?: string;
+  enabled?: boolean;
+  rawJson?: unknown;
+  cookiesJson?: unknown;
+}
+
+export interface StoredUser {
+  accountId: string;
+  uid: string;
+  screenName?: string;
+  profileUrl?: string;
+  avatarUrl?: string;
+  rawJson: unknown;
+}
+
+export interface StoredMessage {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  messageTime?: number;
+  senderUid?: string;
+  senderName?: string;
+  content?: string;
+  messageType?: number;
+  subType?: number;
+  mediaType?: number;
+  recallStatus?: number;
+  isSystem?: boolean;
+  messageKind?: MessageKind;
+  rawJson: unknown;
+}
+
+export interface StoredUserProfile {
+  uid: string;
+  screenName?: string;
+  gender?: string;
+  birthday?: string;
+  location?: string;
+  education?: string;
+  workExperience?: string;
+  sunshineCredit?: number;
+  registeredAt?: string;
+  statusesCount?: number;
+  friendsCount?: number;
+  followersCount?: number;
+  description?: string;
+  profileUrl?: string;
+  avatarUrl?: string;
+  avatarHdUrl?: string;
+  weiboLevel?: number;
+  memberLevel?: number;
+  verified?: number;
+  verifiedType?: number;
+  verifiedReason?: string;
+  rawJson?: unknown;
+}
+
+export interface CachedAsset {
+  contentType: string;
+  data: Buffer;
+  expiresAt: number;
+}
+
+export interface StoredAsset {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  assetType: string;
+  assetKey: string;
+  url?: string;
+  title?: string;
+  rawJson?: unknown;
+}
+
+export interface MessageQuery {
+  accountId?: string;
+  groupId?: string;
+  search?: string;
+  limit: number;
+}
+
+export interface MessageContextQuery {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  before?: number;
+  after?: number;
+}
+
+export interface MessageWindowQuery {
+  accountId: string;
+  groupId: string;
+  limit: number;
+  beforeMessageId?: string;
+  afterMessageId?: string;
+}
+
+export interface GroupRealtimeState {
+  accountId: string;
+  groupId: string;
+  newestMessageId?: string;
+  lastMessageTime?: number;
+  messageCount: number;
+}
+
+export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface HistoryJobRecord {
+  id: number;
+  accountId: string;
+  groupId: string;
+  status: HistoryJobStatus;
+  jobKind: string;
+  requestCount: number;
+  requestedPages: number;
+  fetchedCount: number;
+  savedCount: number;
+  exhausted: boolean;
+  cursorMid?: string;
+  targetMid?: string;
+  sessionId?: number;
+  error?: string;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  updatedAt: number;
+}
+
+export interface CrawlSessionRecord {
+  id: number;
+  accountId: string;
+  groupId: string;
+  sessionNewest: string;
+  sessionOldest: string;
+  gapFilledAt?: number;
+  lastPollAt?: number;
+  lastHistoryAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface GapRecord {
+  sessionId: number;
+  cursorMid: string;
+  targetMid: string;
+}
+
+export interface ParsedSearchQuery {
+  senderTerms: string[];
+  textTerms: string[];
+}
+
+export function mapCrawlSessionRow(row: Record<string, unknown> | undefined): CrawlSessionRecord | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    accountId: String(row.accountId),
+    groupId: String(row.groupId),
+    sessionNewest: String(row.sessionNewest),
+    sessionOldest: String(row.sessionOldest),
+    gapFilledAt: row.gapFilledAt == null ? undefined : Number(row.gapFilledAt),
+    lastPollAt: row.lastPollAt == null ? undefined : Number(row.lastPollAt),
+    lastHistoryAt: row.lastHistoryAt == null ? undefined : Number(row.lastHistoryAt),
+    createdAt: Number(row.createdAt || 0),
+    updatedAt: Number(row.updatedAt || 0),
+  };
+}
+
+export function mapHistoryJobRow(row: Record<string, unknown> | undefined): HistoryJobRecord | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    accountId: String(row.accountId),
+    groupId: String(row.groupId),
+    status: String(row.status) as HistoryJobStatus,
+    jobKind: row.jobKind == null ? 'manual' : String(row.jobKind),
+    requestCount: Number(row.requestCount || 0),
+    requestedPages: Number(row.requestedPages || 0),
+    fetchedCount: Number(row.fetchedCount || 0),
+    savedCount: Number(row.savedCount || 0),
+    exhausted: Number(row.exhausted || 0) !== 0,
+    cursorMid: row.cursorMid == null ? undefined : String(row.cursorMid),
+    targetMid: row.targetMid == null ? undefined : String(row.targetMid),
+    sessionId: row.sessionId == null ? undefined : Number(row.sessionId),
+    error: row.error == null ? undefined : String(row.error),
+    createdAt: Number(row.createdAt || 0),
+    startedAt: row.startedAt == null ? undefined : Number(row.startedAt),
+    finishedAt: row.finishedAt == null ? undefined : Number(row.finishedAt),
+    updatedAt: Number(row.updatedAt || 0),
+  };
+}
+
+export const USER_PROFILE_FIELDS = {
+  uid: userProfiles.uid,
+  screenName: userProfiles.screenName,
+  gender: userProfiles.gender,
+  birthday: userProfiles.birthday,
+  location: userProfiles.location,
+  education: userProfiles.education,
+  workExperience: userProfiles.workExperience,
+  sunshineCredit: userProfiles.sunshineCredit,
+  registeredAt: userProfiles.registeredAt,
+  statusesCount: userProfiles.statusesCount,
+  friendsCount: userProfiles.friendsCount,
+  followersCount: userProfiles.followersCount,
+  description: userProfiles.description,
+  profileUrl: userProfiles.profileUrl,
+  avatarUrl: userProfiles.avatarUrl,
+  avatarHdUrl: userProfiles.avatarHdUrl,
+  weiboLevel: userProfiles.weiboLevel,
+  memberLevel: userProfiles.memberLevel,
+  verified: userProfiles.verified,
+  verifiedType: userProfiles.verifiedType,
+  verifiedReason: userProfiles.verifiedReason,
+  scrapedAt: userProfiles.scrapedAt,
+} as const;
