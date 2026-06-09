@@ -115,8 +115,8 @@ function logSampleMessages(pageNo: number, messages: WeiboMessage[]): void {
 /** Persist one page of messages via the shared batch helper.
  *  Deliberately does NOT fetch fid/image metadata (that would add requests to the
  *  rate-limited upload API); the viewer fetches images lazily on demand. */
-function persistPage(db: ChatDatabase, accountId: string, groupId: string, messages: WeiboMessage[]): number {
-  return persistBatch(db, accountId, groupId, messages).saved;
+async function persistPage(db: ChatDatabase, accountId: string, groupId: string, messages: WeiboMessage[]): Promise<number> {
+  return (await persistBatch(db, accountId, groupId, messages)).saved;
 }
 
 interface Target {
@@ -126,7 +126,7 @@ interface Target {
   groupName: string;
 }
 
-function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options): Target {
+async function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options): Promise<Target> {
   // Resolve the account from config (config carries the real profileDir; the DB
   // row may hold a container path). Match by config id or label, else first.
   const accountMatch = (a: AccountConfig): boolean =>
@@ -134,12 +134,12 @@ function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options): Targ
   const configAccount = config.accounts.find(accountMatch) ?? config.accounts[0];
   if (!configAccount) throw new Error('No accounts configured. Check your config file.');
 
-  const dbAccount = db.getAccountByConfigId(configAccount.id);
+  const dbAccount = await db.getAccountByConfigId(configAccount.id);
   const accountId = dbAccount ? String(dbAccount.accountId) : configAccount.id;
 
   // Resolve the group from the DB (id, exact name, or substring), falling back
   // to the account's configured target groups.
-  const dbGroups = db.listGroups(accountId);
+  const dbGroups = await db.listGroups(accountId);
   const matchGroup = (g: Record<string, unknown>): boolean => {
     if (!opts.group) return false;
     const id = String(g.groupId);
@@ -172,8 +172,8 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const pageSize = opts.pageSize > 0 ? opts.pageSize : config.queryCount;
 
-  const db = new ChatDatabase(config.databasePath);
-  const target = resolveTarget(db, config, opts);
+  const db = await ChatDatabase.open(config.databaseUrl);
+  const target = await resolveTarget(db, config, opts);
 
   console.log('═══════════════════════════════════════════════════════');
   console.log(` History crawler`);
@@ -186,8 +186,8 @@ async function main(): Promise<void> {
 
   // Resume cursor: last persisted oldest mid, else the oldest message we already
   // have, else '0' (newest). '0' means "start from the newest and walk back".
-  const state = db.getState(target.accountId, target.groupId);
-  let maxMid = state.oldestMid || db.oldestMessageId(target.accountId, target.groupId) || '0';
+  const state = await db.getState(target.accountId, target.groupId);
+  let maxMid = state.oldestMid || await db.oldestMessageId(target.accountId, target.groupId) || '0';
   console.log(`[history] resuming from oldest_mid=${maxMid}${maxMid === '0' ? ' (fresh — newest first)' : ''}`);
 
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -263,7 +263,7 @@ async function main(): Promise<void> {
         messages = retryMessages;
       }
 
-      const saved = persistPage(db, target.accountId, target.groupId, messages);
+      const saved = await persistPage(db, target.accountId, target.groupId, messages);
       const oldest = minMessageId(messages.map((m) => m.id));
       const pageTimes = messages.map((m) => Number(m.time || 0)).filter((n) => n > 0);
       const oldestTime = pageTimes.length ? Math.min(...pageTimes) : undefined;
@@ -290,13 +290,13 @@ async function main(): Promise<void> {
       // Reached the bottom: no older page available.
       if (!oldest || oldest === maxMid) {
         console.log('[history] reached the earliest available message — history fully crawled. 🎉');
-        db.updateState(target.accountId, target.groupId, { oldestMid: oldest ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+        await db.updateState(target.accountId, target.groupId, { oldestMid: oldest ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
         break;
       }
 
       // Persist the resume cursor BEFORE sleeping, so a kill during the pause loses nothing.
       maxMid = oldest;
-      db.updateState(target.accountId, target.groupId, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
+      await db.updateState(target.accountId, target.groupId, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
 
       if (control.stopping) break;
 
@@ -315,7 +315,7 @@ async function main(): Promise<void> {
   } finally {
     console.log(`[history] done — crawled ${pageNo} page(s), ${totalSaved} new message(s) saved. Cursor at oldest_mid=${maxMid}.`);
     await context?.close().catch(() => undefined);
-    db.close();
+    await db.close();
   }
 }
 

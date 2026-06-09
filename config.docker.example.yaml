@@ -12,7 +12,8 @@ accounts:
         id: "4761715839862414"
         tracked: true
 
-databasePath: /app/data/weibo-chat.sqlite
+databaseUrl: postgres://postgres:postgres@postgres:5432/weibogroup
+sqliteImportPath: /app/data/weibo-chat.sqlite
 captureDir: /app/data/captures
 
 pollIntervalMs: 15000

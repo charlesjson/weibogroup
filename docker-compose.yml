@@ -1,4 +1,19 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: weibogroup
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d weibogroup"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -10,7 +25,10 @@ services:
       dockerfile: docker/collector.Dockerfile
     restart: unless-stopped
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "collector", "--", "--no-history"]
@@ -25,7 +43,10 @@ services:
       dockerfile: docker/viewer.Dockerfile
     restart: unless-stopped
     depends_on:
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "viewer"]
@@ -34,3 +55,6 @@ services:
       - ./data:/app/data
     ports:
       - "8787:8787"
+
+volumes:
+  postgres-data:

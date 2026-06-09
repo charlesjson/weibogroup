@@ -12,7 +12,8 @@ accounts:
         id: "4761715839862414"
         tracked: true
 
-databasePath: data/weibo-chat.sqlite
+databaseUrl: postgres://postgres:postgres@localhost:5432/weibogroup
+sqliteImportPath: data/weibo-chat.sqlite   # 一次性从 SQLite 导入时使用，迁移完成后可删除
 captureDir: captures
 
 # 轮询间隔（毫秒），realtime 模式下作为兜底

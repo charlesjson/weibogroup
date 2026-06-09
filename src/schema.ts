@@ -1,11 +1,17 @@
-import { sqliteTable, text, integer, blob, primaryKey, index, unique } from 'drizzle-orm/sqlite-core';
+import { pgTable, text, integer, primaryKey, index, unique, serial, customType } from 'drizzle-orm/pg-core';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
 // Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
 // NOT { mode: 'boolean' } — to preserve the exact return shapes consumers expect.
 
-export const accounts = sqliteTable('accounts', {
+const pgBytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return 'bytea';
+  },
+});
+
+export const accounts = pgTable('accounts', {
   accountId: text('account_id').primaryKey(),
   label: text('label'),
   profileDir: text('profile_dir').notNull(),
@@ -19,7 +25,7 @@ export const accounts = sqliteTable('accounts', {
   updatedAt: integer('updated_at').notNull(),
 });
 
-export const groups = sqliteTable(
+export const groups = pgTable(
   'groups',
   {
     accountId: text('account_id').notNull(),
@@ -32,7 +38,7 @@ export const groups = sqliteTable(
   (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
 );
 
-export const users = sqliteTable(
+export const users = pgTable(
   'users',
   {
     accountId: text('account_id').notNull(),
@@ -46,7 +52,7 @@ export const users = sqliteTable(
   (t) => [primaryKey({ columns: [t.accountId, t.uid] })],
 );
 
-export const messages = sqliteTable(
+export const messages = pgTable(
   'messages',
   {
     accountId: text('account_id').notNull(),
@@ -75,10 +81,10 @@ export const messages = sqliteTable(
   ],
 );
 
-export const messageAssets = sqliteTable(
+export const messageAssets = pgTable(
   'message_assets',
   {
-    id: integer('id').primaryKey({ autoIncrement: true }),
+    id: serial('id').primaryKey(),
     accountId: text('account_id').notNull(),
     groupId: text('group_id').notNull(),
     messageId: text('message_id').notNull(),
@@ -93,10 +99,10 @@ export const messageAssets = sqliteTable(
 );
 
 
-export const historyJobs = sqliteTable(
+export const historyJobs = pgTable(
   'history_jobs',
   {
-    id: integer('id').primaryKey({ autoIncrement: true }),
+    id: serial('id').primaryKey(),
     accountId: text('account_id').notNull(),
     groupId: text('group_id').notNull(),
     status: text('status').notNull().default('queued'),
@@ -121,10 +127,10 @@ export const historyJobs = sqliteTable(
   ],
 );
 
-export const crawlSessions = sqliteTable(
+export const crawlSessions = pgTable(
   'crawl_sessions',
   {
-    id: integer('id').primaryKey({ autoIncrement: true }),
+    id: serial('id').primaryKey(),
     accountId: text('account_id').notNull(),
     groupId: text('group_id').notNull(),
     // A: newest message ID when this session started — immutable after creation.
@@ -144,7 +150,7 @@ export const crawlSessions = sqliteTable(
   ],
 );
 
-export const userProfiles = sqliteTable(
+export const userProfiles = pgTable(
   'user_profiles',
   {
     uid: text('uid').primaryKey(),
@@ -175,7 +181,7 @@ export const userProfiles = sqliteTable(
   (t) => [index('idx_user_profiles_screen_name').on(t.screenName)],
 );
 
-export const groupMembers = sqliteTable(
+export const groupMembers = pgTable(
   'group_members',
   {
     accountId: text('account_id').notNull(),
@@ -190,12 +196,12 @@ export const groupMembers = sqliteTable(
   ],
 );
 
-export const proxyCache = sqliteTable(
+export const proxyCache = pgTable(
   'proxy_cache',
   {
     cacheKey: text('cache_key').primaryKey(),
     contentType: text('content_type').notNull(),
-    data: blob('data').notNull(),
+    data: pgBytea('data').notNull(),
     expiresAt: integer('expires_at').notNull(),
   },
   (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],

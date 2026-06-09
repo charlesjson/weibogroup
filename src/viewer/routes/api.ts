@@ -54,7 +54,7 @@ export async function registerApiRoutes(
   // Accounts
   // ---------------------------------------------------------------------------
 
-  app.get('/api/accounts', async () => ({ accounts: context.db.listAccounts() }));
+  app.get('/api/accounts', async () => ({ accounts: await context.db.listAccounts() }));
 
   app.post('/api/admin/accounts', {
     schema: {
@@ -71,13 +71,13 @@ export async function registerApiRoutes(
     },
   }, async (request) => {
     const { accountId, profileDir, label, enabled } = request.body as Record<string, unknown>;
-    context.db.upsertAccount({
+    await context.db.upsertAccount({
       accountId: String(accountId),
       label: String(label || accountId),
       profileDir: String(profileDir),
       enabled: enabled !== false,
     });
-    return { ok: true, account: context.db.getAccount(String(accountId)) };
+    return { ok: true, account: await context.db.getAccount(String(accountId)) };
   });
 
   // ---------------------------------------------------------------------------
@@ -86,19 +86,19 @@ export async function registerApiRoutes(
 
   app.get('/api/accounts/:accountId/groups', async (request) => {
     const { accountId } = request.params as Record<string, string>;
-    return { groups: withActiveFlag(context, context.db.listGroups(decodeURIComponent(accountId))) };
+    return { groups: withActiveFlag(context, await context.db.listGroups(decodeURIComponent(accountId))) };
   });
 
   app.patch('/api/admin/accounts/:accountId/groups/:groupId', async (request) => {
     const { accountId, groupId } = request.params as Record<string, string>;
     const { tracked } = (request.body || {}) as Record<string, unknown>;
-    context.db.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
+    await context.db.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
     return { ok: true };
   });
 
   app.get('/api/groups', async (request) => {
     const { accountId } = (request.query || {}) as Record<string, string | undefined>;
-    return { groups: withActiveFlag(context, context.db.listGroups(accountId || undefined)) };
+    return { groups: withActiveFlag(context, await context.db.listGroups(accountId || undefined)) };
   });
 
   // ---------------------------------------------------------------------------
@@ -110,13 +110,13 @@ export async function registerApiRoutes(
     const { limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const aid = decodeURIComponent(accountId);
     const gid = decodeURIComponent(groupId);
-    const profiles = context.db.listUserProfiles({
+    const profiles = await context.db.listUserProfiles({
       accountId: aid,
       groupId: gid,
       limit: parseLimit(limit, 200, 2000),
       offset: parseSafeInt(offset, 0),
     });
-    const total = context.db.getGroupMemberCount(aid, gid);
+    const total = await context.db.getGroupMemberCount(aid, gid);
     return { members: profiles, total };
   });
 
@@ -127,7 +127,7 @@ export async function registerApiRoutes(
   app.get('/api/messages', async (request) => {
     const { accountId, groupId, q, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(context.db.listMessages({
+      messages: compactMessages(await context.db.listMessages({
         accountId: accountId || undefined,
         groupId: groupId || undefined,
         search: q || undefined,
@@ -141,7 +141,7 @@ export async function registerApiRoutes(
   }, async (request) => {
     const { accountId, groupId, limit, beforeMessageId, afterMessageId } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(context.db.messageWindow({
+      messages: compactMessages(await context.db.messageWindow({
         accountId: accountId!,
         groupId: groupId!,
         limit: parseLimit(limit, 80, 200),
@@ -154,12 +154,12 @@ export async function registerApiRoutes(
   app.get('/api/messages/search', async (request) => {
     const { accountId, groupId, q, limit } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: context.db.listMessages({
+      messages: (await context.db.listMessages({
         accountId: accountId || undefined,
         groupId: groupId || undefined,
         search: q || undefined,
         limit: parseLimit(limit, 100, 1000),
-      }).reverse().map((message) => ({
+      })).reverse().map((message) => ({
         accountId: message.accountId,
         groupId: message.groupId,
         groupName: message.groupName,
@@ -178,7 +178,7 @@ export async function registerApiRoutes(
   }, async (request) => {
     const { accountId, groupId, messageId, before, after, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(context.db.messageContext({
+      messages: compactMessages(await context.db.messageContext({
         accountId: accountId!,
         groupId: groupId!,
         messageId: messageId!,
@@ -209,7 +209,7 @@ export async function registerApiRoutes(
     if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
       return { messageId: null };
     }
-    const messageId = context.db.findFirstMessageInRange(accountId, groupId, from, to);
+    const messageId = await context.db.findFirstMessageInRange(accountId, groupId, from, to);
     return { messageId: messageId ?? null };
   });
 
@@ -241,13 +241,13 @@ export async function registerApiRoutes(
     schema: requiredAccountGroupQS,
   }, async (request) => {
     const { accountId, groupId } = (request.query || {}) as Record<string, string>;
-    return { job: context.db.getActiveHistoryJob(accountId, groupId) ?? null };
+    return { job: await context.db.getActiveHistoryJob(accountId, groupId) ?? null };
   });
 
   app.get('/api/history/jobs/:id', async (request, reply) => {
     const id = Number((request.params as Record<string, string>).id);
     if (!Number.isFinite(id) || id <= 0) return reply.code(400).send({ error: 'invalid job id' });
-    const job = context.db.getHistoryJob(id);
+    const job = await context.db.getHistoryJob(id);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     return { job };
   });
@@ -270,7 +270,7 @@ export async function registerApiRoutes(
     const pageCount = parseLimit(count, 20, 100);
     const pageNum = parseLimit(pages, 1, 5);
     rootLogger.info({ accountId, groupId, count: pageCount, pages: pageNum }, 'history job enqueued');
-    const job = context.db.enqueueHistoryJob(String(accountId), String(groupId), pageCount, pageNum);
+    const job = await context.db.enqueueHistoryJob(String(accountId), String(groupId), pageCount, pageNum);
     const payload = {
       type: 'history-job-updated' as const,
       id: job.id,
@@ -318,7 +318,7 @@ export async function registerApiRoutes(
   app.get('/api/admin/stats/timeseries', async (request) => {
     const { period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
     const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
-    return { buckets: context.db.getMessageTimeSeries(p, accountId, groupId) };
+    return { buckets: await context.db.getMessageTimeSeries(p, accountId, groupId) };
   });
 
   app.get('/api/admin/stats/keyword', {
@@ -337,7 +337,7 @@ export async function registerApiRoutes(
   }, async (request) => {
     const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
     const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
-    return { buckets: context.db.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
+    return { buckets: await context.db.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
   });
 
   app.get('/api/admin/export', {
@@ -347,7 +347,7 @@ export async function registerApiRoutes(
     // Append 'Z' so dates are interpreted as UTC midnight, not server-local time
     const fromTs = from ? Math.floor(new Date(from + 'T00:00:00Z').getTime() / 1000) : undefined;
     const toTs = to ? Math.floor(new Date(to + 'T23:59:59Z').getTime() / 1000) : undefined;
-    const rows = context.db.exportMessages({ accountId: accountId!, groupId: groupId!, from: fromTs, to: toTs });
+    const rows = await context.db.exportMessages({ accountId: accountId!, groupId: groupId!, from: fromTs, to: toTs });
     rootLogger.info({ accountId, groupId, from, to, format, rows: rows.length }, 'export');
 
     const fmtTime = (ts: number | null) => {
@@ -410,7 +410,7 @@ export async function registerApiRoutes(
   app.delete('/api/admin/accounts/:accountId/messages', async (request) => {
     const { accountId } = request.params as Record<string, string>;
     const { groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const deleted = context.db.deleteMessages(decodeURIComponent(accountId), groupId || undefined);
+    const deleted = await context.db.deleteMessages(decodeURIComponent(accountId), groupId || undefined);
     rootLogger.info({ accountId, groupId: groupId ?? null, deleted }, 'messages deleted');
     return { ok: true, deleted };
   });
@@ -422,14 +422,14 @@ export async function registerApiRoutes(
   app.get('/api/users', async (request) => {
     const { accountId, groupId, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const opts = { accountId: accountId || undefined, groupId: groupId || undefined };
-    const profiles = context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0) });
-    const total = context.db.countUserProfiles(opts);
+    const profiles = await context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0) });
+    const total = await context.db.countUserProfiles(opts);
     return { users: profiles, total };
   });
 
   app.get('/api/users/:uid', async (request, reply) => {
     const { uid } = request.params as Record<string, string>;
-    const profile = context.db.getUserProfile(decodeURIComponent(uid));
+    const profile = await context.db.getUserProfile(decodeURIComponent(uid));
     if (!profile) return reply.code(404).send({ error: 'User not found' });
     return { user: profile };
   });

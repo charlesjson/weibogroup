@@ -34,9 +34,11 @@ import {
   type StoredUserProfile,
 } from './types.js';
 
+const nowEpochSql = sql<number>`extract(epoch from now())::int`;
+
 export class ChatDatabaseRecords extends ChatDatabaseBase {
-  upsertAccount(account: StoredAccount): void {
-    this.db
+  async upsertAccount(account: StoredAccount): Promise<void> {
+    await this.db
       .insert(accounts)
       .values({
         accountId: account.accountId,
@@ -48,7 +50,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         avatarUrl: account.avatarUrl ?? null,
         enabled: account.enabled === false ? 0 : 1,
         rawJson: account.rawJson == null ? null : JSON.stringify(account.rawJson),
-        updatedAt: sql`unixepoch()`,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: accounts.accountId,
@@ -61,21 +63,21 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
           enabled: sql`excluded.enabled`,
           rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
-          updatedAt: sql`unixepoch()`,
+          updatedAt: nowEpochSql,
         },
       })
-      .run();
+      .execute();
   }
 
-  updateAccountCookies(accountId: string, cookies: unknown): void {
-    this.db
+  async updateAccountCookies(accountId: string, cookies: unknown): Promise<void> {
+    await this.db
       .update(accounts)
-      .set({ cookiesJson: JSON.stringify(cookies), updatedAt: sql`unixepoch()` })
+      .set({ cookiesJson: JSON.stringify(cookies), updatedAt: nowEpochSql })
       .where(eq(accounts.accountId, accountId))
-      .run();
+      .execute();
   }
 
-  listAccounts(): Array<Record<string, unknown>> {
+  async listAccounts(): Promise<Array<Record<string, unknown>>> {
     return this.db
       .select({
         accountId: accounts.accountId,
@@ -94,11 +96,11 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .leftJoin(messages, eq(messages.accountId, accounts.accountId))
       .groupBy(accounts.accountId)
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
-      .all() as Array<Record<string, unknown>>;
+      .execute() as Promise<Array<Record<string, unknown>>>;
   }
 
-  getAccount(accountId: string): Record<string, unknown> | undefined {
-    return this.db
+  async getAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
+    return this.first(this.db
       .select({
         accountId: accounts.accountId,
         configId: accounts.configId,
@@ -112,32 +114,32 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       })
       .from(accounts)
       .where(eq(accounts.accountId, accountId))
-      .get();
+      .limit(1));
   }
 
-  getAccountByConfigId(configId: string): Record<string, unknown> | undefined {
-    return this.db
+  async getAccountByConfigId(configId: string): Promise<Record<string, unknown> | undefined> {
+    return this.first(this.db
       .select({ accountId: accounts.accountId, configId: accounts.configId })
       .from(accounts)
       .where(eq(accounts.configId, configId))
-      .get();
+      .limit(1));
   }
 
-  renameAccount(oldId: string, newId: string): void {
+  async renameAccount(oldId: string, newId: string): Promise<void> {
     if (oldId === newId) return;
-    this.sqlite.transaction(() => {
-      this.db.update(groups).set({ accountId: newId }).where(eq(groups.accountId, oldId)).run();
-      this.db.update(messages).set({ accountId: newId }).where(eq(messages.accountId, oldId)).run();
-      this.db.update(users).set({ accountId: newId }).where(eq(users.accountId, oldId)).run();
-      this.db.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).run();
-      this.db.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).run();
-      this.db.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).run();
-      this.db.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).run();
-    })();
+    await this.db.transaction(async (tx) => {
+      await tx.update(groups).set({ accountId: newId }).where(eq(groups.accountId, oldId)).execute();
+      await tx.update(messages).set({ accountId: newId }).where(eq(messages.accountId, oldId)).execute();
+      await tx.update(users).set({ accountId: newId }).where(eq(users.accountId, oldId)).execute();
+      await tx.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).execute();
+      await tx.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).execute();
+      await tx.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).execute();
+      await tx.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).execute();
+    });
   }
 
-  upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): void {
-    this.db
+  async upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): Promise<void> {
+    await this.db
       .insert(groups)
       .values({
         accountId,
@@ -145,7 +147,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         name,
         tracked: tracked ? 1 : 0,
         rawJson: rawJson == null ? null : JSON.stringify(rawJson),
-        updatedAt: sql`unixepoch()`,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: [groups.accountId, groups.groupId],
@@ -153,21 +155,21 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           name: sql`excluded.name`,
           tracked: sql`CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END`,
           rawJson: sql`coalesce(excluded.raw_json, groups.raw_json)`,
-          updatedAt: sql`unixepoch()`,
+          updatedAt: nowEpochSql,
         },
       })
-      .run();
+      .execute();
   }
 
-  setGroupTracked(accountId: string, groupId: string, tracked: boolean): void {
-    this.db
+  async setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
+    await this.db
       .update(groups)
-      .set({ tracked: tracked ? 1 : 0, updatedAt: sql`unixepoch()` })
+      .set({ tracked: tracked ? 1 : 0, updatedAt: nowEpochSql })
       .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
-      .run();
+      .execute();
   }
 
-  listGroups(accountId?: string): Array<Record<string, unknown>> {
+  async listGroups(accountId?: string): Promise<Array<Record<string, unknown>>> {
     const latestSessionSq = this.db
       .select({
         maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
@@ -203,13 +205,22 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       ))
       .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
       .where(accountId ? eq(groups.accountId, accountId) : undefined)
-      .groupBy(groups.accountId, groups.groupId)
+      .groupBy(
+        groups.accountId,
+        groups.groupId,
+        groups.name,
+        groups.tracked,
+        crawlSessions.sessionNewest,
+        crawlSessions.sessionOldest,
+        crawlSessions.lastPollAt,
+        crawlSessions.gapFilledAt,
+      )
       .orderBy(asc(groups.name))
-      .all() as Array<Record<string, unknown>>;
+      .execute() as Promise<Array<Record<string, unknown>>>;
   }
 
-  listGroupRealtimeStates(accountId?: string): GroupRealtimeState[] {
-    const rows = this.db
+  async listGroupRealtimeStates(accountId?: string): Promise<GroupRealtimeState[]> {
+    const rows = await this.db
       .select({
         accountId: groups.accountId,
         groupId: groups.groupId,
@@ -221,7 +232,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           WHERE ${messages.accountId} = ${groups.accountId}
             AND ${messages.groupId} = ${groups.groupId}
             AND ${messages.isDeleted} = 0
-          ORDER BY ${messages.messageTime} DESC, CAST(${messages.messageId} AS INTEGER) DESC
+          ORDER BY ${messages.messageTime} DESC, ${this.messageIdOrderExpr(messages.messageId)} DESC
           LIMIT 1
         )`,
       })
@@ -233,7 +244,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .where(accountId ? eq(groups.accountId, accountId) : undefined)
       .groupBy(groups.accountId, groups.groupId)
       .orderBy(asc(groups.accountId), asc(groups.groupId))
-      .all();
+      .execute();
     return rows.map((row) => ({
       accountId: String(row.accountId),
       groupId: String(row.groupId),
@@ -243,17 +254,17 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     }));
   }
 
-  trackedGroups(accountId: string): Array<{ accountId: string; groupId: string; name: string }> {
+  async trackedGroups(accountId: string): Promise<Array<{ accountId: string; groupId: string; name: string }>> {
     return this.db
       .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
       .from(groups)
       .where(and(eq(groups.accountId, accountId), eq(groups.tracked, 1)))
       .orderBy(asc(groups.name))
-      .all();
+      .execute();
   }
 
-  upsertUser(user: StoredUser): void {
-    this.db
+  async upsertUser(user: StoredUser): Promise<void> {
+    await this.db
       .insert(users)
       .values({
         accountId: user.accountId,
@@ -262,7 +273,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         profileUrl: user.profileUrl ?? null,
         avatarUrl: user.avatarUrl ?? null,
         rawJson: JSON.stringify(user.rawJson),
-        updatedAt: sql`unixepoch()`,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: [users.accountId, users.uid],
@@ -271,17 +282,17 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           profileUrl: sql`coalesce(excluded.profile_url, users.profile_url)`,
           avatarUrl: sql`coalesce(excluded.avatar_url, users.avatar_url)`,
           rawJson: sql`excluded.raw_json`,
-          updatedAt: sql`unixepoch()`,
+          updatedAt: nowEpochSql,
         },
       })
-      .run();
+      .execute();
   }
 
-  upsertMessage(message: StoredMessage): boolean {
+  async upsertMessage(message: StoredMessage): Promise<boolean> {
     const classification = classifyMessage(message);
     const isSystem = message.isSystem ?? classification.isSystem;
     const messageKind = message.messageKind ?? classification.messageKind;
-    const result = this.db
+    const result = await this.db
       .insert(messages)
       .values({
         accountId: message.accountId,
@@ -298,8 +309,8 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         isSystem: isSystem ? 1 : 0,
         messageKind,
         rawJson: JSON.stringify(message.rawJson),
-        insertedAt: sql`unixepoch()`,
-        updatedAt: sql`unixepoch()`,
+        insertedAt: nowEpochSql,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: [messages.accountId, messages.groupId, messages.messageId],
@@ -315,15 +326,28 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           isSystem: sql`excluded.is_system`,
           messageKind: sql`excluded.message_kind`,
           rawJson: sql`excluded.raw_json`,
-          updatedAt: sql`unixepoch()`,
+          updatedAt: nowEpochSql,
         },
+        setWhere: sql`
+          ${messages.messageTime} IS DISTINCT FROM excluded.message_time
+          OR ${messages.senderUid} IS DISTINCT FROM excluded.sender_uid
+          OR ${messages.senderName} IS DISTINCT FROM excluded.sender_name
+          OR ${messages.content} IS DISTINCT FROM excluded.content
+          OR ${messages.messageType} IS DISTINCT FROM excluded.message_type
+          OR ${messages.subType} IS DISTINCT FROM excluded.sub_type
+          OR ${messages.mediaType} IS DISTINCT FROM excluded.media_type
+          OR ${messages.recallStatus} IS DISTINCT FROM excluded.recall_status
+          OR ${messages.isSystem} IS DISTINCT FROM excluded.is_system
+          OR ${messages.messageKind} IS DISTINCT FROM excluded.message_kind
+          OR ${messages.rawJson} IS DISTINCT FROM excluded.raw_json
+        `,
       })
-      .run();
+      .execute();
 
-    return result.changes > 0;
+    return Number(result.rowCount ?? 0) > 0;
   }
 
-  listBrokenFidAssets(): Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }> {
+  async listBrokenFidAssets(): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
     return this.db
       .select({
         accountId: messageAssets.accountId,
@@ -334,22 +358,22 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .from(messageAssets)
       .where(and(eq(messageAssets.assetType, 'fid'), or(isNull(messageAssets.url), eq(messageAssets.url, ''))))
       .orderBy(desc(messageAssets.messageId))
-      .all();
+      .execute();
   }
 
-  getCachedAsset(cacheKey: string): CachedAsset | undefined {
+  async getCachedAsset(cacheKey: string): Promise<CachedAsset | undefined> {
     const now = Math.floor(Date.now() / 1000);
-    const row = this.db
+    const row = await this.first(this.db
       .select({ contentType: proxyCache.contentType, data: proxyCache.data, expiresAt: proxyCache.expiresAt })
       .from(proxyCache)
       .where(and(eq(proxyCache.cacheKey, cacheKey), gt(proxyCache.expiresAt, now)))
-      .get();
+      .limit(1));
     if (!row) return undefined;
     return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt * 1000 };
   }
 
-  setCachedAsset(cacheKey: string, entry: CachedAsset): void {
-    this.db
+  async setCachedAsset(cacheKey: string, entry: CachedAsset): Promise<void> {
+    await this.db
       .insert(proxyCache)
       .values({
         cacheKey,
@@ -365,18 +389,18 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           expiresAt: sql`excluded.expires_at`,
         },
       })
-      .run();
+      .execute();
   }
 
-  evictExpiredCachedAssets(): number {
+  async evictExpiredCachedAssets(): Promise<number> {
     const now = Math.floor(Date.now() / 1000);
-    const result = this.db.delete(proxyCache).where(lte(proxyCache.expiresAt, now)).run();
-    return Number(result.changes || 0);
+    const result = await this.db.delete(proxyCache).where(lte(proxyCache.expiresAt, now)).execute();
+    return Number(result.rowCount || 0);
   }
 
-  upsertUserProfile(profile: StoredUserProfile): void {
+  async upsertUserProfile(profile: StoredUserProfile): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .insert(userProfiles)
       .values({
         uid: profile.uid,
@@ -432,33 +456,33 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           updatedAt: sql`excluded.updated_at`,
         },
       })
-      .run();
+      .execute();
   }
 
-  getUserProfile(uid: string): Record<string, unknown> | undefined {
-    return this.db
+  async getUserProfile(uid: string): Promise<Record<string, unknown> | undefined> {
+    return this.first(this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
       .where(eq(userProfiles.uid, uid))
-      .get();
+      .limit(1));
   }
 
-  countUserProfiles(options: { groupId?: string; accountId?: string } = {}): number {
+  async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {
     const { groupId, accountId } = options;
     if (groupId && accountId) {
-      const row = this.db
+      const row = await this.first(this.db
         .select({ cnt: sql<number>`count(*)` })
         .from(groupMembers)
         .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
         .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-        .get();
+        .limit(1));
       return Number(row?.cnt ?? 0);
     }
-    const row = this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).get();
+    const row = await this.first(this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1));
     return Number(row?.cnt ?? 0);
   }
 
-  listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Array<Record<string, unknown>> {
+  async listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<Record<string, unknown>>> {
     const { groupId, accountId, limit = 200, offset = 0 } = options;
     if (groupId && accountId) {
       return this.db
@@ -469,7 +493,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         .orderBy(desc(groupMembers.lastSeenAt))
         .limit(limit)
         .offset(offset)
-        .all();
+        .execute();
     }
     return this.db
       .select(USER_PROFILE_FIELDS)
@@ -477,43 +501,43 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .orderBy(desc(userProfiles.updatedAt))
       .limit(limit)
       .offset(offset)
-      .all();
+      .execute();
   }
 
-  upsertGroupMember(accountId: string, groupId: string, uid: string): void {
+  async upsertGroupMember(accountId: string, groupId: string, uid: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .insert(groupMembers)
       .values({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })
       .onConflictDoUpdate({
         target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
         set: { lastSeenAt: sql`excluded.last_seen_at` },
       })
-      .run();
+      .execute();
   }
 
-  getGroupMemberCount(accountId: string, groupId: string): number {
-    const row = this.db
+  async getGroupMemberCount(accountId: string, groupId: string): Promise<number> {
+    const row = await this.first(this.db
       .select({ cnt: sql<number>`count(*)` })
       .from(groupMembers)
       .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-      .get();
+      .limit(1));
     return Number(row?.cnt ?? 0);
   }
 
-  listGroupMemberUids(accountId: string, groupId: string): string[] {
-    return this.db
+  async listGroupMemberUids(accountId: string, groupId: string): Promise<string[]> {
+    const rows = await this.db
       .select({ uid: groupMembers.uid })
       .from(groupMembers)
       .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
       .orderBy(desc(groupMembers.lastSeenAt))
-      .all()
-      .map((r) => r.uid);
+      .execute();
+    return rows.map((r) => r.uid);
   }
 
-  listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): string[] {
+  async listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): Promise<string[]> {
     const staleTs = Math.floor(staleBefore / 1000);
-    return this.db
+    const rows = await this.db
       .select({ uid: groupMembers.uid })
       .from(groupMembers)
       .leftJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
@@ -525,12 +549,12 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         ),
       )
       .orderBy(desc(groupMembers.lastSeenAt))
-      .all()
-      .map((r) => r.uid);
+      .execute();
+    return rows.map((r) => r.uid);
   }
 
-  upsertAsset(asset: StoredAsset): void {
-    this.db
+  async upsertAsset(asset: StoredAsset): Promise<void> {
+    await this.db
       .insert(messageAssets)
       .values({
         accountId: asset.accountId,
@@ -541,7 +565,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         url: asset.url ?? null,
         title: asset.title ?? null,
         rawJson: asset.rawJson == null ? null : JSON.stringify(asset.rawJson),
-        updatedAt: sql`unixepoch()`,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: [messageAssets.accountId, messageAssets.groupId, messageAssets.messageId, messageAssets.assetType, messageAssets.assetKey],
@@ -549,36 +573,34 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           url: sql`coalesce(excluded.url, message_assets.url)`,
           title: sql`coalesce(excluded.title, message_assets.title)`,
           rawJson: sql`coalesce(excluded.raw_json, message_assets.raw_json)`,
-          updatedAt: sql`unixepoch()`,
+          updatedAt: nowEpochSql,
         },
       })
-      .run();
+      .execute();
   }
 
-  latestSession(accountId: string, groupId: string): CrawlSessionRecord | undefined {
-    const row = this.db
+  async latestSession(accountId: string, groupId: string): Promise<CrawlSessionRecord | undefined> {
+    const row = await this.first(this.db
       .select()
       .from(crawlSessions)
       .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
       .orderBy(desc(crawlSessions.createdAt), desc(crawlSessions.id))
-      .limit(1)
-      .get();
+      .limit(1));
     return mapCrawlSessionRow(row as unknown as Record<string, unknown> | undefined);
   }
 
-  newestMessageId(accountId: string, groupId: string): string | undefined {
-    const row = this.db
+  async newestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const row = await this.first(this.db
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      .orderBy(desc(messages.messageTime), sql`CAST(message_id AS INTEGER) DESC`)
-      .limit(1)
-      .get();
+      .orderBy(desc(messages.messageTime), sql`${this.messageIdOrderExpr(messages.messageId)} DESC`)
+      .limit(1));
     return row?.messageId;
   }
 
-  updateState(accountId: string, groupId: string, patch: { newestMid?: string; oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): void {
-    const session = this.latestSession(accountId, groupId);
+  async updateState(accountId: string, groupId: string, patch: { newestMid?: string; oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
+    const session = await this.latestSession(accountId, groupId);
     if (!session) return;
     const now = Math.floor(Date.now() / 1000);
 
@@ -589,7 +611,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
 
     if (sessionOldest == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
 
-    this.db
+    await this.db
       .update(crawlSessions)
       .set({
         ...(sessionOldest != null ? { sessionOldest } : {}),
@@ -598,11 +620,11 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         updatedAt: now,
       })
       .where(eq(crawlSessions.id, session.id))
-      .run();
+      .execute();
   }
 
-  getState(accountId: string, groupId: string): { newestMid?: string; oldestMid?: string; lastPollAt?: number; lastHistoryAt?: number } {
-    const session = this.latestSession(accountId, groupId);
+  async getState(accountId: string, groupId: string): Promise<{ newestMid?: string; oldestMid?: string; lastPollAt?: number; lastHistoryAt?: number }> {
+    const session = await this.latestSession(accountId, groupId);
     if (!session) return {};
     return {
       newestMid: session.sessionNewest,
@@ -612,28 +634,28 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     };
   }
 
-  sealGap(sessionId: number): void {
+  async sealGap(sessionId: number): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .update(crawlSessions)
       .set({ gapFilledAt: now, updatedAt: now })
       .where(eq(crawlSessions.id, sessionId))
-      .run();
+      .execute();
   }
 
-  pruneOldSessions(accountId: string, groupId: string, keepCount = 10): void {
-    const sessions = this.listSessions(accountId, groupId);
+  async pruneOldSessions(accountId: string, groupId: string, keepCount = 10): Promise<void> {
+    const sessions = await this.listSessions(accountId, groupId);
     if (sessions.length <= keepCount) return;
     const candidates = sessions.slice(0, sessions.length - keepCount);
     for (const s of candidates) {
       if (s.gapFilledAt != null) {
-        this.db.delete(crawlSessions).where(eq(crawlSessions.id, s.id)).run();
+        await this.db.delete(crawlSessions).where(eq(crawlSessions.id, s.id)).execute();
       }
     }
   }
 
-  getActiveHistoryJob(accountId: string, groupId: string): HistoryJobRecord | undefined {
-    const row = this.db
+  async getActiveHistoryJob(accountId: string, groupId: string): Promise<HistoryJobRecord | undefined> {
+    const row = await this.first(this.db
       .select()
       .from(historyJobs)
       .where(
@@ -644,18 +666,17 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         ),
       )
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
-      .limit(1)
-      .get();
+      .limit(1));
     return mapHistoryJobRow(row as unknown as Record<string, unknown> | undefined);
   }
 
-  enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): HistoryJobRecord {
+  async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
     const now = Math.floor(Date.now() / 1000);
-    const existing = this.getActiveHistoryJob(accountId, groupId);
+    const existing = await this.getActiveHistoryJob(accountId, groupId);
     if (existing) return existing;
 
-    const cursorMid = this.oldestMessageId(accountId, groupId) || '0';
-    const result = this.db
+    const cursorMid = (await this.oldestMessageId(accountId, groupId)) || '0';
+    const [inserted] = await this.db
       .insert(historyJobs)
       .values({
         accountId,
@@ -673,51 +694,46 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         finishedAt: null,
         updatedAt: now,
       })
-      .run();
+      .returning({ id: historyJobs.id });
 
-    return this.getHistoryJob(Number(result.lastInsertRowid)) as HistoryJobRecord;
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
-  claimNextHistoryJob(accountId: string): HistoryJobRecord | undefined {
+  async claimNextHistoryJob(accountId: string): Promise<HistoryJobRecord | undefined> {
     const now = Math.floor(Date.now() / 1000);
-    let jobId: number | undefined;
-    const txFn = this.sqlite.transaction(() => {
-      const row = this.db
-        .select({ id: historyJobs.id })
-        .from(historyJobs)
-        .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'queued')))
-        .orderBy(
-          sql`CASE WHEN ${historyJobs.jobKind} = 'catchup' THEN 0 ELSE 1 END`,
-          asc(historyJobs.createdAt),
-          asc(historyJobs.id),
-        )
-        .limit(1)
-        .get();
-      if (!row) return;
-      jobId = row.id;
-      this.db
-        .update(historyJobs)
-        .set({
-          status: 'running',
-          startedAt: sql`coalesce(${historyJobs.startedAt}, ${now})`,
-          finishedAt: null,
-          error: null,
-          updatedAt: now,
-        })
-        .where(eq(historyJobs.id, row.id))
-        .run();
-    });
-    txFn.immediate();
-    return jobId != null ? this.getHistoryJob(jobId) : undefined;
+    const result = await this.db.execute(sql`
+      UPDATE history_jobs
+      SET
+        status = 'running',
+        started_at = coalesce(started_at, ${now}),
+        finished_at = NULL,
+        error = NULL,
+        updated_at = ${now}
+      WHERE id = (
+        SELECT id
+        FROM history_jobs
+        WHERE account_id = ${accountId}
+          AND status = 'queued'
+        ORDER BY
+          CASE WHEN job_kind = 'catchup' THEN 0 ELSE 1 END,
+          created_at ASC,
+          id ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      )
+      RETURNING id
+    `);
+    const jobId = (result.rows[0] as { id?: number } | undefined)?.id;
+    return jobId != null ? await this.getHistoryJob(Number(jobId)) : undefined;
   }
 
-  completeHistoryJob(
+  async completeHistoryJob(
     id: number,
     patch: { fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string; error?: string },
-  ): HistoryJobRecord | undefined {
+  ): Promise<HistoryJobRecord | undefined> {
     const now = Math.floor(Date.now() / 1000);
     const status = patch.error ? 'failed' : 'succeeded';
-    this.db
+    await this.db
       .update(historyJobs)
       .set({
         status,
@@ -730,102 +746,101 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         updatedAt: now,
       })
       .where(eq(historyJobs.id, id))
-      .run();
+      .execute();
     return this.getHistoryJob(id);
   }
 
-  failHistoryJob(id: number, error: string): HistoryJobRecord | undefined {
+  async failHistoryJob(id: number, error: string): Promise<HistoryJobRecord | undefined> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .update(historyJobs)
       .set({ status: 'failed', error, finishedAt: now, updatedAt: now })
       .where(eq(historyJobs.id, id))
-      .run();
+      .execute();
     return this.getHistoryJob(id);
   }
 
-  getHistoryJob(id: number): HistoryJobRecord | undefined {
-    const row = this.db
+  async getHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const row = await this.first(this.db
       .select()
       .from(historyJobs)
       .where(eq(historyJobs.id, id))
-      .limit(1)
-      .get();
+      .limit(1));
     return mapHistoryJobRow(row as unknown as Record<string, unknown> | undefined);
   }
 
-  listRecentHistoryJobs(sinceUpdatedAt?: number): HistoryJobRecord[] {
-    const rows = this.db
+  async listRecentHistoryJobs(sinceUpdatedAt?: number): Promise<HistoryJobRecord[]> {
+    const rows = await this.db
       .select()
       .from(historyJobs)
       .where(gt(historyJobs.updatedAt, sinceUpdatedAt ?? 0))
       .orderBy(asc(historyJobs.updatedAt), asc(historyJobs.id))
-      .all();
+      .execute();
     return rows
       .map((row) => mapHistoryJobRow(row as unknown as Record<string, unknown>))
       .filter((row): row is HistoryJobRecord => Boolean(row));
   }
 
-  updateHistoryJobCursor(id: number, cursorMid: string): void {
+  async updateHistoryJobCursor(id: number, cursorMid: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .update(historyJobs)
       .set({ cursorMid, updatedAt: now })
       .where(eq(historyJobs.id, id))
-      .run();
+      .execute();
   }
 
-  resetRunningJobs(accountId: string): void {
+  async resetRunningJobs(accountId: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .update(historyJobs)
       .set({ status: 'queued', startedAt: null, updatedAt: now })
       .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'running')))
-      .run();
+      .execute();
   }
 
-  createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): CrawlSessionRecord {
+  async createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): Promise<CrawlSessionRecord> {
     const now = Math.floor(Date.now() / 1000);
-    const prev = this.latestSession(accountId, groupId);
+    const prev = await this.latestSession(accountId, groupId);
     const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? now : null;
 
-    const result = this.db
+    const [inserted] = await this.db
       .insert(crawlSessions)
       .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: now, updatedAt: now })
-      .run();
-    const row = this.db
+      .returning({ id: crawlSessions.id });
+    const row = await this.first(this.db
       .select()
       .from(crawlSessions)
-      .where(eq(crawlSessions.id, Number(result.lastInsertRowid)))
-      .get();
+      .where(eq(crawlSessions.id, Number(inserted.id)))
+      .limit(1));
     const session = mapCrawlSessionRow(row as unknown as Record<string, unknown>) as CrawlSessionRecord;
-    this.pruneOldSessions(accountId, groupId);
+    await this.pruneOldSessions(accountId, groupId);
     return session;
   }
 
-  updateSessionOldest(sessionId: number, sessionOldest: string): void {
+  async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
-    this.db
+    await this.db
       .update(crawlSessions)
       .set({ sessionOldest, updatedAt: now })
       .where(eq(crawlSessions.id, sessionId))
-      .run();
+      .execute();
   }
 
-  listSessions(accountId: string, groupId: string): CrawlSessionRecord[] {
-    const rows = this.db
+  async listSessions(accountId: string, groupId: string): Promise<CrawlSessionRecord[]> {
+    const rows = await this.db
       .select()
       .from(crawlSessions)
       .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
       .orderBy(asc(crawlSessions.createdAt), asc(crawlSessions.id))
-      .all();
+      .execute();
     return rows
       .map((row) => mapCrawlSessionRow(row as unknown as Record<string, unknown>))
       .filter((row): row is CrawlSessionRecord => Boolean(row));
   }
 
-  findGaps(accountId: string, groupId: string): GapRecord[] {
-    const sessions = this.listSessions(accountId, groupId);
+  async findGaps(accountId: string, groupId: string): Promise<GapRecord[]> {
+    const sessions = await this.listSessions(accountId, groupId);
     const gaps: GapRecord[] = [];
     for (let i = 1; i < sessions.length; i++) {
       if (sessions[i].gapFilledAt == null) {
@@ -839,19 +854,19 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     return gaps;
   }
 
-  enqueueCatchupJob(opts: {
+  async enqueueCatchupJob(opts: {
     accountId: string;
     groupId: string;
     cursorMid: string;
     targetMid: string;
     sessionId: number;
     requestCount: number;
-  }): HistoryJobRecord {
-    const existing = this.getActiveCatchupJobForSession(opts.sessionId);
+  }): Promise<HistoryJobRecord> {
+    const existing = await this.getActiveCatchupJobForSession(opts.sessionId);
     if (existing) return existing;
 
     const now = Math.floor(Date.now() / 1000);
-    const result = this.db
+    const [inserted] = await this.db
       .insert(historyJobs)
       .values({
         accountId: opts.accountId,
@@ -872,12 +887,12 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         finishedAt: null,
         updatedAt: now,
       })
-      .run();
-    return this.getHistoryJob(Number(result.lastInsertRowid)) as HistoryJobRecord;
+      .returning({ id: historyJobs.id });
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
-  getActiveCatchupJobForSession(sessionId: number): HistoryJobRecord | undefined {
-    const row = this.db
+  async getActiveCatchupJobForSession(sessionId: number): Promise<HistoryJobRecord | undefined> {
+    const row = await this.first(this.db
       .select()
       .from(historyJobs)
       .where(
@@ -886,17 +901,16 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           inArray(historyJobs.status, ['queued', 'running']),
         ),
       )
-      .limit(1)
-      .get();
+      .limit(1));
     return mapHistoryJobRow(row as unknown as Record<string, unknown> | undefined);
   }
 
-  exportMessages(opts: {
+  async exportMessages(opts: {
     accountId: string;
     groupId: string;
     from?: number;
     to?: number;
-  }): Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }> {
+  }): Promise<Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }>> {
     const conditions: (SQL<unknown> | undefined)[] = [
       eq(messages.isDeleted, 0),
       eq(messages.accountId, opts.accountId),
@@ -904,7 +918,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     ];
     if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
     if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
-    const rows = this.db
+    const rows = await this.db
       .select({
         messageId: messages.messageId,
         messageTime: messages.messageTime,
@@ -916,8 +930,8 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(...conditions))
-      .orderBy(asc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) ASC`)
-      .all();
+      .orderBy(asc(messages.messageTime), sql`${this.messageIdOrderExpr(messages.messageId)} ASC`)
+      .execute();
     return rows.map((row) => ({
       messageId: String(row.messageId),
       messageTime: row.messageTime != null ? Number(row.messageTime) : null,
@@ -928,8 +942,8 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     }));
   }
 
-  findFirstMessageInRange(accountId: string, groupId: string, fromTs: number, toTs: number): string | undefined {
-    const row = this.db
+  async findFirstMessageInRange(accountId: string, groupId: string, fromTs: number, toTs: number): Promise<string | undefined> {
+    const row = await this.first(this.db
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(
@@ -939,20 +953,22 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
         gte(messages.messageTime, fromTs),
         lte(messages.messageTime, toTs),
       ))
-      .orderBy(asc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) ASC`)
-      .limit(1)
-      .get();
+      .orderBy(asc(messages.messageTime), sql`${this.messageIdOrderExpr(messages.messageId)} ASC`)
+      .limit(1));
     return row?.messageId;
   }
 
-  getKeywordTimeSeries(
+  async getKeywordTimeSeries(
     keyword: string,
     period: 'daily' | 'weekly' | 'monthly',
     accountId?: string,
     groupId?: string,
-  ): Array<{ label: string; count: number }> {
-    const fmt = period === 'daily' ? '%Y-%m-%d' : period === 'weekly' ? '%Y-W%W' : '%Y-%m';
-    const bucket = sql<string>`strftime(${fmt}, message_time, 'unixepoch')`;
+  ): Promise<Array<{ label: string; count: number }>> {
+    const bucket = period === 'daily'
+      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
+      : period === 'weekly'
+        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
+        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
     const cnt = sql<number>`count(*)`;
     const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
     const conditions: (SQL<unknown> | undefined)[] = [
@@ -961,23 +977,24 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     ];
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
-    return this.db
+    const rows = await this.db
       .select({ label: bucket, count: cnt })
       .from(messages)
       .where(and(...conditions))
       .groupBy(bucket)
       .orderBy(asc(bucket))
-      .all()
+      .execute();
+    return rows
       .filter((row) => row.label !== null)
       .map((row) => ({ label: String(row.label), count: Number(row.count) }));
   }
 
-  listHistoryJobsAdmin(opts: {
+  async listHistoryJobsAdmin(opts: {
     accountId?: string;
     status?: string;
     limit?: number;
     offset?: number;
-  }): { jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number } {
+  }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
     const lim = Math.min(opts.limit ?? 50, 200);
     const off = opts.offset ?? 0;
     const conditions: (SQL<unknown> | undefined)[] = [];
@@ -985,9 +1002,9 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));
     const where = conditions.length ? and(...conditions) : undefined;
     const cnt = sql<number>`count(*)`;
-    const totalRow = this.db.select({ cnt }).from(historyJobs).where(where).get();
+    const totalRow = await this.first(this.db.select({ cnt }).from(historyJobs).where(where).limit(1));
     const total = Number(totalRow?.cnt ?? 0);
-    const rows = this.db
+    const rows = await this.db
       .select({
         id: historyJobs.id,
         accountId: historyJobs.accountId,
@@ -1017,7 +1034,7 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
       .limit(lim)
       .offset(off)
-      .all();
+      .execute();
     const jobs = rows
       .map((row) => {
         const base = mapHistoryJobRow(row as unknown as Record<string, unknown>);
@@ -1032,34 +1049,38 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     return { jobs, total };
   }
 
-  getMessageTimeSeries(
+  async getMessageTimeSeries(
     period: 'daily' | 'weekly' | 'monthly',
     accountId?: string,
     groupId?: string,
-  ): Array<{ label: string; count: number }> {
-    const fmt = period === 'daily' ? '%Y-%m-%d' : period === 'weekly' ? '%Y-W%W' : '%Y-%m';
-    const bucket = sql<string>`strftime(${fmt}, message_time, 'unixepoch')`;
+  ): Promise<Array<{ label: string; count: number }>> {
+    const bucket = period === 'daily'
+      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
+      : period === 'weekly'
+        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
+        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
     const cnt = sql<number>`count(*)`;
     const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
-    return this.db
+    const rows = await this.db
       .select({ label: bucket, count: cnt })
       .from(messages)
       .where(and(...conditions))
       .groupBy(bucket)
       .orderBy(asc(bucket))
-      .all()
+      .execute();
+    return rows
       .filter((row) => row.label !== null)
       .map((row) => ({ label: String(row.label), count: Number(row.count) }));
   }
 
-  getAdminStats(): { trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number } {
+  async getAdminStats(): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
     const cnt = sql<number>`count(*)`;
-    const trackedGroups = this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).get();
-    const totalMessages = this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).get();
-    const scrapedUsers = this.db.select({ cnt }).from(userProfiles).get();
-    const totalMembers = this.db.select({ cnt }).from(groupMembers).get();
+    const trackedGroups = await this.first(this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).limit(1));
+    const totalMessages = await this.first(this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).limit(1));
+    const scrapedUsers = await this.first(this.db.select({ cnt }).from(userProfiles).limit(1));
+    const totalMembers = await this.first(this.db.select({ cnt }).from(groupMembers).limit(1));
     return {
       trackedGroups: Number(trackedGroups?.cnt ?? 0),
       totalMessages: Number(totalMessages?.cnt ?? 0),
@@ -1068,18 +1089,17 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     };
   }
 
-  oldestMessageId(accountId: string, groupId: string): string | undefined {
-    const row = this.db
+  async oldestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const row = await this.first(this.db
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      .orderBy(asc(messages.messageTime), sql`CAST(message_id AS INTEGER) ASC`)
-      .limit(1)
-      .get();
+      .orderBy(asc(messages.messageTime), sql`${this.messageIdOrderExpr(messages.messageId)} ASC`)
+      .limit(1));
     return row?.messageId;
   }
 
-  listMessages(query: MessageQuery): Array<Record<string, unknown>> {
+  async listMessages(query: MessageQuery): Promise<Array<Record<string, unknown>>> {
     const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
@@ -1103,11 +1123,11 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .select()
       .from(messages)
       .where(and(...conditions))
-      .orderBy(desc(messages.messageTime), sql`CAST(${messages.messageId} AS INTEGER) DESC`)
+      .orderBy(desc(messages.messageTime), sql`${this.messageIdOrderExpr(messages.messageId)} DESC`)
       .limit(query.limit)
       .as('selected');
 
-    const rows = this.db
+    const rows = await this.db
       .select({
         accountId: selected.accountId,
         groupId: selected.groupId,
@@ -1130,16 +1150,16 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       .from(selected)
       .leftJoin(groups, and(eq(groups.accountId, selected.accountId), eq(groups.groupId, selected.groupId)))
       .leftJoin(users, and(eq(users.accountId, selected.accountId), eq(users.uid, selected.senderUid)))
-      .orderBy(asc(selected.messageTime), sql`CAST(${selected.messageId} AS INTEGER) ASC`)
-      .all() as Array<Record<string, unknown>>;
+      .orderBy(asc(selected.messageTime), sql`${this.messageIdOrderExpr(selected.messageId)} ASC`)
+      .execute() as Array<Record<string, unknown>>;
 
     return this.hydrateMessageRows(rows);
   }
 
-  messageContext(query: MessageContextQuery): Array<Record<string, unknown>> {
+  async messageContext(query: MessageContextQuery): Promise<Array<Record<string, unknown>>> {
     const before = Math.max(0, query.before ?? 30);
     const after = Math.max(0, query.after ?? 30);
-    const target = this.db
+    const target = await this.first(this.db
       .select({
         accountId: messages.accountId,
         groupId: messages.groupId,
@@ -1148,26 +1168,25 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
       })
       .from(messages)
       .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.messageId)))
-      .limit(1)
-      .get();
+      .limit(1));
     if (!target) return [];
 
     const t = target.messageTime ?? 0;
     const mid = query.messageId;
     const base = and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.isDeleted, 0))!;
 
-    const older = this.queryMessages(
+    const older = (await this.queryMessages(
       and(base, or(
         lt(messages.messageTime, t),
-        and(eq(messages.messageTime, t), lte(sql`CAST(${messages.messageId} AS INTEGER)`, sql`CAST(${mid} AS INTEGER)`)),
+        and(eq(messages.messageTime, t), lte(this.messageIdOrderExpr(messages.messageId), this.messageIdOrderExpr(mid))),
       ))!,
       true, before + 1,
-    ).reverse();
+    )).reverse();
 
-    const newer = this.queryMessages(
+    const newer = await this.queryMessages(
       and(base, or(
         gt(messages.messageTime, t),
-        and(eq(messages.messageTime, t), gt(sql`CAST(${messages.messageId} AS INTEGER)`, sql`CAST(${mid} AS INTEGER)`)),
+        and(eq(messages.messageTime, t), gt(this.messageIdOrderExpr(messages.messageId), this.messageIdOrderExpr(mid))),
       ))!,
       false, after,
     );
@@ -1182,63 +1201,61 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     }));
   }
 
-  messageWindow(query: MessageWindowQuery): Array<Record<string, unknown>> {
+  async messageWindow(query: MessageWindowQuery): Promise<Array<Record<string, unknown>>> {
     const limit = Math.max(1, query.limit);
     const base = and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.isDeleted, 0))!;
 
     if (query.beforeMessageId) {
-      const cursor = this.db
+      const cursor = await this.first(this.db
         .select({ messageTime: messages.messageTime })
         .from(messages)
         .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.beforeMessageId)))
-        .limit(1)
-        .get();
+        .limit(1));
       if (!cursor) return [];
       const t = cursor.messageTime ?? 0;
-      return this.hydrateMessageRows(this.queryMessages(
+      return this.hydrateMessageRows((await this.queryMessages(
         and(base, or(
           lt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), lt(sql`CAST(${messages.messageId} AS INTEGER)`, sql`CAST(${query.beforeMessageId} AS INTEGER)`)),
+          and(eq(messages.messageTime, t), lt(this.messageIdOrderExpr(messages.messageId), this.messageIdOrderExpr(query.beforeMessageId))),
         ))!,
         true, limit,
-      ).reverse());
+      )).reverse());
     }
 
     if (query.afterMessageId) {
-      const cursor = this.db
+      const cursor = await this.first(this.db
         .select({ messageTime: messages.messageTime })
         .from(messages)
         .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.afterMessageId)))
-        .limit(1)
-        .get();
+        .limit(1));
       if (!cursor) return [];
       const t = cursor.messageTime ?? 0;
-      return this.hydrateMessageRows(this.queryMessages(
+      return this.hydrateMessageRows(await this.queryMessages(
         and(base, or(
           gt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), gt(sql`CAST(${messages.messageId} AS INTEGER)`, sql`CAST(${query.afterMessageId} AS INTEGER)`)),
+          and(eq(messages.messageTime, t), gt(this.messageIdOrderExpr(messages.messageId), this.messageIdOrderExpr(query.afterMessageId))),
         ))!,
         false, limit,
       ));
     }
 
-    return this.hydrateMessageRows(this.queryMessages(base, true, limit).reverse());
+    return this.hydrateMessageRows((await this.queryMessages(base, true, limit)).reverse());
   }
 
-  deleteMessages(accountId: string, groupId?: string): number {
+  async deleteMessages(accountId: string, groupId?: string): Promise<number> {
     const messageWhere = groupId
       ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0))
       : and(eq(messages.accountId, accountId), eq(messages.isDeleted, 0));
-    const result = this.db
+    const result = await this.db
       .update(messages)
-      .set({ isDeleted: 1, updatedAt: sql`unixepoch()` })
+      .set({ isDeleted: 1, updatedAt: nowEpochSql })
       .where(messageWhere)
-      .run();
-    return Number(result.changes);
+      .execute();
+    return Number(result.rowCount ?? 0);
   }
 
-  pruneNonGroupConversations(accountId: string): number {
-    const untracked = this.db
+  async pruneNonGroupConversations(accountId: string): Promise<number> {
+    const untracked = await this.db
       .select({ accountId: groups.accountId, groupId: groups.groupId, rawJson: groups.rawJson })
       .from(groups)
       .where(and(
@@ -1251,18 +1268,18 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
             .where(and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0))),
         ),
       ))
-      .all();
+      .execute();
 
     let deleted = 0;
     for (const row of untracked) {
       const raw = row.rawJson ? this.safeParseJson(row.rawJson) : undefined;
       const type = typeof raw === 'object' && raw !== null && 'type' in raw ? Number((raw as { type?: unknown }).type) : undefined;
       if (type === 2) continue;
-      const result = this.db
+      const result = await this.db
         .delete(groups)
         .where(and(eq(groups.accountId, row.accountId), eq(groups.groupId, row.groupId)))
-        .run();
-      deleted += Number(result.changes || 0);
+        .execute();
+      deleted += Number(result.rowCount || 0);
     }
     return deleted;
   }

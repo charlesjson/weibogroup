@@ -6,11 +6,25 @@
  * truth for message ID comparison — no other file should call `BigInt(id)` directly.
  */
 
+function isNumericId(value: string): boolean {
+  return /^\d+$/.test(value);
+}
+
 /** Compare two message IDs (string or number). Returns <0 when a < b, 0 when equal, >0 when a > b. */
 export function compareMessageId(a: string | number, b: string | number): number {
-  const idA = BigInt(a);
-  const idB = BigInt(b);
-  return idA < idB ? -1 : idA > idB ? 1 : 0;
+  const idA = String(a);
+  const idB = String(b);
+  const numericA = isNumericId(idA);
+  const numericB = isNumericId(idB);
+
+  if (numericA && numericB) {
+    const bigA = BigInt(idA);
+    const bigB = BigInt(idB);
+    return bigA < bigB ? -1 : bigA > bigB ? 1 : 0;
+  }
+
+  if (numericA !== numericB) return numericA ? -1 : 1;
+  return idA.localeCompare(idB);
 }
 
 /** Return the smallest ID from a non-empty array, or undefined when empty. */

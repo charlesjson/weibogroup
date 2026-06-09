@@ -11,16 +11,16 @@ import type { WeiboMessage } from '../weibo-api.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
-function makeDb(): ChatDatabase {
-  return new ChatDatabase(':memory:');
+async function makeDb(): Promise<ChatDatabase> {
+  return ChatDatabase.open(':memory:');
 }
 
-function seedAccount(db: ChatDatabase, accountId = 'acc1'): void {
-  db.upsertAccount({ accountId, profileDir: '/tmp/test' });
+async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
+  await db.upsertAccount({ accountId, profileDir: '/tmp/test' });
 }
 
-function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): void {
-  db.upsertGroup(accountId, groupId, name);
+async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {
+  await db.upsertGroup(accountId, groupId, name);
 }
 
 /** Minimal WeiboMessage stub sufficient for normalizeMessage to work. */
@@ -46,12 +46,12 @@ function rawMsg(
 // ── Basic persistence ────────────────────────────────────────────────────────
 
 describe('persistBatch', () => {
-  test('saves messages and counts new inserts', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('saves messages and counts new inserts', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'hello'),
       rawMsg('2', 2000, 'u2', 'Bob', 'world'),
     ]);
@@ -60,64 +60,64 @@ describe('persistBatch', () => {
     assert.equal(result.oldestMid, '1');
     assert.equal(result.newestMid, '2');
     assert.equal(result.lastMessageTime, 2000);
-    db.close();
+    await db.close();
   });
 
-  test('upsert preserves idempotent semantics (duplicate call does not create duplicate rows)', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('upsert preserves idempotent semantics (duplicate call does not create duplicate rows)', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
     // First pass
-    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Second pass — same message ID, same data
-    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Only one row should exist (upsert, not duplicate insert)
     const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '1');
 
-    db.close();
+    await db.close();
   });
 
-  test('upsert updates existing message content', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('upsert updates existing message content', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
-    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
 
     const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, 'revised');
 
-    db.close();
+    await db.close();
   });
 
-  test('updated fields count as new insert via upsert changes', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('updated fields count as new insert via upsert changes', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'hello')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'hello')]);
 
     // Different content but same messageId — upsert updates, so changes > 0
-    const result = persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'updated text')]);
+    const result = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'updated text')]);
     // The upsertMessage returns true when changes > 0. Content changed, so it counts.
     assert.equal(result.saved, 1);
 
-    db.close();
+    await db.close();
   });
 
-  test('saves sender users from from_user', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('saves sender users from from_user', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
 
     // User data lands in the `users` table — verify via message senderName resolution
     const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
@@ -125,19 +125,19 @@ describe('persistBatch', () => {
     assert.equal(msgs[0].senderUid, 'u99');
     assert.equal(msgs[0].senderName, 'Charlie');
 
-    db.close();
+    await db.close();
   });
 });
 
 // ── ID aggregation ───────────────────────────────────────────────────────────
 
 describe('persistBatch ID aggregation', () => {
-  test('oldestMid and newestMid with 3 messages', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('oldestMid and newestMid with 3 messages', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('300', 3000, 'u', 'X', 'c'),
       rawMsg('100', 1000, 'u', 'X', 'a'),
       rawMsg('500', 5000, 'u', 'X', 'e'),
@@ -146,49 +146,49 @@ describe('persistBatch ID aggregation', () => {
     assert.equal(result.oldestMid, '100');
     assert.equal(result.newestMid, '500');
     assert.equal(result.lastMessageTime, 5000);
-    db.close();
+    await db.close();
   });
 
-  test('single message: oldest == newest', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('single message: oldest == newest', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('42', 4200, 'u1', 'Alice', 'solo'),
     ]);
 
     assert.equal(result.oldestMid, '42');
     assert.equal(result.newestMid, '42');
     assert.equal(result.lastMessageTime, 4200);
-    db.close();
+    await db.close();
   });
 
-  test('IDs with mixed numeric and string types', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('IDs with mixed numeric and string types', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg(300, 3000, 'u1', 'X', 'x'),
       rawMsg('100', 1000, 'u2', 'Y', 'y'),
     ]);
 
     assert.equal(result.oldestMid, '100');
     assert.equal(result.newestMid, '300');
-    db.close();
+    await db.close();
   });
 });
 
 // ── fidOwners ────────────────────────────────────────────────────────────────
 
 describe('persistBatch fidOwners', () => {
-  test('collects fids with message IDs', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('collects fids with message IDs', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'with file', { fids: ['fid_abc', 'fid_xyz'] }),
       rawMsg('2', 2000, 'u2', 'Bob', 'no files'),
       rawMsg('3', 3000, 'u1', 'Alice', 'another file', { fids: ['fid_abc'] }),
@@ -207,59 +207,59 @@ describe('persistBatch fidOwners', () => {
     assert.equal(xyzOwners!.size, 1);
     assert.ok(xyzOwners!.has('1'));
 
-    db.close();
+    await db.close();
   });
 
-  test('empty fids array (no files)', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('empty fids array (no files)', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'plain text'),
       rawMsg('2', 2000, 'u2', 'Bob', 'also plain'),
     ]);
 
     assert.equal(result.fidOwners.size, 0);
-    db.close();
+    await db.close();
   });
 
-  test('fidOwner map is empty when fids array is missing', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('fidOwner map is empty when fids array is missing', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'no fids at all'), // no fids key
     ]);
 
     assert.equal(result.fidOwners.size, 0);
-    db.close();
+    await db.close();
   });
 });
 
 // ── Edge cases ───────────────────────────────────────────────────────────────
 
 describe('persistBatch edge cases', () => {
-  test('empty batch returns 0 saved', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('empty batch returns 0 saved', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', []);
+    const result = await persistBatch(db, 'acc1', 'g1', []);
 
     assert.equal(result.saved, 0);
     assert.equal(result.oldestMid, undefined);
     assert.equal(result.newestMid, undefined);
     assert.equal(result.lastMessageTime, undefined);
     assert.equal(result.fidOwners.size, 0);
-    db.close();
+    await db.close();
   });
 
-  test('messages with no senderUid still save', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('messages with no senderUid still save', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
     const msg: WeiboMessage = {
       id: '77',
@@ -268,7 +268,7 @@ describe('persistBatch edge cases', () => {
       sub_type: 0,
     };
 
-    const result = persistBatch(db, 'acc1', 'g1', [msg]);
+    const result = await persistBatch(db, 'acc1', 'g1', [msg]);
     assert.equal(result.saved, 1);
     assert.equal(result.oldestMid, '77');
 
@@ -278,13 +278,13 @@ describe('persistBatch edge cases', () => {
     assert.equal(msgs[0].messageId, '77');
     assert.equal(msgs[0].content, 'no sender');
 
-    db.close();
+    await db.close();
   });
 
-  test('handles system messages (sub_type=101)', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('handles system messages (sub_type=101)', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
     const sysMsg: WeiboMessage = {
       id: '99',
@@ -295,7 +295,7 @@ describe('persistBatch edge cases', () => {
       sub_type: 101,
     };
 
-    const result = persistBatch(db, 'acc1', 'g1', [sysMsg]);
+    const result = await persistBatch(db, 'acc1', 'g1', [sysMsg]);
     assert.equal(result.saved, 1);
 
     const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
@@ -303,15 +303,15 @@ describe('persistBatch edge cases', () => {
     assert.equal(msgs[0].messageKind, 'system_notice');
     assert.equal(Number(msgs[0].isSystem), 1);
 
-    db.close();
+    await db.close();
   });
 
-  test('message classification: regular user message is not system', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('message classification: regular user message is not system', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'normal message'),
     ]);
 
@@ -320,15 +320,15 @@ describe('persistBatch edge cases', () => {
     assert.equal(msgs[0].messageKind, 'user_message');
     assert.equal(Number(msgs[0].isSystem), 0);
 
-    db.close();
+    await db.close();
   });
 
-  test('mixed batch: system + user messages in one pass', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('mixed batch: system + user messages in one pass', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    const result = persistBatch(db, 'acc1', 'g1', [
+    const result = await persistBatch(db, 'acc1', 'g1', [
       rawMsg('1', 1000, 'u1', 'Alice', 'chat'),
       {
         id: '2',
@@ -343,19 +343,19 @@ describe('persistBatch edge cases', () => {
     // Both should save — system notice is not filtered out, just tagged
     assert.equal(result.saved, 2);
 
-    db.close();
+    await db.close();
   });
 });
 
 // ── Regression: verify DB is not corrupted ──────────────────────────────────
 
 describe('persistBatch DB integrity', () => {
-  test('messages are queryable after persistBatch', () => {
-    const db = makeDb();
-    seedAccount(db);
-    seedGroup(db);
+  test('messages are queryable after persistBatch', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
 
-    persistBatch(db, 'acc1', 'g1', [
+    await persistBatch(db, 'acc1', 'g1', [
       rawMsg('10', 10000, 'u1', 'Alice', 'first'),
       rawMsg('20', 20000, 'u2', 'Bob', 'second'),
       rawMsg('30', 30000, 'u1', 'Alice', 'third'),
@@ -369,6 +369,6 @@ describe('persistBatch DB integrity', () => {
     const alice = msgs.filter((m) => m.senderName === 'Alice');
     assert.equal(alice.length, 2);
 
-    db.close();
+    await db.close();
   });
 });

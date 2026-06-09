@@ -14,10 +14,10 @@ import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
-  rootLogger.info({ db: config.databasePath, port: config.webPort }, 'viewer starting');
+  rootLogger.info({ db: config.databaseUrl, port: config.webPort }, 'viewer starting');
 
   const app = Fastify({ logger: false }); // request logging handled per-endpoint where useful
-  const db = new ChatDatabase(config.databasePath);
+  const db = await ChatDatabase.open(config.databaseUrl);
 
   rootLogger.info({ redisUrl: config.redisUrl ?? '(sqlite fallback)' }, 'initialising asset cache');
   const assetCache = await createAssetCache(db, config.redisUrl);
@@ -67,7 +67,7 @@ export async function startViewer(): Promise<void> {
     for (const ws of context.websocketClients) ws.close();
     await subscriber.close().catch(() => undefined);
     await assetCache.close();
-    context.db.close();
+    await context.db.close();
   });
 
   await app.listen({ host: '0.0.0.0', port: config.webPort });

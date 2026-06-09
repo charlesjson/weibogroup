@@ -33,12 +33,12 @@ export interface PersistBatchResult {
  * Does NOT fetch fid/file metadata — that step needs a Playwright page
  * (`queryFileMeta`). The caller should iterate `result.fidOwners` afterwards.
  */
-export function persistBatch(
+export async function persistBatch(
   db: ChatDatabase,
   accountId: string,
   groupId: string,
   rawMessages: WeiboMessage[],
-): PersistBatchResult {
+): Promise<PersistBatchResult> {
   let saved = 0;
   const fidOwners = new Map<string, Set<string>>();
   let newestMid: string | undefined;
@@ -48,10 +48,10 @@ export function persistBatch(
   for (const raw of rawMessages) {
     const normalized = normalizeMessage(accountId, groupId, raw);
 
-    if (normalized.user) db.upsertUser(normalized.user);
-    if (db.upsertMessage(normalized.message)) saved += 1;
+    if (normalized.user) await db.upsertUser(normalized.user);
+    if (await db.upsertMessage(normalized.message)) saved += 1;
 
-    for (const asset of normalized.assets) db.upsertAsset(asset);
+    for (const asset of normalized.assets) await db.upsertAsset(asset);
 
     const mid = normalized.message.messageId;
     if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;

@@ -54,6 +54,16 @@ describe('compareMessageId', () => {
   test('number 0 vs numeric string "0" are equal', () => {
     assert.equal(compareMessageId(0, '0'), 0);
   });
+
+  test('falls back to lexical ordering for non-numeric IDs', () => {
+    assert.ok(compareMessageId('300a', '300b') < 0);
+    assert.ok(compareMessageId('300b', '300a') > 0);
+  });
+
+  test('numeric IDs sort before non-numeric IDs', () => {
+    assert.ok(compareMessageId('300', '300b') < 0);
+    assert.ok(compareMessageId('300b', '300') > 0);
+  });
 });
 
 // ── minMessageId ─────────────────────────────────────────────────────────────

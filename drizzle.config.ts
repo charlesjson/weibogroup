@@ -6,10 +6,10 @@ import { defineConfig } from 'drizzle-kit';
 // database is baselined (see src/db.ts) and column-order drift would make push
 // attempt destructive table recreation.
 export default defineConfig({
-  dialect: 'sqlite',
+  dialect: 'postgresql',
   schema: './src/schema.ts',
-  out: './drizzle',
+  out: './drizzle-pg',
   dbCredentials: {
-    url: process.env.WEIBO_CHAT_DB ?? 'data/weibo-chat.sqlite',
+    url: process.env.WEIBO_CHAT_DB_URL ?? 'postgres://postgres:postgres@localhost:5432/weibogroup',
   },
 });

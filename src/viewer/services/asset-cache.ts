@@ -77,7 +77,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
       const expiresAt = Date.now() + DB_TTL_MS;
 
       // L2: SQLite (always)
-      db.setCachedAsset(key, { ...entry, expiresAt });
+      await db.setCachedAsset(key, { ...entry, expiresAt });
 
       // L1: Redis (best-effort)
       if (redis?.isOpen) {
@@ -91,8 +91,9 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
     },
 
     evictExpired(): void {
-      const evicted = db.evictExpiredCachedAssets();
-      if (evicted > 0) console.log(`[asset-cache] evicted ${evicted} expired entries from SQLite`);
+      void db.evictExpiredCachedAssets().then((evicted) => {
+        if (evicted > 0) console.log(`[asset-cache] evicted ${evicted} expired entries from SQLite`);
+      });
     },
 
     async close(): Promise<void> {

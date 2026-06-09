@@ -32,7 +32,7 @@ export async function fetchWeiboJson(
   requestUrl: URL,
   init?: { method?: string; body?: string; contentType?: string },
 ): Promise<any> {
-  const account = context.db.getAccount(accountId);
+  const account = await context.db.getAccount(accountId);
   if (!account) throw new Error('Account not found');
 
   const cookie = cookieHeaderFor(account, requestUrl);
@@ -69,7 +69,7 @@ export async function syncLatestGroupMessages(context: ViewerContext, accountId:
   const result = await fetchWeiboJson(context, accountId, url);
   const messages = Array.isArray(result?.messages) ? result.messages : [];
 
-  const p = persistBatch(context.db, accountId, groupId, messages);
+  const p = await persistBatch(context.db, accountId, groupId, messages);
   return { newestMessageId: p.newestMid, lastMessageTime: p.lastMessageTime };
 }
 
@@ -79,18 +79,18 @@ export async function fetchOlderGroupMessages(
   groupId: string,
   count: number,
 ): Promise<{ fetched: number; oldestMid?: string; exhausted: boolean }> {
-  const state = context.db.getState(accountId, groupId);
-  const maxMid = state.oldestMid || context.db.oldestMessageId(accountId, groupId) || '0';
+  const state = await context.db.getState(accountId, groupId);
+  const maxMid = state.oldestMid || await context.db.oldestMessageId(accountId, groupId) || '0';
   const url = queryMessagesUrl(groupId, maxMid, count);
   const result = await fetchWeiboJson(context, accountId, url);
   const messages = Array.isArray(result?.messages) ? result.messages : [];
 
   if (!messages.length) return { fetched: 0, oldestMid: maxMid, exhausted: true };
 
-  const p = persistBatch(context.db, accountId, groupId, messages);
+  const p = await persistBatch(context.db, accountId, groupId, messages);
 
   if (p.oldestMid && p.oldestMid !== maxMid) {
-    context.db.updateState(accountId, groupId, {
+    await context.db.updateState(accountId, groupId, {
       oldestMid: p.oldestMid,
       lastHistoryAt: Math.floor(Date.now() / 1000),
     });
@@ -154,7 +154,7 @@ async function fetchFidMeta(
   accountId: string,
   fid: string,
 ): Promise<Record<string, unknown>> {
-  const account = context.db.getAccount(accountId);
+  const account = await context.db.getAccount(accountId);
   if (!account) throw new Error('Account not found');
 
   const url = metaQueryUrl(fid);
@@ -183,7 +183,7 @@ export interface FidRefetchResult {
 }
 
 export async function refetchMissingFidMeta(context: ViewerContext): Promise<FidRefetchResult> {
-  const broken = context.db.listBrokenFidAssets();
+  const broken = await context.db.listBrokenFidAssets();
   if (broken.length === 0) return { total: 0, updated: 0, failed: 0 };
 
   console.log(`[fid-refetch] ${broken.length} fid asset(s) with no URL — fetching metadata`);
@@ -195,7 +195,7 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
       const meta = await fetchFidMeta(context, asset.accountId, asset.assetKey);
       const thumbUrl = meta.thumbnail_600 ?? meta.thumbnail_240;
       if (thumbUrl) {
-        context.db.upsertAsset({
+        await context.db.upsertAsset({
           accountId: asset.accountId,
           groupId: asset.groupId,
           messageId: asset.messageId,
@@ -270,7 +270,7 @@ export async function proxyAsset(
   accountId: string,
   rawUrl: string,
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
-  const account = context.db.getAccount(accountId);
+  const account = await context.db.getAccount(accountId);
   if (!account) throw new Error('Account not found');
 
   const assetUrl = new URL(rawUrl);

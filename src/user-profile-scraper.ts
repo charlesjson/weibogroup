@@ -46,9 +46,9 @@ export async function syncGroupMemberList(
   const seeded = new Set<string>();
   for (const member of result.members) {
     if (!member.uid) continue;
-    db.upsertGroupMember(accountId, groupId, member.uid);
+    await db.upsertGroupMember(accountId, groupId, member.uid);
     // Seed basic profile data from member_infos (partial; the full scrape below fills the rest)
-    db.upsertUserProfile({
+    await db.upsertUserProfile({
       uid: member.uid,
       screenName: member.screenName,
       weiboLevel: member.level,
@@ -59,11 +59,11 @@ export async function syncGroupMemberList(
   }
   // Enroll roster uids that carried no member_info so they still get a full profile scrape.
   for (const uid of result.allUids) {
-    if (uid && !seeded.has(uid)) db.upsertGroupMember(accountId, groupId, uid);
+    if (uid && !seeded.has(uid)) await db.upsertGroupMember(accountId, groupId, uid);
   }
 
-  const dbMemberCount = db.getGroupMemberCount(accountId, groupId);
-  const uidsNeedingScrape = db.listUidsNeedingProfileScrape(
+  const dbMemberCount = await db.getGroupMemberCount(accountId, groupId);
+  const uidsNeedingScrape = await db.listUidsNeedingProfileScrape(
     accountId,
     groupId,
     Date.now() - STALE_PROFILE_MS,
@@ -115,7 +115,7 @@ export async function scrapeUserProfiles(
         ? JSON.stringify(careerData.company)
         : undefined;
 
-      db.upsertUserProfile({
+      await db.upsertUserProfile({
         uid,
         screenName:    asStr(user.screen_name),
         gender:        asStr(user.gender),

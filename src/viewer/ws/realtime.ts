@@ -33,9 +33,9 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     });
   }
 
-  function refreshRealtimeStates(): void {
+  async function refreshRealtimeStates(): Promise<void> {
     const nextSeen = new Set<string>();
-    for (const row of context.db.listGroupRealtimeStates()) {
+    for (const row of await context.db.listGroupRealtimeStates()) {
       const key = `${row.accountId}:${row.groupId}`;
       const signature = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}`;
       nextSeen.add(key);
@@ -58,8 +58,8 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     }
   }
 
-  function refreshHistoryJobs(): void {
-    const jobs = context.db.listRecentHistoryJobs(lastHistoryJobUpdatedAt);
+  async function refreshHistoryJobs(): Promise<void> {
+    const jobs = await context.db.listRecentHistoryJobs(lastHistoryJobUpdatedAt);
     for (const job of jobs) {
       lastHistoryJobUpdatedAt = Math.max(lastHistoryJobUpdatedAt, job.updatedAt);
       broadcast({
@@ -81,11 +81,11 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     broadcast,
     registerConnection,
     startPollingFallback(): NodeJS.Timeout {
-      refreshRealtimeStates();
+      void refreshRealtimeStates();
       lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
       return setInterval(() => {
-        refreshRealtimeStates();
-        refreshHistoryJobs();
+        void refreshRealtimeStates();
+        void refreshHistoryJobs();
         // Emit offline for accounts whose heartbeat has gone stale.
         const now = Date.now();
         for (const [accountId, lastSeen] of accountLastHeartbeat) {
