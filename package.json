@@ -10,6 +10,7 @@
     "collector:latest": "tsx src/app/collector.ts --once --no-history",
     "history": "tsx src/tools/history-crawl.ts",
     "history:full": "tsx src/tools/history-crawler.ts",
+    "verify-range": "tsx src/tools/verify-range.ts",
     "research": "tsx src/tools/research.ts",
     "scrape": "tsx src/app/collector.ts",
     "scrape:headed": "tsx src/app/collector.ts --headed",
