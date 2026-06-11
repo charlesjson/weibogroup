@@ -1,16 +1,19 @@
 import type { BrowserContext, Page } from 'playwright';
-import { launchWeiboContext } from '../browser.js';
+import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig, type AccountConfig, type AppConfig, type TargetGroupConfig } from '../config.js';
-import { ChatDatabase } from '../db.js';
+import { ChatDatabase } from '../db/index.js';
 import { createEventPublisher, type EventPublisher } from '../event-bus.js';
 import { childLogger, rootLogger, type Logger } from '../logger.js';
-import { runRealtimeListener } from '../realtime.js';
-import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo-api.js';
-import { runGroupProfileSync } from '../user-profile-scraper.js';
+import { runRealtimeListener } from '../weibo/realtime.js';
+import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo/api.js';
+import { runGroupProfileSync } from './profile-scraper.js';
 import { gotoWithRetry, sleep } from '../utils/navigation.js';
 import { compareMessageId } from '../utils/message-id.js';
+import { isRecord } from '../utils/helpers.js';
 import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
 import { syncConfiguredGroupTracking } from './group-tracking.js';
+
+const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
 interface RuntimeAccount {
   id: string;
@@ -27,10 +30,6 @@ interface ResolvedGroup {
   id: string;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
   await gotoWithRetry(page, config.chatUrl, 6, 'collector');
 
@@ -38,7 +37,7 @@ async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
     const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
     if (/聊天|消息|联系人|群/.test(bodyText) && !/扫码登录|账号登录|请输入手机号|验证码/.test(bodyText)) return;
     if (config.headless) throw new Error('Not logged in and headless=true. Run with --headed once and login in the browser window.');
-    console.log('Waiting for Weibo login in the browser window...');
+    collectorLog.info('waiting for Weibo login in the browser window');
     await page.waitForTimeout(3000);
   }
 

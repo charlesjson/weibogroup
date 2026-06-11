@@ -1,5 +1,5 @@
 import { and, desc, eq, gt, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { groupMembers, userProfiles } from '../schema.js';
+import { groupMembers, userProfiles } from './schema.js';
 import { ChatDatabaseAccounts } from './accounts.js';
 import { nowEpochSql } from './shared.js';
 import { USER_PROFILE_FIELDS, type StoredUserProfile } from './types.js';
@@ -167,7 +167,13 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
         and(
           eq(groupMembers.accountId, accountId),
           eq(groupMembers.groupId, groupId),
-          or(isNull(userProfiles.uid), isNull(userProfiles.rawJson), lt(userProfiles.scrapedAt, staleTs)),
+          or(
+            isNull(userProfiles.uid),
+            isNull(userProfiles.rawJson),
+            // Legacy failed scrapes where the user object is empty (banned/deleted accounts)
+            sql`${userProfiles.rawJson}::text LIKE '{"user":{}%'`,
+            lt(userProfiles.scrapedAt, staleTs),
+          ),
         ),
       )
       .orderBy(desc(groupMembers.lastSeenAt))

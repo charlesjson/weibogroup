@@ -8,7 +8,7 @@ import {
   queryUserShowUrl,
   queryUserCareerUrl,
   metaQueryUrl,
-} from './weibo/urls.js';
+} from './urls.js';
 
 export interface WeiboMessage {
   id: number | string;

@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, like, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
-import { classifyMessage } from '../message-classifier.js';
+import { classifyMessage } from '../weibo/classifier.js';
 import { compareMessageId } from '../utils/message-id.js';
 import {
   accounts,
@@ -12,7 +12,7 @@ import {
   proxyCache,
   userProfiles,
   users,
-} from '../schema.js';
+} from './schema.js';
 import { ChatDatabaseUsers } from './users.js';
 import {
   mapCrawlSessionRow,
@@ -191,6 +191,11 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
           rawJson: sql`coalesce(excluded.raw_json, message_assets.raw_json)`,
           updatedAt: nowEpochSql,
         },
+        setWhere: sql`
+          coalesce(${messageAssets.url}::text, '__null__') <> coalesce(excluded.url::text, '__null__')
+          OR coalesce(${messageAssets.title}::text, '__null__') <> coalesce(excluded.title::text, '__null__')
+          OR coalesce(${messageAssets.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+        `,
       })
       .execute();
   }
@@ -423,13 +428,8 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     const [inserted] = await this.db
       .insert(crawlSessions)
       .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: now, updatedAt: now })
-      .returning({ id: crawlSessions.id });
-    const row = await this.first(this.db
-      .select()
-      .from(crawlSessions)
-      .where(eq(crawlSessions.id, Number(inserted.id)))
-      .limit(1));
-    const session = mapCrawlSessionRow(row as unknown as Record<string, unknown>) as CrawlSessionRecord;
+      .returning();
+    const session = mapCrawlSessionRow(inserted as unknown as Record<string, unknown>) as CrawlSessionRecord;
     await this.pruneOldSessions(accountId, groupId);
     return session;
   }

@@ -137,7 +137,19 @@ export async function registerApiRoutes(
   });
 
   app.get('/api/messages/window', {
-    schema: requiredAccountGroupQS,
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['accountId', 'groupId'],
+        properties: {
+          accountId: accountIdParam,
+          groupId: groupIdParam,
+          limit: { type: 'string' },
+          beforeMessageId: { type: 'string' },
+          afterMessageId: { type: 'string' },
+        },
+      },
+    },
   }, async (request) => {
     const { accountId, groupId, limit, beforeMessageId, afterMessageId } = (request.query || {}) as Record<string, string | undefined>;
     return {

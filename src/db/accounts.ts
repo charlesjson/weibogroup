@@ -7,7 +7,7 @@ import {
   messageAssets,
   messages,
   users,
-} from '../schema.js';
+} from './schema.js';
 import { ChatDatabaseBase } from './base.js';
 import { nowEpochSql } from './shared.js';
 import { mapCrawlSessionRow, type GroupRealtimeState, type StoredAccount } from './types.js';

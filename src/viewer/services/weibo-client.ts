@@ -1,7 +1,11 @@
 import type { GroupUpdateEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
+import { rootLogger } from '../../logger.js';
+import { isRecord } from '../../utils/helpers.js';
 import { queryMessagesUrl, sendMessageUrl, metaQueryUrl } from '../../weibo/urls.js';
 import { persistBatch } from '../../weibo/persist.js';
+
+const log = rootLogger.child({ module: 'weibo-client' });
 
 // ── Cookie helpers (viewer-specific — collector uses browser cookies) ─────────
 
@@ -145,10 +149,6 @@ function parseJsonOrJsonp(raw: string): unknown {
   return JSON.parse(jsonpMatch ? jsonpMatch[1] : raw);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 async function fetchFidMeta(
   context: ViewerContext,
   accountId: string,
@@ -186,7 +186,7 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
   const broken = await context.db.listBrokenFidAssets();
   if (broken.length === 0) return { total: 0, updated: 0, failed: 0 };
 
-  console.log(`[fid-refetch] ${broken.length} fid asset(s) with no URL — fetching metadata`);
+  log.info({ count: broken.length }, 'fid asset(s) with no URL — fetching metadata');
   let updated = 0;
   let failed = 0;
 
@@ -215,7 +215,7 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
     await new Promise((resolve) => setTimeout(resolve, 120));
   }
 
-  console.log(`[fid-refetch] done — updated=${updated} failed=${failed}`);
+  log.info({ updated, failed }, 'fid-refetch done');
   return { total: broken.length, updated, failed };
 }
 
@@ -234,21 +234,35 @@ function isAllowedAssetUrl(assetUrl: URL): boolean {
 const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
 
 const MAX_CONCURRENT_FETCHES = 3;
+const FETCH_SLOT_TIMEOUT_MS = 15_000;
 let activeFetches = 0;
-const fetchWaiters: Array<() => void> = [];
+let waiterSeq = 0;
+const fetchWaiters: Array<{ id: number; resolve(): void; reject(err: Error): void }> = [];
 
 async function acquireFetchSlot(): Promise<void> {
   if (activeFetches < MAX_CONCURRENT_FETCHES) {
     activeFetches += 1;
     return;
   }
-  await new Promise<void>((resolve) => fetchWaiters.push(resolve));
+  const id = waiterSeq++;
+  await new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      const idx = fetchWaiters.findIndex((w) => w.id === id);
+      if (idx >= 0) fetchWaiters.splice(idx, 1);
+      reject(new Error('Fetch slot acquisition timed out'));
+    }, FETCH_SLOT_TIMEOUT_MS);
+    fetchWaiters.push({
+      id,
+      resolve: () => { clearTimeout(timeout); resolve(); },
+      reject,
+    });
+  });
   activeFetches += 1;
 }
 
 function releaseFetchSlot(): void {
   activeFetches -= 1;
-  fetchWaiters.shift()?.();
+  fetchWaiters.shift()?.resolve();
 }
 
 async function fetchUpstreamAsset(assetUrl: URL, headers: Record<string, string>): Promise<Response> {

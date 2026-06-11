@@ -1,5 +1,5 @@
-import type { MessageKind } from '../message-classifier.js';
-import { userProfiles } from '../schema.js';
+import type { MessageKind } from '../weibo/classifier.js';
+import { userProfiles } from './schema.js';
 
 export interface StoredAccount {
   accountId: string;

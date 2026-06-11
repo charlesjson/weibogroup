@@ -5,10 +5,10 @@
  */
 import { describe, test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChatDatabase } from '../db.js';
+import { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { persistBatch } from './persist.js';
-import type { WeiboMessage } from '../weibo-api.js';
+import type { WeiboMessage } from '../weibo/api.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 

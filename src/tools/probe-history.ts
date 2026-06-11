@@ -1,8 +1,11 @@
 import type { Page } from 'playwright';
-import { launchWeiboContext } from './browser.js';
-import { loadConfig } from './config.js';
-import { queryGroupMessages } from './weibo-api.js';
-import { gotoWithRetry } from './utils/navigation.js';
+import { launchWeiboContext } from '../weibo/browser.js';
+import { loadConfig } from '../config.js';
+import { rootLogger, type Logger } from '../logger.js';
+import { queryGroupMessages } from '../weibo/api.js';
+import { gotoWithRetry } from '../utils/navigation.js';
+
+const log: Logger = rootLogger.child({ module: 'probe-history' });
 
 async function main() {
   const config = loadConfig();
@@ -18,18 +21,13 @@ async function main() {
 
     const latest = await queryGroupMessages(page, group.id, '0', 20);
     const latestIds = latest.messages?.map((message) => message.id) || [];
-    console.log('latest result', latest.result, 'keys', Object.keys(latest));
-    console.log('latest count', latestIds.length);
-    console.log('latest ids', latestIds[0], latestIds.at(-1));
+    log.info({ result: latest.result, keys: Object.keys(latest), count: latestIds.length, first: latestIds[0], last: latestIds.at(-1) }, 'latest messages');
 
     const oldest = latestIds[0];
     if (oldest) {
       const older = await queryGroupMessages(page, group.id, String(oldest), 20);
       const olderIds = older.messages?.map((message) => message.id) || [];
-      console.log('older result', older.result, 'keys', Object.keys(older));
-      console.log('older count', olderIds.length);
-      console.log('older ids', olderIds[0], olderIds.at(-1));
-      console.log('older sample', older.messages?.at(-1));
+      log.info({ result: older.result, keys: Object.keys(older), count: olderIds.length, first: olderIds[0], last: olderIds.at(-1), sampleLast: older.messages?.at(-1) }, 'older messages');
     }
   } finally {
     await context.close();
@@ -37,6 +35,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(error);
+  log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'probe-history crashed');
   process.exit(1);
 });

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { WebSocket } from 'ws';
 import type { AppConfig } from '../config.js';
-import type { ChatDatabase } from '../db.js';
+import type { ChatDatabase } from '../db/index.js';
 import type { AssetCache } from './services/asset-cache.js';
 
 export interface ViewerContext {

@@ -1,8 +1,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page, Response, WebSocket } from 'playwright';
-import { launchWeiboContext } from './browser.js';
-import { loadConfig } from './config.js';
+import { launchWeiboContext } from '../weibo/browser.js';
+import { loadConfig } from '../config.js';
+import { rootLogger, type Logger } from '../logger.js';
+
+const log: Logger = rootLogger.child({ module: 'research' });
 
 interface CaptureEvent {
   at: string;
@@ -102,7 +105,7 @@ async function waitForLogin(page: Page): Promise<void> {
   for (let i = 0; i < 120; i += 1) {
     const text = await page.locator('body').innerText({ timeout: 2000 }).catch(() => '');
     if (!/登录|手机号|二维码|验证码/.test(text) || /聊天|消息|群|联系人/.test(text)) return;
-    console.log('Waiting for login in the browser window...');
+    log.info('waiting for login in the browser window');
     await page.waitForTimeout(3000);
   }
 }
@@ -150,7 +153,7 @@ async function main(): Promise<void> {
 
   for (const group of config.targetGroups) {
     const selected = await clickTargetGroup(page, group.name);
-    console.log(selected ? `Selected group: ${group.name}` : `Could not find group: ${group.name}`);
+    log.info({ groupName: group.name, selected }, selected ? 'selected group' : 'could not find group');
     await page.waitForTimeout(10_000);
   }
 
@@ -158,8 +161,8 @@ async function main(): Promise<void> {
   const title = await page.title().catch(() => '');
   const capturePath = join(config.captureDir, `weibo-chat-${Date.now()}.json`);
   writeFileSync(capturePath, JSON.stringify({ title, url: page.url(), bodyText: safeText(bodyText), events }, null, 2));
-  console.log(`Wrote capture: ${capturePath}`);
-  console.log('Browser remains open. Press Ctrl+C to stop.');
+  log.info({ capturePath }, 'wrote capture');
+  log.info('browser remains open, press Ctrl+C to stop');
 
   process.on('SIGINT', async () => {
     const finalPath = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
@@ -172,6 +175,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  console.error(error);
+  log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'research crashed');
   process.exit(1);
 });

@@ -1,10 +1,6 @@
 import type { ViewerContext } from '../context.js';
 
-export function parseLimit(rawLimit: unknown, fallback = 1000, max = 5000): number {
-  const limit = Number(rawLimit ?? fallback);
-  if (!Number.isFinite(limit)) return fallback;
-  return Math.max(1, Math.min(Math.floor(limit), max));
-}
+export { parseLimit } from '../../utils/helpers.js';
 
 export function withActiveFlag(context: ViewerContext, rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   const now = Math.floor(Date.now() / 1000);

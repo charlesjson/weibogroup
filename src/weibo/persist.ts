@@ -8,10 +8,10 @@
  * viewer fetch-older) share one implementation.
  */
 
-import type { ChatDatabase } from '../db.js';
-import { normalizeMessage } from '../normalizer.js';
+import type { ChatDatabase } from '../db/index.js';
+import { normalizeMessage } from './normalizer.js';
 import { compareMessageId } from '../utils/message-id.js';
-import type { WeiboMessage } from '../weibo-api.js';
+import type { WeiboMessage } from './api.js';
 
 export interface PersistBatchResult {
   /** Number of NEW messages saved (upsert returns 0 for unchanged rows). */

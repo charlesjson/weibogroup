@@ -13,13 +13,16 @@
  * See HISTORY_CRAWLER.md for full documentation.
  */
 import type { BrowserContext, Page } from 'playwright';
-import { launchWeiboContext } from './browser.js';
-import { loadConfig, type AppConfig, type AccountConfig } from './config.js';
-import { ChatDatabase } from './db.js';
-import { queryGroupMessages, type WeiboMessage } from './weibo-api.js';
-import { gotoWithRetry } from './utils/navigation.js';
-import { minMessageId } from './utils/message-id.js';
-import { persistBatch } from './weibo/persist.js';
+import { launchWeiboContext } from '../weibo/browser.js';
+import { loadConfig, type AppConfig, type AccountConfig } from '../config.js';
+import { ChatDatabase } from '../db/index.js';
+import { rootLogger, type Logger } from '../logger.js';
+import { queryGroupMessages, type WeiboMessage } from '../weibo/api.js';
+import { gotoWithRetry } from '../utils/navigation.js';
+import { minMessageId } from '../utils/message-id.js';
+import { persistBatch } from '../weibo/persist.js';
+
+const log: Logger = rootLogger.child({ module: 'history' });
 
 interface Options {
   account?: string;
@@ -102,14 +105,15 @@ function logSampleMessages(pageNo: number, messages: WeiboMessage[]): void {
         .filter((i) => i >= 0 && i < messages.length),
     ),
   );
-  console.log(`[history] page ${pageNo} samples:`);
+  const lines: string[] = [];
   for (const idx of picks) {
     const msg = messages[idx];
-    console.log(
+    lines.push(
       `  ${fmtTime(Number(msg.time || 0))} ${msg.from_user?.screen_name || msg.from_uid || 'unknown'}: ` +
         `${clip(String(msg.content || ''))}`,
     );
   }
+  log.info({ pageNo, samples: lines.join('\n') }, 'history page samples');
 }
 
 /** Persist one page of messages via the shared batch helper.
@@ -175,26 +179,26 @@ async function main(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   const target = await resolveTarget(db, config, opts);
 
-  console.log('═══════════════════════════════════════════════════════');
-  console.log(` History crawler`);
-  console.log(`   account : ${target.accountId}`);
-  console.log(`   group   : ${target.groupName} (${target.groupId})`);
-  console.log(`   pacing  : ${opts.minDelayMs / 1000}–${opts.maxDelayMs / 1000}s/page, rest ~${opts.restMinMs / 1000}–${opts.restMaxMs / 1000}s every ~${opts.restEvery} pages`);
-  console.log(`   page    : ${pageSize} messages/request`);
-  console.log('   stop    : press Ctrl+C (finishes current page, then exits)');
-  console.log('═══════════════════════════════════════════════════════');
+  log.info({
+    accountId: target.accountId,
+    groupName: target.groupName,
+    groupId: target.groupId,
+    pacing: `${opts.minDelayMs / 1000}–${opts.maxDelayMs / 1000}s/page`,
+    rest: `~${opts.restMinMs / 1000}–${opts.restMaxMs / 1000}s every ~${opts.restEvery} pages`,
+    pageSize,
+  }, 'history crawler started');
 
   // Resume cursor: last persisted oldest mid, else the oldest message we already
   // have, else '0' (newest). '0' means "start from the newest and walk back".
   const state = await db.getState(target.accountId, target.groupId);
   let maxMid = state.oldestMid || await db.oldestMessageId(target.accountId, target.groupId) || '0';
-  console.log(`[history] resuming from oldest_mid=${maxMid}${maxMid === '0' ? ' (fresh — newest first)' : ''}`);
+  log.info({ oldestMid: maxMid, fresh: maxMid === '0' }, 'resuming crawl');
 
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
     process.on(sig, () => {
       if (control.stopping) return;
       control.stopping = true;
-      console.log(`\n[history] ${sig} received — finishing current page and shutting down…`);
+      log.info({ signal: sig }, 'signal received — finishing current page and shutting down');
     });
   }
 
@@ -221,11 +225,10 @@ async function main(): Promise<void> {
         const result = await queryGroupMessages(page, target.groupId, maxMid, pageSize);
         messages = result.messages || [];
         if (!Array.isArray(result.messages)) {
-          console.error('[history] unexpected query_messages payload:', JSON.stringify(result));
+          log.error({ payload: JSON.stringify(result) }, 'unexpected query_messages payload');
           // No messages array → almost always not logged in / session expired.
           if (pageNo === 0) {
-            console.error('[history] API returned no messages array — the session is likely not logged in.');
-            console.error('          Log in once with:  npm run collector:headed -- --once --no-history');
+            log.error('API returned no messages array — the session is likely not logged in. Log in once with: npm run collector:headed -- --once --no-history');
             break;
           }
           throw new Error('missing messages array (possible throttle)');
@@ -234,9 +237,9 @@ async function main(): Promise<void> {
       } catch (error) {
         consecutiveErrors += 1;
         const backoff = Math.min(15000 * consecutiveErrors, 90000);
-        console.warn(`[history] fetch error (${consecutiveErrors}): ${error instanceof Error ? error.message : error} — backing off ${backoff / 1000}s`);
+        log.warn({ consecutiveErrors, err: error instanceof Error ? error.message : String(error), backoffMs: backoff }, 'fetch error — backing off');
         if (consecutiveErrors >= 5) {
-          console.error('[history] too many consecutive errors — stopping. Re-run later to resume.');
+          log.error({ consecutiveErrors }, 'too many consecutive errors — stopping. Re-run later to resume.');
           break;
         }
         await sleep(backoff);
@@ -247,17 +250,17 @@ async function main(): Promise<void> {
         // Weibo sometimes signals "no earlier messages" at a cursor that still has
         // records reachable with a smaller, fixed-size request. Try once more with
         // exactly 30 messages before concluding the history is truly exhausted.
-        console.log('[history] empty page — attempting one more fetch of 30 messages…');
+        log.info('empty page — attempting one more fetch of 30 messages');
         await sleep(randInt(opts.minDelayMs, opts.maxDelayMs));
         let retryMessages: WeiboMessage[] = [];
         try {
           const retryResult = await queryGroupMessages(page, target.groupId, maxMid, 30);
           retryMessages = retryResult.messages || [];
         } catch (retryError) {
-          console.warn(`[history] retry fetch failed: ${retryError instanceof Error ? retryError.message : retryError}`);
+          log.warn({ err: retryError instanceof Error ? retryError.message : String(retryError) }, 'retry fetch failed');
         }
         if (!retryMessages.length) {
-          console.log('[history] no more messages — history fully crawled for this group. 🎉');
+          log.info('no more messages — history fully crawled for this group');
           break;
         }
         messages = retryMessages;
@@ -273,23 +276,24 @@ async function main(): Promise<void> {
       pageNo += 1;
       pagesSinceRest += 1;
 
-      console.log(
-        `[history] page ${pageNo}: fetched=${messages.length} new=${saved} oldest=${oldest} ` +
-          `range=${fmtTime(newestTime)} -> ${fmtTime(oldestTime)} · total new=${totalSaved}`,
-      );
+      log.info({
+        pageNo, fetched: messages.length, saved, oldest,
+        range: `${fmtTime(newestTime)} -> ${fmtTime(oldestTime)}`,
+        totalSaved,
+      }, 'history page complete');
 
       const currentDate = fmtDate(oldestTime);
       const shouldLogSamples = pageNo === 1 || pageNo % 10 === 0 || currentDate !== lastLoggedDate;
       if (shouldLogSamples) {
         const reason = pageNo === 1 ? 'start' : currentDate !== lastLoggedDate ? `date=${currentDate}` : 'interval';
-        console.log(`[history] sample log (${reason})`);
+        log.info({ reason, pageNo }, 'sample log');
         logSampleMessages(pageNo, messages);
       }
       lastLoggedDate = currentDate;
 
       // Reached the bottom: no older page available.
       if (!oldest || oldest === maxMid) {
-        console.log('[history] reached the earliest available message — history fully crawled. 🎉');
+        log.info('reached the earliest available message — history fully crawled');
         await db.updateState(target.accountId, target.groupId, { oldestMid: oldest ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
         break;
       }
@@ -304,7 +308,7 @@ async function main(): Promise<void> {
       // longer "reading break".
       if (pagesSinceRest >= nextRestAt) {
         const rest = randInt(opts.restMinMs, opts.restMaxMs);
-        console.log(`[history] taking a break (~${Math.round(rest / 1000)}s)…`);
+        log.info({ restSeconds: Math.round(rest / 1000) }, 'taking a pacing break');
         await sleep(rest);
         pagesSinceRest = 0;
         nextRestAt = randInt(Math.max(3, opts.restEvery - 4), opts.restEvery + 4);
@@ -313,13 +317,13 @@ async function main(): Promise<void> {
       }
     }
   } finally {
-    console.log(`[history] done — crawled ${pageNo} page(s), ${totalSaved} new message(s) saved. Cursor at oldest_mid=${maxMid}.`);
+    log.info({ pageNo, totalSaved, cursorMid: maxMid }, 'history crawl done');
     await context?.close().catch(() => undefined);
     await db.close();
   }
 }
 
 main().catch((error) => {
-  console.error(error);
+  log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'history crawler crashed');
   process.exit(1);
 });

@@ -1,4 +1,4 @@
-import type { ChatDatabase } from '../db.js';
+import type { ChatDatabase } from '../db/index.js';
 
 export interface ConfiguredGroupTracking {
   id: string;

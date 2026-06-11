@@ -1,4 +1,7 @@
 import type { Page } from 'playwright';
+import { rootLogger } from '../logger.js';
+
+const log = rootLogger.child({ module: 'navigation' });
 
 /**
  * Navigate to `url` with retry + backoff for unreliable connections.
@@ -23,7 +26,7 @@ export async function gotoWithRetry(
     } catch (error) {
       lastError = error;
       const msg = error instanceof Error ? error.message : String(error);
-      console.warn(`[${tag}] navigation to ${url} failed (attempt ${i + 1}/${attempts}): ${msg}`);
+      log.warn({ tag, url, attempt: i + 1, attempts, err: msg }, 'navigation failed, retrying');
       if (shouldStop?.()) throw lastError instanceof Error ? lastError : new Error(String(lastError));
       await sleep(Math.min(3000 * (i + 1), 20000));
     }

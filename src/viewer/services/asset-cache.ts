@@ -1,5 +1,9 @@
 import { createClient, type RedisClientType } from 'redis';
-import type { ChatDatabase, CachedAsset } from '../../db.js';
+import type { ChatDatabase } from '../../db/index.js';
+import type { CachedAsset } from '../../db/types.js';
+import { rootLogger } from '../../logger.js';
+
+const log = rootLogger.child({ module: 'asset-cache' });
 
 const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 days in PostgreSQL
 const REDIS_TTL_S = 60 * 60;                   // 1 hour in Redis
@@ -32,7 +36,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
       socket: { reconnectStrategy: (retries) => Math.min(1000 * retries, 5000) },
     }) as RedisClientType;
     client.on('error', (err) => {
-      console.warn('[asset-cache] redis error:', err instanceof Error ? err.message : String(err));
+      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis error');
     });
     try {
       await Promise.race([
@@ -40,9 +44,9 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
         new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
       ]);
       redis = client;
-      console.log('[asset-cache] redis connected for asset caching');
+      log.info('redis connected for asset caching');
     } catch (err) {
-      console.warn('[asset-cache] redis unavailable, using database cache only:', err instanceof Error ? err.message : String(err));
+      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis unavailable, using database cache only');
       client.destroy();
     }
   }
@@ -64,7 +68,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
             };
           }
         } catch (err) {
-          console.warn('[asset-cache] redis get error:', err instanceof Error ? err.message : String(err));
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis get error');
         }
       }
 
@@ -85,14 +89,14 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
           const payload = JSON.stringify({ ct: entry.contentType, d: entry.data.toString('base64') });
           await redis.set(`proxy_cache:${key}`, payload, { EX: REDIS_TTL_S });
         } catch (err) {
-          console.warn('[asset-cache] redis set error:', err instanceof Error ? err.message : String(err));
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis set error');
         }
       }
     },
 
     evictExpired(): void {
       void db.evictExpiredCachedAssets().then((evicted) => {
-        if (evicted > 0) console.log(`[asset-cache] evicted ${evicted} expired entries from PostgreSQL cache`);
+        if (evicted > 0) log.info({ evicted }, 'evicted expired entries from PostgreSQL cache');
       });
     },
 

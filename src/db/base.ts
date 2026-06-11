@@ -8,8 +8,8 @@ import {
   messageAssets,
   messages,
   users,
-} from '../schema.js';
-import * as schema from '../schema.js';
+} from './schema.js';
+import * as schema from './schema.js';
 import type { ParsedSearchQuery } from './types.js';
 
 export abstract class ChatDatabaseBase {
@@ -108,7 +108,7 @@ export abstract class ChatDatabaseBase {
   }
 
   protected messageKey(row: Record<string, unknown>): string {
-    return `${row.accountId}:${row.groupId}:${row.messageId}`;
+    return `${row.accountId}\0${row.groupId}\0${row.messageId}`;
   }
 
   protected messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {

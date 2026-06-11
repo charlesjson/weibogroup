@@ -3,7 +3,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { loadConfig } from '../config.js';
-import { ChatDatabase } from '../db.js';
+import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { createAssetCache } from '../viewer/services/asset-cache.js';
 import { refetchMissingFidMeta } from '../viewer/services/weibo-client.js';
