@@ -7,6 +7,8 @@ import {
   groupMembers,
   groups,
   historyJobs,
+  keywordHitDeliveries,
+  keywordHits,
   keywordAlerts,
   messageAssets,
   messages,
@@ -65,7 +67,7 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       .execute();
   }
 
-  async upsertMessage(message: StoredMessage): Promise<boolean> {
+  async upsertMessage(message: StoredMessage): Promise<{ changed: boolean; inserted: boolean }> {
     const classification = classifyMessage(message);
     const isSystem = message.isSystem ?? classification.isSystem;
     const messageKind = message.messageKind ?? classification.messageKind;
@@ -119,9 +121,14 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
           OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
         `,
       })
+      .returning({ inserted: sql<boolean>`xmax = 0` })
       .execute();
 
-    return Number(result.rowCount ?? 0) > 0;
+    const row = result[0];
+    return {
+      changed: Boolean(row),
+      inserted: Boolean(row?.inserted),
+    };
   }
 
   async listBrokenFidAssets(): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
@@ -587,26 +594,48 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     groupId?: string,
   ): Promise<Array<{ label: string; count: number }>> {
     const bucket = period === 'daily'
-      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
+      ? sql<string>`to_char(to_timestamp(${keywordHits.messageTime}), 'YYYY-MM-DD')`
       : period === 'weekly'
-        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
-        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
+        ? sql<string>`to_char(to_timestamp(${keywordHits.messageTime}), 'IYYY-"W"IW')`
+        : sql<string>`to_char(to_timestamp(${keywordHits.messageTime}), 'YYYY-MM')`;
     const cnt = sql<number>`count(*)`;
-    const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
     const conditions: (SQL<unknown> | undefined)[] = [
-      eq(messages.isDeleted, 0),
-      sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`,
+      eq(keywordHits.keyword, keyword),
     ];
-    if (accountId) conditions.push(eq(messages.accountId, accountId));
-    if (groupId) conditions.push(eq(messages.groupId, groupId));
+    if (accountId) conditions.push(eq(keywordHits.accountId, accountId));
+    if (groupId) conditions.push(eq(keywordHits.groupId, groupId));
     const rows = await this.db
       .select({ label: bucket, count: cnt })
-      .from(messages)
+      .from(keywordHits)
       .where(and(...conditions))
       .groupBy(bucket)
       .orderBy(asc(bucket))
       .execute();
-    return rows
+    const mapped = rows
+      .filter((row) => row.label !== null)
+      .map((row) => ({ label: String(row.label), count: Number(row.count) }));
+    if (mapped.length > 0) return mapped;
+
+    const fallbackBucket = period === 'daily'
+      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
+      : period === 'weekly'
+        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
+        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
+    const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
+    const fallbackConditions: (SQL<unknown> | undefined)[] = [
+      eq(messages.isDeleted, 0),
+      sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`,
+    ];
+    if (accountId) fallbackConditions.push(eq(messages.accountId, accountId));
+    if (groupId) fallbackConditions.push(eq(messages.groupId, groupId));
+    const fallbackRows = await this.db
+      .select({ label: fallbackBucket, count: cnt })
+      .from(messages)
+      .where(and(...fallbackConditions))
+      .groupBy(fallbackBucket)
+      .orderBy(asc(fallbackBucket))
+      .execute();
+    return fallbackRows
       .filter((row) => row.label !== null)
       .map((row) => ({ label: String(row.label), count: Number(row.count) }));
   }
@@ -966,6 +995,88 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     return rows.map((r) => r.keyword);
   }
 
+  async recordKeywordHits(entries: Array<{
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    keyword: string;
+    messageTime?: number;
+    senderUid?: string;
+    senderName?: string;
+  }>): Promise<Map<string, number>> {
+    const hitIds = new Map<string, number>();
+    if (entries.length === 0) return hitIds;
+
+    for (const entry of entries) {
+      const rows = await this.db
+        .insert(keywordHits)
+        .values({
+          accountId: entry.accountId,
+          groupId: entry.groupId,
+          messageId: entry.messageId,
+          keyword: entry.keyword,
+          messageTime: entry.messageTime ?? null,
+          senderUid: entry.senderUid ?? null,
+          senderName: entry.senderName ?? null,
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .onConflictDoUpdate({
+          target: [keywordHits.accountId, keywordHits.groupId, keywordHits.messageId, keywordHits.keyword],
+          set: {
+            messageTime: sql`coalesce(excluded.message_time, ${keywordHits.messageTime})`,
+            senderUid: sql`coalesce(excluded.sender_uid, ${keywordHits.senderUid})`,
+            senderName: sql`coalesce(excluded.sender_name, ${keywordHits.senderName})`,
+            updatedAt: nowEpochSql,
+          },
+        })
+        .returning({ id: keywordHits.id, keyword: keywordHits.keyword })
+        .execute();
+      const row = rows[0];
+      if (row) hitIds.set(`${entry.messageId}\0${row.keyword}`, Number(row.id));
+    }
+
+    return hitIds;
+  }
+
+  async upsertKeywordHitDelivery(entry: {
+    hitId: number;
+    botId: number;
+    botLabel: string;
+    source: string;
+    targetCount: number;
+    successCount: number;
+    failureCount: number;
+    lastError?: string;
+  }): Promise<void> {
+    await this.db
+      .insert(keywordHitDeliveries)
+      .values({
+        hitId: entry.hitId,
+        botId: entry.botId,
+        botLabel: entry.botLabel,
+        source: entry.source,
+        targetCount: entry.targetCount,
+        successCount: entry.successCount,
+        failureCount: entry.failureCount,
+        lastError: entry.lastError ?? null,
+        createdAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [keywordHitDeliveries.hitId, keywordHitDeliveries.botId],
+        set: {
+          source: sql`excluded.source`,
+          targetCount: sql`excluded.target_count`,
+          successCount: sql`excluded.success_count`,
+          failureCount: sql`excluded.failure_count`,
+          lastError: sql`excluded.last_error`,
+          updatedAt: nowEpochSql,
+        },
+      })
+      .execute();
+  }
+
   async listKeywordAlerts(): Promise<Array<{ id: number; keyword: string; enabled: number; createdAt: number; updatedAt: number }>> {
     return this.db.select().from(keywordAlerts).orderBy(asc(keywordAlerts.createdAt)).execute();
   }
@@ -1002,6 +1113,8 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
   // ── Telegram bots ─────────────────────────────────────────────────────────
 
   async listEnabledTelegramBots(): Promise<Array<{
+    id: number;
+    label: string;
     botToken: string;
     chatId: string;
     targetChats: string;
@@ -1017,6 +1130,8 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
   }>> {
     const rows = await this.db
       .select({
+        id: telegramBots.id,
+        label: telegramBots.label,
         botToken: telegramBots.botToken,
         chatId: telegramBots.chatId,
         targetChats: telegramBots.targetChats,

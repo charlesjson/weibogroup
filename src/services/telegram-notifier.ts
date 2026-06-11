@@ -12,12 +12,24 @@ export interface TelegramAlert {
   messageTime: number;
 }
 
+export interface TelegramDeliveryContext {
+  botLabel?: string;
+  target: string;
+  messageId?: string;
+}
+
 export interface TelegramValidationResult {
   ok: boolean;
   reason?: 'token' | 'network';
   error?: string;
   botUsername?: string;
   botName?: string;
+}
+
+export interface TelegramSendResult {
+  ok: boolean;
+  errorCode?: number;
+  description?: string;
 }
 
 export interface ProxyConfig {
@@ -98,7 +110,8 @@ export async function sendTelegramAlert(
   alert: TelegramAlert,
   proxy?: ProxyConfig,
   template?: string,
-): Promise<void> {
+  context?: TelegramDeliveryContext,
+): Promise<TelegramSendResult> {
   const text = renderTelegramAlert(template, alert);
 
   try {
@@ -108,9 +121,37 @@ export async function sendTelegramAlert(
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
     });
-    rootLogger.debug({ matchedKeywords: alert.matchedKeywords }, 'telegram alert sent');
+    rootLogger.info({
+      botLabel: context?.botLabel,
+      target: context?.target ?? chatId,
+      messageId: context?.messageId,
+      matchedKeywords: alert.matchedKeywords,
+      senderName: alert.senderName,
+      groupName: alert.groupName,
+    }, 'telegram alert sent');
+    return { ok: true };
   } catch (err) {
-    rootLogger.warn({ err }, 'telegram error (ignored)');
+    const detail = err as {
+      code?: string;
+      response?: { error_code?: number; description?: string };
+    };
+    const description = detail.response?.description || (err instanceof Error ? err.message : String(err));
+    rootLogger.warn({
+      err,
+      botLabel: context?.botLabel,
+      target: context?.target ?? chatId,
+      messageId: context?.messageId,
+      matchedKeywords: alert.matchedKeywords,
+      senderName: alert.senderName,
+      groupName: alert.groupName,
+      telegramErrorCode: detail.response?.error_code,
+      telegramDescription: description,
+    }, 'telegram error (ignored)');
+    return {
+      ok: false,
+      errorCode: detail.response?.error_code,
+      description,
+    };
   }
 }
 

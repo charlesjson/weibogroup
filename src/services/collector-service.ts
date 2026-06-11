@@ -12,7 +12,7 @@ import { compareMessageId } from '../utils/message-id.js';
 import { isRecord } from '../utils/helpers.js';
 import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
 import { syncConfiguredGroupTracking } from './group-tracking.js';
-import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
+import { TelegramAlertService } from './telegram-alert-service.js';
 
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
@@ -274,142 +274,16 @@ function createFidWorkQueue(
   };
 }
 
-// ── Keyword alert helpers ──────────────────────────────────────────────────
-
-let keywordCache: Set<string> = new Set();
-let keywordCacheRefreshedAt = 0;
-// telegram bots cached from DB
-interface CachedBot {
-  botToken: string;
-  chatId: string;
-  targetChats: string;
-  keywords: string;
-  messageTemplate: string;
-  proxy?: ProxyConfig;
-  filterAccounts: string;
-  filterGroups: string;
-}
-let tgBots: CachedBot[] = [];
-let tgConfigRefreshedAt = 0;
-
-async function refreshKeywordCache(db: ChatDatabase): Promise<void> {
-  const now = Date.now();
-  if (now - keywordCacheRefreshedAt < 60_000) return;
-  try {
-    const keywords = await db.getEnabledKeywords();
-    keywordCache = new Set(keywords);
-    keywordCacheRefreshedAt = now;
-  } catch {
-    // stale cache is better than crashing
-  }
-}
-
-async function refreshTelegramConfig(db: ChatDatabase): Promise<void> {
-  const now = Date.now();
-  if (now - tgConfigRefreshedAt < 60_000) return;
-  try {
-    const bots = await db.listEnabledTelegramBots();
-    tgBots = bots.map((b) => {
-      const proxy: ProxyConfig | undefined =
-        (b.proxyType === 'http' || b.proxyType === 'socks5') && b.proxyHost && b.proxyPort
-          ? {
-              type: b.proxyType,
-              host: b.proxyHost,
-              port: b.proxyPort,
-              username: b.proxyUsername || undefined,
-              password: b.proxyPassword || undefined,
-            }
-          : undefined;
-      return {
-          botToken: b.botToken,
-          chatId: b.chatId,
-          targetChats: b.targetChats,
-          keywords: b.keywords,
-          messageTemplate: b.messageTemplate,
-          proxy,
-          filterAccounts: b.filterAccounts,
-          filterGroups: b.filterGroups,
-        };
-    });
-    tgConfigRefreshedAt = now;
-  } catch {
-    // stale cache is better than crashing
-  }
-}
-
-function parseDelimitedList(value: string): string[] {
-  return value
-    .split(/[\n,]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function matchKeywords(content: string, keywords: Iterable<string>): string[] {
-  const matched: string[] = [];
-  for (const keyword of keywords) {
-    if (content.includes(keyword)) matched.push(keyword);
-  }
-  return matched;
-}
-
-async function notifyKeywordHits(
-  group: ResolvedGroup,
-  messages: WeiboMessage[],
-  savedMessageIds: Set<string>,
-): Promise<void> {
-  if (tgBots.length === 0) return;
-  for (const msg of messages) {
-    const messageId = String(msg.mid ?? msg.id ?? '');
-    if (!messageId || !savedMessageIds.has(messageId)) continue;
-    const content = String(msg.content || '');
-    if (!content) continue;
-    const fromUser = msg.from_user as Record<string, unknown> | undefined;
-    const senderName = String(fromUser?.screen_name ?? fromUser?.name ?? msg.from_uid ?? '');
-    const deliveries: Promise<void>[] = [];
-    for (const bot of tgBots) {
-      // Filter by account
-      if (bot.filterAccounts) {
-        const allowed = bot.filterAccounts.split(',').map((s) => s.trim()).filter(Boolean);
-        if (allowed.length > 0 && !allowed.includes(group.accountId)) continue;
-      }
-      // Filter by group
-      if (bot.filterGroups) {
-        const allowed = bot.filterGroups.split(',').map((s) => s.trim()).filter(Boolean);
-        if (allowed.length > 0 && !allowed.includes(group.name)) continue;
-      }
-      const botKeywords = parseDelimitedList(bot.keywords);
-      const matchedGlobalKeywords = matchKeywords(content, keywordCache);
-      const matchedBotKeywords = matchKeywords(content, botKeywords);
-      const matchedKeywords = [...new Set([...matchedGlobalKeywords, ...matchedBotKeywords])];
-      if (matchedKeywords.length === 0) continue;
-
-      const targets = parseDelimitedList(bot.targetChats || bot.chatId);
-      if (targets.length === 0) continue;
-
-      for (const target of targets) {
-        deliveries.push(sendTelegramAlert(bot.botToken, target, {
-          matchedKeywords,
-          senderName,
-          content: String(msg.content || ''),
-          groupName: group.name,
-          messageTime: typeof msg.time === 'number' ? msg.time : Math.floor(Date.now() / 1000),
-        }, bot.proxy, bot.messageTemplate));
-      }
-    }
-    if (deliveries.length > 0) await Promise.allSettled(deliveries);
-  }
-}
-
 /**
  * Persist a batch of messages to the DB. Fid metadata is enqueued to the
  * bounded background queue instead of blocking the caller.
  */
 async function persistMessages(
   db: ChatDatabase,
-  config: AppConfig,
   group: ResolvedGroup,
   messages: WeiboMessage[],
   fidQueue: ReturnType<typeof createFidWorkQueue> | undefined,
+  telegramAlerts: TelegramAlertService,
 ): Promise<PersistBatchResult> {
   const result = await persistBatch(db, group.accountId, group.id, messages);
 
@@ -425,16 +299,19 @@ async function persistMessages(
 
   // Check keyword alerts after persist (fire-and-forget — errors are logged internally)
   if (result.saved > 0) {
-    await Promise.all([refreshTelegramConfig(db), refreshKeywordCache(db)]);
-    if (tgBots.length > 0) {
-      notifyKeywordHits(group, messages, result.savedMessageIds).catch(() => undefined);
-    }
+    telegramAlerts.handlePersistedMessages(db, group, messages, result.saved, result.savedMessageIds).catch((error) => {
+      collectorLog.warn({
+        groupName: group.name,
+        inserted: result.savedMessageIds.size,
+        err: error instanceof Error ? error.message : String(error),
+      }, 'telegram notify pipeline failed');
+    });
   }
 
   return result;
 }
 
-async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
+async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
   // Always start from the actual oldest message in the DB (not a cached value), so
   // every restart continues exactly where the previous history crawl left off.
   let max = await db.oldestMessageId(group.accountId, group.id) || '0';
@@ -444,7 +321,7 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
     const messages = apiResult.messages || [];
     if (!messages.length) break;
 
-    const p = await persistMessages(db, config, group, messages, fidQueue);
+    const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
     log.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history page');
 
     if (!p.oldestMid || p.oldestMid === max) break;
@@ -467,21 +344,27 @@ async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGro
   });
 }
 
-async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
+async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  const p = await persistMessages(db, config, group, messages, fidQueue);
-  log.info({ source, fetched: messages.length, saved: p.saved, newest: p.newestMid ?? null }, 'latest poll');
+  const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
+  log.info({
+    source,
+    fetched: messages.length,
+    saved: p.saved,
+    inserted: p.savedMessageIds.size,
+    newest: p.newestMid ?? null,
+  }, 'latest poll');
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, source);
 }
 
-async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
+async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
   if (!messages.length) return;
 
   // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const p = await persistMessages(db, config, group, messages, fidQueue);
+  const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
 
   if (!p.newestMid || !p.oldestMid) return;
@@ -546,6 +429,7 @@ async function processHistoryJobs(
   publisher: EventPublisher,
   account: RuntimeAccount,
   fidQueue: ReturnType<typeof createFidWorkQueue>,
+  telegramAlerts: TelegramAlertService,
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<void> {
@@ -597,7 +481,7 @@ async function processHistoryJobs(
         }
 
         fetchedCount += messages.length;
-        const p = await persistMessages(db, config, group, messages, fidQueue);
+        const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
         savedCount += p.saved;
         lastLastMessageTime = p.lastMessageTime;
         jobLog.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history job page');
@@ -669,7 +553,7 @@ async function processHistoryJobs(
   }
 }
 
-function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, fidQueue: ReturnType<typeof createFidWorkQueue>, account: RuntimeAccount, log: Logger) {
+function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, account: RuntimeAccount, log: Logger) {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
   const pending = new Set<string>();
@@ -689,7 +573,7 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, page, config, publisher, group, reason, fidQueue, gLog);
+      await pollLatest(db, page, config, publisher, group, reason, fidQueue, telegramAlerts, gLog);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');
@@ -730,6 +614,7 @@ async function runAccountWorker(
   let realtimeDone: Promise<void> | undefined;
   let stopRealtime = false;
   let fidQueue: ReturnType<typeof createFidWorkQueue> | undefined;
+  const telegramAlerts = new TelegramAlertService(log.child({ component: 'telegram-alerts' }));
 
   try {
     context = await launchWeiboContext(config, account.profileDir, log);
@@ -752,7 +637,7 @@ async function runAccountWorker(
     // every batch enqueues work into the same semaphore-guarded consumer.
     fidQueue = createFidWorkQueue(db, page, log);
 
-    const scheduler = createLatestScheduler(db, page, config, publisher, fidQueue, account, log);
+    const scheduler = createLatestScheduler(db, page, config, publisher, fidQueue, telegramAlerts, account, log);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
@@ -762,11 +647,11 @@ async function runAccountWorker(
     // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await initSessionAndQueueGapFills(db, page, config, publisher, group, fidQueue, gLog);
+      await initSessionAndQueueGapFills(db, page, config, publisher, group, fidQueue, telegramAlerts, gLog);
     }
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await crawlHistory(db, page, config, group, fidQueue, gLog);
+      await crawlHistory(db, page, config, group, fidQueue, telegramAlerts, gLog);
     }
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
@@ -800,7 +685,7 @@ async function runAccountWorker(
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
 
     while (!shouldStop()) {
-      await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
+      await processHistoryJobs(db, page, config, publisher, account, fidQueue, telegramAlerts, shouldStop, log).catch((error) => {
         log.warn({ err: error instanceof Error ? error.message : String(error) }, 'history job loop error');
       });
       if (shouldStop()) break;

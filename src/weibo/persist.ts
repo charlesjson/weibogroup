@@ -16,7 +16,7 @@ import type { WeiboMessage } from './api.js';
 export interface PersistBatchResult {
   /** Number of messages inserted or updated (0 for unchanged rows). */
   saved: number;
-  /** Message IDs that were inserted or updated in this batch. */
+  /** Message IDs that were inserted for the first time in this batch. */
   savedMessageIds: Set<string>;
   /** Smallest message ID in the batch (MIN semantics). */
   oldestMid?: string;
@@ -52,9 +52,10 @@ export async function persistBatch(
     const normalized = normalizeMessage(accountId, groupId, raw);
 
     if (normalized.user) await db.upsertUser(normalized.user);
-    if (await db.upsertMessage(normalized.message)) {
+    const write = await db.upsertMessage(normalized.message);
+    if (write.changed) {
       saved += 1;
-      savedMessageIds.add(normalized.message.messageId);
+      if (write.inserted) savedMessageIds.add(normalized.message.messageId);
     }
 
     for (const asset of normalized.assets) await db.upsertAsset(asset);

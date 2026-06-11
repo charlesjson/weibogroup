@@ -1,4 +1,4 @@
-import { pgTable, text, integer, primaryKey, index, unique, serial, customType } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -218,6 +218,32 @@ export const keywordAlerts = pgTable(
   },
 );
 
+export const keywordHits = pgTable(
+  'keyword_hits',
+  {
+    id: serial('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    keyword: text('keyword').notNull(),
+    messageTime: integer('message_time'),
+    senderUid: text('sender_uid'),
+    senderName: text('sender_name'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique().on(t.accountId, t.groupId, t.messageId, t.keyword),
+    index('idx_keyword_hits_keyword_time').on(t.keyword, t.messageTime),
+    index('idx_keyword_hits_account_group_time').on(t.accountId, t.groupId, t.messageTime),
+    foreignKey({
+      columns: [t.accountId, t.groupId, t.messageId],
+      foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+      name: 'keyword_hits_message_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
 export const telegramBots = pgTable(
   'telegram_bots',
   {
@@ -239,4 +265,36 @@ export const telegramBots = pgTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
+);
+
+export const keywordHitDeliveries = pgTable(
+  'keyword_hit_deliveries',
+  {
+    id: serial('id').primaryKey(),
+    hitId: integer('hit_id').notNull(),
+    botId: integer('bot_id').notNull(),
+    botLabel: text('bot_label').notNull(),
+    source: text('source').notNull().default(''),
+    targetCount: integer('target_count').notNull().default(0),
+    successCount: integer('success_count').notNull().default(0),
+    failureCount: integer('failure_count').notNull().default(0),
+    lastError: text('last_error'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique().on(t.hitId, t.botId),
+    index('idx_keyword_hit_deliveries_bot_updated').on(t.botId, t.updatedAt),
+    index('idx_keyword_hit_deliveries_hit').on(t.hitId),
+    foreignKey({
+      columns: [t.hitId],
+      foreignColumns: [keywordHits.id],
+      name: 'keyword_hit_deliveries_hit_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.botId],
+      foreignColumns: [telegramBots.id],
+      name: 'keyword_hit_deliveries_bot_fk',
+    }).onUpdate('cascade'),
+  ],
 );

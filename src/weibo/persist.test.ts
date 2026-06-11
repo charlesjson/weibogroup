@@ -73,12 +73,14 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Second pass — same message ID, same data
-    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
+    const second = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Only one row should exist (upsert, not duplicate insert)
     const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '1');
+    assert.equal(second.saved, 0);
+    assert.deepEqual([...second.savedMessageIds], []);
 
     await db.close();
   });
@@ -107,8 +109,8 @@ describe('persistBatch', () => {
 
     // Different content but same messageId — upsert updates, so changes > 0
     const result = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'updated text')]);
-    // The upsertMessage returns true when changes > 0. Content changed, so it counts.
     assert.equal(result.saved, 1);
+    assert.deepEqual([...result.savedMessageIds], []);
 
     await db.close();
   });
