@@ -352,6 +352,34 @@ export async function registerApiRoutes(
     return { buckets: await context.db.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
   });
 
+  app.get('/api/admin/stats/wordcloud', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId, groupId, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
+    const fromTs = from ? Math.floor(new Date(from + 'T00:00:00Z').getTime() / 1000) : undefined;
+    const toTs = to ? Math.floor(new Date(to + 'T23:59:59Z').getTime() / 1000) : undefined;
+    const { buildWordCloud } = await import('../../services/wordcloud.js');
+    return {
+      words: await buildWordCloud(context.db, {
+        accountId: accountId || undefined,
+        groupId: groupId || undefined,
+        fromTs, toTs,
+        limit: limit ? Number(limit) : 100,
+      }),
+    };
+  });
+
   app.get('/api/admin/export', {
     schema: requiredAccountGroupQS,
   }, async (request, reply) => {

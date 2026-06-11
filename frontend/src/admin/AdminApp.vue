@@ -8,6 +8,7 @@ import StatsChart from './StatsChart.vue';
 import ExportPanel from './ExportPanel.vue';
 import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
+import WordCloud from './WordCloud.vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group, AdminStats } from '../types';
 
@@ -15,7 +16,7 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
-const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'export' | 'jobs'>('accounts');
+const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'wordcloud' | 'export' | 'jobs'>('accounts');
 const selectedAccountId = ref('');
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
@@ -135,6 +136,11 @@ onMounted(async () => {
         >关键词统计</button>
         <button
           class="tab-btn"
+          :class="{ active: activeTab === 'wordcloud' }"
+          @click="activeTab = 'wordcloud'"
+        >词云</button>
+        <button
+          class="tab-btn"
           :class="{ active: activeTab === 'export' }"
           @click="activeTab = 'export'"
         >导出数据</button>
@@ -196,6 +202,10 @@ onMounted(async () => {
 
     <div v-else-if="activeTab === 'keywords'" class="users-panel">
       <KeywordStats :accounts="accounts" :groups-by-account="groupsByAccount" />
+    </div>
+
+    <div v-else-if="activeTab === 'wordcloud'" class="users-panel">
+      <WordCloud :accounts="accounts" :groups-by-account="groupsByAccount" />
     </div>
 
     <div v-else-if="activeTab === 'export'" class="users-panel">
