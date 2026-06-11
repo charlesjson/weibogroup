@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifySchema } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import * as XLSX from 'xlsx';
 import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
@@ -8,28 +8,13 @@ import type { ViewerContext } from '../context.js';
 
 // ── Shared JSON Schema fragments ──────────────────────────────────────────────
 
-const accountIdParam = { type: 'string' as const, minLength: 1 };
-const groupIdParam = { type: 'string' as const, minLength: 1 };
+const accountIdQS = { type: 'string' as const, minLength: 1 };
+const groupIdQS = { type: 'string' as const, minLength: 1 };
 
-const requiredAccountGroupQS: FastifySchema = {
-  querystring: {
-    type: 'object',
-    required: ['accountId', 'groupId'],
-    properties: { accountId: accountIdParam, groupId: groupIdParam },
-  },
-};
-
-const requiredAccountGroupMessageQS: FastifySchema = {
-  querystring: {
-    type: 'object',
-    required: ['accountId', 'groupId', 'messageId'],
-    properties: {
-      accountId: accountIdParam,
-      groupId: groupIdParam,
-      messageId: { type: 'string', minLength: 1 },
-    },
-  },
-};
+const accountIdParam = { type: 'string' as const };
+const groupIdParam = { type: 'string' as const };
+const uidParam = { type: 'string' as const };
+const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -45,14 +30,16 @@ function parseSafeInt(value: string | undefined, defaultVal: number): number {
 
 const MAX_CONTENT_LENGTH = 5000;
 
+// ── Route registration ───────────────────────────────────────────────────────
+
 export async function registerApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): Promise<void> {
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Accounts
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
   app.get('/api/accounts', async () => ({ accounts: await context.db.listAccounts() }));
 
@@ -80,32 +67,69 @@ export async function registerApiRoutes(
     return { ok: true, account: await context.db.getAccount(String(accountId)) };
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Groups
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
-  app.get('/api/accounts/:accountId/groups', async (request) => {
+  app.get('/api/accounts/:accountId/groups', {
+    schema: { params: { type: 'object', required: ['accountId'], properties: { accountId: accountIdParam } } },
+  }, async (request) => {
     const { accountId } = request.params as Record<string, string>;
     return { groups: withActiveFlag(context, await context.db.listGroups(decodeURIComponent(accountId))) };
   });
 
-  app.patch('/api/admin/accounts/:accountId/groups/:groupId', async (request) => {
+  app.patch('/api/admin/accounts/:accountId/groups/:groupId', {
+    schema: {
+      params: {
+        type: 'object',
+        required: ['accountId', 'groupId'],
+        properties: { accountId: accountIdParam, groupId: groupIdParam },
+      },
+      body: {
+        type: 'object',
+        required: ['tracked'],
+        properties: { tracked: { type: 'boolean' } },
+      },
+    },
+  }, async (request) => {
     const { accountId, groupId } = request.params as Record<string, string>;
-    const { tracked } = (request.body || {}) as Record<string, unknown>;
+    const { tracked } = request.body as Record<string, unknown>;
     await context.db.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
     return { ok: true };
   });
 
-  app.get('/api/groups', async (request) => {
+  app.get('/api/groups', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: { accountId: { type: 'string' } },
+      },
+    },
+  }, async (request) => {
     const { accountId } = (request.query || {}) as Record<string, string | undefined>;
     return { groups: withActiveFlag(context, await context.db.listGroups(accountId || undefined)) };
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Members
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
-  app.get('/api/accounts/:accountId/groups/:groupId/members', async (request) => {
+  app.get('/api/accounts/:accountId/groups/:groupId/members', {
+    schema: {
+      params: {
+        type: 'object',
+        required: ['accountId', 'groupId'],
+        properties: { accountId: accountIdParam, groupId: groupIdParam },
+      },
+      querystring: {
+        type: 'object',
+        properties: {
+          limit: { type: 'string', pattern: '^\\d+$' },
+          offset: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+    },
+  }, async (request) => {
     const { accountId, groupId } = request.params as Record<string, string>;
     const { limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const aid = decodeURIComponent(accountId);
@@ -120,11 +144,24 @@ export async function registerApiRoutes(
     return { members: profiles, total };
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Messages
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
-  app.get('/api/messages', async (request) => {
+  app.get('/api/messages', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+          q: { type: 'string' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+          raw: { type: 'string', enum: ['0', '1'] },
+        },
+      },
+    },
+  }, async (request) => {
     const { accountId, groupId, q, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
       messages: compactMessages(await context.db.listMessages({
@@ -142,9 +179,9 @@ export async function registerApiRoutes(
         type: 'object',
         required: ['accountId', 'groupId'],
         properties: {
-          accountId: accountIdParam,
-          groupId: groupIdParam,
-          limit: { type: 'string' },
+          accountId: accountIdQS,
+          groupId: groupIdQS,
+          limit: { type: 'string', pattern: '^\\d+$' },
           beforeMessageId: { type: 'string' },
           afterMessageId: { type: 'string' },
         },
@@ -163,7 +200,20 @@ export async function registerApiRoutes(
     };
   });
 
-  app.get('/api/messages/search', async (request) => {
+  app.get('/api/messages/search', {
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['q'],
+        properties: {
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+          q: { type: 'string', minLength: 1 },
+          limit: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+    },
+  }, async (request) => {
     const { accountId, groupId, q, limit } = (request.query || {}) as Record<string, string | undefined>;
     return {
       messages: (await context.db.listMessages({
@@ -186,7 +236,20 @@ export async function registerApiRoutes(
   });
 
   app.get('/api/messages/context', {
-    schema: requiredAccountGroupMessageQS,
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['accountId', 'groupId', 'messageId'],
+        properties: {
+          accountId: accountIdQS,
+          groupId: groupIdQS,
+          messageId: { type: 'string', minLength: 1 },
+          before: { type: 'string', pattern: '^\\d+$' },
+          after: { type: 'string', pattern: '^\\d+$' },
+          raw: { type: 'string', enum: ['0', '1'] },
+        },
+      },
+    },
   }, async (request) => {
     const { accountId, groupId, messageId, before, after, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
@@ -207,8 +270,8 @@ export async function registerApiRoutes(
         type: 'object',
         required: ['accountId', 'groupId', 'fromTs', 'toTs'],
         properties: {
-          accountId: accountIdParam,
-          groupId: groupIdParam,
+          accountId: accountIdQS,
+          groupId: groupIdQS,
           fromTs: { type: 'string', pattern: '^\\d+$' },
           toTs: { type: 'string', pattern: '^\\d+$' },
         },
@@ -245,20 +308,29 @@ export async function registerApiRoutes(
     return { ok: true, event };
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // History jobs — static route (/active) must be registered before /:id
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
   app.get('/api/history/jobs/active', {
-    schema: requiredAccountGroupQS,
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['accountId', 'groupId'],
+        properties: { accountId: accountIdQS, groupId: groupIdQS },
+      },
+    },
   }, async (request) => {
     const { accountId, groupId } = (request.query || {}) as Record<string, string>;
     return { job: await context.db.getActiveHistoryJob(accountId, groupId) ?? null };
   });
 
-  app.get('/api/history/jobs/:id', async (request, reply) => {
+  app.get('/api/history/jobs/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+    },
+  }, async (request, reply) => {
     const id = Number((request.params as Record<string, string>).id);
-    if (!Number.isFinite(id) || id <= 0) return reply.code(400).send({ error: 'invalid job id' });
     const job = await context.db.getHistoryJob(id);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     return { job };
@@ -283,8 +355,8 @@ export async function registerApiRoutes(
     const pageNum = parseLimit(pages, 1, 5);
     rootLogger.info({ accountId, groupId, count: pageCount, pages: pageNum }, 'history job enqueued');
     const job = await context.db.enqueueHistoryJob(String(accountId), String(groupId), pageCount, pageNum);
-    const payload = {
-      type: 'history-job-updated' as const,
+    broadcast({
+      type: 'history-job-updated',
       id: job.id,
       accountId: job.accountId,
       groupId: job.groupId,
@@ -294,20 +366,30 @@ export async function registerApiRoutes(
       exhausted: job.exhausted,
       cursorMid: job.cursorMid,
       error: job.error,
-    };
-    broadcast(payload);
+    });
     return { ok: true, job };
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Assets
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
-  app.get('/api/assets/proxy', async (request, reply) => {
+  app.get('/api/assets/proxy', {
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['accountId', 'url'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 },
+          url: { type: 'string', minLength: 1 },
+          filename: { type: 'string' },
+        },
+      },
+    },
+  }, async (request, reply) => {
     const { accountId, url, filename } = (request.query || {}) as Record<string, string | undefined>;
-    if (!accountId || !url) return reply.code(400).send({ error: 'accountId and url are required' });
     try {
-      const proxied = await proxyAsset(context, accountId, url);
+      const proxied = await proxyAsset(context, accountId!, url!);
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
       if (filename) {
         const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
@@ -321,15 +403,26 @@ export async function registerApiRoutes(
     }
   });
 
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Admin — stats, export, jobs log, users
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
   app.get('/api/admin/stats', async () => context.db.getAdminStats());
 
-  app.get('/api/admin/stats/timeseries', async (request) => {
+  app.get('/api/admin/stats/timeseries', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+        },
+      },
+    },
+  }, async (request) => {
     const { period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as any) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
     return { buckets: await context.db.getMessageTimeSeries(p, accountId, groupId) };
   });
 
@@ -348,7 +441,7 @@ export async function registerApiRoutes(
     },
   }, async (request) => {
     const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const p = ['daily', 'weekly', 'monthly'].includes(period) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as any) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
     return { buckets: await context.db.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
   });
 
@@ -381,10 +474,21 @@ export async function registerApiRoutes(
   });
 
   app.get('/api/admin/export', {
-    schema: requiredAccountGroupQS,
+    schema: {
+      querystring: {
+        type: 'object',
+        required: ['accountId', 'groupId'],
+        properties: {
+          accountId: accountIdQS,
+          groupId: groupIdQS,
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          format: { type: 'string', enum: ['csv', 'xlsx'] },
+        },
+      },
+    },
   }, async (request, reply) => {
     const { accountId, groupId, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
-    // Append 'Z' so dates are interpreted as UTC midnight, not server-local time
     const fromTs = from ? Math.floor(new Date(from + 'T00:00:00Z').getTime() / 1000) : undefined;
     const toTs = to ? Math.floor(new Date(to + 'T23:59:59Z').getTime() / 1000) : undefined;
     const rows = await context.db.exportMessages({ accountId: accountId!, groupId: groupId!, from: fromTs, to: toTs });
@@ -412,7 +516,6 @@ export async function registerApiRoutes(
       return reply.send(buf);
     }
 
-    // Default: CSV with UTF-8 BOM
     const csvEscape = (v: string | null | undefined) => {
       if (v == null) return '';
       const s = String(v).replace(/\r\n?|\n/g, ' ');
@@ -428,7 +531,19 @@ export async function registerApiRoutes(
     return '﻿' + header + body;
   });
 
-  app.get('/api/admin/history-jobs', async (request) => {
+  app.get('/api/admin/history-jobs', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          status: { type: 'string' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+          offset: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+    },
+  }, async (request) => {
     const { accountId, status, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     return context.db.listHistoryJobsAdmin({
       accountId: accountId || undefined,
@@ -438,16 +553,23 @@ export async function registerApiRoutes(
     });
   });
 
-  app.post('/api/admin/refetch-fid-meta', async () => {
-    const result = await refetchMissingFidMeta(context);
-    return { ok: true, ...result };
-  });
-
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
   // Admin — destructive
-  // ---------------------------------------------------------------------------
+  // ═══════════════════════════════════════════════════════════════════════════
 
-  app.delete('/api/admin/accounts/:accountId/messages', async (request) => {
+  app.delete('/api/admin/accounts/:accountId/messages', {
+    schema: {
+      params: {
+        type: 'object',
+        required: ['accountId'],
+        properties: { accountId: accountIdParam },
+      },
+      querystring: {
+        type: 'object',
+        properties: { groupId: { type: 'string' } },
+      },
+    },
+  }, async (request) => {
     const { accountId } = request.params as Record<string, string>;
     const { groupId } = (request.query || {}) as Record<string, string | undefined>;
     const deleted = await context.db.deleteMessages(decodeURIComponent(accountId), groupId || undefined);
@@ -455,11 +577,28 @@ export async function registerApiRoutes(
     return { ok: true, deleted };
   });
 
-  // ---------------------------------------------------------------------------
-  // Users
-  // ---------------------------------------------------------------------------
+  app.post('/api/admin/refetch-fid-meta', async () => {
+    const result = await refetchMissingFidMeta(context);
+    return { ok: true, ...result };
+  });
 
-  app.get('/api/users', async (request) => {
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Users
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  app.get('/api/users', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+          offset: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+    },
+  }, async (request) => {
     const { accountId, groupId, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const opts = { accountId: accountId || undefined, groupId: groupId || undefined };
     const profiles = await context.db.listUserProfiles({ ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0) });
@@ -467,7 +606,11 @@ export async function registerApiRoutes(
     return { users: profiles, total };
   });
 
-  app.get('/api/users/:uid', async (request, reply) => {
+  app.get('/api/users/:uid', {
+    schema: {
+      params: { type: 'object', required: ['uid'], properties: { uid: uidParam } },
+    },
+  }, async (request, reply) => {
     const { uid } = request.params as Record<string, string>;
     const profile = await context.db.getUserProfile(decodeURIComponent(uid));
     if (!profile) return reply.code(404).send({ error: 'User not found' });
