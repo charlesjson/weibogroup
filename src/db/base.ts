@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
+import { rootLogger } from '../logger.js';
 import {
   groups,
   messageAssets,
@@ -18,6 +19,16 @@ export abstract class ChatDatabaseBase {
     this.pool = typeof connection === 'string'
       ? new Pool({ connectionString: connection })
       : connection;
+
+    // pg-pool emits 'error' on idle clients when the server closes the
+    // connection (e.g. 57P01 admin shutdown).  Without a listener Node.js
+    // treats the unhandled error as fatal and crashes the process.
+    // pg-pool will automatically create fresh connections to replace dead
+    // ones — we just need to log and survive.
+    this.pool.on('error', (err) => {
+      rootLogger.warn({ err }, 'pg-pool idle-client error (pool will replace)');
+    });
+
     this.db = drizzle(this.pool, { schema });
   }
 

@@ -5,7 +5,9 @@ declare module 'segmentit' {
   }
 
   class Segment {
-    doSegment(text: string, opts?: { simple?: boolean }): SegWord[];
+    doSegment(text: string): SegWord[];
+    doSegment(text: string, opts: { simple: true }): string[];
+    doSegment(text: string, opts: { simple?: boolean }): SegWord[] | string[];
   }
 
   function useDefault(s: Segment): void;

@@ -465,8 +465,8 @@ export async function registerApiRoutes(
     const { buildWordCloud } = await import('../../services/wordcloud.js');
     return {
       words: await buildWordCloud(context.db, {
-        accountId: accountId || undefined,
-        groupId: groupId || undefined,
+        accountId,
+        groupId,
         fromTs, toTs,
         limit: limit ? Number(limit) : 100,
       }),

@@ -65,9 +65,22 @@ export async function buildWordCloud(
   db: ChatDatabase,
   opts: WordCloudQuery,
 ): Promise<WordEntry[]> {
+  // Auto-resolve account / group when not specified (use first available).
+  let { accountId, groupId } = opts;
+  if (!accountId || !groupId) {
+    const accounts = await db.listAccounts();
+    accountId = accountId || String(accounts[0]?.accountId ?? '');
+    if (!accountId) return [];
+    if (!groupId) {
+      const tracked = await db.trackedGroups(accountId);
+      groupId = tracked[0]?.groupId ?? '';
+    }
+    if (!groupId) return [];
+  }
+
   const rows = await db.exportMessages({
-    accountId: opts.accountId!,
-    groupId: opts.groupId!,
+    accountId,
+    groupId,
     from: opts.fromTs,
     to: opts.toTs,
   });
@@ -79,9 +92,9 @@ export async function buildWordCloud(
     const content = String(row.content ?? '');
     if (!content.trim()) continue;
 
-    const words = seg.doSegment(content, { simple: true });
-    for (const { w } of words) {
-      const clean = w.trim();
+    const words = seg.doSegment(content);
+    for (const word of words) {
+      const clean = (typeof word === 'string' ? word : word.w).trim();
       if (clean.length < MIN_WORD_LEN) continue;
       if (STOP_WORDS.has(clean)) continue;
       freq.set(clean, (freq.get(clean) ?? 0) + 1);
