@@ -27,7 +27,7 @@ export interface AssetCache {
   close(): Promise<void>;
 }
 
-export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Promise<AssetCache> {
+export async function createAssetCache(db: ChatDatabase, redisUrl?: string, connectTimeoutMs = 2000): Promise<AssetCache> {
   let redis: RedisClientType | undefined;
 
   if (redisUrl) {
@@ -41,7 +41,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
     try {
       await Promise.race([
         client.connect(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 2000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), connectTimeoutMs)),
       ]);
       redis = client;
       log.info('redis connected for asset caching');

@@ -37,17 +37,3 @@ export function minMessageId(ids: (string | number)[]): string | undefined {
   return best;
 }
 
-/** Return the largest ID from a non-empty array, or undefined when empty. */
-export function maxMessageId(ids: (string | number)[]): string | undefined {
-  if (!ids.length) return undefined;
-  let best = String(ids[0]);
-  for (let i = 1; i < ids.length; i++) {
-    if (compareMessageId(ids[i], best) > 0) best = String(ids[i]);
-  }
-  return best;
-}
-
-/** Sort an array in-place by message ID, ascending. Returns the same array. */
-export function sortMessageIds(ids: string[]): string[] {
-  return ids.sort(compareMessageId);
-}

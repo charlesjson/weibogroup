@@ -4,7 +4,7 @@
  */
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareMessageId, minMessageId, maxMessageId, sortMessageIds } from './message-id.js';
+import { compareMessageId, minMessageId } from './message-id.js';
 
 // ── compareMessageId ──────────────────────────────────────────────────────────
 
@@ -95,71 +95,3 @@ describe('minMessageId', () => {
   });
 });
 
-// ── maxMessageId ─────────────────────────────────────────────────────────────
-
-describe('maxMessageId', () => {
-  test('returns largest ID from unsorted array', () => {
-    assert.equal(maxMessageId(['300', '100', '500', '200']), '500');
-  });
-
-  test('returns single element', () => {
-    assert.equal(maxMessageId(['42']), '42');
-  });
-
-  test('returns undefined for empty array', () => {
-    assert.equal(maxMessageId([]), undefined);
-  });
-
-  test('handles number inputs', () => {
-    assert.equal(maxMessageId([300, 100, 500]), '500');
-  });
-
-  test('handles mixed types', () => {
-    assert.equal(maxMessageId(['300', 100, '5000']), '5000');
-  });
-
-  test('handles large IDs', () => {
-    const ids = ['9007199254740993', '9007199254740999', '9007199254740995'];
-    assert.equal(maxMessageId(ids), '9007199254740999');
-  });
-});
-
-// ── sortMessageIds ───────────────────────────────────────────────────────────
-
-describe('sortMessageIds', () => {
-  test('sorts ascending (in-place)', () => {
-    const ids = ['300', '100', '500', '200'];
-    sortMessageIds(ids);
-    assert.deepEqual(ids, ['100', '200', '300', '500']);
-  });
-
-  test('returns the same array reference', () => {
-    const ids = ['3', '1', '2'];
-    const result = sortMessageIds(ids);
-    assert.strictEqual(result, ids);
-  });
-
-  test('handles already sorted array', () => {
-    const ids = ['1', '2', '3'];
-    sortMessageIds(ids);
-    assert.deepEqual(ids, ['1', '2', '3']);
-  });
-
-  test('handles single element', () => {
-    const ids = ['42'];
-    sortMessageIds(ids);
-    assert.deepEqual(ids, ['42']);
-  });
-
-  test('handles empty array', () => {
-    const ids: string[] = [];
-    sortMessageIds(ids);
-    assert.deepEqual(ids, []);
-  });
-
-  test('handles large IDs', () => {
-    const ids = ['9007199254740999', '9007199254740993', '9007199254740995'];
-    sortMessageIds(ids);
-    assert.deepEqual(ids, ['9007199254740993', '9007199254740995', '9007199254740999']);
-  });
-});

@@ -20,7 +20,7 @@ export async function startViewer(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
 
   rootLogger.info({ redisUrl: config.redisUrl ?? '(db polling fallback)' }, 'initialising asset cache');
-  const assetCache = await createAssetCache(db, config.redisUrl);
+  const assetCache = await createAssetCache(db, config.redisUrl, config.redisConnectTimeoutMs);
   rootLogger.info('asset cache ready');
 
   // Evict stale entries on startup, then daily

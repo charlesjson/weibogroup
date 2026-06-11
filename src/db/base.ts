@@ -39,15 +39,13 @@ export abstract class ChatDatabaseBase {
 
   protected async assetsForRows(rows: Array<Record<string, unknown>>): Promise<Map<string, Array<Record<string, unknown>>>> {
     const grouped = new Map<string, Array<Record<string, unknown>>>();
-    const chunkSize = 150;
+    const chunkSize = 500; // PostgreSQL can handle larger IN clauses efficiently
     for (let start = 0; start < rows.length; start += chunkSize) {
       const chunk = rows.slice(start, start + chunkSize);
-      const conditions = chunk.map((row) =>
-        and(
-          eq(messageAssets.accountId, String(row.accountId)),
-          eq(messageAssets.groupId, String(row.groupId)),
-          eq(messageAssets.messageId, String(row.messageId)),
-        )!
+      // Use (a, g, m) IN ((...), (...)) for better query plan (hash join)
+      const tuples = sql.join(
+        chunk.map((row) => sql`(${String(row.accountId)}, ${String(row.groupId)}, ${String(row.messageId)})`),
+        sql`, `,
       );
       const assets = this.db
         .select({
@@ -60,7 +58,7 @@ export abstract class ChatDatabaseBase {
           title: messageAssets.title,
         })
         .from(messageAssets)
-        .where(or(...conditions))
+        .where(sql`(${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId}) IN (${tuples})`)
         .orderBy(asc(messageAssets.assetType), asc(messageAssets.id))
         .execute() as Promise<Array<Record<string, unknown>>>;
       const chunkAssets = await assets;

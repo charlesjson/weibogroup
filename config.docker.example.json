@@ -30,5 +30,6 @@
     "--disable-dev-shm-usage"
   ],
   "redisUrl": "redis://redis:6379",
-  "redisChannel": "weibogroup:group-updates"
+  "redisChannel": "weibogroup:group-updates",
+  "redisConnectTimeoutMs": 2000
 }

@@ -7,7 +7,7 @@ import { defineConfig } from 'drizzle-kit';
 // attempt destructive table recreation.
 export default defineConfig({
   dialect: 'postgresql',
-  schema: './src/schema.ts',
+  schema: './src/db/schema.ts',
   out: './drizzle-pg',
   dbCredentials: {
     url: process.env.WEIBO_CHAT_DB_URL ?? 'postgres://postgres:postgres@localhost:5432/weibogroup',

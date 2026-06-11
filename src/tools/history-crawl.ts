@@ -1,0 +1,230 @@
+/**
+ * Slow, patient history crawler — walks backwards from the oldest known message.
+ *
+ * Usage:
+ *   npm run history              # auto-picks first account + group
+ *   npm run history -- --dry-run # show what would happen without crawling
+ *
+ * Ctrl+C stops cleanly — the cursor is persisted after every page, so the next
+ * run resumes exactly where it left off.
+ */
+import type { BrowserContext, Page } from 'playwright';
+import { launchWeiboContext } from '../weibo/browser.js';
+import { loadConfig } from '../config.js';
+import { ChatDatabase } from '../db/index.js';
+import { rootLogger, type Logger } from '../logger.js';
+import { queryGroupMessages } from '../weibo/api.js';
+import { gotoWithRetry } from '../utils/navigation.js';
+import { minMessageId } from '../utils/message-id.js';
+import { persistBatch } from '../weibo/persist.js';
+
+const log: Logger = rootLogger.child({ module: 'history-crawl' });
+
+// ── Config ─────────────────────────────────────────────────────────────────────
+
+const PAGE_SIZE = 20;         // messages per request
+const MIN_DELAY_MS = 6_000;  // min wait between pages
+const MAX_DELAY_MS = 18_000; // max wait between pages
+const REST_EVERY = 12;       // pages between longer breaks
+const REST_MIN_MS = 45_000;
+const REST_MAX_MS = 120_000;
+
+// ── Helpers ────────────────────────────────────────────────────────────────────
+
+function randInt(min: number, max: number): number {
+  if (max <= min) return min;
+  return Math.floor(min + Math.random() * (max - min + 1));
+}
+
+function fmtTime(seconds: number | undefined): string {
+  if (!seconds) return '?';
+  return new Date(seconds * 1000).toISOString().replace('T', ' ').slice(0, 19);
+}
+
+// ── Main ───────────────────────────────────────────────────────────────────────
+
+async function main(): Promise<void> {
+  const dryRun = process.argv.includes('--dry-run');
+  const noHeadless = process.argv.includes('--no-headless') || process.argv.includes('--headed');
+
+  const config = loadConfig();
+  if (noHeadless) config.headless = false;
+
+  // When running outside Docker, the config's databaseUrl may point to a
+  // container hostname (e.g. "postgres") that doesn't resolve from the host.
+  // Allow overriding it via environment variable.
+  const databaseUrl = process.env.WEIBO_CHAT_DB_URL
+    || process.env.DATABASE_URL
+    || config.databaseUrl;
+
+  log.info({ databaseUrl }, 'connecting');
+
+  const db = await ChatDatabase.open(databaseUrl);
+
+  // ── Resolve account + group ────────────────────────────────────────────────
+  const accountId = String((await db.listAccounts())[0]?.accountId ?? '');
+  if (!accountId) throw new Error('No accounts in database. Run collector first.');
+
+  const tracked = await db.trackedGroups(accountId);
+  if (!tracked.length) throw new Error(`No tracked groups for account ${accountId}.`);
+
+  const group = tracked[0];
+  const groupId = group.groupId;
+  const groupName = group.name;
+
+  // ── Show status ────────────────────────────────────────────────────────────
+  const oldest = await db.oldestMessageId(accountId, groupId) || '0';
+  const total = (await db.listGroups(accountId))
+    .filter((r) => String(r.groupId) === groupId)
+    .map((r) => Number(r.messageCount ?? 0))[0] ?? 0;
+
+  log.info({
+    accountId, groupId, groupName, oldestMid: oldest,
+    totalMessages: total,
+  }, 'history crawl status');
+
+  console.log('');
+  console.log('════════════════════════════════════════════');
+  console.log(`  Account : ${accountId}`);
+  console.log(`  Group   : ${groupName} (${groupId})`);
+  console.log(`  Total   : ${total} messages in DB`);
+  console.log(`  Cursor  : ${oldest === '0' ? '(fresh)' : oldest}`);
+  console.log(`  Pacing  : ${MIN_DELAY_MS / 1000}–${MAX_DELAY_MS / 1000}s / page`);
+  console.log(`  Page    : ${PAGE_SIZE} messages / request`);
+  console.log('  Stop    : Ctrl+C (finishes current page, then exits)');
+  console.log('════════════════════════════════════════════');
+  console.log('');
+
+  if (dryRun) {
+    log.info('--dry-run: exiting');
+    await db.close();
+    return;
+  }
+
+  // ── Launch browser ─────────────────────────────────────────────────────────
+  const context: BrowserContext = await launchWeiboContext(config);
+  const page: Page = context.pages()[0] ?? (await context.newPage());
+
+  // Hit api.weibo.com to establish session cookies
+  const origin = new URL(config.chatUrl).origin;
+  await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'history-crawl');
+
+  let maxMid = oldest;        // cursor: we query messages older than this
+  let totalSaved = 0;
+  let totalFetched = 0;
+  let pageNo = 0;
+  let consecutiveErrors = 0;
+  let pagesSinceRest = 0;
+  let nextRestAt = randInt(Math.max(3, REST_EVERY - 4), REST_EVERY + 4);
+
+  // ── Ctrl+C handler ─────────────────────────────────────────────────────────
+  let stopping = false;
+  const onSignal = (sig: string): void => {
+    if (stopping) return;
+    stopping = true;
+    log.info({ signal: sig }, 'signal received — finishing current page then exiting');
+  };
+  process.on('SIGINT', () => onSignal('SIGINT'));
+  process.on('SIGTERM', () => onSignal('SIGTERM'));
+
+  async function sleepUntil(deadlineMs: number): Promise<void> {
+    while (Date.now() < deadlineMs && !stopping) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+
+  try {
+    while (!stopping) {
+      // ── Fetch one page ───────────────────────────────────────────────────
+      let messages: Awaited<ReturnType<typeof queryGroupMessages>>['messages'];
+      try {
+        const result = await queryGroupMessages(page, groupId, maxMid, PAGE_SIZE);
+        messages = result.messages || [];
+        if (!Array.isArray(result.messages)) {
+          log.error({ payload: JSON.stringify(result) }, 'unexpected API payload — session expired?');
+          if (pageNo === 0) {
+            log.error('Log in once with: npm run collector:headed -- --once --no-history');
+          }
+          break;
+        }
+        consecutiveErrors = 0;
+      } catch (error) {
+        consecutiveErrors += 1;
+        const backoff = Math.min(15_000 * consecutiveErrors, 90_000);
+        log.warn({ consecutiveErrors, err: error instanceof Error ? error.message : String(error), backoffMs: backoff }, 'fetch error — backing off');
+        if (consecutiveErrors >= 5) {
+          log.error('too many consecutive errors — stopping');
+          break;
+        }
+        await sleepUntil(Date.now() + backoff);
+        continue;
+      }
+
+      if (!messages.length) {
+        // Sometimes Weibo returns empty at a cursor that still has more data
+        // when queried with a different size. Try 30 as a fallback.
+        log.info('empty page — retrying with count=30');
+        await sleepUntil(Date.now() + randInt(2_000, 6_000));
+        try {
+          const retry = await queryGroupMessages(page, groupId, maxMid, 30);
+          messages = retry.messages || [];
+        } catch (retryErr) {
+          log.warn({ err: retryErr instanceof Error ? retryErr.message : String(retryErr) }, 'retry fetch failed');
+        }
+        if (!messages.length) {
+          log.info('no more messages — history fully crawled!');
+          break;
+        }
+      }
+
+      // ── Persist ──────────────────────────────────────────────────────────
+      const p = await persistBatch(db, accountId, groupId, messages);
+      const oldestMid = minMessageId(messages.map((m) => String(m.id)));
+      const times = messages.map((m) => Number(m.time || 0)).filter((n) => n > 0);
+      const oldestTime = times.length ? Math.min(...times) : undefined;
+      const newestTime = times.length ? Math.max(...times) : undefined;
+
+      totalFetched += messages.length;
+      totalSaved += p.saved;
+      pageNo += 1;
+      pagesSinceRest += 1;
+
+      log.info({
+        pageNo, fetched: messages.length, saved: p.saved, oldestMid,
+        range: `${fmtTime(newestTime)} → ${fmtTime(oldestTime)}`,
+        totalSaved,
+      }, 'page complete');
+
+      // ── Save cursor ──────────────────────────────────────────────────────
+      if (!oldestMid || oldestMid === maxMid) {
+        log.info('reached the earliest available message — history fully crawled');
+        await db.updateState(accountId, groupId, { oldestMid: oldestMid ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+        break;
+      }
+      maxMid = oldestMid;
+      await db.updateState(accountId, groupId, { oldestMid: oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+
+      if (stopping) break;
+
+      // ── Pace ─────────────────────────────────────────────────────────────
+      if (pagesSinceRest >= nextRestAt) {
+        const rest = randInt(REST_MIN_MS, REST_MAX_MS);
+        log.info({ restSeconds: Math.round(rest / 1000) }, 'taking a pacing break');
+        await sleepUntil(Date.now() + rest);
+        pagesSinceRest = 0;
+        nextRestAt = randInt(Math.max(3, REST_EVERY - 4), REST_EVERY + 4);
+      } else {
+        await sleepUntil(Date.now() + randInt(MIN_DELAY_MS, MAX_DELAY_MS));
+      }
+    }
+  } finally {
+    log.info({ pageNo, totalSaved, cursorMid: maxMid }, 'history crawl finished');
+    await context?.close().catch(() => undefined);
+    await db.close();
+  }
+}
+
+main().catch((error) => {
+  log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'history crawler crashed');
+  process.exit(1);
+});

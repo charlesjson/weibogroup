@@ -35,5 +35,6 @@
   "chromiumArgs": [
     "--no-sandbox"
   ],
-  "redisChannel": "weibogroup:group-updates"
+  "redisChannel": "weibogroup:group-updates",
+  "redisConnectTimeoutMs": 2000
 }

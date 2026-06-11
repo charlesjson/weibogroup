@@ -33,6 +33,7 @@ export interface AppConfig {
   chromiumArgs: string[];
   redisUrl?: string;
   redisChannel: string;
+  redisConnectTimeoutMs: number;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -95,5 +96,6 @@ export function loadConfig(path?: string): AppConfig {
     chromiumArgs: Array.isArray(raw.chromiumArgs) ? raw.chromiumArgs.map((value) => String(value)) : [],
     redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
     redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
+    redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
   };
 }

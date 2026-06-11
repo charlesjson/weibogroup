@@ -39,3 +39,4 @@ chromiumArgs: []
 # Redis（可选，用于 collector → viewer 实时推送）
 # redisUrl: redis://localhost:6379
 redisChannel: weibogroup:group-updates
+redisConnectTimeoutMs: 2000

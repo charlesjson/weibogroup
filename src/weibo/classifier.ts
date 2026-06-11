@@ -1,3 +1,5 @@
+import { isRecord, asString } from '../utils/helpers.js';
+
 export type MessageKind = 'user_message' | 'system_notice';
 
 export interface MessageClassification {
@@ -13,8 +15,13 @@ export interface ClassifiableMessage {
   rawJson?: unknown;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+function asNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
 }
 
 function safeParseObject(raw: string): Record<string, unknown> | undefined {
@@ -29,19 +36,6 @@ function safeParseObject(raw: string): Record<string, unknown> | undefined {
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (isRecord(value)) return value;
   if (typeof value === 'string') return safeParseObject(value);
-  return undefined;
-}
-
-function asString(value: unknown): string {
-  return value == null ? '' : String(value);
-}
-
-function asNumber(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string' && value.trim()) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
   return undefined;
 }
 

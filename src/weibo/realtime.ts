@@ -1,4 +1,5 @@
 import type { Page } from 'playwright';
+import type { Logger } from '../logger.js';
 
 interface BayeuxMessage {
   id?: string;
@@ -41,8 +42,7 @@ export interface RealtimeOptions {
   connectTimeoutMs: number;
   shouldStop: () => boolean;
   onGroupEvent: (event: RealtimeGroupEvent) => Promise<void> | void;
-  onStatus?: (message: string) => void;
-  onError?: (error: unknown) => void;
+  log?: Logger;
 }
 
 const endpoint = 'https://web.im.weibo.com/im/';
@@ -167,11 +167,11 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
     if (page.isClosed()) return;
     try {
       if (!clientId) {
-        options.onStatus?.('Realtime handshake starting');
+        options.log?.info('realtime handshake starting');
         clientId = await handshake(page, options.connectTimeoutMs);
-        options.onStatus?.(`Realtime handshake complete (clientId=${clientId})`);
+        options.log?.info({ clientId }, 'realtime handshake complete');
         await subscribe(page, clientId, options.userId, options.connectTimeoutMs);
-        options.onStatus?.(`Realtime subscribed to /im/${options.userId}`);
+        options.log?.info({ userId: options.userId }, 'realtime subscribed');
       }
 
       const response = await postBayeux(
@@ -197,15 +197,15 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
           try {
             await options.onGroupEvent(event);
           } catch (eventError) {
-            options.onError?.(eventError);
+            options.log?.warn({ err: eventError instanceof Error ? eventError.message : String(eventError) }, 'realtime group event handler failed');
           }
         }
       }
-      if (groupEvents > 0) options.onStatus?.(`Realtime received ${groupEvents} group event(s)`);
+      if (groupEvents > 0) options.log?.info({ count: groupEvents }, 'realtime received group events');
 
       const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
       if (advice?.reconnect === 'handshake') {
-        options.onStatus?.('Realtime server requested re-handshake');
+        options.log?.info('realtime server requested re-handshake');
         clientId = '';
       }
       consecutiveFailures = 0;
@@ -214,15 +214,15 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) return;
       consecutiveFailures += 1;
       if (isTransientRealtimeError(error)) {
-        options.onStatus?.(`Realtime connect interrupted, retrying (${consecutiveFailures})`);
+        options.log?.info({ consecutiveFailures }, 'realtime connect interrupted, retrying');
       } else {
-        options.onError?.(error);
+        options.log?.warn({ err: error instanceof Error ? error.message : String(error) }, 'realtime connect error');
       }
       clientId = '';
       if (consecutiveFailures >= 3) {
-        options.onStatus?.('Realtime page reloading after repeated connect failures');
+        options.log?.info('realtime page reloading after repeated connect failures');
         await page.reload({ waitUntil: 'domcontentloaded' }).catch((reloadError) => {
-          options.onError?.(reloadError);
+          options.log?.warn({ err: reloadError instanceof Error ? reloadError.message : String(reloadError) }, 'realtime page reload failed');
         });
         consecutiveFailures = 0;
       }

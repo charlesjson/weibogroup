@@ -648,8 +648,7 @@ async function runAccountWorker(
         isTrackedGroup: (groupId) => scheduler.has(groupId),
         connectTimeoutMs: config.realtimeConnectTimeoutMs,
         shouldStop: () => stopRealtime || shouldStop(),
-        onStatus: (message) => log.info({ msg: message }, 'realtime'),
-        onError: (error) => log.warn({ err: error instanceof Error ? error.message : String(error) }, 'realtime error'),
+        log,
         onGroupEvent: async (event) => {
           log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
           await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');

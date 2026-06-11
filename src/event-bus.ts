@@ -58,7 +58,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
   });
 
   try {
-    await connectWithTimeout(client, 2000);
+  await connectWithTimeout(client, config.redisConnectTimeoutMs);
     onStatus?.(`event publisher connected to ${config.redisUrl}`);
   } catch (error) {
     onStatus?.(`event publisher disabled: ${error instanceof Error ? error.message : String(error)}`);
@@ -106,7 +106,7 @@ export async function createEventSubscriber(
   });
 
   try {
-    await connectWithTimeout(client, 2000);
+  await connectWithTimeout(client, config.redisConnectTimeoutMs);
     await client.subscribe(config.redisChannel, (raw) => {
       try {
         const payload = JSON.parse(raw) as RealtimeEvent;

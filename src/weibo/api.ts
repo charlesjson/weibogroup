@@ -9,6 +9,7 @@ import {
   queryUserCareerUrl,
   metaQueryUrl,
 } from './urls.js';
+import { asStr, isRecord } from '../utils/helpers.js';
 
 export interface WeiboMessage {
   id: number | string;
@@ -97,14 +98,6 @@ export interface GroupMembersResult {
   allUids: string[];
 }
 
-function asString(v: unknown): string | undefined {
-  return v == null ? undefined : String(v);
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
-
 export async function queryGroupMembers(page: Page, groupId: string): Promise<GroupMembersResult> {
   const result = await fetchJsonInPage<unknown>(page, queryGroupMembersUrl(groupId).toString());
   const data = isRecord(result) ? result : {};
@@ -123,10 +116,10 @@ export async function queryGroupMembers(page: Page, groupId: string): Promise<Gr
     .filter(isRecord)
     .map((m) => ({
       uid: String(m.uid ?? m.id ?? ''),
-      screenName: asString(m.screen_name ?? m.name),
+      screenName: asStr(m.screen_name ?? m.name),
       level: typeof m.level === 'number' ? m.level : undefined,
       verified: Boolean(m.verified),
-      profileImageUrl: asString(m.profile_image_url),
+      profileImageUrl: asStr(m.profile_image_url),
     }))
     .filter((m) => m.uid);
 
