@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import * as XLSX from 'xlsx';
 import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
+import { validateTelegramBotToken, type ProxyConfig } from '../../services/telegram-notifier.js';
 import { parseLimit, withActiveFlag } from '../services/common.js';
 import { proxyAsset, refetchMissingFidMeta, sendGroupTextMessage } from '../services/weibo-client.js';
 import type { ViewerContext } from '../context.js';
@@ -29,6 +30,23 @@ function parseSafeInt(value: string | undefined, defaultVal: number): number {
 }
 
 const MAX_CONTENT_LENGTH = 5000;
+
+function toProxyConfig(
+  proxyType: string,
+  proxyHost: string,
+  proxyPort: number,
+  proxyUsername: string,
+  proxyPassword: string,
+): ProxyConfig | undefined {
+  if ((proxyType !== 'http' && proxyType !== 'socks5') || !proxyHost || !proxyPort) return undefined;
+  return {
+    type: proxyType,
+    host: proxyHost,
+    port: proxyPort,
+    username: proxyUsername || undefined,
+    password: proxyPassword || undefined,
+  };
+}
 
 // ── Route registration ───────────────────────────────────────────────────────
 
@@ -155,6 +173,7 @@ export async function registerApiRoutes(
         properties: {
           accountId: { type: 'string' },
           groupId: { type: 'string' },
+          senderUid: { type: 'string' },
           q: { type: 'string' },
           limit: { type: 'string', pattern: '^\\d+$' },
           raw: { type: 'string', enum: ['0', '1'] },
@@ -162,11 +181,12 @@ export async function registerApiRoutes(
       },
     },
   }, async (request) => {
-    const { accountId, groupId, q, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, groupId, senderUid, q, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
       messages: compactMessages(await context.db.listMessages({
         accountId: accountId || undefined,
         groupId: groupId || undefined,
+        senderUid: senderUid || undefined,
         search: q || undefined,
         limit: parseLimit(limit),
       }), raw === '1'),
@@ -184,11 +204,12 @@ export async function registerApiRoutes(
           limit: { type: 'string', pattern: '^\\d+$' },
           beforeMessageId: { type: 'string' },
           afterMessageId: { type: 'string' },
+          senderUid: { type: 'string' },
         },
       },
     },
   }, async (request) => {
-    const { accountId, groupId, limit, beforeMessageId, afterMessageId } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, groupId, limit, beforeMessageId, afterMessageId, senderUid } = (request.query || {}) as Record<string, string | undefined>;
     return {
       messages: compactMessages(await context.db.messageWindow({
         accountId: accountId!,
@@ -196,6 +217,7 @@ export async function registerApiRoutes(
         limit: parseLimit(limit, 80, 200),
         beforeMessageId: beforeMessageId || undefined,
         afterMessageId: afterMessageId || undefined,
+        senderUid: senderUid || undefined,
       })),
     };
   });
@@ -208,17 +230,19 @@ export async function registerApiRoutes(
         properties: {
           accountId: { type: 'string' },
           groupId: { type: 'string' },
+          senderUid: { type: 'string' },
           q: { type: 'string', minLength: 1 },
           limit: { type: 'string', pattern: '^\\d+$' },
         },
       },
     },
   }, async (request) => {
-    const { accountId, groupId, q, limit } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, groupId, senderUid, q, limit } = (request.query || {}) as Record<string, string | undefined>;
     return {
       messages: (await context.db.listMessages({
         accountId: accountId || undefined,
         groupId: groupId || undefined,
+        senderUid: senderUid || undefined,
         search: q || undefined,
         limit: parseLimit(limit, 100, 1000),
       })).reverse().map((message) => ({
@@ -409,6 +433,23 @@ export async function registerApiRoutes(
 
   app.get('/api/admin/stats', async () => context.db.getAdminStats());
 
+  app.get('/api/admin/stats/users', {
+    schema: {
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' },
+          groupId: { type: 'string' },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+    if (!accountId) return { users: [] };
+    const users = await context.db.getUserMessageStats(accountId, groupId || undefined);
+    return { users };
+  });
+
   app.get('/api/admin/stats/timeseries', {
     schema: {
       querystring: {
@@ -551,6 +592,214 @@ export async function registerApiRoutes(
       limit: parseSafeInt(limit, 50),
       offset: parseSafeInt(offset, 0),
     });
+  });
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // Admin — keyword alerts
+  // ═══════════════════════════════════════════════════════════════════════════
+
+  app.get('/api/admin/telegram-bots', async () => {
+    const bots = await context.db.listTelegramBots();
+    return {
+      bots: bots.map((b) => ({
+        id: b.id,
+        label: b.label,
+        botToken: `${b.botToken.slice(0, 8)}...${b.botToken.slice(-4)}`,
+        chatId: b.chatId,
+        targetChats: b.targetChats,
+        keywords: b.keywords,
+        messageTemplate: b.messageTemplate,
+        enabled: b.enabled,
+        proxyType: b.proxyType,
+        proxyHost: b.proxyHost,
+        proxyPort: b.proxyPort,
+        proxyUsername: b.proxyUsername,
+        filterAccounts: b.filterAccounts,
+        filterGroups: b.filterGroups,
+        createdAt: b.createdAt,
+        updatedAt: b.updatedAt,
+      })),
+    };
+  });
+
+  app.post('/api/admin/telegram-bots', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['label', 'botToken'],
+        properties: {
+          label: { type: 'string', minLength: 1 },
+          botToken: { type: 'string', minLength: 1 },
+          chatId: { type: 'string' },
+          targetChats: { type: 'string' },
+          keywords: { type: 'string' },
+          messageTemplate: { type: 'string' },
+          proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
+          proxyHost: { type: 'string' },
+          proxyPort: { type: 'string' },
+          proxyUsername: { type: 'string' },
+          proxyPassword: { type: 'string' },
+          filterAccounts: { type: 'string' },
+          filterGroups: { type: 'string' },
+        },
+      },
+    },
+  }, async (request) => {
+    const body = request.body as Record<string, string>;
+    const targetChats = String(body.targetChats || '').trim();
+    const result = await context.db.upsertTelegramBot({
+      label: body.label,
+      botToken: body.botToken,
+      chatId: body.chatId || '',
+      targetChats,
+      keywords: body.keywords,
+      messageTemplate: body.messageTemplate,
+      proxyType: body.proxyType,
+      proxyHost: body.proxyHost,
+      proxyPort: body.proxyPort ? Number(body.proxyPort) : undefined,
+      proxyUsername: body.proxyUsername,
+      proxyPassword: body.proxyPassword,
+      filterAccounts: body.filterAccounts,
+      filterGroups: body.filterGroups,
+    });
+    return { ok: true, id: result.id };
+  });
+
+  app.patch('/api/admin/telegram-bots/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      body: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          botToken: { type: 'string' },
+          chatId: { type: 'string' },
+          targetChats: { type: 'string' },
+          keywords: { type: 'string' },
+          messageTemplate: { type: 'string' },
+          enabled: { type: 'boolean' },
+          proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
+          proxyHost: { type: 'string' },
+          proxyPort: { type: 'string' },
+          proxyUsername: { type: 'string' },
+          proxyPassword: { type: 'string' },
+          filterAccounts: { type: 'string' },
+          filterGroups: { type: 'string' },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const id = Number((request.params as Record<string, string>).id);
+    const body = request.body as Record<string, unknown>;
+    const targetChats = body.targetChats !== undefined ? String(body.targetChats).trim() : undefined;
+    if (targetChats !== undefined && !targetChats) {
+      return reply.code(400).send({ error: '请至少配置一个推送目标群组或频道' });
+    }
+    await context.db.upsertTelegramBot({
+      id,
+      label: String(body.label || 'Bot'),
+      botToken: String(body.botToken || ''),
+      chatId: String(body.chatId || ''),
+      targetChats,
+      keywords: body.keywords !== undefined ? String(body.keywords) : undefined,
+      messageTemplate: body.messageTemplate !== undefined ? String(body.messageTemplate) : undefined,
+      enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+      proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
+      proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
+      proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
+      proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
+      proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
+      filterAccounts: body.filterAccounts !== undefined ? String(body.filterAccounts) : undefined,
+      filterGroups: body.filterGroups !== undefined ? String(body.filterGroups) : undefined,
+    });
+    return { ok: true };
+  });
+
+  app.delete('/api/admin/telegram-bots/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+    },
+  }, async (request) => {
+    const id = Number((request.params as Record<string, string>).id);
+    await context.db.deleteTelegramBot(id);
+    return { ok: true };
+  });
+
+  app.post('/api/admin/telegram-bots/:id/test', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+    },
+  }, async (request, reply) => {
+    const id = Number((request.params as Record<string, string>).id);
+    const bot = await context.db.getTelegramBotById(id);
+    if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
+
+    const proxy = toProxyConfig(
+      bot.proxyType,
+      bot.proxyHost,
+      bot.proxyPort,
+      bot.proxyUsername,
+      bot.proxyPassword,
+    );
+    const result = await validateTelegramBotToken(bot.botToken, proxy);
+    if (result.ok) {
+      return {
+        ok: true,
+        botUsername: result.botUsername,
+        botName: result.botName,
+      };
+    }
+    return {
+      ok: false,
+      reason: result.reason,
+      error: result.error,
+    };
+  });
+
+  app.get('/api/admin/keyword-alerts', async () => {
+    const keywords = await context.db.listKeywordAlerts();
+    return { keywords };
+  });
+
+  app.post('/api/admin/keyword-alerts', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['keyword'],
+        properties: { keyword: { type: 'string', minLength: 1 } },
+      },
+    },
+  }, async (request, reply) => {
+    const { keyword } = request.body as Record<string, string>;
+    try {
+      const result = await context.db.addKeywordAlert(keyword.trim());
+      return { ok: true, keyword: result };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return reply.code(409).send({ error: message });
+    }
+  });
+
+  app.delete('/api/admin/keyword-alerts/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+    },
+  }, async (request) => {
+    const id = Number((request.params as Record<string, string>).id);
+    await context.db.deleteKeywordAlert(id);
+    return { ok: true };
+  });
+
+  app.patch('/api/admin/keyword-alerts/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      body: { type: 'object', required: ['enabled'], properties: { enabled: { type: 'boolean' } } },
+    },
+  }, async (request) => {
+    const id = Number((request.params as Record<string, string>).id);
+    const { enabled } = request.body as Record<string, unknown>;
+    await context.db.setKeywordEnabled(id, Boolean(enabled));
+    return { ok: true };
   });
 
   // ═══════════════════════════════════════════════════════════════════════════

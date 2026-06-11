@@ -1,0 +1,149 @@
+import { SocksProxyAgent } from 'socks-proxy-agent';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import { Telegram } from 'telegraf';
+import type { Agent } from 'node:https';
+import { rootLogger } from '../logger.js';
+
+export interface TelegramAlert {
+  matchedKeywords: string[];
+  senderName: string;
+  content: string;
+  groupName: string;
+  messageTime: number;
+}
+
+export interface TelegramValidationResult {
+  ok: boolean;
+  reason?: 'token' | 'network';
+  error?: string;
+  botUsername?: string;
+  botName?: string;
+}
+
+export interface ProxyConfig {
+  type: 'http' | 'socks5';
+  host: string;
+  port: number;
+  username?: string;
+  password?: string;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function formatTime(epoch: number): string {
+  const d = new Date(epoch * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function truncate(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return text.slice(0, maxLen - 1) + '…';
+}
+
+function defaultAlertText(alert: TelegramAlert): string {
+  const keywords = alert.matchedKeywords.map((k) => `#${k}`).join(' ');
+  const sender = escapeHtml(alert.senderName || '未知');
+  const group = escapeHtml(alert.groupName || '未知');
+  const time = formatTime(alert.messageTime);
+  const snippet = escapeHtml(truncate(alert.content, 200));
+
+  return (
+    `🔔 <b>${keywords}</b>\n\n` +
+    `<b>发送者：</b>${sender}\n` +
+    `<b>群组：</b>${group}\n` +
+    `<b>时间：</b>${time}\n\n` +
+    `${snippet}`
+  );
+}
+
+export function renderTelegramAlert(template: string | undefined, alert: TelegramAlert): string {
+  const raw = template?.trim();
+  if (!raw) return defaultAlertText(alert);
+  const values: Record<string, string> = {
+    keywords: escapeHtml(alert.matchedKeywords.map((k) => `#${k}`).join(' ')),
+    sender: escapeHtml(alert.senderName || '未知'),
+    group: escapeHtml(alert.groupName || '未知'),
+    time: formatTime(alert.messageTime),
+    content: escapeHtml(truncate(alert.content, 200)),
+  };
+  return raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? '');
+}
+
+function createAgent(proxy: ProxyConfig): Agent {
+  const auth = proxy.username && proxy.password
+    ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
+    : proxy.username
+      ? `${encodeURIComponent(proxy.username)}@`
+      : '';
+
+  if (proxy.type === 'socks5') {
+    return new SocksProxyAgent(`socks5://${auth}${proxy.host}:${proxy.port}`);
+  }
+  return new HttpsProxyAgent(`http://${auth}${proxy.host}:${proxy.port}`);
+}
+
+/**
+ * Send a keyword-match alert via Telegram Bot API using telegraf.
+ * Errors are caught and logged — this function never throws.
+ */
+export async function sendTelegramAlert(
+  botToken: string,
+  chatId: string,
+  alert: TelegramAlert,
+  proxy?: ProxyConfig,
+  template?: string,
+): Promise<void> {
+  const text = renderTelegramAlert(template, alert);
+
+  try {
+    const agent = proxy ? createAgent(proxy) : undefined;
+    const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+    await tg.sendMessage(chatId, text, {
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+    });
+    rootLogger.debug({ matchedKeywords: alert.matchedKeywords }, 'telegram alert sent');
+  } catch (err) {
+    rootLogger.warn({ err }, 'telegram error (ignored)');
+  }
+}
+
+export async function validateTelegramBotToken(
+  botToken: string,
+  proxy?: ProxyConfig,
+): Promise<TelegramValidationResult> {
+  try {
+    const agent = proxy ? createAgent(proxy) : undefined;
+    const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+    const me = await tg.getMe();
+    return {
+      ok: true,
+      botUsername: me.username,
+      botName: me.first_name,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const detail = err as {
+      code?: string;
+      response?: { error_code?: number; description?: string };
+    };
+    const errorCode = detail.response?.error_code;
+    const description = detail.response?.description || message;
+    const lower = `${message} ${description}`.toLowerCase();
+    const isTokenError = errorCode === 401
+      || lower.includes('unauthorized')
+      || lower.includes('invalid token')
+      || lower.includes('bot token');
+    return {
+      ok: false,
+      reason: isTokenError ? 'token' : 'network',
+      error: description,
+    };
+  }
+}

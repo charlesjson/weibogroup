@@ -7,9 +7,11 @@ import {
   groupMembers,
   groups,
   historyJobs,
+  keywordAlerts,
   messageAssets,
   messages,
   proxyCache,
+  telegramBots,
   userProfiles,
   users,
 } from './schema.js';
@@ -705,6 +707,34 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     };
   }
 
+  async getUserMessageStats(accountId: string, groupId?: string): Promise<Array<{
+    uid: string | null;
+    screenName: string | null;
+    msgCount: number;
+    lastMessageTime: number | null;
+  }>> {
+    const base = and(
+      eq(messages.isDeleted, 0),
+      eq(messages.accountId, accountId),
+      ...(groupId ? [eq(messages.groupId, groupId)] : []),
+    );
+    const rows = await this.db
+      .select({
+        uid: messages.senderUid,
+        screenName: sql<string | null>`coalesce(max(${users.screenName}::text), max(${messages.senderName}::text))`,
+        msgCount: sql<number>`count(*)::int`,
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+      })
+      .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(base)
+      .groupBy(messages.senderUid)
+      .orderBy(sql`count(*) DESC`)
+      .limit(200)
+      .execute();
+    return rows;
+  }
+
   async oldestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
     const row = await this.first(this.db
       .select({ messageId: messages.messageId })
@@ -719,6 +749,7 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
+    if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
     if (query.search?.trim()) {
       const parsed = this.parseSearchQuery(query.search);
       for (const senderTerm of parsed.senderTerms) {
@@ -819,13 +850,25 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
 
   async messageWindow(query: MessageWindowQuery): Promise<Array<Record<string, unknown>>> {
     const limit = Math.max(1, query.limit);
-    const base = and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.isDeleted, 0))!;
+    const base = and(
+      eq(messages.accountId, query.accountId),
+      eq(messages.groupId, query.groupId),
+      eq(messages.isDeleted, 0),
+      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
+    )!;
+
+    const cursorWhere = and(
+      eq(messages.accountId, query.accountId),
+      eq(messages.groupId, query.groupId),
+      eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
+      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
+    );
 
     if (query.beforeMessageId) {
       const cursor = await this.first(this.db
         .select({ messageTime: messages.messageTime })
         .from(messages)
-        .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.beforeMessageId)))
+        .where(cursorWhere)
         .limit(1));
       if (!cursor) return [];
       const t = cursor.messageTime ?? 0;
@@ -842,7 +885,7 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       const cursor = await this.first(this.db
         .select({ messageTime: messages.messageTime })
         .from(messages)
-        .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.afterMessageId)))
+        .where(cursorWhere)
         .limit(1));
       if (!cursor) return [];
       const t = cursor.messageTime ?? 0;
@@ -898,5 +941,203 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       deleted += Number(result.rowCount || 0);
     }
     return deleted;
+  }
+
+  // ── Keyword alerts ─────────────────────────────────────────────────────────
+
+  async getEnabledKeywords(): Promise<string[]> {
+    const rows = await this.db
+      .select({ keyword: keywordAlerts.keyword })
+      .from(keywordAlerts)
+      .where(eq(keywordAlerts.enabled, 1))
+      .execute();
+    return rows.map((r) => r.keyword);
+  }
+
+  async listKeywordAlerts(): Promise<Array<{ id: number; keyword: string; enabled: number; createdAt: number; updatedAt: number }>> {
+    return this.db.select().from(keywordAlerts).orderBy(asc(keywordAlerts.createdAt)).execute();
+  }
+
+  async addKeywordAlert(keyword: string): Promise<{ id: number; keyword: string }> {
+    const existing = await this.db
+      .select({ id: keywordAlerts.id })
+      .from(keywordAlerts)
+      .where(eq(keywordAlerts.keyword, keyword))
+      .execute();
+    if (existing.length > 0) {
+      throw new Error(`关键词 "${keyword}" 已存在`);
+    }
+    const result = await this.db
+      .insert(keywordAlerts)
+      .values({ keyword, enabled: 1, createdAt: nowEpochSql, updatedAt: nowEpochSql })
+      .returning({ id: keywordAlerts.id, keyword: keywordAlerts.keyword })
+      .execute();
+    return result[0];
+  }
+
+  async deleteKeywordAlert(id: number): Promise<void> {
+    await this.db.delete(keywordAlerts).where(eq(keywordAlerts.id, id)).execute();
+  }
+
+  async setKeywordEnabled(id: number, enabled: boolean): Promise<void> {
+    await this.db
+      .update(keywordAlerts)
+      .set({ enabled: enabled ? 1 : 0, updatedAt: nowEpochSql })
+      .where(eq(keywordAlerts.id, id))
+      .execute();
+  }
+
+  // ── Telegram bots ─────────────────────────────────────────────────────────
+
+  async listEnabledTelegramBots(): Promise<Array<{
+    botToken: string;
+    chatId: string;
+    targetChats: string;
+    keywords: string;
+    messageTemplate: string;
+    proxyType: string;
+    proxyHost: string;
+    proxyPort: number;
+    proxyUsername: string;
+    proxyPassword: string;
+    filterAccounts: string;
+    filterGroups: string;
+  }>> {
+    const rows = await this.db
+      .select({
+        botToken: telegramBots.botToken,
+        chatId: telegramBots.chatId,
+        targetChats: telegramBots.targetChats,
+        keywords: telegramBots.keywords,
+        messageTemplate: telegramBots.messageTemplate,
+        proxyType: telegramBots.proxyType,
+        proxyHost: telegramBots.proxyHost,
+        proxyPort: telegramBots.proxyPort,
+        proxyUsername: telegramBots.proxyUsername,
+        proxyPassword: telegramBots.proxyPassword,
+        filterAccounts: telegramBots.filterAccounts,
+        filterGroups: telegramBots.filterGroups,
+      })
+      .from(telegramBots)
+      .where(eq(telegramBots.enabled, 1))
+      .execute();
+    return rows;
+  }
+
+  async listTelegramBots(): Promise<Array<{
+    id: number;
+    label: string;
+    botToken: string;
+    chatId: string;
+    targetChats: string;
+    keywords: string;
+    messageTemplate: string;
+    enabled: number;
+    proxyType: string;
+    proxyHost: string;
+    proxyPort: number;
+    proxyUsername: string;
+    filterAccounts: string;
+    filterGroups: string;
+    createdAt: number;
+    updatedAt: number;
+  }>> {
+    return this.db.select().from(telegramBots).orderBy(asc(telegramBots.createdAt)).execute();
+  }
+
+  async upsertTelegramBot(bot: {
+    id?: number;
+    label: string;
+    botToken: string;
+    chatId: string;
+    targetChats?: string;
+    keywords?: string;
+    messageTemplate?: string;
+    enabled?: boolean;
+    proxyType?: string;
+    proxyHost?: string;
+    proxyPort?: number;
+    proxyUsername?: string;
+    proxyPassword?: string;
+    filterAccounts?: string;
+    filterGroups?: string;
+  }): Promise<{ id: number }> {
+    const now = nowEpochSql;
+    if (bot.id != null) {
+      const update: Record<string, unknown> = { label: bot.label, updatedAt: now };
+      if (bot.botToken) { update.botToken = bot.botToken; update.chatId = bot.chatId; }
+      else { update.chatId = bot.chatId; }
+      if (bot.targetChats !== undefined) update.targetChats = bot.targetChats;
+      if (bot.keywords !== undefined) update.keywords = bot.keywords;
+      if (bot.messageTemplate !== undefined) update.messageTemplate = bot.messageTemplate;
+      if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
+      if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
+      if (bot.proxyHost !== undefined) update.proxyHost = bot.proxyHost;
+      if (bot.proxyPort !== undefined) update.proxyPort = bot.proxyPort;
+      if (bot.proxyUsername !== undefined) update.proxyUsername = bot.proxyUsername;
+      if (bot.proxyPassword !== undefined) update.proxyPassword = bot.proxyPassword;
+      if (bot.filterAccounts !== undefined) update.filterAccounts = bot.filterAccounts;
+      if (bot.filterGroups !== undefined) update.filterGroups = bot.filterGroups;
+      await this.db.update(telegramBots).set(update).where(eq(telegramBots.id, bot.id)).execute();
+      return { id: bot.id };
+    }
+    const result = await this.db
+      .insert(telegramBots)
+      .values({
+        label: bot.label,
+        botToken: bot.botToken,
+        chatId: bot.chatId,
+        targetChats: bot.targetChats || '',
+        keywords: bot.keywords || '',
+        messageTemplate: bot.messageTemplate || '',
+        enabled: bot.enabled === false ? 0 : 1,
+        proxyType: bot.proxyType || '',
+        proxyHost: bot.proxyHost || '',
+        proxyPort: bot.proxyPort || 0,
+        proxyUsername: bot.proxyUsername || '',
+        proxyPassword: bot.proxyPassword || '',
+        filterAccounts: bot.filterAccounts || '',
+        filterGroups: bot.filterGroups || '',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: telegramBots.id })
+      .execute();
+    return result[0];
+  }
+
+  async getTelegramBotById(id: number): Promise<{
+    id: number;
+    label: string;
+    botToken: string;
+    chatId: string;
+    targetChats: string;
+    keywords: string;
+    messageTemplate: string;
+    enabled: number;
+    proxyType: string;
+    proxyHost: string;
+    proxyPort: number;
+    proxyUsername: string;
+    proxyPassword: string;
+    filterAccounts: string;
+    filterGroups: string;
+    createdAt: number;
+    updatedAt: number;
+  } | undefined> {
+    const rows = await this.db.select().from(telegramBots).where(eq(telegramBots.id, id)).execute();
+    return rows[0];
+  }
+
+  async deleteTelegramBot(id: number): Promise<void> {
+    await this.db.delete(telegramBots).where(eq(telegramBots.id, id)).execute();
+  }
+
+  async setTelegramBotEnabled(id: number, enabled: boolean): Promise<void> {
+    await this.db
+      .update(telegramBots)
+      .set({ enabled: enabled ? 1 : 0, updatedAt: nowEpochSql })
+      .where(eq(telegramBots.id, id))
+      .execute();
   }
 }

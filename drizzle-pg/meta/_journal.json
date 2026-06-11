@@ -8,6 +8,41 @@
       "when": 1780983852628,
       "tag": "0000_dizzy_sprite",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1781181014948,
+      "tag": "0001_pretty_shriek",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1781181946299,
+      "tag": "0002_nappy_amazoness",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1781183000000,
+      "tag": "0003_tearful_frog",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1781185000000,
+      "tag": "0004_slim_phantom",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1782000000000,
+      "tag": "0005_nimble_orchid",
+      "breakpoints": true
     }
   ]
 }

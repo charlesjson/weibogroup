@@ -206,3 +206,37 @@ export const proxyCache = pgTable(
   },
   (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],
 );
+
+export const keywordAlerts = pgTable(
+  'keyword_alerts',
+  {
+    id: serial('id').primaryKey(),
+    keyword: text('keyword').notNull().unique(),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+);
+
+export const telegramBots = pgTable(
+  'telegram_bots',
+  {
+    id: serial('id').primaryKey(),
+    label: text('label').notNull(),
+    botToken: text('bot_token').notNull(),
+    chatId: text('chat_id').notNull(),
+    targetChats: text('target_chats').notNull().default(''),
+    keywords: text('keywords').notNull().default(''),
+    messageTemplate: text('message_template').notNull().default(''),
+    enabled: integer('enabled').notNull().default(1),
+    proxyType: text('proxy_type').notNull().default(''),
+    proxyHost: text('proxy_host').notNull().default(''),
+    proxyPort: integer('proxy_port').notNull().default(0),
+    proxyUsername: text('proxy_username').notNull().default(''),
+    proxyPassword: text('proxy_password').notNull().default(''),
+    filterAccounts: text('filter_accounts').notNull().default(''),
+    filterGroups: text('filter_groups').notNull().default(''),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+);

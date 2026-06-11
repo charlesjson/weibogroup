@@ -14,8 +14,10 @@ import { compareMessageId } from '../utils/message-id.js';
 import type { WeiboMessage } from './api.js';
 
 export interface PersistBatchResult {
-  /** Number of NEW messages saved (upsert returns 0 for unchanged rows). */
+  /** Number of messages inserted or updated (0 for unchanged rows). */
   saved: number;
+  /** Message IDs that were inserted or updated in this batch. */
+  savedMessageIds: Set<string>;
   /** Smallest message ID in the batch (MIN semantics). */
   oldestMid?: string;
   /** Largest message ID in the batch (MAX semantics). */
@@ -40,6 +42,7 @@ export async function persistBatch(
   rawMessages: WeiboMessage[],
 ): Promise<PersistBatchResult> {
   let saved = 0;
+  const savedMessageIds = new Set<string>();
   const fidOwners = new Map<string, Set<string>>();
   let newestMid: string | undefined;
   let oldestMid: string | undefined;
@@ -49,7 +52,10 @@ export async function persistBatch(
     const normalized = normalizeMessage(accountId, groupId, raw);
 
     if (normalized.user) await db.upsertUser(normalized.user);
-    if (await db.upsertMessage(normalized.message)) saved += 1;
+    if (await db.upsertMessage(normalized.message)) {
+      saved += 1;
+      savedMessageIds.add(normalized.message.messageId);
+    }
 
     for (const asset of normalized.assets) await db.upsertAsset(asset);
 
@@ -66,5 +72,5 @@ export async function persistBatch(
     }
   }
 
-  return { saved, oldestMid, newestMid, lastMessageTime, fidOwners };
+  return { saved, savedMessageIds, oldestMid, newestMid, lastMessageTime, fidOwners };
 }

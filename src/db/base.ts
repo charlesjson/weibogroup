@@ -38,7 +38,26 @@ export abstract class ChatDatabaseBase {
 
   protected async bootstrap(): Promise<void> {
     // Database was baselined from a SQLite → PostgreSQL migration.
-    // Tables and indexes already exist — no auto-migration needed.
+    // Most schema is assumed to exist already, but a few additive columns are
+    // cheap and safe to backfill here so older deployments can start up
+    // without manual intervention.
+    await this.db.execute(sql`
+      ALTER TABLE telegram_bots
+      ADD COLUMN IF NOT EXISTS target_chats text DEFAULT '' NOT NULL
+    `);
+    await this.db.execute(sql`
+      ALTER TABLE telegram_bots
+      ADD COLUMN IF NOT EXISTS keywords text DEFAULT '' NOT NULL
+    `);
+    await this.db.execute(sql`
+      ALTER TABLE telegram_bots
+      ADD COLUMN IF NOT EXISTS message_template text DEFAULT '' NOT NULL
+    `);
+    await this.db.execute(sql`
+      UPDATE telegram_bots
+      SET target_chats = chat_id
+      WHERE target_chats = '' AND chat_id <> ''
+    `);
   }
 
   protected async first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {
