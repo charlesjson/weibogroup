@@ -22,7 +22,6 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
   }
 
   async upsertUserProfile(profile: StoredUserProfile): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .insert(userProfiles)
       .values({
@@ -48,8 +47,8 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
         verifiedType: profile.verifiedType ?? null,
         verifiedReason: profile.verifiedReason ?? null,
         rawJson: profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
-        scrapedAt: now,
-        updatedAt: now,
+        scrapedAt: nowEpochSql,
+        updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
         target: userProfiles.uid,

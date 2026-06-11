@@ -292,7 +292,6 @@ async function persistMessages(
   }
 
   await db.updateState(group.accountId, group.id, {
-    newestMid: result.newestMid,
     lastPollAt: Math.floor(Date.now() / 1000),
   });
 

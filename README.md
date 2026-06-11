@@ -196,9 +196,3 @@ Override it with:
 ```bash
 WEIBO_CHAT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/weibogroup npm test
 ```
-
-If you need the old in-memory compatibility path temporarily:
-
-```bash
-npm run test:memory
-```

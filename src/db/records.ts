@@ -215,7 +215,7 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     return row?.messageId;
   }
 
-  async updateState(accountId: string, groupId: string, patch: { newestMid?: string; oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
+  async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
     const session = await this.latestSession(accountId, groupId);
     if (!session) return;
     const now = Math.floor(Date.now() / 1000);

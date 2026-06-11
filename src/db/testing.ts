@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DataType, newDb } from 'pg-mem';
 import { Pool } from 'pg';
 import { ChatDatabase } from './index.js';
 
@@ -17,62 +16,6 @@ function loadMigrationStatements(): string[] {
       const sql = readFileSync(join(folder, `${entry.tag}.sql`), 'utf8');
       return sql.split('--> statement-breakpoint').map((part) => part.trim()).filter(Boolean);
     });
-}
-
-function createMemoryAdapterDb(): ChatDatabase {
-  const memoryDb = newDb();
-  memoryDb.public.registerFunction({
-    name: 'translate',
-    args: [DataType.text, DataType.text, DataType.text],
-    returns: DataType.text,
-    implementation(value: string, fromChars: string, toChars: string): string {
-      const from = [...fromChars];
-      const to = [...toChars];
-      return [...value].map((char) => {
-        const index = from.indexOf(char);
-        if (index === -1) return char;
-        return to[index] ?? '';
-      }).join('');
-    },
-  });
-  memoryDb.public.registerFunction({
-    name: 'lpad',
-    args: [DataType.text, DataType.integer, DataType.text],
-    returns: DataType.text,
-    implementation(value: string, targetLength: number, fill: string): string {
-      if (value.length >= targetLength) return value;
-      const filler = fill || ' ';
-      const missing = targetLength - value.length;
-      const prefix = filler.repeat(Math.ceil(missing / filler.length)).slice(0, missing);
-      return prefix + value;
-    },
-  });
-  for (const statement of loadMigrationStatements()) {
-    memoryDb.public.none(statement);
-  }
-  const adapter = memoryDb.adapters.createPg();
-  const pool = new adapter.Pool();
-  const originalQuery = pool.query.bind(pool);
-  pool.query = ((query: unknown, values?: unknown) => {
-    if (query && typeof query === 'object' && 'text' in (query as Record<string, unknown>)) {
-      const { types, rowMode, ...rest } = query as Record<string, unknown>;
-      void types;
-      void rowMode;
-      return originalQuery(rest, values).then((result: { rows: unknown[] }) => {
-        if ((query as Record<string, unknown>).rowMode !== 'array') return result;
-        return {
-          ...result,
-          rows: result.rows.map((row) => (Array.isArray(row) ? row : Object.values(row as Record<string, unknown>))),
-        };
-      });
-    }
-    return originalQuery(query as never, values as never);
-  }) as typeof pool.query;
-  return new ChatDatabase(pool);
-}
-
-function resolveTestDatabaseMode(): 'postgres' | 'memory' {
-  return process.env.WEIBO_CHAT_TEST_DB_MODE === 'memory' ? 'memory' : 'postgres';
 }
 
 function resolveTestDatabaseUrl(): string {
@@ -92,7 +35,7 @@ function withSearchPath(connectionString: string, schema: string): string {
   return url.toString();
 }
 
-async function createPostgresTestDatabase(): Promise<ChatDatabase> {
+export async function createTestDatabase(): Promise<ChatDatabase> {
   const connectionString = resolveTestDatabaseUrl();
   const schema = createSchemaName();
   const adminPool = new Pool({ connectionString, max: 1 });
@@ -117,12 +60,16 @@ async function createPostgresTestDatabase(): Promise<ChatDatabase> {
     const db = new ChatDatabase(pool);
     const originalClose = db.close.bind(db);
     db.close = async (): Promise<void> => {
-      await originalClose();
-      const cleanupPool = new Pool({ connectionString, max: 1 });
+      // Always clean up the test schema, even if close() throws.
       try {
-        await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
+        await originalClose();
       } finally {
-        await cleanupPool.end().catch(() => undefined);
+        const cleanupPool = new Pool({ connectionString, max: 1 });
+        try {
+          await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
+        } finally {
+          await cleanupPool.end().catch(() => undefined);
+        }
       }
     };
     return db;
@@ -136,11 +83,4 @@ async function createPostgresTestDatabase(): Promise<ChatDatabase> {
     }
     throw error;
   }
-}
-
-export async function createTestDatabase(): Promise<ChatDatabase> {
-  if (resolveTestDatabaseMode() === 'memory') {
-    return createMemoryAdapterDb();
-  }
-  return createPostgresTestDatabase();
 }
