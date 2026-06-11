@@ -1,43 +1,61 @@
 # 历史记录爬虫
 
-以较慢的速度按时间倒序遍历单个微博群的聊天历史，每次抓取一页，并加入类似人工操作的随机暂停，以避免触发限流。每抓完一页，向后的游标都会持久化到数据库中，因此每次运行都会从上次停止的位置自动继续。你可以在任何有空的时候运行它；按 `Ctrl+C` 可干净退出。
+两个历史回爬脚本：
 
-## 快速开始
+| 脚本 | 命令 | 用途 |
+|------|------|------|
+| `src/tools/history-crawl.ts` | `npm run history` | **简单版**：自动选取账号和群，从最老消息向更早方向爬取，Ctrl+C 安全退出 |
+| `src/tools/history-crawler.ts` | `npm run history:full` | **完整版**：支持自定义账号/群/节奏参数，与下方文档一致 |
+
+## 快速开始（简单版）
+
+```bash
+# 查看状态（不实际爬取）
+npm run history -- --dry-run
+
+# 开始爬取（每次运行自动续传）
+WEIBO_CHAT_DB_URL=postgres://postgres:postgres@127.0.0.1:5432/weibogroup npm run history
+
+# 可见浏览器窗口（调试用）
+npm run history -- --headed
+```
+
+随时按 **Ctrl+C** 停止。程序会先处理完当前页并保存游标，然后再退出。
+
+## 快速开始（完整版）
 
 ```bash
 # 第一次运行：先确保已经登录（会打开真实浏览器窗口）
 npm run collector:headed -- --once --no-history
 
 # 开始爬取（之后每次运行都会自动续传）
-npm run history -- --account <id-or-label> --group <id-or-name>
+npm run history:full -- --account <id-or-label> --group <id-or-name>
 ```
-
-你可以随时按 **Ctrl+C** 停止。程序会先处理完当前页并保存游标，然后再退出。
 
 ## 工作原理
 
 1. 使用已保存的登录配置，在无头浏览器中打开微博聊天来源页面，以确保 API 调用所需的会话 Cookie 有效。
 2. 调用 `query_messages.json?max_mid=<cursor>`，抓取比当前游标更早的一页消息。
-3. 将这一页写入 SQLite，并推进游标（`crawl_state.oldest_mid`）。
+3. 将这一页写入 PostgreSQL，并推进游标（`crawl_state.oldest_mid`）。
 4. 在抓取下一页之前随机休眠一段时间。
 5. 当 API 返回空页（表示历史已抓完）或你按下 `Ctrl+C` 时停止。
 
 下次运行时，程序会从数据库读取游标，并从上次精确中断的位置继续分页，即使中途发生崩溃或系统重启也不受影响。
 
-## 类人工节奏（默认值）
+## 类人工节奏（简单版默认值）
 
 | 行为 | 默认值 |
 |---|---|
 | 页与页之间的延迟 | 6–18 秒（随机） |
-| 每 N 页一次较长休息 | 大约每 12 页一次（±4，随机） |
+| 每 N 页一次较长休息 | 大约每 12 页（±4，随机） |
 | 休息时长 | 45–120 秒（随机） |
 
-这些默认值偏保守。你可以通过下面的参数调快或调慢，但如果低于约 3 秒/页，被临时封禁的风险会明显上升。
+简单版的节奏是在 `src/tools/history-crawl.ts` 顶部硬编码的常量，不能通过命令行调整。如果需要自定义参数，使用完整版。
 
-## 全部参数
+## 完整版全部参数
 
 ```
-npm run history -- [options]
+npm run history:full -- [options]
 ```
 
 | 参数 | 默认值 | 说明 |
@@ -57,14 +75,14 @@ npm run history -- [options]
 
 ```bash
 # 默认节奏：适合长时间无人值守运行
-npm run history -- --account main --group "茧房建筑师协会"
+npm run history:full -- --account main --group "茧房建筑师协会"
 
 # 更快一些：适合短时会话（仍然接近人工操作，但更紧凑）
-npm run history -- --account main --group "茧房建筑师协会" \
+npm run history:full -- --account main --group "茧房建筑师协会" \
     --min-delay 4 --max-delay 10 --rest-min 30 --rest-max 60
 
 # 显式指定群 id
-npm run history -- --group 4761715839862414
+npm run history:full -- --group 4761715839862414
 ```
 
 ## 停止与续传
@@ -89,6 +107,12 @@ npm run history -- --group 4761715839862414
    npm run collector:once
    ```
 
+3. **Docker 外运行时**：配置文件中的 `databaseUrl` 可能指向容器内主机名（如 `postgres`），从宿主机无法解析。通过环境变量覆盖：
+
+   ```bash
+   WEIBO_CHAT_DB_URL=postgres://postgres:postgres@127.0.0.1:5432/weibogroup npm run history
+   ```
+
 ## 错误处理
 
 | 场景 | 行为 |
@@ -98,29 +122,17 @@ npm run history -- --group 4761715839862414
 | 会话未登录（第一页时发现） | 打印登录说明并退出 |
 | 在休眠期间按下 Ctrl+C | 立即中断休眠；保存后退出 |
 
-## 输出
+## 同时运行 collector
 
-```
-═══════════════════════════════════════════════════════
- History crawler
-   account : 1234567890
-   group   : 茧房建筑师协会 (4761715839862414)
-   pacing  : 6–18s/page, rest ~45–120s every ~12 pages
-   page    : 20 messages/request
-   stop    : press Ctrl+C (finishes current page, then exits)
-═══════════════════════════════════════════════════════
-[history] resuming from oldest_mid=7412345678901234
-[history] page 1: fetched=20 new=20 oldest=7412000000000001 (2024-03-15 08:23:01) · total new=20
-[history] page 2: fetched=20 new=20 oldest=7411900000000005 (2024-03-14 22:11:44) · total new=40
-[history] taking a break (~73s)…
-…
-[history] no more messages — history fully crawled for this group.
-[history] done — crawled 142 page(s), 2814 new message(s) saved. Cursor at oldest_mid=7400000000000001.
-```
+**不需要暂停 collector 容器。** 原因：
+
+- history-crawl 打开独立的 Chromium 实例，和 collector 的浏览器无关
+- 写入方向相反：collector 从最新向更早抓取（`max_mid=0`），history-crawl 从最老向更早抓取
+- `upsertMessage` 幂等，即使偶有重叠也不会产生重复行
 
 ## 数据库
 
-该爬虫会写入与 collector 相同的 SQLite 数据库：
+该爬虫会写入与 collector 相同的 PostgreSQL 数据库：
 
 | 表 | 写入内容 |
 |---|---|
@@ -133,4 +145,12 @@ npm run history -- --group 4761715839862414
 
 ## 实现
 
-`src/history-crawler.ts`：独立入口，不依赖 collector service。它与项目其余部分共享数据库层（`src/db.ts`）、API 客户端（`src/weibo-api.ts`）以及消息规范化器（`src/normalizer.ts`）。
+| 文件 | 说明 |
+|------|------|
+| `src/tools/history-crawl.ts` | 简单版入口，自动选取账号和群 |
+| `src/tools/history-crawler.ts` | 完整版入口，支持自定义参数 |
+| `src/weibo/browser.ts` | Chromium 启动 |
+| `src/weibo/api.ts` | 微博 API 客户端 |
+| `src/weibo/normalizer.ts` | 消息规范化 |
+| `src/weibo/persist.ts` | 批量持久化 |
+| `src/db/index.ts` | 数据库层 |

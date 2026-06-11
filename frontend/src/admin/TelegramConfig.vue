@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { Account } from '../types';
 
@@ -61,6 +61,10 @@ const testingId = ref<number | null>(null);
 const modalOpen = ref(false);
 const modalTitle = ref('');
 const modalBody = ref('');
+
+const botCount = computed(() => bots.value.length);
+const targetCount = computed(() => bots.value.reduce((sum, bot) => sum + splitMultiValue(bot.targetChats || bot.chatId).length, 0));
+const keywordCount = computed(() => bots.value.reduce((sum, bot) => sum + splitMultiValue(bot.keywords).length, 0));
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -216,6 +220,15 @@ function summarizeList(value: string, emptyText: string): string {
   return `${items[0]} 等 ${items.length} 项`;
 }
 
+function countList(value: string): number {
+  return splitMultiValue(value).length;
+}
+
+function templatePreview(value: string): string {
+  const compact = (value || DEFAULT_TEMPLATE).replace(/\s+/g, ' ').trim();
+  return compact.length <= 72 ? compact : `${compact.slice(0, 72)}...`;
+}
+
 function formatTime(epoch: number): string {
   const d = new Date(epoch * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -227,26 +240,64 @@ onMounted(load);
 
 <template>
   <div class="tg-config">
-    <div class="tg-intro">
-      <p>这里配置 Telegram Bot 后，collector 抓到命中该 Bot 关键词的群聊消息时，会推送到你指定的 Telegram 群组或频道。</p>
-      <p>添加时只需要名称和 Bot Token。推送关键词、目标群组/频道、消息格式在列表里的“编辑”里配置。</p>
+    <div class="tg-hero">
+      <div class="tg-hero-copy">
+        <div class="tg-kicker">Telegram 推送中心</div>
+        <div class="tg-hero-title">把命中的群聊消息分发到不同 Bot、不同目标和不同模板</div>
+        <p class="tg-hero-text">添加时只需要名称和 Bot Token。推送关键词、目标群组 / 频道、消息格式，以及微博来源限制，都在下方的 Bot 卡片里独立配置。</p>
+      </div>
+      <div class="tg-hero-stats">
+        <div class="tg-stat">
+          <span class="tg-stat-num">{{ botCount }}</span>
+          <span class="tg-stat-label">已配置 Bot</span>
+        </div>
+        <div class="tg-stat">
+          <span class="tg-stat-num">{{ targetCount }}</span>
+          <span class="tg-stat-label">推送目标</span>
+        </div>
+        <div class="tg-stat">
+          <span class="tg-stat-num">{{ keywordCount }}</span>
+          <span class="tg-stat-label">独立关键词</span>
+        </div>
+      </div>
     </div>
 
-    <div class="tg-section-title">添加 Bot</div>
-    <form class="tg-form" @submit.prevent="add">
-      <label class="tg-label">
-        名称
-        <input v-model="addLabel" type="text" class="tg-input" placeholder="如：风控通知 Bot" />
-      </label>
-      <label class="tg-label">
-        Bot Token
-        <input v-model="addToken" type="text" class="tg-input" placeholder="粘贴 Bot Token…" autocomplete="off" />
-      </label>
-      <div class="tg-actions">
-        <button type="submit" class="tg-btn" :disabled="saving">{{ saving ? '添加中…' : '添加' }}</button>
-        <span v-if="feedback" class="tg-feedback" :class="{ error: !feedback.includes('成功') }">{{ feedback }}</span>
+    <div class="tg-setup-grid">
+      <form class="tg-form tg-form-card" @submit.prevent="add">
+        <div class="tg-section-title">添加 Bot</div>
+        <div class="tg-form-note">先录入一个 Bot 入口，再进入编辑区补充推送目标、关键词和模板。</div>
+        <label class="tg-label">
+          名称
+          <input v-model="addLabel" type="text" class="tg-input" placeholder="如：风控通知 Bot" />
+        </label>
+        <label class="tg-label">
+          Bot Token
+          <input v-model="addToken" type="text" class="tg-input" placeholder="粘贴 Bot Token…" autocomplete="off" />
+        </label>
+        <div class="tg-actions">
+          <button type="submit" class="tg-btn" :disabled="saving">{{ saving ? '添加中…' : '添加' }}</button>
+          <span v-if="feedback" class="tg-feedback" :class="{ error: !feedback.includes('成功') }">{{ feedback }}</span>
+        </div>
+      </form>
+
+      <div class="tg-guide-card">
+        <div class="tg-section-title">配置说明</div>
+        <div class="tg-guide-list">
+          <div class="tg-guide-item">
+            <span class="tg-guide-no">01</span>
+            <div>先添加名称和 Token，用“测试”确认 Bot 是否可访问 Telegram API。</div>
+          </div>
+          <div class="tg-guide-item">
+            <span class="tg-guide-no">02</span>
+            <div>每个 Bot 可以配置多个目标，可混用 `-100...` 群组 ID 和 `@channel` 频道名。</div>
+          </div>
+          <div class="tg-guide-item">
+            <span class="tg-guide-no">03</span>
+            <div>Bot 关键词与全局关键词是“或”关系；模板支持 `{{keywords}}`、`{{sender}}`、`{{group}}`、`{{time}}`、`{{content}}`。</div>
+          </div>
+        </div>
       </div>
-    </form>
+    </div>
 
     <div class="tg-section-title">已配置的 Bot · {{ bots.length }}</div>
 
@@ -256,11 +307,19 @@ onMounted(load);
       <div v-for="bot in bots" :key="bot.id" class="bot-card">
         <div class="bot-top">
           <div class="bot-main">
-            <div class="bot-label">{{ bot.label }}</div>
+            <div class="bot-headline">
+              <div class="bot-label">{{ bot.label }}</div>
+              <div class="bot-token">{{ bot.botToken }}</div>
+            </div>
+            <div class="bot-badges">
+              <span class="bot-badge">目标 {{ countList(bot.targetChats || bot.chatId) }}</span>
+              <span class="bot-badge">关键词 {{ countList(bot.keywords) || '全局' }}</span>
+              <span class="bot-badge subtle">创建于 {{ formatTime(bot.createdAt) }}</span>
+            </div>
             <div class="bot-meta">
-              <span>目标：{{ summarizeList(bot.targetChats || bot.chatId, '未配置' ) }}</span>
-              <span>关键词：{{ summarizeList(bot.keywords, '使用全局关键词') }}</span>
-              <span>创建于 {{ formatTime(bot.createdAt) }}</span>
+              <span><strong>目标</strong>{{ summarizeList(bot.targetChats || bot.chatId, '未配置') }}</span>
+              <span><strong>关键词</strong>{{ summarizeList(bot.keywords, '使用全局关键词') }}</span>
+              <span><strong>模板</strong>{{ templatePreview(bot.messageTemplate) }}</span>
             </div>
           </div>
           <div class="bot-actions">
@@ -357,18 +416,103 @@ onMounted(load);
 </template>
 
 <style scoped>
-.tg-config { display: grid; gap: 14px; }
-.tg-intro { font-size: 13px; color: var(--color-muted); line-height: 1.7; }
-.tg-intro p { margin: 0; }
+.tg-config { display: grid; gap: 16px; }
+.tg-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(300px, 1fr);
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid color-mix(in srgb, var(--color-accent) 14%, var(--color-line));
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at top left, rgb(15 107 92 / 12%), transparent 36%),
+    linear-gradient(145deg, rgb(255 255 255 / 97%), rgb(244 248 241 / 95%));
+}
+.tg-hero-copy { display: grid; gap: 10px; }
+.tg-kicker {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-accent);
+  font-weight: 800;
+}
+.tg-hero-title {
+  font-size: 24px;
+  line-height: 1.15;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  max-width: 14ch;
+}
+.tg-hero-text {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.8;
+  max-width: 64ch;
+}
+.tg-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  align-content: start;
+}
+.tg-stat {
+  display: grid;
+  gap: 4px;
+  padding: 14px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 84%);
+}
+.tg-stat-num { font-size: 22px; font-weight: 800; color: var(--color-accent); letter-spacing: -0.03em; }
+.tg-stat-label { font-size: 11px; color: var(--color-muted); }
+.tg-setup-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(280px, 0.9fr); gap: 14px; }
 .tg-section-title { font-weight: 700; font-size: 14px; }
-.tg-form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--color-line); border-radius: 10px; background: white; }
+.tg-form {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: white;
+}
+.tg-form-note { color: var(--color-muted); font-size: 12px; line-height: 1.7; }
+.tg-guide-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 94%), rgb(246 249 244 / 96%));
+}
+.tg-guide-list { display: grid; gap: 10px; }
+.tg-guide-item {
+  display: grid;
+  grid-template-columns: 36px 1fr;
+  gap: 10px;
+  align-items: start;
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--color-muted);
+}
+.tg-guide-no {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: 800;
+  font-size: 11px;
+}
 .tg-row { display: flex; gap: 8px; }
 .tg-label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--color-muted); }
-.tg-input { border: 1px solid var(--color-line); border-radius: 7px; padding: 7px 10px; font-size: 13px; background: white; color: var(--color-ink); font-family: monospace; outline: none; transition: border-color 140ms ease; }
+.tg-input { border: 1px solid var(--color-line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: white; color: var(--color-ink); font-family: monospace; outline: none; transition: border-color 140ms ease; }
 .tg-input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px rgb(15 107 92 / 10%); }
 .tg-textarea { min-height: 84px; resize: vertical; }
 .tg-template { min-height: 132px; resize: vertical; }
-.tg-select { border: 1px solid var(--color-line); border-radius: 7px; padding: 7px 10px; font-size: 13px; background: white; color: var(--color-ink); outline: none; }
+.tg-select { border: 1px solid var(--color-line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: white; color: var(--color-ink); outline: none; }
 .tg-flex-1 { flex: 1; min-width: 0; }
 .tg-flex-2 { flex: 2; min-width: 0; }
 .tg-port { width: 80px; flex: none; }
@@ -376,22 +520,68 @@ onMounted(load);
 .tg-proxy-summary { color: var(--color-muted); cursor: pointer; }
 .tg-proxy-body { display: grid; gap: 8px; margin-top: 8px; }
 .tg-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.tg-btn { border: none; border-radius: 7px; background: var(--color-accent); color: white; padding: 7px 16px; font-weight: 600; font-size: 13px; cursor: pointer; transition: background 140ms; white-space: nowrap; }
+.tg-btn { border: none; border-radius: 9px; background: var(--color-accent); color: white; padding: 8px 16px; font-weight: 700; font-size: 13px; cursor: pointer; transition: background 140ms; white-space: nowrap; }
 .tg-btn:hover:not(:disabled) { background: var(--color-accent-h); }
 .tg-btn:disabled { opacity: 0.5; cursor: default; }
 .tg-feedback { font-size: 12px; color: var(--color-accent); }
 .tg-feedback.error { color: var(--color-danger); }
-.tg-empty { text-align: center; color: var(--color-muted); font-size: 13px; padding: 20px 0; }
-.tg-list { display: grid; gap: 10px; }
+.tg-empty {
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 13px;
+  padding: 30px 0;
+  border: 1px dashed var(--color-line);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 74%);
+}
+.tg-list { display: grid; gap: 12px; }
 .tg-hint { font-size: 12px; color: var(--color-muted); }
 .tg-hint code { background: var(--color-wash); border-radius: 4px; padding: 1px 5px; }
-.bot-card { border: 1px solid var(--color-line); border-radius: 10px; background: white; display: grid; gap: 12px; padding: 14px 16px; }
+.bot-card {
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgb(255 255 255 / 98%), rgb(248 250 247 / 96%));
+  display: grid;
+  gap: 12px;
+  padding: 16px 18px;
+  box-shadow: 0 12px 28px rgb(20 32 24 / 5%);
+}
 .bot-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.bot-main { display: grid; gap: 6px; min-width: 0; }
-.bot-label { font-weight: 700; font-size: 14px; }
-.bot-meta { font-size: 12px; color: var(--color-muted); display: flex; gap: 12px; flex-wrap: wrap; }
+.bot-main { display: grid; gap: 8px; min-width: 0; }
+.bot-headline { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.bot-label { font-weight: 800; font-size: 16px; letter-spacing: -0.02em; }
+.bot-token {
+  color: var(--color-muted);
+  font-size: 12px;
+  font-family: monospace;
+  background: var(--color-wash);
+  padding: 3px 8px;
+  border-radius: 999px;
+}
+.bot-badges { display: flex; gap: 8px; flex-wrap: wrap; }
+.bot-badge {
+  border: 1px solid color-mix(in srgb, var(--color-accent) 16%, var(--color-line));
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.bot-badge.subtle {
+  background: white;
+  color: var(--color-muted);
+  border-color: var(--color-line);
+}
+.bot-meta {
+  font-size: 12px;
+  color: var(--color-muted);
+  display: grid;
+  gap: 6px;
+}
+.bot-meta strong { color: var(--color-ink); font-weight: 700; margin-right: 6px; }
 .bot-actions { display: flex; gap: 8px; }
-.bot-btn { border: 1px solid var(--color-line); border-radius: 6px; padding: 6px 12px; font-size: 12px; font-weight: 500; background: white; color: var(--color-ink); cursor: pointer; transition: background 120ms; white-space: nowrap; }
+.bot-btn { border: 1px solid var(--color-line); border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; background: white; color: var(--color-ink); cursor: pointer; transition: background 120ms; white-space: nowrap; }
 .bot-btn:hover:not(:disabled) { background: var(--color-wash); }
 .bot-btn:disabled { opacity: 0.5; cursor: default; }
 .bot-btn.del { color: var(--color-danger); border-color: var(--color-danger); }
@@ -405,6 +595,10 @@ select[multiple].tg-input option { padding: 3px 6px; border-radius: 3px; }
 .modal-title { font-size: 16px; font-weight: 700; color: var(--color-ink); }
 .modal-body { margin: 0; font-family: inherit; white-space: pre-wrap; font-size: 13px; line-height: 1.6; color: var(--color-muted); }
 @media (max-width: 720px) {
+  .tg-hero,
+  .tg-setup-grid { grid-template-columns: 1fr; }
+  .tg-hero-title { font-size: 20px; max-width: none; }
+  .tg-hero-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .bot-top { flex-direction: column; }
   .bot-actions { width: 100%; }
   .bot-btn { flex: 1; }

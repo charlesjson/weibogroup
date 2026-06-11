@@ -9,6 +9,9 @@ import ExportPanel from './ExportPanel.vue';
 import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
+import KeywordAlertForm from './KeywordAlertForm.vue';
+import TelegramConfig from './TelegramConfig.vue';
+import UserStats from './UserStats.vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group, AdminStats } from '../types';
 
@@ -16,7 +19,7 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
-const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'wordcloud' | 'export' | 'jobs'>('accounts');
+const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram' | 'userstats'>('accounts');
 const selectedAccountId = ref('');
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
@@ -136,6 +139,11 @@ onMounted(async () => {
         >消息统计</button>
         <button
           class="tab-btn"
+          :class="{ active: activeTab === 'userstats' }"
+          @click="activeTab = 'userstats'"
+        >用户发言</button>
+        <button
+          class="tab-btn"
           :class="{ active: activeTab === 'keywords' }"
           @click="activeTab = 'keywords'"
         >关键词统计</button>
@@ -154,6 +162,16 @@ onMounted(async () => {
           :class="{ active: activeTab === 'jobs' }"
           @click="activeTab = 'jobs'"
         >抓取日志</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'alerts' }"
+          @click="activeTab = 'alerts'"
+        >关键词提醒</button>
+        <button
+          class="tab-btn"
+          :class="{ active: activeTab === 'telegram' }"
+          @click="activeTab = 'telegram'"
+        >Telegram</button>
       </div>
 
       <AccountForm v-if="activeTab === 'accounts'" @submit="onAddAccount" />
@@ -201,6 +219,10 @@ onMounted(async () => {
       <UsersView :accounts="accounts" />
     </div>
 
+    <div v-else-if="activeTab === 'userstats'" class="users-panel">
+      <UserStats :accounts="accounts" :groups-by-account="groupsByAccount" />
+    </div>
+
     <div v-else-if="activeTab === 'stats'" class="users-panel">
       <StatsChart :accounts="accounts" :groups-by-account="groupsByAccount" />
     </div>
@@ -220,6 +242,14 @@ onMounted(async () => {
     <div v-else-if="activeTab === 'jobs'" class="users-panel">
       <JobsLog :accounts="accounts" />
     </div>
+
+    <div v-else-if="activeTab === 'alerts'" class="users-panel">
+      <KeywordAlertForm />
+    </div>
+
+    <div v-else-if="activeTab === 'telegram'" class="users-panel">
+      <TelegramConfig :accounts="accounts" />
+    </div>
   </div>
 </template>
 
@@ -229,15 +259,17 @@ onMounted(async () => {
   gap: 16px;
   height: 100vh;
   overflow-y: auto;
-  padding: 20px;
-  max-width: 1100px;
+  padding: 24px 20px 32px;
+  max-width: 1180px;
   margin: 0 auto;
 }
 
 .admin-topbar {
   border: 1px solid var(--color-line);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 92%);
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at top right, rgb(15 107 92 / 10%), transparent 30%),
+    rgb(255 255 255 / 92%);
   box-shadow: var(--shadow-card);
   padding: 20px 24px;
   display: grid;
@@ -278,41 +310,42 @@ onMounted(async () => {
 .stat-chip {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  background: var(--color-wash);
+  align-items: flex-start;
+  background: rgb(255 255 255 / 84%);
   border: 1px solid var(--color-line);
-  border-radius: 10px;
-  padding: 10px 20px;
-  min-width: 90px;
-  gap: 2px;
+  border-radius: 14px;
+  padding: 12px 16px;
+  min-width: 118px;
+  gap: 4px;
 }
 
-.stat-num { font-size: 20px; font-weight: 700; color: var(--color-accent); }
+.stat-num { font-size: 22px; font-weight: 800; color: var(--color-accent); letter-spacing: -0.03em; }
 .stat-lbl { font-size: 11px; color: var(--color-muted); }
 
 /* Tab bar */
 .tab-bar {
   display: flex;
-  gap: 4px;
-  border-bottom: 1px solid var(--color-line);
-  padding-bottom: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 16px;
+  background: rgb(243 247 240 / 82%);
 }
 
 .tab-btn {
   border: none;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
+  border-radius: 12px;
   background: transparent;
   color: var(--color-muted);
-  padding: 8px 16px;
+  padding: 9px 14px;
   font-size: 13px;
-  font-weight: 500;
-  margin-bottom: -1px;
-  transition: color 140ms, border-color 140ms;
+  font-weight: 600;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.tab-btn:hover { color: var(--color-ink); }
-.tab-btn.active { color: var(--color-accent); border-bottom-color: var(--color-accent); font-weight: 600; }
+.tab-btn:hover { color: var(--color-ink); background: rgb(255 255 255 / 72%); }
+.tab-btn.active { color: var(--color-accent); background: white; box-shadow: 0 6px 14px rgb(20 32 24 / 10%); }
 
 /* Content areas */
 .account-card-grid {
@@ -357,7 +390,7 @@ onMounted(async () => {
 
 .users-panel {
   border: 1px solid var(--color-line);
-  border-radius: 14px;
+  border-radius: 18px;
   background: rgb(255 255 255 / 92%);
   box-shadow: var(--shadow-card);
   padding: 18px 22px;

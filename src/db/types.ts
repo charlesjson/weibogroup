@@ -86,6 +86,7 @@ export interface MessageQuery {
   accountId?: string;
   groupId?: string;
   search?: string;
+  senderUid?: string;
   limit: number;
 }
 
@@ -103,6 +104,7 @@ export interface MessageWindowQuery {
   limit: number;
   beforeMessageId?: string;
   afterMessageId?: string;
+  senderUid?: string;
 }
 
 export interface GroupRealtimeState {

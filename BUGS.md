@@ -1,163 +1,72 @@
-# Bug Report
+错误审查报告
 
-Reviewed 2026-06-07. All findings are concrete runtime bugs; style issues and hypothetical improvements are excluded.
+🔴 严重错误
 
----
+1. UserStats.vue:31 — try 没有 catch，导致未处理的 Promise 拒绝
 
-## Critical
+async function load() {
+if (!filterAccountId.value) { users.value = []; return; }
+loading.value = true;
+try {
+// ... fetchJson 可能抛出异常 ...
+} finally {
+loading.value = false; // 没有 catch！拒绝未被捕获
+}
+}
 
-### 1. No authentication on admin/write endpoints
-**File:** `src/viewer/routes/api.ts` — all routes
+load() 函数有 try { ... } finally { ... } 但没有 catch。当 API 调用失败（网络错误、500 等），fetchJson 拒绝 promise，该拒绝从 Vue 的 watch 回调中未被处理地传播出去。finally 块将 loading 重置为 false，因此 UI
+静默地显示"暂无数据"，好像查询成功但没有结果一样——在没有任何提示的情况下误导用户。
 
-The server binds to `0.0.0.0` with no `preHandler` auth hook, no token check, and no IP restriction. Every destructive endpoint is fully public: `POST /api/admin/accounts`, `PATCH /api/admin/accounts/:accountId/groups/:groupId`, `POST /api/messages/send`, `DELETE /api/admin/messages`, `POST /api/admin/refetch-fid-meta`.
-
-Anyone on the same network (or internet if the port is exposed) can send real Weibo messages through a stored account, delete all archived history, and create or modify accounts.
-
----
-
-### 2. `DELETE /api/admin/messages` silently wipes an entire account's history
-**File:** `src/viewer/routes/api.ts` ~line 220
-
-`groupId` is optional. A request with only `accountId` executes `DELETE FROM messages WHERE account_id = ?`, destroying every archived message, asset, and crawl state for that account in a single request with no confirmation and no recovery path.
-
----
-
-### 3. `catchUpGap` accumulates all pages in memory before writing any
-**File:** `src/services/collector-service.ts` ~line 313
-
-Up to 50 pages × N messages are buffered in `allFetched` before the first `persistMessages` call. A process kill or OOM during catch-up loses all data fetched in that run. Because no cursor is advanced until the write, the same pages are re-fetched from scratch on the next startup. `crawlHistory` correctly persists page-by-page; `catchUpGap` should too.
+修复： 添加一个 catch 块来设置错误消息，像 WordCloud.vue 和 KeywordAlertForm.vue 的做法一样。
 
 ---
 
-## High
+🟡 中等严重性
 
-### 4. `shouldStop()` early-return orphans history job in `running` state forever
-**File:** `src/services/collector-service.ts` ~line 405
+2. KeywordAlertForm.vue:83-84 — 过时的介绍文字引用了不存在的环境变量
 
-When the collector shuts down mid-job, the `try` block returns via `if (shouldStop()) return` without calling `completeHistoryJob` or `failHistoryJob`. `claimNextHistoryJob` only picks up `status = 'queued'` rows, so the orphaned job is permanently stuck and never retried or reported as failed.
+需要先设置环境变量 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID。
 
----
-
-### 5. Application errors in `onGroupEvent` trigger a full browser session reload
-**File:** `src/realtime.ts` ~line 190
-
-If `options.onGroupEvent` throws or rejects, the error falls into the Bayeux network-error handler, increments `consecutiveFailures`, and after 3 such failures calls `page.reload()` — destroying and recreating the entire Playwright browser session. A bug in message-processing code should not cause a session reload. The event-processing loop needs its own `try/catch` separate from the network error handler.
+新系统使用基于数据库的 Telegram 机器人配置（通过 upsertTelegramBot / TelegramConfig.vue）。TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID 环境变量在代码库中已经不存在了。用户会错误地认为他们需要设置环境变量，而不是使用管理界面中的
+Telegram 配置标签页。
 
 ---
 
-### 6. `setCachedAsset` double-converts `expiresAt` from milliseconds to seconds
-**File:** `src/db.ts` ~line 551
+3. wordcloud.ts:82 + records.ts:531 — exportMessages 没有 LIMIT，存在 OOM 风险
 
-`getCachedAsset` returns `expiresAt` as Unix seconds. If a caller reads a cached asset and passes `row.expiresAt` back to `setCachedAsset`, the value is divided by 1000 again, producing an expiry timestamp in 1970. Cached assets expire immediately on their second write.
+async exportMessages(opts: { ... }): Promise<Array<...>> {
+// 查询所有匹配的消息，没有 .limit()！
+const rows = await this.db.select(...).from(messages)...execute();
+}
 
----
-
-### 7. `enqueueHistoryJob` has a TOCTOU race that creates duplicate jobs
-**File:** `src/db.ts` ~line 816
-
-`getActiveHistoryJob` (a read) and the subsequent `db.insert(historyJobs)` are separate statements with no surrounding transaction. There is also no unique constraint on `(accountId, groupId)` for active statuses at the DB level. Two concurrent requests can both see no active job and both insert one, creating duplicate crawl jobs for the same group.
+对于高流量群组在较长的日期范围内（例如，一周 50k+ 条消息），这会将所有行加载到内存中，并传递给分词器。存在内存耗尽的风险。应添加一个合理的 LIMIT（例如，10,000），或进行分页。
 
 ---
 
-## Medium
+4. collector-service.ts:402 — 误导性的"发射后不管"注释；阻塞了热路径
 
-### 8. `NaN` query parameters crash SQLite with `datatype mismatch`
-**File:** `src/viewer/routes/api.ts` ~lines 103, 192, 213
+// 在持久化后检查关键词告警（发射后不管 — 错误在内部记录）
+if (result.saved > 0) {
+await Promise.all([refreshTelegramConfig(db), refreshKeywordCache(db)]); // 阻塞！
+const hits = checkKeywords(messages); // 也是同步的
+notifyKeywordHits(group, hits).catch(() => undefined); // 只有这部分是发射后不管
+}
 
-`Number("abc")` = `NaN`; `Math.max(0, NaN)` = `NaN`. Passing `NaN` as a `LIMIT` or `OFFSET` bind parameter to `better-sqlite3` throws `datatype mismatch`, returning a 500. Affected endpoints:
-- `GET /api/users?offset=abc`
-- `GET /api/groups/:groupId/members?offset=abc`
-- `GET /api/message-context?before=abc`
-
----
-
-### 9. `renameAccount` uses raw `BEGIN TRANSACTION` instead of better-sqlite3's `.transaction()` API
-**File:** `src/db.ts` ~line 341
-
-`this.sqlite.exec('BEGIN TRANSACTION')` throws `cannot start a transaction within a transaction` if a caller is already inside a transaction. The `catch` block then attempts `ROLLBACK`, which may also fail if no transaction was actually opened, leaving database state uncertain. Replace with `this.sqlite.transaction(() => { ... })()`.
+注释说"发射后不管"，但代码 await 了两次数据库刷新和 O(n×m) 的关键词扫描 在 火灾后不管部分之前。只有 notifyKeywordHits 调用是真正的发射后不管。这会给每个 persistMessages 调用增加不必要的延迟（在 pollLatest 热路径上每约 5
+秒被调用一次）。
 
 ---
 
-### 10. `completeHistoryJob` always writes `status = 'succeeded'` even when `error` is non-null
-**File:** `src/db.ts` ~lines 898–919
+🟢 低严重性
 
-The `patch` parameter accepts an optional `error` string, but `completeHistoryJob` unconditionally writes `status = 'succeeded'`. A job can end up with both a success status and a non-empty error message, making job history misleading and masking failures from callers.
+5. api.ts:488 — 每个请求都动态导入词云模块
 
----
+const { buildWordCloud } = await import('../../services/wordcloud.js');
 
-### 11. `publishGroupUpdated` after a history job sends a stale `newestMessageId`
-**File:** `src/services/collector-service.ts` ~line 444
-
-`maxMid(lastBatch)` is the highest message ID in the last *backward-crawled* page, which is older than messages already stored in the DB. Frontend listeners that use `newestMessageId` to decide what to fetch next will be pointed at an older message than what already exists, causing redundant re-fetches or incorrect UI state. The correct value is `newestMid` from `crawl_state`.
+这应该在文件顶部进行静态导入。每个词云 API 请求的动态 await import() 会产生不必要的微任务开销。
 
 ---
 
-### 12. `refreshHistoryJobs` re-broadcasts all historical jobs when polling restarts
-**File:** `src/viewer/ws/realtime.ts` ~line 56
+6. collector-service.ts:385 — persistMessages 中未使用的 config 参数
 
-`lastHistoryJobUpdatedAt` is initialised to `0`. If the Redis subscriber drops and `startPollingFallback()` is called again, `listRecentHistoryJobs(0)` returns every job ever stored. All connected clients receive them as if they were fresh updates, corrupting the client's view of job state.
-
----
-
-### 13. Race condition on rapid account switch
-**File:** `frontend/src/viewer/ViewerApp.vue` ~line 61
-
-Two quick account clicks interleave two `await loadGroups()` calls on shared reactive state. The second call's result can overwrite the first before `activeGroupId` is set from `groups.value[0]`, leaving the UI showing one account's groups while loading another account's messages.
-
----
-
-### 14. `onNavigateSearch` can overwrite the intended `activeGroupId`
-**File:** `frontend/src/viewer/ViewerApp.vue` ~line 119
-
-After setting `activeGroupId = result.groupId`, `refreshAccounts()` runs and may reset `activeGroupId = groups.value[0]` if the target group is not found in the freshly-loaded group list. `focusMessageId` still points into the original group but the wrong conversation is displayed, and the focus scroll finds nothing.
-
----
-
-### 15. `hasMoreHistory` never set to `false` when a crawl-job event is missed
-**File:** `frontend/src/composables/useMessages.ts` ~line 79
-
-`hasMoreHistory` is only set to `false` inside `handleHistoryJobUpdate` when `event.exhausted`. If the WebSocket connection is down and the job-completion event is missed, `hasMoreHistory` stays `true` forever. Each subsequent "load older" click submits a new crawl job indefinitely.
-
----
-
-### 16. One `window` keydown listener registered per `AssetRenderer` instance (lightbox)
-**File:** `frontend/src/viewer/AssetRenderer.vue` (recent change)
-
-Each `AssetRenderer` (one per message with assets) registers its own `keydown` listener on `window`. With 100 messages in the list, 100 listeners fire on every keystroke. Additionally, two rapid image clicks can open two stacked lightbox overlays, and Esc only closes one non-deterministically because each instance has its own `lightboxUrl` ref and listener.
-
----
-
-## Low
-
-### 17. `connectWithTimeout` leaks the timeout handle on fast connect
-**File:** `src/event-bus.ts` ~line 50
-
-The `setTimeout` inside `connectWithTimeout` is never `clearTimeout`'d when `client.connect()` wins the race. The dangling timer reference accumulates over many reconnect cycles.
-
----
-
-### 18. Redis `publish` errors silently swallowed
-**File:** `src/event-bus.ts` ~lines 88–95
-
-`await client.publish(...)` can throw if the connection drops between the `isOpen` guard and the actual call (TOCTOU). No `try/catch` means the rejected promise propagates unexpectedly to the caller.
-
----
-
-### 19. WebSocket `error` event not handled — socket can die silently
-**File:** `frontend/src/composables/useWebSocket.ts`
-
-Reconnect logic is wired only to the `close` event. In some environments (e.g. server returns HTTP 4xx on upgrade), `error` fires without a subsequent `close`, leaving the socket silently dead with no reconnect attempt.
-
----
-
-### 20. LIKE wildcards in search terms not escaped
-**File:** `src/db.ts` ~line 1024
-
-User-supplied search terms are wrapped with `%…%` without escaping `%` or `_`. A search for `100%` matches every message. Not a security issue (queries are parameterised) but produces wrong results for any term containing those characters. Requires escaping and an `ESCAPE '\'` clause.
-
----
-
-### 21. `searchTimer` not cleared on component unmount
-**File:** `frontend/src/viewer/ViewerApp.vue` ~line 24
-
-A pending 250 ms debounce timer is never cancelled in `onUnmounted`. If the component is destroyed while a debounce is in flight, the timer fires and calls `loadMessages()` on detached reactive refs, sending a spurious network request.
+config: AppConfig 被传递给 persistMessages 的 4 个调用点（第 424、450、461、577 行），但在函数体（第 383-412 行）中从未被读取。死参数——如果它永远不被使用，应该移除，以避免给维护者带来错误的依赖印象。

@@ -1,5 +1,7 @@
 import { and, asc, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Pool } from 'pg';
 import { rootLogger } from '../logger.js';
 import {
@@ -36,28 +38,17 @@ export abstract class ChatDatabaseBase {
     await this.pool.end();
   }
 
+  private executeSqlFile(filename: string): Promise<void[]> {
+    const sqlFile = readFileSync(join(process.cwd(), 'drizzle-pg', filename), 'utf8');
+    const statements = sqlFile
+      .split('--> statement-breakpoint')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return Promise.all(statements.map((statement) => this.pool.query(statement).then(() => undefined)));
+  }
+
   protected async bootstrap(): Promise<void> {
-    // Database was baselined from a SQLite → PostgreSQL migration.
-    // Most schema is assumed to exist already, but a few additive columns are
-    // cheap and safe to backfill here so older deployments can start up
-    // without manual intervention.
-    await this.db.execute(sql`
-      ALTER TABLE telegram_bots
-      ADD COLUMN IF NOT EXISTS target_chats text DEFAULT '' NOT NULL
-    `);
-    await this.db.execute(sql`
-      ALTER TABLE telegram_bots
-      ADD COLUMN IF NOT EXISTS keywords text DEFAULT '' NOT NULL
-    `);
-    await this.db.execute(sql`
-      ALTER TABLE telegram_bots
-      ADD COLUMN IF NOT EXISTS message_template text DEFAULT '' NOT NULL
-    `);
-    await this.db.execute(sql`
-      UPDATE telegram_bots
-      SET target_chats = chat_id
-      WHERE target_chats = '' AND chat_id <> ''
-    `);
+    await this.executeSqlFile('bootstrap_telegram.sql');
   }
 
   protected async first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {

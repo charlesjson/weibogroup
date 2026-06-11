@@ -1,0 +1,171 @@
+<script setup lang="ts">
+import { ref, computed, watch } from 'vue';
+import type { Account, Group } from '../types';
+import { fetchJson } from '../utils/api';
+import { formatTime, fallbackAvatar } from '../utils/format';
+import { proxiedAvatarUrl } from '../utils/assets';
+
+const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
+
+interface UserStat {
+  uid: string | null;
+  screenName: string | null;
+  msgCount: number;
+  lastMessageTime: number | null;
+}
+
+const filterAccountId = ref('');
+const filterGroupId = ref('');
+const users = ref<UserStat[]>([]);
+const loading = ref(false);
+
+const filteredGroups = computed(() =>
+  filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
+);
+
+watch(() => filterAccountId.value, () => { filterGroupId.value = ''; });
+
+async function load() {
+  if (!filterAccountId.value) { users.value = []; return; }
+  loading.value = true;
+  try {
+    const params = new URLSearchParams({ accountId: filterAccountId.value });
+    if (filterGroupId.value) params.set('groupId', filterGroupId.value);
+    const data = await fetchJson<{ users: UserStat[] }>(`/api/admin/stats/users?${params}`);
+    users.value = data.users ?? [];
+  } finally {
+    loading.value = false;
+  }
+}
+
+watch([filterAccountId, filterGroupId], load);
+
+function label(name: string | null, uid: string | null): string {
+  return name || uid || '未知';
+}
+</script>
+
+<template>
+  <div class="user-stats">
+    <div class="controls">
+      <select v-model="filterAccountId" class="filter-select">
+        <option value="">选择账号</option>
+        <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+          {{ a.screenName ?? a.label ?? a.accountId }}
+        </option>
+      </select>
+      <select v-model="filterGroupId" class="filter-select" :disabled="!filterAccountId">
+        <option value="">全部群组</option>
+        <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
+      </select>
+    </div>
+
+    <div v-if="!filterAccountId" class="empty">请选择账号查看发言统计</div>
+    <div v-else-if="loading" class="empty">加载中…</div>
+    <div v-else-if="!users.length" class="empty">暂无数据</div>
+    <div v-else class="table-wrap">
+      <table class="stats-table">
+        <thead>
+          <tr>
+            <th style="width:40px">#</th>
+            <th style="width:36px"></th>
+            <th>用户</th>
+            <th>UID</th>
+            <th class="num">发言数</th>
+            <th>最后发言</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="(u, i) in users" :key="u.uid ?? `null-${i}`">
+            <td class="rank">{{ i + 1 }}</td>
+            <td>
+              <img
+                class="row-avatar"
+                :src="proxiedAvatarUrl(filterAccountId, undefined) || fallbackAvatar(u.screenName)"
+                :alt="u.screenName ?? ''"
+              />
+            </td>
+            <td>
+              <span class="row-name">{{ label(u.screenName, u.uid) }}</span>
+            </td>
+            <td class="uid-cell">{{ u.uid ?? '—' }}</td>
+            <td class="num msg-count">{{ u.msgCount.toLocaleString() }}</td>
+            <td class="time-cell">{{ u.lastMessageTime ? formatTime(u.lastMessageTime) : '—' }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.user-stats { display: grid; gap: 12px; }
+
+.controls { display: flex; gap: 8px; }
+
+.filter-select {
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 13px;
+  background: white;
+  color: var(--color-ink);
+}
+
+.filter-select:disabled { opacity: 0.5; }
+
+.empty { text-align: center; padding: 40px; color: var(--color-muted); font-size: 13px; }
+
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: white;
+}
+
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.stats-table th {
+  text-align: left;
+  padding: 8px 12px;
+  color: var(--color-muted);
+  font-weight: 600;
+  font-size: 12px;
+  border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
+  background: var(--color-wash);
+}
+
+.stats-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--color-line);
+  vertical-align: middle;
+}
+
+.stats-table tr:last-child td { border-bottom: none; }
+.stats-table tr:hover { background: var(--color-wash); }
+
+.rank { color: var(--color-muted); font-weight: 600; text-align: center; }
+
+.row-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  background: var(--color-wash);
+}
+
+.row-name { font-weight: 500; }
+
+.uid-cell { color: var(--color-muted); font-family: monospace; font-size: 12px; }
+
+.num { text-align: right; }
+.msg-count { font-weight: 700; color: var(--color-accent); font-size: 14px; }
+
+.time-cell { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+</style>

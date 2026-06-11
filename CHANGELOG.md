@@ -1,7 +1,77 @@
 # Changelog
 
-All notable changes to this project are documented here. The format is based on
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to this project are documented here.
+
+## [2026-06-11]
+
+### Changed
+
+- **SQLite → PostgreSQL.** Replaced better-sqlite3 with pg + Drizzle node-postgres.
+  All tables, indexes, and queries migrated. Tests run against real PostgreSQL with
+  isolated temporary schemas.
+- **Configuration.** Removed `databasePath` and `sqliteImportPath` fields. Added
+  `redisConnectTimeoutMs`. All config examples updated.
+- **Database layer split.** Single 1600-line `src/db.ts` split into
+  `src/db/schema.ts`, `src/db/base.ts`, `src/db/accounts.ts`, `src/db/users.ts`,
+  `src/db/records.ts`, `src/db/types.ts`, `src/db/shared.ts`, `src/db/testing.ts`,
+  `src/db/index.ts`.
+- **File structure reorganized.** Moved files into domain-grouped directories:
+  - `src/app/` — entry points (collector.ts, viewer.ts)
+  - `src/weibo/` — all Weibo domain logic (api, urls, normalizer, persist,
+    classifier, realtime, browser)
+  - `src/services/` — long-running services (collector, viewer, profile-scraper,
+    group-tracking)
+  - `src/tools/` — one-shot CLI scripts (history-crawl, history-crawler,
+    probe-history, research)
+  - `src/utils/` — pure utilities (helpers, message-id, navigation)
+- **Logger.** All `console.log`/`warn`/`error` replaced with pino structured
+  logger across the entire codebase.
+- **Utility deduplication.** `isRecord`, `asStr`, `asInt`, `asString`, `parseLimit`
+  extracted to `src/utils/helpers.ts`. All modules now import from a single source.
+- **Realtime module.** `onStatus`/`onError` string callbacks replaced with pino
+  Logger instance for structured logging.
+- **Docker improvements.** Removed better-sqlite3 build dependencies (python3,
+  make, g++) and old `drizzle/` directory from Dockerfiles. PostgreSQL port
+  exposed on `127.0.0.1:5432`.
+
+### Added
+
+- **Profile scraper rewrite.** Replaced IM-web API calls (`users/show.json` 403,
+  `career.json` 502) with weibo.com internal AJAX endpoints
+  (`/ajax/profile/info` + `/ajax/profile/detail`). Banned/deleted accounts are
+  now marked with a sentinel value instead of being retried forever.
+- **Slow history crawl script.** `npm run history` walks backwards from the oldest
+  known message (currently 2026-05-29 23:53 UTC) with random pacing. Ctrl+C safe
+  — cursor is persisted after every page.
+- **Redis timeout configurable.** `redisConnectTimeoutMs` in config files, used
+  by both event-bus and asset-cache.
+- **Shared utility functions.** `src/utils/helpers.ts` — `isRecord`, `asStr`,
+  `asInt`, `asString`, `parseLimit`.
+
+### Fixed
+
+- **`upsertAsset` no-op updates.** Added `setWhere` change detection — assets
+  with identical data are no longer unnecessarily UPDATE'd.
+- **`createSession` double query.** INSERT now uses `.returning()` instead of a
+  follow-up SELECT.
+- **`assetsForRows` query optimization.** Chained `OR` conditions replaced with
+  `(a, g, m) IN (...)` tuples for better PostgreSQL query plans.
+- **Fetch semaphore timeout.** `acquireFetchSlot` in weibo-client.ts now has a
+  15-second timeout to prevent deadlocks.
+- **`listUidsNeedingProfileScrape`** now catches legacy empty-user `rawJson`
+  so previously-failed profiles are re-scraped.
+- **`updateState` dead parameter.** Removed unused `newestMid` (sessionNewest
+  is intentionally immutable).
+- **Testing schema leak.** `db.close()` failure no longer skips test schema
+  cleanup.
+- **Duplicate `isRecord` definitions.** Removed local copies from classifier.ts
+  and api.ts.
+- **Dead code removal.** Removed `maxMessageId`, `sortMessageIds` (unused).
+  Deleted `pg-mem` dependency and old `drizzle/` migration directory.
+- **`@types/pg` moved** from dependencies to devDependencies.
+- **`messageKey` separator** changed from `:` to `\0` to prevent collision.
+- **API schema** for `/api/messages/window` now declares all query parameters.
+- **Drizzle config** schema path updated to `src/db/schema.ts`.
 
 ## [2026-06-06]
 
@@ -15,9 +85,8 @@ All notable changes to this project are documented here. The format is based on
   `users` table.
 - **Account cards with group drill-down.** Logged-in Weibo accounts are rendered
   as cards. Each card shows the account's groups together with their
-  message-scraping status (开始抓取 / 停止抓取), and a 查看成员 action expands the
-  group inline to page through every member captured in that group, opening a
-  profile modal on click.
+  message-scraping status, and a 查看成员 action expands the group inline to page
+  through every member captured in that group, opening a profile modal on click.
 
 ### Fixed
 

@@ -365,6 +365,7 @@ async function notifyKeywordHits(
     if (!content) continue;
     const fromUser = msg.from_user as Record<string, unknown> | undefined;
     const senderName = String(fromUser?.screen_name ?? fromUser?.name ?? msg.from_uid ?? '');
+    const deliveries: Promise<void>[] = [];
     for (const bot of tgBots) {
       // Filter by account
       if (bot.filterAccounts) {
@@ -386,15 +387,16 @@ async function notifyKeywordHits(
       if (targets.length === 0) continue;
 
       for (const target of targets) {
-        await sendTelegramAlert(bot.botToken, target, {
+        deliveries.push(sendTelegramAlert(bot.botToken, target, {
           matchedKeywords,
           senderName,
           content: String(msg.content || ''),
           groupName: group.name,
           messageTime: typeof msg.time === 'number' ? msg.time : Math.floor(Date.now() / 1000),
-        }, bot.proxy, bot.messageTemplate);
+        }, bot.proxy, bot.messageTemplate));
       }
     }
+    if (deliveries.length > 0) await Promise.allSettled(deliveries);
   }
 }
 

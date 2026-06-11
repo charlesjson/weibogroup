@@ -36,6 +36,10 @@ import {
 import { nowEpochSql } from './shared.js';
 
 export class ChatDatabaseRecords extends ChatDatabaseUsers {
+  private escapeLikePattern(value: string): string {
+    return value.replace(/[%_\\]/g, '\\$&');
+  }
+
   async upsertUser(user: StoredUser): Promise<void> {
     await this.db
       .insert(users)
@@ -753,15 +757,23 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     if (query.search?.trim()) {
       const parsed = this.parseSearchQuery(query.search);
       for (const senderTerm of parsed.senderTerms) {
-        const senderSubq = this.db.select({ uid: users.uid }).from(users).where(like(users.screenName, `%${senderTerm}%`));
-        conditions.push(or(like(messages.senderName, `%${senderTerm}%`), inArray(messages.senderUid, senderSubq)));
+        const senderPattern = `%${this.escapeLikePattern(senderTerm)}%`;
+        const senderSubq = this.db
+          .select({ uid: users.uid })
+          .from(users)
+          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
+        conditions.push(or(
+          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
+          inArray(messages.senderUid, senderSubq),
+        ));
       }
       for (const textTerm of parsed.textTerms) {
+        const textPattern = `%${this.escapeLikePattern(textTerm)}%`;
         conditions.push(or(
-          like(messages.content, `%${textTerm}%`),
-          like(messages.senderName, `%${textTerm}%`),
-          like(messages.senderUid, `%${textTerm}%`),
-          like(messages.rawJson, `%${textTerm}%`),
+          sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.rawJson} LIKE ${textPattern} ESCAPE '\\'`,
         ));
       }
     }
