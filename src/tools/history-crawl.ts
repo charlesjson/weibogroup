@@ -41,34 +41,75 @@ function fmtTime(seconds: number | undefined): string {
   return new Date(seconds * 1000).toISOString().replace('T', ' ').slice(0, 19);
 }
 
+// ── CLI args ────────────────────────────────────────────────────────────────────
+
+function getArg(name: string): string | undefined {
+  const eq = process.argv.find((a) => a.startsWith(`--${name}=`));
+  if (eq) return eq.slice(name.length + 3);
+  const idx = process.argv.indexOf(`--${name}`);
+  return idx >= 0 ? process.argv[idx + 1] : undefined;
+}
+
 // ── Main ───────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
   const noHeadless = process.argv.includes('--no-headless') || process.argv.includes('--headed');
+  const cliAccount = getArg('account');
+  const cliGroup = getArg('group');
 
   const config = loadConfig();
   if (noHeadless) config.headless = false;
 
   // When running outside Docker, the config's databaseUrl may point to a
   // container hostname (e.g. "postgres") that doesn't resolve from the host.
-  // Allow overriding it via environment variable.
-  const databaseUrl = process.env.WEIBO_CHAT_DB_URL
+  // Allow overriding via environment variable, or auto-rewrite postgres → 127.0.0.1.
+  let databaseUrl = process.env.WEIBO_CHAT_DB_URL
     || process.env.DATABASE_URL
     || config.databaseUrl;
+  if (!process.env.WEIBO_CHAT_DB_URL && !process.env.DATABASE_URL) {
+    try { new URL(databaseUrl); } catch { /* let it fail at connect time */ }
+    const u = new URL(databaseUrl);
+    if (u.hostname === 'postgres') {
+      u.hostname = '127.0.0.1';
+      databaseUrl = u.toString();
+    }
+  }
 
   log.info({ databaseUrl }, 'connecting');
 
   const db = await ChatDatabase.open(databaseUrl);
 
-  // ── Resolve account + group ────────────────────────────────────────────────
-  const accountId = String((await db.listAccounts())[0]?.accountId ?? '');
+  // ── Resolve account ─────────────────────────────────────────────────────────
+  const accounts = await db.listAccounts();
+  let accountId: string;
+  if (cliAccount) {
+    const match = accounts.find((r) =>
+      String(r.accountId) === cliAccount ||
+      String(r.screenName || '') === cliAccount ||
+      String(r.label || '') === cliAccount,
+    );
+    if (!match) throw new Error(`Account "${cliAccount}" not found. Available: ${accounts.map((r) => `${r.accountId} (${r.screenName || r.label})`).join(', ')}`);
+    accountId = String(match.accountId);
+  } else {
+    accountId = String(accounts[0]?.accountId ?? '');
+  }
   if (!accountId) throw new Error('No accounts in database. Run collector first.');
 
+  // ── Resolve group ───────────────────────────────────────────────────────────
   const tracked = await db.trackedGroups(accountId);
   if (!tracked.length) throw new Error(`No tracked groups for account ${accountId}.`);
 
-  const group = tracked[0];
+  let group = tracked[0];
+  if (cliGroup) {
+    const match = tracked.find((g) =>
+      g.groupId === cliGroup ||
+      g.name === cliGroup ||
+      g.name.includes(cliGroup),
+    );
+    if (!match) throw new Error(`Group "${cliGroup}" not found for account ${accountId}. Available: ${tracked.map((g) => `${g.groupId} (${g.name})`).join(', ')}`);
+    group = match;
+  }
   const groupId = group.groupId;
   const groupName = group.name;
 

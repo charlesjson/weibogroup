@@ -1,7 +1,5 @@
-import { join } from 'node:path';
 import { and, asc, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
 import {
   groups,
@@ -28,8 +26,8 @@ export abstract class ChatDatabaseBase {
   }
 
   protected async bootstrap(): Promise<void> {
-    const migrationsFolder = join(__dirname, '..', '..', 'drizzle-pg');
-    await migrate(this.db, { migrationsFolder });
+    // Database was baselined from a SQLite → PostgreSQL migration.
+    // Tables and indexes already exist — no auto-migration needed.
   }
 
   protected async first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {
