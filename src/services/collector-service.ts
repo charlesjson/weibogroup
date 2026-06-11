@@ -10,6 +10,7 @@ import { runGroupProfileSync } from '../user-profile-scraper.js';
 import { gotoWithRetry, sleep } from '../utils/navigation.js';
 import { compareMessageId } from '../utils/message-id.js';
 import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
+import { syncConfiguredGroupTracking } from './group-tracking.js';
 
 interface RuntimeAccount {
   id: string;
@@ -62,8 +63,11 @@ async function seedConfigAccounts(db: ChatDatabase, config: AppConfig): Promise<
 
     for (const group of account.targetGroups || []) {
       if (!group.id) continue;
-      await db.upsertGroup(effectiveId, group.id, group.name, undefined, group.tracked !== false);
-      if (group.tracked !== false) await db.setGroupTracked(effectiveId, group.id, true);
+      await syncConfiguredGroupTracking(db, effectiveId, {
+        id: group.id,
+        name: group.name,
+        tracked: group.tracked,
+      });
     }
   }
 }
@@ -146,8 +150,11 @@ async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeA
 
   for (const group of account.configuredGroups) {
     if (!group.id) continue;
-    await db.upsertGroup(account.id, group.id, group.name, undefined, group.tracked !== false);
-    if (group.tracked !== false) await db.setGroupTracked(account.id, group.id, true);
+    await syncConfiguredGroupTracking(db, account.id, {
+      id: group.id,
+      name: group.name,
+      tracked: group.tracked,
+    });
   }
 
   const pruned = await db.pruneNonGroupConversations(account.id);
@@ -175,8 +182,11 @@ async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccou
   for (const group of account.configuredGroups) {
     const resolved = await resolveConfiguredGroup(page, account, group);
     log.info({ groupId: resolved.id, name: resolved.name }, 'configured group resolved');
-    await db.upsertGroup(account.id, resolved.id, resolved.name, undefined, group.tracked !== false);
-    if (group.tracked !== false) await db.setGroupTracked(account.id, resolved.id, true);
+    await syncConfiguredGroupTracking(db, account.id, {
+      id: resolved.id,
+      name: resolved.name,
+      tracked: group.tracked,
+    });
   }
 
   const groups = (await db.trackedGroups(account.id)).map((group) => ({

@@ -17,7 +17,6 @@
     }
   ],
   "databaseUrl": "postgres://postgres:postgres@localhost:5432/weibogroup",
-  "sqliteImportPath": "data/weibo-chat.sqlite",
   "captureDir": "captures",
   "targetGroups": [
     {

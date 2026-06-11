@@ -1,18 +1,19 @@
 /**
  * Integration tests for weibo/persist.ts — shared message persistence helper.
- * Runs against in-memory SQLite (same pattern as db.test.ts).
+ * Runs against an in-memory PostgreSQL-compatible database (same pattern as db.test.ts).
  *   npx tsx --test src/weibo/persist.test.ts
  */
 import { describe, test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatDatabase } from '../db.js';
+import { createTestDatabase } from '../db/testing.js';
 import { persistBatch } from './persist.js';
 import type { WeiboMessage } from '../weibo-api.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 async function makeDb(): Promise<ChatDatabase> {
-  return ChatDatabase.open(':memory:');
+  return createTestDatabase();
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
@@ -75,7 +76,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Only one row should exist (upsert, not duplicate insert)
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '1');
 
@@ -90,7 +91,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
 
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, 'revised');
 
@@ -120,7 +121,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
 
     // User data lands in the `users` table — verify via message senderName resolution
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].senderUid, 'u99');
     assert.equal(msgs[0].senderName, 'Charlie');
@@ -273,7 +274,7 @@ describe('persistBatch edge cases', () => {
     assert.equal(result.oldestMid, '77');
 
     // Verify the message actually landed in the DB
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '77');
     assert.equal(msgs[0].content, 'no sender');
@@ -298,7 +299,7 @@ describe('persistBatch edge cases', () => {
     const result = await persistBatch(db, 'acc1', 'g1', [sysMsg]);
     assert.equal(result.saved, 1);
 
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageKind, 'system_notice');
     assert.equal(Number(msgs[0].isSystem), 1);
@@ -316,7 +317,7 @@ describe('persistBatch edge cases', () => {
     ]);
 
     assert.equal(result.saved, 1);
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs[0].messageKind, 'user_message');
     assert.equal(Number(msgs[0].isSystem), 0);
 
@@ -361,7 +362,7 @@ describe('persistBatch DB integrity', () => {
       rawMsg('30', 30000, 'u1', 'Alice', 'third'),
     ]);
 
-    const msgs = db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 3);
     assert.equal(msgs[0].messageId, '10'); // ASC order
     assert.equal(msgs[2].messageId, '30');

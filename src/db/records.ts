@@ -13,11 +13,10 @@ import {
   userProfiles,
   users,
 } from '../schema.js';
-import { ChatDatabaseBase } from './base.js';
+import { ChatDatabaseUsers } from './users.js';
 import {
   mapCrawlSessionRow,
   mapHistoryJobRow,
-  USER_PROFILE_FIELDS,
   type CachedAsset,
   type CrawlSessionRecord,
   type GapRecord,
@@ -31,238 +30,10 @@ import {
   type StoredAsset,
   type StoredMessage,
   type StoredUser,
-  type StoredUserProfile,
 } from './types.js';
+import { nowEpochSql } from './shared.js';
 
-const nowEpochSql = sql<number>`extract(epoch from now())::int`;
-
-export class ChatDatabaseRecords extends ChatDatabaseBase {
-  async upsertAccount(account: StoredAccount): Promise<void> {
-    await this.db
-      .insert(accounts)
-      .values({
-        accountId: account.accountId,
-        configId: account.configId ?? null,
-        label: account.label ?? null,
-        profileDir: account.profileDir,
-        uid: account.uid ?? null,
-        screenName: account.screenName ?? null,
-        avatarUrl: account.avatarUrl ?? null,
-        enabled: account.enabled === false ? 0 : 1,
-        rawJson: account.rawJson == null ? null : JSON.stringify(account.rawJson),
-        updatedAt: nowEpochSql,
-      })
-      .onConflictDoUpdate({
-        target: accounts.accountId,
-        set: {
-          configId: sql`coalesce(excluded.config_id, accounts.config_id)`,
-          label: sql`coalesce(excluded.label, accounts.label)`,
-          profileDir: sql`excluded.profile_dir`,
-          uid: sql`coalesce(excluded.uid, accounts.uid)`,
-          screenName: sql`coalesce(excluded.screen_name, accounts.screen_name)`,
-          avatarUrl: sql`coalesce(excluded.avatar_url, accounts.avatar_url)`,
-          enabled: sql`excluded.enabled`,
-          rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
-          updatedAt: nowEpochSql,
-        },
-      })
-      .execute();
-  }
-
-  async updateAccountCookies(accountId: string, cookies: unknown): Promise<void> {
-    await this.db
-      .update(accounts)
-      .set({ cookiesJson: JSON.stringify(cookies), updatedAt: nowEpochSql })
-      .where(eq(accounts.accountId, accountId))
-      .execute();
-  }
-
-  async listAccounts(): Promise<Array<Record<string, unknown>>> {
-    return this.db
-      .select({
-        accountId: accounts.accountId,
-        configId: accounts.configId,
-        label: accounts.label,
-        profileDir: accounts.profileDir,
-        uid: accounts.uid,
-        screenName: accounts.screenName,
-        avatarUrl: accounts.avatarUrl,
-        enabled: accounts.enabled,
-        groupCount: sql<number>`count(distinct ${groups.groupId})`,
-        messageCount: sql<number>`count(distinct ${messages.groupId} || ':' || ${messages.messageId})`,
-      })
-      .from(accounts)
-      .leftJoin(groups, eq(groups.accountId, accounts.accountId))
-      .leftJoin(messages, eq(messages.accountId, accounts.accountId))
-      .groupBy(accounts.accountId)
-      .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
-      .execute() as Promise<Array<Record<string, unknown>>>;
-  }
-
-  async getAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
-    return this.first(this.db
-      .select({
-        accountId: accounts.accountId,
-        configId: accounts.configId,
-        label: accounts.label,
-        profileDir: accounts.profileDir,
-        uid: accounts.uid,
-        screenName: accounts.screenName,
-        avatarUrl: accounts.avatarUrl,
-        enabled: accounts.enabled,
-        cookiesJson: accounts.cookiesJson,
-      })
-      .from(accounts)
-      .where(eq(accounts.accountId, accountId))
-      .limit(1));
-  }
-
-  async getAccountByConfigId(configId: string): Promise<Record<string, unknown> | undefined> {
-    return this.first(this.db
-      .select({ accountId: accounts.accountId, configId: accounts.configId })
-      .from(accounts)
-      .where(eq(accounts.configId, configId))
-      .limit(1));
-  }
-
-  async renameAccount(oldId: string, newId: string): Promise<void> {
-    if (oldId === newId) return;
-    await this.db.transaction(async (tx) => {
-      await tx.update(groups).set({ accountId: newId }).where(eq(groups.accountId, oldId)).execute();
-      await tx.update(messages).set({ accountId: newId }).where(eq(messages.accountId, oldId)).execute();
-      await tx.update(users).set({ accountId: newId }).where(eq(users.accountId, oldId)).execute();
-      await tx.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).execute();
-      await tx.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).execute();
-      await tx.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).execute();
-      await tx.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).execute();
-    });
-  }
-
-  async upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): Promise<void> {
-    await this.db
-      .insert(groups)
-      .values({
-        accountId,
-        groupId,
-        name,
-        tracked: tracked ? 1 : 0,
-        rawJson: rawJson == null ? null : JSON.stringify(rawJson),
-        updatedAt: nowEpochSql,
-      })
-      .onConflictDoUpdate({
-        target: [groups.accountId, groups.groupId],
-        set: {
-          name: sql`excluded.name`,
-          tracked: sql`CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END`,
-          rawJson: sql`coalesce(excluded.raw_json, groups.raw_json)`,
-          updatedAt: nowEpochSql,
-        },
-      })
-      .execute();
-  }
-
-  async setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
-    await this.db
-      .update(groups)
-      .set({ tracked: tracked ? 1 : 0, updatedAt: nowEpochSql })
-      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
-      .execute();
-  }
-
-  async listGroups(accountId?: string): Promise<Array<Record<string, unknown>>> {
-    const latestSessionSq = this.db
-      .select({
-        maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
-        accountId: crawlSessions.accountId,
-        groupId: crawlSessions.groupId,
-      })
-      .from(crawlSessions)
-      .groupBy(crawlSessions.accountId, crawlSessions.groupId)
-      .as('latest_sess');
-
-    return this.db
-      .select({
-        accountId: groups.accountId,
-        groupId: groups.groupId,
-        name: groups.name,
-        tracked: groups.tracked,
-        messageCount: sql<number>`count(${messages.messageId})`,
-        firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
-        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
-        newestMid: crawlSessions.sessionNewest,
-        oldestMid: crawlSessions.sessionOldest,
-        lastPollAt: crawlSessions.lastPollAt,
-        gapFilledAt: crawlSessions.gapFilledAt,
-      })
-      .from(groups)
-      .leftJoin(
-        messages,
-        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
-      )
-      .leftJoin(latestSessionSq, and(
-        eq(latestSessionSq.accountId, groups.accountId),
-        eq(latestSessionSq.groupId, groups.groupId),
-      ))
-      .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
-      .where(accountId ? eq(groups.accountId, accountId) : undefined)
-      .groupBy(
-        groups.accountId,
-        groups.groupId,
-        groups.name,
-        groups.tracked,
-        crawlSessions.sessionNewest,
-        crawlSessions.sessionOldest,
-        crawlSessions.lastPollAt,
-        crawlSessions.gapFilledAt,
-      )
-      .orderBy(asc(groups.name))
-      .execute() as Promise<Array<Record<string, unknown>>>;
-  }
-
-  async listGroupRealtimeStates(accountId?: string): Promise<GroupRealtimeState[]> {
-    const rows = await this.db
-      .select({
-        accountId: groups.accountId,
-        groupId: groups.groupId,
-        messageCount: sql<number>`count(${messages.messageId})`,
-        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
-        newestMessageId: sql<string | null>`(
-          SELECT ${messages.messageId}
-          FROM ${messages}
-          WHERE ${messages.accountId} = ${groups.accountId}
-            AND ${messages.groupId} = ${groups.groupId}
-            AND ${messages.isDeleted} = 0
-          ORDER BY ${messages.messageTime} DESC, ${this.messageIdOrderExpr(messages.messageId)} DESC
-          LIMIT 1
-        )`,
-      })
-      .from(groups)
-      .leftJoin(
-        messages,
-        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
-      )
-      .where(accountId ? eq(groups.accountId, accountId) : undefined)
-      .groupBy(groups.accountId, groups.groupId)
-      .orderBy(asc(groups.accountId), asc(groups.groupId))
-      .execute();
-    return rows.map((row) => ({
-      accountId: String(row.accountId),
-      groupId: String(row.groupId),
-      newestMessageId: row.newestMessageId == null ? undefined : String(row.newestMessageId),
-      lastMessageTime: row.lastMessageTime == null ? undefined : Number(row.lastMessageTime),
-      messageCount: Number(row.messageCount || 0),
-    }));
-  }
-
-  async trackedGroups(accountId: string): Promise<Array<{ accountId: string; groupId: string; name: string }>> {
-    return this.db
-      .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
-      .from(groups)
-      .where(and(eq(groups.accountId, accountId), eq(groups.tracked, 1)))
-      .orderBy(asc(groups.name))
-      .execute();
-  }
-
+export class ChatDatabaseRecords extends ChatDatabaseUsers {
   async upsertUser(user: StoredUser): Promise<void> {
     await this.db
       .insert(users)
@@ -329,17 +100,17 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
           updatedAt: nowEpochSql,
         },
         setWhere: sql`
-          ${messages.messageTime} IS DISTINCT FROM excluded.message_time
-          OR ${messages.senderUid} IS DISTINCT FROM excluded.sender_uid
-          OR ${messages.senderName} IS DISTINCT FROM excluded.sender_name
-          OR ${messages.content} IS DISTINCT FROM excluded.content
-          OR ${messages.messageType} IS DISTINCT FROM excluded.message_type
-          OR ${messages.subType} IS DISTINCT FROM excluded.sub_type
-          OR ${messages.mediaType} IS DISTINCT FROM excluded.media_type
-          OR ${messages.recallStatus} IS DISTINCT FROM excluded.recall_status
-          OR ${messages.isSystem} IS DISTINCT FROM excluded.is_system
-          OR ${messages.messageKind} IS DISTINCT FROM excluded.message_kind
-          OR ${messages.rawJson} IS DISTINCT FROM excluded.raw_json
+          coalesce(${messages.messageTime}::text, '__null__') <> coalesce(excluded.message_time::text, '__null__')
+          OR coalesce(${messages.senderUid}::text, '__null__') <> coalesce(excluded.sender_uid::text, '__null__')
+          OR coalesce(${messages.senderName}::text, '__null__') <> coalesce(excluded.sender_name::text, '__null__')
+          OR coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
+          OR coalesce(${messages.messageType}::text, '__null__') <> coalesce(excluded.message_type::text, '__null__')
+          OR coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
+          OR coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
+          OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
+          OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
+          OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
+          OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
         `,
       })
       .execute();
@@ -396,161 +167,6 @@ export class ChatDatabaseRecords extends ChatDatabaseBase {
     const now = Math.floor(Date.now() / 1000);
     const result = await this.db.delete(proxyCache).where(lte(proxyCache.expiresAt, now)).execute();
     return Number(result.rowCount || 0);
-  }
-
-  async upsertUserProfile(profile: StoredUserProfile): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
-    await this.db
-      .insert(userProfiles)
-      .values({
-        uid: profile.uid,
-        screenName: profile.screenName ?? null,
-        gender: profile.gender ?? null,
-        birthday: profile.birthday ?? null,
-        location: profile.location ?? null,
-        education: profile.education ?? null,
-        workExperience: profile.workExperience ?? null,
-        sunshineCredit: profile.sunshineCredit ?? null,
-        registeredAt: profile.registeredAt ?? null,
-        statusesCount: profile.statusesCount ?? null,
-        friendsCount: profile.friendsCount ?? null,
-        followersCount: profile.followersCount ?? null,
-        description: profile.description ?? null,
-        profileUrl: profile.profileUrl ?? null,
-        avatarUrl: profile.avatarUrl ?? null,
-        avatarHdUrl: profile.avatarHdUrl ?? null,
-        weiboLevel: profile.weiboLevel ?? null,
-        memberLevel: profile.memberLevel ?? null,
-        verified: (profile.verified ?? null) as unknown as number,
-        verifiedType: profile.verifiedType ?? null,
-        verifiedReason: profile.verifiedReason ?? null,
-        rawJson: profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
-        scrapedAt: now,
-        updatedAt: now,
-      })
-      .onConflictDoUpdate({
-        target: userProfiles.uid,
-        set: {
-          screenName: sql`coalesce(excluded.screen_name, user_profiles.screen_name)`,
-          gender: sql`coalesce(excluded.gender, user_profiles.gender)`,
-          birthday: sql`coalesce(excluded.birthday, user_profiles.birthday)`,
-          location: sql`coalesce(excluded.location, user_profiles.location)`,
-          education: sql`coalesce(excluded.education, user_profiles.education)`,
-          workExperience: sql`coalesce(excluded.work_experience, user_profiles.work_experience)`,
-          sunshineCredit: sql`coalesce(excluded.sunshine_credit, user_profiles.sunshine_credit)`,
-          registeredAt: sql`coalesce(excluded.registered_at, user_profiles.registered_at)`,
-          statusesCount: sql`coalesce(excluded.statuses_count, user_profiles.statuses_count)`,
-          friendsCount: sql`coalesce(excluded.friends_count, user_profiles.friends_count)`,
-          followersCount: sql`coalesce(excluded.followers_count, user_profiles.followers_count)`,
-          description: sql`coalesce(excluded.description, user_profiles.description)`,
-          profileUrl: sql`coalesce(excluded.profile_url, user_profiles.profile_url)`,
-          avatarUrl: sql`coalesce(excluded.avatar_url, user_profiles.avatar_url)`,
-          avatarHdUrl: sql`coalesce(excluded.avatar_hd_url, user_profiles.avatar_hd_url)`,
-          weiboLevel: sql`coalesce(excluded.weibo_level, user_profiles.weibo_level)`,
-          memberLevel: sql`coalesce(excluded.member_level, user_profiles.member_level)`,
-          verified: sql`coalesce(excluded.verified, user_profiles.verified)`,
-          verifiedType: sql`coalesce(excluded.verified_type, user_profiles.verified_type)`,
-          verifiedReason: sql`coalesce(excluded.verified_reason, user_profiles.verified_reason)`,
-          rawJson: sql`coalesce(excluded.raw_json, user_profiles.raw_json)`,
-          scrapedAt: sql`excluded.scraped_at`,
-          updatedAt: sql`excluded.updated_at`,
-        },
-      })
-      .execute();
-  }
-
-  async getUserProfile(uid: string): Promise<Record<string, unknown> | undefined> {
-    return this.first(this.db
-      .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
-      .from(userProfiles)
-      .where(eq(userProfiles.uid, uid))
-      .limit(1));
-  }
-
-  async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {
-    const { groupId, accountId } = options;
-    if (groupId && accountId) {
-      const row = await this.first(this.db
-        .select({ cnt: sql<number>`count(*)` })
-        .from(groupMembers)
-        .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
-        .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-        .limit(1));
-      return Number(row?.cnt ?? 0);
-    }
-    const row = await this.first(this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1));
-    return Number(row?.cnt ?? 0);
-  }
-
-  async listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<Record<string, unknown>>> {
-    const { groupId, accountId, limit = 200, offset = 0 } = options;
-    if (groupId && accountId) {
-      return this.db
-        .select(USER_PROFILE_FIELDS)
-        .from(groupMembers)
-        .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
-        .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-        .orderBy(desc(groupMembers.lastSeenAt))
-        .limit(limit)
-        .offset(offset)
-        .execute();
-    }
-    return this.db
-      .select(USER_PROFILE_FIELDS)
-      .from(userProfiles)
-      .orderBy(desc(userProfiles.updatedAt))
-      .limit(limit)
-      .offset(offset)
-      .execute();
-  }
-
-  async upsertGroupMember(accountId: string, groupId: string, uid: string): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
-    await this.db
-      .insert(groupMembers)
-      .values({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })
-      .onConflictDoUpdate({
-        target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
-        set: { lastSeenAt: sql`excluded.last_seen_at` },
-      })
-      .execute();
-  }
-
-  async getGroupMemberCount(accountId: string, groupId: string): Promise<number> {
-    const row = await this.first(this.db
-      .select({ cnt: sql<number>`count(*)` })
-      .from(groupMembers)
-      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-      .limit(1));
-    return Number(row?.cnt ?? 0);
-  }
-
-  async listGroupMemberUids(accountId: string, groupId: string): Promise<string[]> {
-    const rows = await this.db
-      .select({ uid: groupMembers.uid })
-      .from(groupMembers)
-      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-      .orderBy(desc(groupMembers.lastSeenAt))
-      .execute();
-    return rows.map((r) => r.uid);
-  }
-
-  async listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): Promise<string[]> {
-    const staleTs = Math.floor(staleBefore / 1000);
-    const rows = await this.db
-      .select({ uid: groupMembers.uid })
-      .from(groupMembers)
-      .leftJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
-      .where(
-        and(
-          eq(groupMembers.accountId, accountId),
-          eq(groupMembers.groupId, groupId),
-          or(isNull(userProfiles.uid), isNull(userProfiles.rawJson), lt(userProfiles.scrapedAt, staleTs)),
-        ),
-      )
-      .orderBy(desc(groupMembers.lastSeenAt))
-      .execute();
-    return rows.map((r) => r.uid);
   }
 
   async upsertAsset(asset: StoredAsset): Promise<void> {

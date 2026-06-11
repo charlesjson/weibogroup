@@ -6,9 +6,9 @@ TypeScript + Playwright scraper for `https://api.weibo.com/chat#/chat`.
 
 The project now runs as two services:
 
-- `collector`: Playwright-based ingestion service. It logs in to Weibo, tracks multiple accounts, listens for realtime group updates, backfills history, normalizes messages, and writes SQLite.
+- `collector`: Playwright-based ingestion service. It logs in to Weibo, tracks multiple accounts, listens for realtime group updates, backfills history, normalizes messages, and writes PostgreSQL.
 - `viewer`: web UI service. It serves the message/admin pages, proxies authenticated media, exposes the API, and pushes updates to browsers through WebSocket.
-- `redis`: optional but recommended when `collector` and `viewer` are split. `collector` publishes `group-updated` events and `viewer` subscribes to them. If Redis is not configured, `viewer` falls back to polling SQLite for changes.
+- `redis`: optional but recommended when `collector` and `viewer` are split. `collector` publishes `group-updated` events and `viewer` subscribes to them. If Redis is not configured, `viewer` falls back to polling PostgreSQL for changes.
 
 ## What Was Observed
 
@@ -37,7 +37,7 @@ Important fields:
 
 - `accounts`: accounts to run. Each account uses an isolated Playwright `profileDir`.
 - `targetGroups`: groups to scrape. If `id` is omitted, the scraper tries to resolve it from the contacts list by `name`.
-- `databasePath`: SQLite database path.
+- `databaseUrl`: PostgreSQL connection string.
 - `historyScrollPages`: number of historical pages to fetch per startup. Each page uses `queryCount`.
 - `pollIntervalMs`: interval for continuous latest-message polling.
 - `realtimeEnabled`: enables Bayeux long-poll push listening on `web.im.weibo.com`.
@@ -84,7 +84,7 @@ npm run viewer
 Persistent mode is hybrid:
 
 - The realtime listener subscribes to `/im/<current user id>` through `web.im.weibo.com/im`.
-- When a target group push event arrives, it immediately fetches `query_messages.json?max_mid=0` and writes complete messages into SQLite.
+- When a target group push event arrives, it immediately fetches `query_messages.json?max_mid=0` and writes complete messages into PostgreSQL.
 - `pollIntervalMs` still runs as a fallback timer, so missed long-poll events or reconnects do not permanently stop ingestion.
 - Transient long-poll errors such as `AbortError` or `Failed to fetch` are treated as reconnects. After repeated failures the realtime page is reloaded automatically.
 - The realtime layer only emits group-update events; message fetching and database writes stay in the normal scraper path.
@@ -99,7 +99,7 @@ Persistent mode is hybrid:
 - If Chromium is launched as `root`, `chromiumArgs: ["--no-sandbox"]` is often necessary.
 - If you see occasional `AbortError` or `Failed to fetch`, that is usually a transport reconnect, not message loss by itself.
 - For split deployment, set `redisUrl`. `collector` publishes `group-updated` events with `accountId + groupId`, and `viewer` pushes them to browsers over WebSocket.
-- If Redis is temporarily unavailable, `viewer` still works by polling SQLite for group changes.
+- If Redis is temporarily unavailable, `viewer` still works by polling PostgreSQL for group changes.
 
 Skip history and only fetch the latest batch once:
 
@@ -147,7 +147,7 @@ See `CHANGELOG.md` for a dated history of admin/UI changes.
 
 ## Database
 
-Default database: `data/weibo-chat.sqlite`.
+Default database: `postgres://postgres:postgres@localhost:5432/weibogroup`.
 
 Tables:
 
@@ -163,7 +163,7 @@ The primary message key is `account_id + group_id + message_id`. Because every m
 
 ### Schema and migrations
 
-The schema is defined with [Drizzle ORM](https://orm.drizzle.team/) in `src/schema.ts`, and queries run through `drizzle-orm/better-sqlite3` in `src/db.ts`. Migrations live in `drizzle/` and are generated from the schema:
+The schema is defined with [Drizzle ORM](https://orm.drizzle.team/) in `src/schema.ts`, and queries run through `drizzle-orm/node-postgres` in `src/db.ts`. PostgreSQL migrations live in `drizzle-pg/` and are generated from the schema:
 
 ```bash
 npm run db:generate   # after editing src/schema.ts, regenerate the migration
@@ -174,7 +174,31 @@ Migrations are applied automatically at startup (the Drizzle migrator runs in th
 ## Validation Commands
 
 ```bash
+npm test
 npm run typecheck
 npm run probe:history
 npm run collector:latest
+```
+
+### Database tests
+
+The test suite now defaults to a real PostgreSQL connection and creates an isolated
+temporary schema per test database instance.
+
+Default test connection:
+
+```bash
+postgres://postgres:postgres@localhost:5432/weibogroup
+```
+
+Override it with:
+
+```bash
+WEIBO_CHAT_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/weibogroup npm test
+```
+
+If you need the old in-memory compatibility path temporarily:
+
+```bash
+npm run test:memory
 ```

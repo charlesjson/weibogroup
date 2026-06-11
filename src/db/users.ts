@@ -1,0 +1,178 @@
+import { and, desc, eq, gt, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { groupMembers, userProfiles } from '../schema.js';
+import { ChatDatabaseAccounts } from './accounts.js';
+import { nowEpochSql } from './shared.js';
+import { USER_PROFILE_FIELDS, type StoredUserProfile } from './types.js';
+
+export class ChatDatabaseUsers extends ChatDatabaseAccounts {
+  private membershipScope(accountId?: string, groupId?: string) {
+    if (!accountId) return undefined;
+    return this.db
+      .select({
+        uid: groupMembers.uid,
+        lastSeenAt: sql<number>`max(${groupMembers.lastSeenAt})`.as('last_seen_at'),
+      })
+      .from(groupMembers)
+      .where(and(
+        eq(groupMembers.accountId, accountId),
+        groupId ? eq(groupMembers.groupId, groupId) : undefined,
+      ))
+      .groupBy(groupMembers.uid)
+      .as('member_scope');
+  }
+
+  async upsertUserProfile(profile: StoredUserProfile): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .insert(userProfiles)
+      .values({
+        uid: profile.uid,
+        screenName: profile.screenName ?? null,
+        gender: profile.gender ?? null,
+        birthday: profile.birthday ?? null,
+        location: profile.location ?? null,
+        education: profile.education ?? null,
+        workExperience: profile.workExperience ?? null,
+        sunshineCredit: profile.sunshineCredit ?? null,
+        registeredAt: profile.registeredAt ?? null,
+        statusesCount: profile.statusesCount ?? null,
+        friendsCount: profile.friendsCount ?? null,
+        followersCount: profile.followersCount ?? null,
+        description: profile.description ?? null,
+        profileUrl: profile.profileUrl ?? null,
+        avatarUrl: profile.avatarUrl ?? null,
+        avatarHdUrl: profile.avatarHdUrl ?? null,
+        weiboLevel: profile.weiboLevel ?? null,
+        memberLevel: profile.memberLevel ?? null,
+        verified: (profile.verified ?? null) as unknown as number,
+        verifiedType: profile.verifiedType ?? null,
+        verifiedReason: profile.verifiedReason ?? null,
+        rawJson: profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
+        scrapedAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: userProfiles.uid,
+        set: {
+          screenName: sql`coalesce(excluded.screen_name, user_profiles.screen_name)`,
+          gender: sql`coalesce(excluded.gender, user_profiles.gender)`,
+          birthday: sql`coalesce(excluded.birthday, user_profiles.birthday)`,
+          location: sql`coalesce(excluded.location, user_profiles.location)`,
+          education: sql`coalesce(excluded.education, user_profiles.education)`,
+          workExperience: sql`coalesce(excluded.work_experience, user_profiles.work_experience)`,
+          sunshineCredit: sql`coalesce(excluded.sunshine_credit, user_profiles.sunshine_credit)`,
+          registeredAt: sql`coalesce(excluded.registered_at, user_profiles.registered_at)`,
+          statusesCount: sql`coalesce(excluded.statuses_count, user_profiles.statuses_count)`,
+          friendsCount: sql`coalesce(excluded.friends_count, user_profiles.friends_count)`,
+          followersCount: sql`coalesce(excluded.followers_count, user_profiles.followers_count)`,
+          description: sql`coalesce(excluded.description, user_profiles.description)`,
+          profileUrl: sql`coalesce(excluded.profile_url, user_profiles.profile_url)`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, user_profiles.avatar_url)`,
+          avatarHdUrl: sql`coalesce(excluded.avatar_hd_url, user_profiles.avatar_hd_url)`,
+          weiboLevel: sql`coalesce(excluded.weibo_level, user_profiles.weibo_level)`,
+          memberLevel: sql`coalesce(excluded.member_level, user_profiles.member_level)`,
+          verified: sql`coalesce(excluded.verified, user_profiles.verified)`,
+          verifiedType: sql`coalesce(excluded.verified_type, user_profiles.verified_type)`,
+          verifiedReason: sql`coalesce(excluded.verified_reason, user_profiles.verified_reason)`,
+          rawJson: sql`coalesce(excluded.raw_json, user_profiles.raw_json)`,
+          scrapedAt: sql`excluded.scraped_at`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+      })
+      .execute();
+  }
+
+  async getUserProfile(uid: string): Promise<Record<string, unknown> | undefined> {
+    return this.first(this.db
+      .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
+      .from(userProfiles)
+      .where(eq(userProfiles.uid, uid))
+      .limit(1));
+  }
+
+  async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {
+    const { groupId, accountId } = options;
+    const scope = this.membershipScope(accountId, groupId);
+    if (scope) {
+      const row = await this.first(this.db
+        .select({ cnt: sql<number>`count(*)` })
+        .from(scope)
+        .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
+        .limit(1));
+      return Number(row?.cnt ?? 0);
+    }
+    const row = await this.first(this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1));
+    return Number(row?.cnt ?? 0);
+  }
+
+  async listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<Record<string, unknown>>> {
+    const { groupId, accountId, limit = 200, offset = 0 } = options;
+    const scope = this.membershipScope(accountId, groupId);
+    if (scope) {
+      return this.db
+        .select(USER_PROFILE_FIELDS)
+        .from(scope)
+        .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
+        .orderBy(desc(scope.lastSeenAt), desc(userProfiles.updatedAt))
+        .limit(limit)
+        .offset(offset)
+        .execute();
+    }
+    return this.db
+      .select(USER_PROFILE_FIELDS)
+      .from(userProfiles)
+      .orderBy(desc(userProfiles.updatedAt))
+      .limit(limit)
+      .offset(offset)
+      .execute();
+  }
+
+  async upsertGroupMember(accountId: string, groupId: string, uid: string): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .insert(groupMembers)
+      .values({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })
+      .onConflictDoUpdate({
+        target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
+        set: { lastSeenAt: sql`excluded.last_seen_at` },
+      })
+      .execute();
+  }
+
+  async getGroupMemberCount(accountId: string, groupId: string): Promise<number> {
+    const row = await this.first(this.db
+      .select({ cnt: sql<number>`count(*)` })
+      .from(groupMembers)
+      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+      .limit(1));
+    return Number(row?.cnt ?? 0);
+  }
+
+  async listGroupMemberUids(accountId: string, groupId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ uid: groupMembers.uid })
+      .from(groupMembers)
+      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+      .orderBy(desc(groupMembers.lastSeenAt))
+      .execute();
+    return rows.map((r) => r.uid);
+  }
+
+  async listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): Promise<string[]> {
+    const staleTs = Math.floor(staleBefore / 1000);
+    const rows = await this.db
+      .select({ uid: groupMembers.uid })
+      .from(groupMembers)
+      .leftJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+      .where(
+        and(
+          eq(groupMembers.accountId, accountId),
+          eq(groupMembers.groupId, groupId),
+          or(isNull(userProfiles.uid), isNull(userProfiles.rawJson), lt(userProfiles.scrapedAt, staleTs)),
+        ),
+      )
+      .orderBy(desc(groupMembers.lastSeenAt))
+      .execute();
+    return rows.map((r) => r.uid);
+  }
+}

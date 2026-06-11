@@ -20,8 +20,6 @@ export interface AppConfig {
   profileDir: string;
   accounts: AccountConfig[];
   databaseUrl: string;
-  databasePath: string;
-  sqliteImportPath?: string;
   captureDir: string;
   targetGroups: TargetGroupConfig[];
   pollIntervalMs: number;
@@ -84,8 +82,6 @@ export function loadConfig(path?: string): AppConfig {
     profileDir: raw.profileDir || '.weibo-profile',
     accounts,
     databaseUrl: raw.databaseUrl || process.env.WEIBO_CHAT_DB_URL || 'postgres://postgres:postgres@localhost:5432/weibogroup',
-    databasePath: raw.databasePath || raw.sqliteImportPath || 'data/weibo-chat.sqlite',
-    sqliteImportPath: raw.sqliteImportPath || raw.databasePath,
     captureDir: raw.captureDir || 'captures',
     targetGroups: raw.targetGroups || [],
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,

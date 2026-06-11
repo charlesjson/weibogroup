@@ -2,7 +2,6 @@ import { join } from 'node:path';
 import { and, asc, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
-import { newDb } from 'pg-mem';
 import { Pool } from 'pg';
 import {
   groups,
@@ -17,14 +16,10 @@ export abstract class ChatDatabaseBase {
   protected readonly pool: Pool;
   protected readonly db: NodePgDatabase<typeof schema>;
 
-  constructor(url: string) {
-    if (url === ':memory:') {
-      const memoryDb = newDb();
-      const adapter = memoryDb.adapters.createPg();
-      this.pool = new adapter.Pool() as unknown as Pool;
-    } else {
-      this.pool = new Pool({ connectionString: url });
-    }
+  constructor(connection: string | Pool) {
+    this.pool = typeof connection === 'string'
+      ? new Pool({ connectionString: connection })
+      : connection;
     this.db = drizzle(this.pool, { schema });
   }
 
@@ -117,7 +112,7 @@ export abstract class ChatDatabaseBase {
   }
 
   protected messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {
-    return sql`CASE WHEN ${value}::text ~ '^[0-9]+$' THEN lpad(${value}::text, 40, '0') ELSE ${value}::text END`;
+    return sql`CASE WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = '' THEN lpad(${value}::text, 40, '0') ELSE ${value}::text END`;
   }
 
   protected async hydrateMessageRows(rows: Array<Record<string, unknown>>): Promise<Array<Record<string, unknown>>> {

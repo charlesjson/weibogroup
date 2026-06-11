@@ -19,7 +19,7 @@ export async function startViewer(): Promise<void> {
   const app = Fastify({ logger: false }); // request logging handled per-endpoint where useful
   const db = await ChatDatabase.open(config.databaseUrl);
 
-  rootLogger.info({ redisUrl: config.redisUrl ?? '(sqlite fallback)' }, 'initialising asset cache');
+  rootLogger.info({ redisUrl: config.redisUrl ?? '(db polling fallback)' }, 'initialising asset cache');
   const assetCache = await createAssetCache(db, config.redisUrl);
   rootLogger.info('asset cache ready');
 

@@ -1,7 +1,7 @@
 import { createClient, type RedisClientType } from 'redis';
 import type { ChatDatabase, CachedAsset } from '../../db.js';
 
-const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 days in SQLite
+const DB_TTL_MS = 7 * 24 * 60 * 60 * 1000;   // 7 days in PostgreSQL
 const REDIS_TTL_S = 60 * 60;                   // 1 hour in Redis
 
 // Strip expiry/signature query params from sinaimg.cn URLs so the same
@@ -42,7 +42,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
       redis = client;
       console.log('[asset-cache] redis connected for asset caching');
     } catch (err) {
-      console.warn('[asset-cache] redis unavailable, using SQLite only:', err instanceof Error ? err.message : String(err));
+      console.warn('[asset-cache] redis unavailable, using database cache only:', err instanceof Error ? err.message : String(err));
       client.destroy();
     }
   }
@@ -68,7 +68,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
         }
       }
 
-      // L2: SQLite
+      // L2: PostgreSQL
       return db.getCachedAsset(key);
     },
 
@@ -76,7 +76,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
       const key = normalizeCacheKey(rawUrl);
       const expiresAt = Date.now() + DB_TTL_MS;
 
-      // L2: SQLite (always)
+      // L2: PostgreSQL (always)
       await db.setCachedAsset(key, { ...entry, expiresAt });
 
       // L1: Redis (best-effort)
@@ -92,7 +92,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string): Pro
 
     evictExpired(): void {
       void db.evictExpiredCachedAssets().then((evicted) => {
-        if (evicted > 0) console.log(`[asset-cache] evicted ${evicted} expired entries from SQLite`);
+        if (evicted > 0) console.log(`[asset-cache] evicted ${evicted} expired entries from PostgreSQL cache`);
       });
     },
 

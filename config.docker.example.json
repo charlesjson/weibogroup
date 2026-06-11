@@ -17,7 +17,6 @@
     }
   ],
   "databaseUrl": "postgres://postgres:postgres@postgres:5432/weibogroup",
-  "sqliteImportPath": "/app/data/weibo-chat.sqlite",
   "captureDir": "/app/data/captures",
   "pollIntervalMs": 15000,
   "realtimeEnabled": true,
