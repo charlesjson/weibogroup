@@ -108,8 +108,8 @@ function fmt(n: number | undefined): string {
         </div>
         <div v-if="profile.profileUrl" class="field-row">
           <span class="field-label">主页</span>
-          <a class="field-value field-link" :href="`https://weibo.com/${profile.profileUrl}`" target="_blank" rel="noopener">
-            weibo.com/{{ profile.profileUrl }}
+          <a class="field-value field-link" :href="`https://weibo.com${profile.profileUrl}`" target="_blank" rel="noopener">
+            weibo.com{{ profile.profileUrl }}
           </a>
         </div>
         <div v-if="profile.scrapedAt" class="field-row">

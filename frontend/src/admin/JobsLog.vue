@@ -62,7 +62,6 @@ async function load() {
 }
 
 watch([filterAccountId, filterStatus], () => { page.value = 0; load(); });
-watch(page, load);
 onMounted(load);
 
 function fmtTime(ts: number | undefined | null): string {
@@ -141,9 +140,9 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
     </div>
 
     <div v-if="totalPages() > 1" class="pagination">
-      <button :disabled="page === 0" @click="page--">上一页</button>
+      <button :disabled="page === 0" @click="page--; load()">上一页</button>
       <span>{{ page + 1 }} / {{ totalPages() }}</span>
-      <button :disabled="page >= totalPages() - 1" @click="page++">下一页</button>
+      <button :disabled="page >= totalPages() - 1" @click="page++; load()">下一页</button>
     </div>
   </div>
 </template>

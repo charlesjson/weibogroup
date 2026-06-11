@@ -76,6 +76,9 @@ async function main() {
   } catch { /* ignore */ }
 
   const pool = new Pool({ connectionString: databaseUrl });
+  pool.on('error', (err) => {
+    console.warn('pg-pool idle-client error:', err instanceof Error ? err.message : String(err));
+  });
 
   // ── Resolve account ─────────────────────────────────────────────────────────
   const accRows = await pool.query('SELECT account_id FROM accounts ORDER BY updated_at DESC LIMIT 1');

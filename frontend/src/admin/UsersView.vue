@@ -21,11 +21,16 @@ const selectedProfile = ref<UserProfile | null>(null);
 
 watch(selectedAccountId, async (id) => {
   selectedGroupId.value = '';
+  searchQuery.value = '';
   groups.value = [];
-  users.value = [];
-  if (!id) return;
+  if (!id) { loadUsers(); return; }
   const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(id)}/groups`);
   groups.value = (data.groups ?? []).filter((g) => Number(g.tracked));
+  loadUsers();
+});
+
+watch(selectedGroupId, () => {
+  if (selectedAccountId.value) { offset.value = 0; loadUsers(); }
 });
 
 async function loadUsers(): Promise<void> {
@@ -44,8 +49,6 @@ async function loadUsers(): Promise<void> {
     loading.value = false;
   }
 }
-
-watch([selectedAccountId, selectedGroupId], () => { offset.value = 0; loadUsers(); });
 
 onMounted(loadUsers);
 
@@ -95,7 +98,7 @@ function fmt(n: number | undefined): string {
         />
       </div>
       <div class="pager">
-        <span class="pager-info">共 {{ total }} 条</span>
+        <span class="pager-info">{{ searchQuery.trim() ? `${filtered.length} / ${total}` : `共 ${total}` }} 条</span>
         <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
         <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
         <button :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>

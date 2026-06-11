@@ -39,12 +39,17 @@ async function loadAll(): Promise<void> {
 }
 
 async function onAddAccount(payload: { accountId: string; profileDir: string; label: string }): Promise<void> {
-  await fetchJson('/api/admin/accounts', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  await loadAll();
+  try {
+    await fetchJson('/api/admin/accounts', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    errorMsg.value = '';
+    await loadAll();
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  }
 }
 
 async function onSetTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
@@ -222,7 +227,8 @@ onMounted(async () => {
 .admin-shell {
   display: grid;
   gap: 16px;
-  min-height: 100vh;
+  height: 100vh;
+  overflow-y: auto;
   padding: 20px;
   max-width: 1100px;
   margin: 0 auto;

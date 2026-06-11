@@ -39,6 +39,7 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
   const connectionString = resolveTestDatabaseUrl();
   const schema = createSchemaName();
   const adminPool = new Pool({ connectionString, max: 1 });
+  adminPool.on('error', () => { /* short-lived pool — errors are benign */ });
 
   try {
     await adminPool.query(`create schema "${schema}"`);
@@ -65,6 +66,7 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
         await originalClose();
       } finally {
         const cleanupPool = new Pool({ connectionString, max: 1 });
+        cleanupPool.on('error', () => { /* short-lived pool — errors are benign */ });
         try {
           await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
         } finally {
@@ -76,6 +78,7 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
   } catch (error) {
     await pool.end().catch(() => undefined);
     const cleanupPool = new Pool({ connectionString, max: 1 });
+    cleanupPool.on('error', () => { /* short-lived pool — errors are benign */ });
     try {
       await cleanupPool.query(`drop schema if exists "${schema}" cascade`);
     } finally {

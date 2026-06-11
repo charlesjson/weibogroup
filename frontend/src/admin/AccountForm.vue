@@ -8,9 +8,12 @@ const emit = defineEmits<{
 const accountId = ref('');
 const profileDir = ref('');
 const label = ref('');
+const error = ref('');
 
 function onSubmit(): void {
-  if (!accountId.value.trim()) return;
+  error.value = '';
+  if (!accountId.value.trim()) { error.value = '请输入账号 ID'; return; }
+  if (!profileDir.value.trim()) { error.value = '请输入 Profile 目录'; return; }
   emit('submit', { accountId: accountId.value.trim(), profileDir: profileDir.value.trim(), label: label.value.trim() });
   accountId.value = '';
   profileDir.value = '';
@@ -21,7 +24,8 @@ function onSubmit(): void {
 <template>
   <form class="account-form" @submit.prevent="onSubmit">
     <input v-model="accountId" name="accountId" placeholder="账号 ID（UID）" required />
-    <input v-model="profileDir" name="profileDir" placeholder="Profile 目录（可选）" />
+    <input v-model="profileDir" name="profileDir" placeholder="Profile 目录" required />
+    <span v-if="error" class="form-error">{{ error }}</span>
     <input v-model="label" name="label" placeholder="备注（可选）" />
     <button type="submit">添加账号</button>
   </form>
@@ -63,6 +67,12 @@ button {
 }
 
 button:hover { background: var(--color-accent-h); }
+
+.form-error {
+  color: var(--color-danger);
+  font-size: 12px;
+  grid-column: 1 / -1;
+}
 
 @media (max-width: 980px) {
   .account-form { grid-template-columns: 1fr; }

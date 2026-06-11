@@ -31,6 +31,10 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
       context.websocketClients.delete(socket);
       rootLogger.info({ clients: context.websocketClients.size }, 'ws client disconnected');
     });
+    socket.on('error', (err) => {
+      rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'ws client error');
+      context.websocketClients.delete(socket);
+    });
   }
 
   async function refreshRealtimeStates(): Promise<void> {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed, watch, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group } from '../types';
 
@@ -48,6 +48,10 @@ function onKeywordInput() {
 
 watch([period, filterAccountId, filterGroupId], () => {
   if (keyword.value.trim()) load();
+});
+
+onUnmounted(() => {
+  if (debounceTimer !== null) clearTimeout(debounceTimer);
 });
 
 // --- Chart geometry (same as StatsChart) ---
