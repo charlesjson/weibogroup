@@ -234,8 +234,15 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
   }
 
   async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
-    const session = await this.latestSession(accountId, groupId);
-    if (!session) return;
+    let session = await this.latestSession(accountId, groupId);
+    if (!session) {
+      // No crawl session exists yet — auto-bootstrap one so the cursor state
+      // persists across restarts.  This happens when the history crawler or
+      // polling loop runs before a session has been explicitly created.
+      const newestMid = await this.newestMessageId(accountId, groupId);
+      const oldestMid = patch.oldestMid ?? (await this.oldestMessageId(accountId, groupId));
+      session = await this.createSession(accountId, groupId, newestMid ?? '0', oldestMid ?? newestMid ?? '0');
+    }
     const now = Math.floor(Date.now() / 1000);
 
     const sessionOldest =

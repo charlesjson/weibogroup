@@ -74,15 +74,15 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
   return {
     async publishGroupUpdated(event: GroupUpdateEvent): Promise<void> {
       if (!client.isOpen) return;
-      await client.publish(config.redisChannel, JSON.stringify(event));
+      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
     },
     async publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void> {
       if (!client.isOpen) return;
-      await client.publish(config.redisChannel, JSON.stringify(event));
+      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
     },
     async publishAccountStatus(event: AccountStatusEvent): Promise<void> {
       if (!client.isOpen) return;
-      await client.publish(config.redisChannel, JSON.stringify(event));
+      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
     },
     async close(): Promise<void> {
       if (client.isOpen) await client.quit().catch(() => undefined);

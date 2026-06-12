@@ -256,9 +256,10 @@ onMounted(async () => {
 <style scoped>
 .admin-shell {
   display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 16px;
   height: 100vh;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 24px 20px 32px;
   max-width: 1180px;
   margin: 0 auto;
@@ -361,7 +362,10 @@ onMounted(async () => {
   box-shadow: var(--shadow-card);
   padding: 18px 22px;
   display: grid;
+  align-content: start;
   gap: 14px;
+  min-height: 620px;
+  overflow: auto;
 }
 
 .detail-head {
@@ -394,11 +398,14 @@ onMounted(async () => {
   background: rgb(255 255 255 / 92%);
   box-shadow: var(--shadow-card);
   padding: 18px 22px;
+  min-height: 620px;
+  height: 100%;
+  overflow: auto;
 }
 
 .empty-state {
   display: grid;
-  min-height: 200px;
+  min-height: 620px;
   place-items: center;
   color: var(--color-muted);
   font-size: 13px;
@@ -406,7 +413,7 @@ onMounted(async () => {
 
 .error-state {
   display: grid;
-  min-height: 200px;
+  min-height: 620px;
   place-items: center;
   color: var(--color-danger);
   font-size: 13px;

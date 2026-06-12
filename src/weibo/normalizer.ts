@@ -89,13 +89,22 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     }
   }
 
-  function visit(value: unknown, isRoot: boolean): void {
+  const MAX_DEPTH = 32; // guards against deeply nested or circular raw JSON
+
+  function visit(value: unknown, isRoot: boolean, depth = 0, seen = new WeakSet<object>()): void {
+    if (depth > MAX_DEPTH) return;
+
     if (Array.isArray(value)) {
-      for (const item of value) visit(item, false);
+      for (const item of value) visit(item, false, depth + 1, seen);
       return;
     }
 
     if (!isRecord(value)) return;
+
+    // Detect circular references in the raw JSON tree (e.g. Weibo sometimes
+    // embeds self-referencing user objects inside a status.user chain).
+    if (seen.has(value)) return;
+    seen.add(value);
 
     // Only skip extraction for the raw message root itself — top-level
     // fids/pids are already extracted above.  Root children like
@@ -156,7 +165,7 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     }
 
     for (const nested of Object.values(value)) {
-      visit(nested, false);
+      visit(nested, false, depth + 1, seen);
     }
   }
 
