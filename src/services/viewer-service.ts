@@ -11,6 +11,7 @@ import { registerApiRoutes } from '../viewer/routes/api.js';
 import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
 import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
+import { TelegramCommandService } from './telegram-command-service.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -27,6 +28,13 @@ export async function startViewer(): Promise<void> {
   assetCache.evictExpired();
   const evictInterval = setInterval(() => assetCache.evictExpired(), 24 * 60 * 60 * 1000);
 
+  rootLogger.info('starting telegram command service');
+  const telegramCommands = new TelegramCommandService(
+    db,
+    rootLogger.child({ component: 'telegram-commands' }),
+  );
+  await telegramCommands.start();
+
   const context: ViewerContext = {
     app,
     config,
@@ -34,6 +42,7 @@ export async function startViewer(): Promise<void> {
     assetCache,
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
+    telegramCommands,
   };
 
   await app.register(fastifyWebsocket);
@@ -65,6 +74,7 @@ export async function startViewer(): Promise<void> {
     clearInterval(evictInterval);
     if (realtimeInterval) clearInterval(realtimeInterval);
     for (const ws of context.websocketClients) ws.close();
+    await telegramCommands.stop();
     await subscriber.close().catch(() => undefined);
     await assetCache.close();
     await context.db.close();

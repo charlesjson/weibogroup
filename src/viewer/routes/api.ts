@@ -662,6 +662,7 @@ export async function registerApiRoutes(
       filterAccounts: body.filterAccounts,
       filterGroups: body.filterGroups,
     });
+    context.telegramCommands.reloadBot(result.id).catch(() => undefined);
     return { ok: true, id: result.id };
   });
 
@@ -712,6 +713,7 @@ export async function registerApiRoutes(
       filterAccounts: body.filterAccounts !== undefined ? String(body.filterAccounts) : undefined,
       filterGroups: body.filterGroups !== undefined ? String(body.filterGroups) : undefined,
     });
+    context.telegramCommands.reloadBot(id).catch(() => undefined);
     return { ok: true };
   });
 
@@ -721,6 +723,7 @@ export async function registerApiRoutes(
     },
   }, async (request) => {
     const id = Number((request.params as Record<string, string>).id);
+    await context.telegramCommands.stopBot(id);
     await context.db.deleteTelegramBot(id);
     return { ok: true };
   });

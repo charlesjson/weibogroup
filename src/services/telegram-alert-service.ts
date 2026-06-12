@@ -38,8 +38,9 @@ function parseDelimitedList(value: string): string[] {
 
 function matchKeywords(content: string, keywords: Iterable<string>): string[] {
   const matched: string[] = [];
+  const lowerContent = content.toLowerCase();
   for (const keyword of keywords) {
-    if (content.includes(keyword)) matched.push(keyword);
+    if (lowerContent.includes(keyword.toLowerCase())) matched.push(keyword);
   }
   return matched;
 }
