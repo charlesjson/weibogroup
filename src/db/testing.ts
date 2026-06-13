@@ -1,22 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { ChatDatabase } from './index.js';
-
-function loadMigrationStatements(): string[] {
-  const folder = join(process.cwd(), 'drizzle-pg');
-  const journal = JSON.parse(readFileSync(join(folder, 'meta', '_journal.json'), 'utf8')) as {
-    entries?: Array<{ tag?: string }>;
-  };
-
-  return (journal.entries ?? [])
-    .flatMap((entry) => {
-      if (!entry.tag) return [];
-      const sql = readFileSync(join(folder, `${entry.tag}.sql`), 'utf8');
-      return sql.split('--> statement-breakpoint').map((part) => part.trim()).filter(Boolean);
-    });
-}
 
 function resolveTestDatabaseUrl(): string {
   return process.env.WEIBO_CHAT_TEST_DATABASE_URL
@@ -47,21 +33,17 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
     await adminPool.end().catch(() => undefined);
   }
 
-  const pool = new Pool({
-    connectionString: withSearchPath(connectionString, schema),
-    min: 1,
-    max: 1,
-  });
+  const scopedUrl = withSearchPath(connectionString, schema);
+  const pool = new Pool({ connectionString: scopedUrl, min: 1, max: 1 });
 
   try {
     await pool.query(`set search_path to "${schema}"`);
-    for (const statement of loadMigrationStatements()) {
-      await pool.query(statement);
-    }
+    // Use Drizzle's migrate() — creates __drizzle_migrations tracking table
+    // and applies all incremental SQL files from drizzle-pg/ in order
+    await migrate(drizzle(pool), { migrationsFolder: './drizzle-pg' });
     const db = new ChatDatabase(pool);
     const originalClose = db.close.bind(db);
     db.close = async (): Promise<void> => {
-      // Always clean up the test schema, even if close() throws.
       try {
         await originalClose();
       } finally {

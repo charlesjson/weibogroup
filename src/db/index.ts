@@ -1,6 +1,5 @@
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { Pool } from 'pg';
 import { rootLogger } from '../logger.js';
 import * as schema from './schema.js';
@@ -30,15 +29,6 @@ function createDb(pool: Pool): NodePgDatabase<typeof schema> {
   return drizzle(pool, { schema });
 }
 
-function executeSqlFile(pool: Pool, filename: string): Promise<void[]> {
-  const sqlFile = readFileSync(join(process.cwd(), 'drizzle-pg', filename), 'utf8');
-  const statements = sqlFile
-    .split('--> statement-breakpoint')
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return Promise.all(statements.map((statement) => pool.query(statement).then(() => undefined)));
-}
-
 export class ChatDatabase {
   readonly accounts: AccountsRepo;
   readonly alerts: AlertRepo;
@@ -49,7 +39,6 @@ export class ChatDatabase {
   readonly users: UsersRepo;
 
   private readonly pool: Pool;
-  private bootstrapRun = false;
 
   constructor(connection: string | Pool) {
     this.pool = createPool(connection);
@@ -67,14 +56,19 @@ export class ChatDatabase {
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
     const db = new ChatDatabase(connection);
-    await db.bootstrap();
+    await db.migrate();
     return db;
   }
 
-  private async bootstrap(): Promise<void> {
-    if (this.bootstrapRun) return;
-    this.bootstrapRun = true;
-    await executeSqlFile(this.pool, 'bootstrap_telegram.sql');
+  /**
+   * Run pending Drizzle migrations from the drizzle-pg folder.
+   *
+   * Uses Drizzle Kit's built-in migration runner which tracks applied
+   * migrations in a `__drizzle_migrations` table — no manual bootstrap
+   * SQL file needed.  Idempotent: skipped when there is nothing new.
+   */
+  private async migrate(): Promise<void> {
+    await migrate(createDb(this.pool), { migrationsFolder: './drizzle-pg' });
   }
 
   async close(): Promise<void> {
