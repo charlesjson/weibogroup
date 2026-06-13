@@ -20,6 +20,11 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   collector:
     build:
@@ -30,7 +35,7 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "collector", "--", "--no-history"]
@@ -48,7 +53,7 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
     command: ["npm", "run", "viewer"]
@@ -57,6 +62,34 @@ services:
       - ./data:/app/data
     ports:
       - "8787:8787"
+
+  matcher:
+    build:
+      context: .
+      dockerfile: docker/telegram.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
+    command: ["npm", "run", "matcher"]
+    volumes:
+      - ./config:/app/config:ro
+
+  telegram-worker:
+    build:
+      context: .
+      dockerfile: docker/telegram.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
+    command: ["npm", "run", "telegram-worker"]
+    volumes:
+      - ./config:/app/config:ro
 
 volumes:
   postgres-data:

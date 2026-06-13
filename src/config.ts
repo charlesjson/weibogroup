@@ -78,7 +78,7 @@ export function loadConfig(path?: string): AppConfig {
     );
   }
 
-  return {
+  const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
     profileDir: raw.profileDir || '.weibo-profile',
     accounts,
@@ -98,4 +98,36 @@ export function loadConfig(path?: string): AppConfig {
     redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
   };
+
+  // ── Validation ────────────────────────────────────────────────────────────
+
+  // Port range
+  if (result.webPort < 1 || result.webPort > 65535) {
+    throw new Error(`Invalid webPort: ${result.webPort}. Must be 1–65535.`);
+  }
+  if (result.pollIntervalMs < 1000) {
+    throw new Error(`pollIntervalMs must be >= 1000, got ${result.pollIntervalMs}`);
+  }
+  if (result.queryCount < 1 || result.queryCount > 200) {
+    throw new Error(`queryCount must be 1–200, got ${result.queryCount}`);
+  }
+  if (result.realtimeConnectTimeoutMs < 1000) {
+    throw new Error(`realtimeConnectTimeoutMs must be >= 1000, got ${result.realtimeConnectTimeoutMs}`);
+  }
+
+  // chatUrl must be a valid URL
+  try {
+    new URL(result.chatUrl);
+  } catch {
+    throw new Error(`Invalid chatUrl: "${result.chatUrl}". Must be a valid URL.`);
+  }
+
+  // Duplicate account IDs
+  const ids = result.accounts.map((a) => a.id);
+  const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
+  if (dupes.length > 0) {
+    throw new Error(`Duplicate account IDs: ${[...new Set(dupes)].join(', ')}`);
+  }
+
+  return result;
 }

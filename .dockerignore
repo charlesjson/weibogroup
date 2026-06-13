@@ -8,5 +8,6 @@ profiles
 captures
 public
 config/config.json
+config/config.yaml
 *.log
 open-weibo.js
