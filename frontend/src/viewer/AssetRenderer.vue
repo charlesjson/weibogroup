@@ -176,8 +176,10 @@ const standaloneItems = computed(() => {
         role="button"
         tabindex="0"
         :aria-label="item.asset.title ?? item.asset.assetKey"
+        :aria-disabled="failedKeys.has(item.key)"
         @click="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
-        @keydown.enter="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        @keydown.enter.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        @keydown.space.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
       >
         <span v-if="failedKeys.has(item.key)" class="asset-missing">图片已过期或不可用</span>
         <img

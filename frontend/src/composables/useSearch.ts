@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { ref, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { SearchResult } from '../types';
 
@@ -9,6 +9,10 @@ export function useSearch() {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let requestToken = 0;
   let lastSearchKey = '';
+
+  onUnmounted(() => {
+    if (timer !== null) clearTimeout(timer);
+  });
 
   function hideDropdown(): void {
     dropdownVisible.value = false;

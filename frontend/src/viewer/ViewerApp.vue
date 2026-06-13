@@ -86,7 +86,13 @@ async function selectGroup(groupId: string): Promise<void> {
 async function onSetTracked(groupId: string, tracked: boolean): Promise<void> {
   if (!activeAccountId.value) return;
   await setTracked(activeAccountId.value, groupId, tracked);
+  const savedGroupId = activeGroupId.value;
   await refreshAccounts();
+  // refreshAccounts may reassign activeGroupId if the group was removed;
+  // restore the original selection when the group is still present.
+  if (savedGroupId && groups.value.some((g) => g.groupId === savedGroupId)) {
+    activeGroupId.value = savedGroupId;
+  }
   await loadMessages();
 }
 

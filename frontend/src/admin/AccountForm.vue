@@ -23,10 +23,19 @@ function onSubmit(): void {
 
 <template>
   <form class="account-form" @submit.prevent="onSubmit">
-    <input v-model="accountId" name="accountId" placeholder="账号 ID（UID）" required />
-    <input v-model="profileDir" name="profileDir" placeholder="Profile 目录" required />
+    <label class="field">
+      <span class="field-label">账号 ID</span>
+      <input v-model="accountId" name="accountId" placeholder="账号 ID（UID）" required />
+    </label>
+    <label class="field">
+      <span class="field-label">Profile 目录</span>
+      <input v-model="profileDir" name="profileDir" placeholder="Profile 目录" required />
+    </label>
+    <label class="field">
+      <span class="field-label">备注</span>
+      <input v-model="label" name="label" placeholder="备注（可选）" />
+    </label>
     <span v-if="error" class="form-error">{{ error }}</span>
-    <input v-model="label" name="label" placeholder="备注（可选）" />
     <button type="submit">添加账号</button>
   </form>
 </template>
@@ -34,8 +43,20 @@ function onSubmit(): void {
 <style scoped>
 .account-form {
   display: grid;
-  grid-template-columns: 160px 160px minmax(220px, 1fr) auto;
-  gap: 8px;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+
+.field {
+  display: grid;
+  gap: 6px;
+}
+
+.field-label {
+  font-size: 12px;
+  color: var(--color-muted);
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
 input {
@@ -59,7 +80,7 @@ button {
   border-radius: 7px;
   background: var(--color-accent);
   color: white;
-  padding: 8px 14px;
+  padding: 10px 14px;
   font-weight: 600;
   font-size: 13px;
   transition: background 140ms ease;
@@ -71,10 +92,5 @@ button:hover { background: var(--color-accent-h); }
 .form-error {
   color: var(--color-danger);
   font-size: 12px;
-  grid-column: 1 / -1;
-}
-
-@media (max-width: 980px) {
-  .account-form { grid-template-columns: 1fr; }
 }
 </style>

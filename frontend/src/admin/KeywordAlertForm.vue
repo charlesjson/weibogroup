@@ -8,6 +8,8 @@ interface KeywordAlert {
   enabled: number;
   createdAt: number;
   updatedAt: number;
+  hitCount: number;
+  lastHitAt: number | null;
 }
 
 const keywords = ref<KeywordAlert[]>([]);
@@ -30,6 +32,7 @@ async function load(): Promise<void> {
 async function add(): Promise<void> {
   const kw = newKeyword.value.trim();
   if (!kw) return;
+  if (kw.length > 100) { errorMsg.value = '关键词不能超过 100 个字符'; return; }
   errorMsg.value = '';
   try {
     await fetchJson('/api/admin/keyword-alerts', {
@@ -80,8 +83,7 @@ onMounted(load);
 <template>
   <div class="kw-alert-view">
     <div class="kw-alert-intro">
-      当 collector 抓取到包含以下关键词的消息时，会通过 Telegram Bot 推送到你的账号。
-      需要先设置环境变量 <code>TELEGRAM_BOT_TOKEN</code> 和 <code>TELEGRAM_CHAT_ID</code>。
+      这里管理全局关键词，并统计每个关键词累计触发了多少次。哪些 Bot 会命中这些关键词、以及推送到哪个频道或群组，在「Telegram 配置」里设置。
     </div>
 
     <form class="kw-form" @submit.prevent="add">
@@ -100,8 +102,15 @@ onMounted(load);
     <div v-else-if="!keywords.length" class="kw-empty">还没有配置关键词</div>
     <div v-else class="kw-list">
       <div v-for="item in keywords" :key="item.id" class="kw-row" :class="{ disabled: !Number(item.enabled) }">
-        <span class="kw-text">{{ item.keyword }}</span>
-        <span class="kw-time">{{ formatTime(item.createdAt) }}</span>
+        <div class="kw-main">
+          <span class="kw-text">{{ item.keyword }}</span>
+          <div class="kw-meta">
+            <span class="kw-stat">触发 {{ item.hitCount ?? 0 }} 次</span>
+            <span class="kw-time">创建 {{ formatTime(item.createdAt) }}</span>
+            <span v-if="item.lastHitAt" class="kw-time">最近触发 {{ formatTime(item.lastHitAt) }}</span>
+            <span v-else class="kw-time">最近触发 暂无</span>
+          </div>
+        </div>
         <button
           class="kw-action"
           :class="Number(item.enabled) ? 'kw-pause' : 'kw-resume'"
@@ -189,10 +198,27 @@ onMounted(load);
 
 .kw-row.disabled { opacity: 0.5; }
 
-.kw-text {
+.kw-main {
   flex: 1;
+  display: grid;
+  gap: 4px;
+}
+
+.kw-text {
   font-weight: 600;
   font-size: 14px;
+}
+
+.kw-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.kw-stat {
+  font-size: 12px;
+  color: var(--color-accent);
+  font-weight: 600;
 }
 
 .kw-time {
@@ -219,4 +245,11 @@ onMounted(load);
 
 .kw-del { background: white; color: var(--color-danger); border-color: var(--color-danger); }
 .kw-del:hover { background: #fef2f2; }
+
+@media (max-width: 720px) {
+  .kw-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+}
 </style>
