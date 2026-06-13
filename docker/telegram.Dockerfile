@@ -12,6 +12,7 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
 COPY tsconfig.json ./
 COPY src ./src
+COPY drizzle-pg ./drizzle-pg
 COPY --from=builder /app/public ./public
 COPY config.example.yaml README.md ./
 RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuser \
