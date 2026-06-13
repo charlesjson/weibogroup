@@ -85,11 +85,17 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     broadcast,
     registerConnection,
     startPollingFallback(): NodeJS.Timeout {
-      void refreshRealtimeStates();
+      void refreshRealtimeStates().catch((err) => {
+        rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'realtime state refresh failed');
+      });
       lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
       return setInterval(() => {
-        void refreshRealtimeStates();
-        void refreshHistoryJobs();
+        void refreshRealtimeStates().catch((err) => {
+          rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'realtime state refresh failed');
+        });
+        void refreshHistoryJobs().catch((err) => {
+          rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'history job refresh failed');
+        });
         // Emit offline for accounts whose heartbeat has gone stale.
         const now = Date.now();
         for (const [accountId, lastSeen] of accountLastHeartbeat) {

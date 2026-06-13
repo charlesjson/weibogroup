@@ -50,7 +50,7 @@ function escapeHtml(text: string): string {
 function formatTime(epoch: number): string {
   const d = new Date(epoch * 1000);
   const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
 }
 
 function truncate(text: string, maxLen: number): string {
@@ -100,6 +100,22 @@ function createAgent(proxy: ProxyConfig): Agent {
   return new HttpsProxyAgent(`http://${auth}${proxy.host}:${proxy.port}`);
 }
 
+// Cache Telegram instances keyed by botToken to avoid creating new
+// HTTP agents per alert (which would leak connections under high volume).
+const telegramCache = new Map<string, Telegram>();
+
+function getTelegramClient(botToken: string, proxy?: ProxyConfig): Telegram {
+  const agent = proxy ? createAgent(proxy) : undefined;
+  const cacheKey = proxy
+    ? `${botToken}\0${proxy.type}\0${proxy.host}\0${proxy.port}\0${proxy.username ?? ''}`
+    : botToken;
+  const cached = telegramCache.get(cacheKey);
+  if (cached) return cached;
+  const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+  telegramCache.set(cacheKey, tg);
+  return tg;
+}
+
 /**
  * Send a keyword-match alert via Telegram Bot API using telegraf.
  * Errors are caught and logged — this function never throws.
@@ -115,8 +131,7 @@ export async function sendTelegramAlert(
   const text = renderTelegramAlert(template, alert);
 
   try {
-    const agent = proxy ? createAgent(proxy) : undefined;
-    const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+    const tg = getTelegramClient(botToken, proxy);
     await tg.sendMessage(chatId, text, {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
@@ -160,8 +175,7 @@ export async function validateTelegramBotToken(
   proxy?: ProxyConfig,
 ): Promise<TelegramValidationResult> {
   try {
-    const agent = proxy ? createAgent(proxy) : undefined;
-    const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+    const tg = getTelegramClient(botToken, proxy);
     const me = await tg.getMe();
     return {
       ok: true,

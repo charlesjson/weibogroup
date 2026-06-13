@@ -4,18 +4,72 @@ TypeScript + Playwright + PostgreSQL platform for archiving and browsing Weibo g
 
 ## Architecture
 
-The project runs as two services:
+The project runs as four main services, with PostgreSQL as the system of record and Redis as an optional realtime event bus:
 
 | Service | Description |
 |---------|-------------|
 | `collector` | Playwright ingestion — logs into Weibo, listens for realtime group updates, backfills history, normalizes messages, writes PostgreSQL |
+| `matcher` | Consumes `alert_events` from PostgreSQL, applies routing/keyword rules, creates `telegram_jobs` |
+| `telegram-worker` | Consumes `telegram_jobs` from PostgreSQL and delivers alerts via Telegram bots |
 | `viewer` | Web UI — serves message/admin pages, proxies authenticated media, API, WebSocket push |
 | `redis` | Optional event bus between collector and viewer. Falls back to DB polling when not configured. |
+| `postgres` | Primary storage for messages, users, groups, crawl state, outbox events, and delivery jobs |
+
+```mermaid
+flowchart LR
+    subgraph Weibo["Weibo"]
+        WB["Weibo Web / Chat UI"]
+        API["Weibo Chat API"]
+        RT["Bayeux Realtime Long Poll"]
+    end
+
+    subgraph Pipeline["Pipeline"]
+        COL["collector<br/>Playwright + ingestion"]
+        MAT["matcher<br/>route / keyword matching"]
+        TGW["telegram-worker<br/>Telegram delivery"]
+    end
+
+    subgraph Storage["Storage"]
+        PG[("PostgreSQL")]
+        RD[("Redis<br/>optional")]
+    end
+
+    subgraph App["App"]
+        VIEW["viewer<br/>Fastify API + WebSocket"]
+        UI["Web UI"]
+    end
+
+    subgraph Notify["Notification"]
+        TG["Telegram"]
+    end
+
+    WB --> COL
+    API --> COL
+    RT --> COL
+
+    COL -->|"messages / users / groups / assets / history_jobs / crawl_sessions / alert_events"| PG
+    COL -->|"group-updated / history-job-updated / account-status"| RD
+
+    PG -->|"claim alert_events"| MAT
+    MAT -->|"telegram_jobs / keyword_hits"| PG
+
+    PG -->|"claim telegram_jobs"| TGW
+    TGW --> TG
+
+    VIEW -->|"read messages / groups / users / jobs / config"| PG
+    RD -->|"subscribe realtime events"| VIEW
+    PG -.->|"polling fallback when Redis is disabled"| VIEW
+
+    UI --> VIEW
+    VIEW --> UI
+```
 
 ```
 src/
 ├── app/                    # Entry points
 │   ├── collector.ts        #   npm run collector
+│   ├── matcher.ts          #   npm run matcher
+│   ├── telegram-worker.ts  #   npm run telegram-worker
 │   └── viewer.ts           #   npm run viewer / dev
 ├── config.ts               # Config loading (YAML / JSON)
 ├── logger.ts               # pino structured logger

@@ -162,6 +162,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
   let clientId = '';
   let nextId = 3;
   let consecutiveFailures = 0;
+  let totalFailuresSinceLastSuccess = 0;
 
   while (!options.shouldStop()) {
     if (page.isClosed()) return;
@@ -209,24 +210,29 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
         clientId = '';
       }
       consecutiveFailures = 0;
+      totalFailuresSinceLastSuccess = 0;
       if (advice?.interval) await delay(advice.interval);
     } catch (error) {
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) return;
       consecutiveFailures += 1;
+      totalFailuresSinceLastSuccess += 1;
       if (isTransientRealtimeError(error)) {
         options.log?.info({ consecutiveFailures }, 'realtime connect interrupted, retrying');
       } else {
         options.log?.warn({ err: error instanceof Error ? error.message : String(error) }, 'realtime connect error');
       }
       clientId = '';
+      // Exponential backoff: 3s, 6s, 12s, 24s, 48s, 60s (capped)
+      const backoffMs = Math.min(3000 * Math.pow(2, Math.min(consecutiveFailures, 4)), 60_000);
       if (consecutiveFailures >= 3) {
-        options.log?.info('realtime page reloading after repeated connect failures');
+        options.log?.info({ consecutiveFailures, totalFailuresSinceLastSuccess }, 'realtime page reloading after repeated connect failures');
         await page.reload({ waitUntil: 'domcontentloaded' }).catch((reloadError) => {
           options.log?.warn({ err: reloadError instanceof Error ? reloadError.message : String(reloadError) }, 'realtime page reload failed');
+          if (page.isClosed()) return;
         });
         consecutiveFailures = 0;
       }
-      await delay(3000);
+      await delay(backoffMs);
     }
   }
 }
