@@ -1,10 +1,13 @@
-import { and, desc, eq, gt, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { groupMembers, userProfiles } from './schema.js';
-import { ChatDatabaseAccounts } from './accounts.js';
-import { nowEpochSql } from './shared.js';
-import { USER_PROFILE_FIELDS, type StoredUserProfile } from './types.js';
+import { and, desc, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { groupMembers, userProfiles } from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+import { USER_PROFILE_FIELDS, type StoredUserProfile } from '../types.js';
 
-export class ChatDatabaseUsers extends ChatDatabaseAccounts {
+export class UsersRepo {
+  constructor(private db: NodePgDatabase<typeof schema>) {}
+
   private membershipScope(accountId?: string, groupId?: string) {
     if (!accountId) return undefined;
     return this.db
@@ -82,26 +85,27 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
   }
 
   async getUserProfile(uid: string): Promise<Record<string, unknown> | undefined> {
-    return this.first(this.db
+    const rows = await this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
       .where(eq(userProfiles.uid, uid))
-      .limit(1));
+      .limit(1);
+    return rows[0];
   }
 
   async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {
     const { groupId, accountId } = options;
     const scope = this.membershipScope(accountId, groupId);
     if (scope) {
-      const row = await this.first(this.db
+      const rows = await this.db
         .select({ cnt: sql<number>`count(*)` })
         .from(scope)
         .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
-        .limit(1));
-      return Number(row?.cnt ?? 0);
+        .limit(1);
+      return Number(rows[0]?.cnt ?? 0);
     }
-    const row = await this.first(this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1));
-    return Number(row?.cnt ?? 0);
+    const rows = await this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1);
+    return Number(rows[0]?.cnt ?? 0);
   }
 
   async listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<Record<string, unknown>>> {
@@ -139,12 +143,12 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
   }
 
   async getGroupMemberCount(accountId: string, groupId: string): Promise<number> {
-    const row = await this.first(this.db
+    const rows = await this.db
       .select({ cnt: sql<number>`count(*)` })
       .from(groupMembers)
       .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
-      .limit(1));
-    return Number(row?.cnt ?? 0);
+      .limit(1);
+    return Number(rows[0]?.cnt ?? 0);
   }
 
   async listGroupMemberUids(accountId: string, groupId: string): Promise<string[]> {
@@ -170,7 +174,6 @@ export class ChatDatabaseUsers extends ChatDatabaseAccounts {
           or(
             isNull(userProfiles.uid),
             isNull(userProfiles.rawJson),
-            // Legacy failed scrapes where the user object is empty (banned/deleted accounts)
             sql`${userProfiles.rawJson}::text LIKE '{"user":{}%'`,
             lt(userProfiles.scrapedAt, staleTs),
           ),

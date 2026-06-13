@@ -45,3 +45,13 @@ export function parseLimit(rawLimit: unknown, fallback = 1000, max = 5000): numb
   if (!Number.isFinite(limit)) return fallback;
   return Math.max(1, Math.min(Math.floor(limit), max));
 }
+
+export function parseSafeInt(value: string | undefined, defaultVal: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultVal;
+}
+
+export function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
+  if (includeRaw) return messages;
+  return messages.map(({ rawJson, ...message }) => message);
+}

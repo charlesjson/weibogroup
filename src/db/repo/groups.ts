@@ -1,0 +1,471 @@
+import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { compareMessageId } from '../../utils/message-id.js';
+import {
+  accounts,
+  crawlSessions,
+  groups,
+  historyJobs,
+  messages,
+} from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+import {
+  mapCrawlSessionRow,
+  mapHistoryJobRow,
+  type CrawlSessionRecord,
+  type GapRecord,
+  type GroupRealtimeState,
+  type HistoryJobRecord,
+  type HistoryJobStatus,
+} from '../types.js';
+import { messageIdOrderExpr } from '../utils.js';
+import type { MessagesRepo } from './messages.js';
+
+export class GroupsRepo {
+  constructor(
+    private db: NodePgDatabase<typeof schema>,
+    private messagesRepo: MessagesRepo,
+  ) {}
+
+  // ── Groups ─────────────────────────────────────────────────────────────────
+
+  async upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): Promise<void> {
+    await this.db
+      .insert(groups)
+      .values({
+        accountId,
+        groupId,
+        name,
+        tracked: tracked ? 1 : 0,
+        rawJson: rawJson == null ? null : JSON.stringify(rawJson),
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [groups.accountId, groups.groupId],
+        set: {
+          name: sql`excluded.name`,
+          tracked: sql`CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END`,
+          rawJson: sql`coalesce(excluded.raw_json, groups.raw_json)`,
+          updatedAt: nowEpochSql,
+        },
+      })
+      .execute();
+  }
+
+  async setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
+    await this.db
+      .update(groups)
+      .set({ tracked: tracked ? 1 : 0, updatedAt: nowEpochSql })
+      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .execute();
+  }
+
+  async listGroups(accountId?: string): Promise<Array<Record<string, unknown>>> {
+    const latestSessionSq = this.db
+      .select({
+        maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
+        accountId: crawlSessions.accountId,
+        groupId: crawlSessions.groupId,
+      })
+      .from(crawlSessions)
+      .groupBy(crawlSessions.accountId, crawlSessions.groupId)
+      .as('latest_sess');
+
+    return this.db
+      .select({
+        accountId: groups.accountId,
+        groupId: groups.groupId,
+        name: groups.name,
+        tracked: groups.tracked,
+        messageCount: sql<number>`count(${messages.messageId})`,
+        firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        newestMid: crawlSessions.sessionNewest,
+        oldestMid: crawlSessions.sessionOldest,
+        lastPollAt: crawlSessions.lastPollAt,
+        gapFilledAt: crawlSessions.gapFilledAt,
+      })
+      .from(groups)
+      .leftJoin(
+        messages,
+        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+      )
+      .leftJoin(latestSessionSq, and(
+        eq(latestSessionSq.accountId, groups.accountId),
+        eq(latestSessionSq.groupId, groups.groupId),
+      ))
+      .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
+      .where(accountId ? eq(groups.accountId, accountId) : undefined)
+      .groupBy(
+        groups.accountId, groups.groupId, groups.name, groups.tracked,
+        crawlSessions.sessionNewest, crawlSessions.sessionOldest,
+        crawlSessions.lastPollAt, crawlSessions.gapFilledAt,
+      )
+      .orderBy(asc(groups.name))
+      .execute() as Promise<Array<Record<string, unknown>>>;
+  }
+
+  async listGroupRealtimeStates(accountId?: string): Promise<GroupRealtimeState[]> {
+    const rows = await this.db
+      .select({
+        accountId: groups.accountId,
+        groupId: groups.groupId,
+        messageCount: sql<number>`count(${messages.messageId})`,
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        newestMessageId: sql<string | null>`(
+          SELECT ${messages.messageId}
+          FROM ${messages}
+          WHERE ${messages.accountId} = ${groups.accountId}
+            AND ${messages.groupId} = ${groups.groupId}
+            AND ${messages.isDeleted} = 0
+          ORDER BY ${messages.messageTime} DESC, ${messageIdOrderExpr(messages.messageId)} DESC
+          LIMIT 1
+        )`,
+      })
+      .from(groups)
+      .leftJoin(
+        messages,
+        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+      )
+      .where(accountId ? eq(groups.accountId, accountId) : undefined)
+      .groupBy(groups.accountId, groups.groupId)
+      .orderBy(asc(groups.accountId), asc(groups.groupId))
+      .execute();
+    return rows.map((row) => ({
+      accountId: String(row.accountId),
+      groupId: String(row.groupId),
+      newestMessageId: row.newestMessageId == null ? undefined : String(row.newestMessageId),
+      lastMessageTime: row.lastMessageTime == null ? undefined : Number(row.lastMessageTime),
+      messageCount: Number(row.messageCount || 0),
+    }));
+  }
+
+  async trackedGroups(accountId: string): Promise<Array<{ accountId: string; groupId: string; name: string }>> {
+    return this.db
+      .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
+      .from(groups)
+      .where(and(eq(groups.accountId, accountId), eq(groups.tracked, 1)))
+      .orderBy(asc(groups.name))
+      .execute();
+  }
+
+  // ── Crawl Sessions ─────────────────────────────────────────────────────────
+
+  async latestSession(accountId: string, groupId: string): Promise<CrawlSessionRecord | undefined> {
+    const rows = await this.db
+      .select()
+      .from(crawlSessions)
+      .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
+      .orderBy(desc(crawlSessions.createdAt), desc(crawlSessions.id))
+      .limit(1);
+    return mapCrawlSessionRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async listSessions(accountId: string, groupId: string): Promise<CrawlSessionRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(crawlSessions)
+      .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
+      .orderBy(asc(crawlSessions.createdAt), asc(crawlSessions.id))
+      .execute();
+    return rows
+      .map((row) => mapCrawlSessionRow(row as unknown as Record<string, unknown>))
+      .filter((row): row is CrawlSessionRecord => Boolean(row));
+  }
+
+  async createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): Promise<CrawlSessionRecord> {
+    const now = Math.floor(Date.now() / 1000);
+    const prev = await this.latestSession(accountId, groupId);
+    const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? now : null;
+
+    const [inserted] = await this.db
+      .insert(crawlSessions)
+      .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: now, updatedAt: now })
+      .returning();
+    const session = mapCrawlSessionRow(inserted as unknown as Record<string, unknown>) as CrawlSessionRecord;
+    await this.pruneOldSessions(accountId, groupId);
+    return session;
+  }
+
+  async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(crawlSessions)
+      .set({ sessionOldest, updatedAt: now })
+      .where(eq(crawlSessions.id, sessionId))
+      .execute();
+  }
+
+  async pruneOldSessions(accountId: string, groupId: string, keepCount = 10): Promise<void> {
+    const sessions = await this.listSessions(accountId, groupId);
+    if (sessions.length <= keepCount) return;
+    const candidates = sessions.slice(0, sessions.length - keepCount);
+    const idsToDelete = candidates.filter((s) => s.gapFilledAt != null).map((s) => s.id);
+    if (idsToDelete.length === 0) return;
+    await this.db.delete(crawlSessions).where(inArray(crawlSessions.id, idsToDelete)).execute();
+  }
+
+  async sealGap(sessionId: number): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(crawlSessions)
+      .set({ gapFilledAt: now, updatedAt: now })
+      .where(eq(crawlSessions.id, sessionId))
+      .execute();
+  }
+
+  async findGaps(accountId: string, groupId: string): Promise<GapRecord[]> {
+    const sessions = await this.listSessions(accountId, groupId);
+    const gaps: GapRecord[] = [];
+    for (let i = 1; i < sessions.length; i++) {
+      if (sessions[i].gapFilledAt == null) {
+        gaps.push({
+          sessionId: sessions[i].id,
+          cursorMid: sessions[i].sessionOldest,
+          targetMid: sessions[i - 1].sessionNewest,
+        });
+      }
+    }
+    return gaps;
+  }
+
+  async getState(accountId: string, groupId: string): Promise<{ newestMid?: string; oldestMid?: string; lastPollAt?: number; lastHistoryAt?: number }> {
+    const session = await this.latestSession(accountId, groupId);
+    if (!session) return {};
+    return {
+      newestMid: session.sessionNewest,
+      oldestMid: session.sessionOldest,
+      lastPollAt: session.lastPollAt,
+      lastHistoryAt: session.lastHistoryAt,
+    };
+  }
+
+  async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
+    let session = await this.latestSession(accountId, groupId);
+    if (!session) {
+      const newestMid = await this.messagesRepo.newestMessageId(accountId, groupId);
+      const oldestMid = patch.oldestMid ?? (await this.messagesRepo.oldestMessageId(accountId, groupId));
+      session = await this.createSession(accountId, groupId, newestMid ?? '0', oldestMid ?? newestMid ?? '0');
+    }
+    const now = Math.floor(Date.now() / 1000);
+
+    const sessionOldest =
+      patch.oldestMid != null && compareMessageId(patch.oldestMid, session.sessionOldest) < 0
+        ? patch.oldestMid
+        : undefined;
+
+    if (sessionOldest == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
+
+    await this.db
+      .update(crawlSessions)
+      .set({
+        ...(sessionOldest != null ? { sessionOldest } : {}),
+        ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
+        ...(patch.lastPollAt != null ? { lastPollAt: patch.lastPollAt } : {}),
+        updatedAt: now,
+      })
+      .where(eq(crawlSessions.id, session.id))
+      .execute();
+  }
+
+  // ── History Jobs ───────────────────────────────────────────────────────────
+
+  async getActiveHistoryJob(accountId: string, groupId: string): Promise<HistoryJobRecord | undefined> {
+    const rows = await this.db
+      .select()
+      .from(historyJobs)
+      .where(and(
+        eq(historyJobs.accountId, accountId),
+        eq(historyJobs.groupId, groupId),
+        inArray(historyJobs.status, ['queued', 'running']),
+      ))
+      .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
+      .limit(1);
+    return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
+    const now = Math.floor(Date.now() / 1000);
+    const existing = await this.getActiveHistoryJob(accountId, groupId);
+    if (existing) return existing;
+
+    const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId, groupId, status: 'queued', requestCount, requestedPages,
+        fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
+        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+      })
+      .returning({ id: historyJobs.id });
+
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  }
+
+  async enqueueCatchupJob(opts: {
+    accountId: string; groupId: string; cursorMid: string; targetMid: string;
+    sessionId: number; requestCount: number;
+  }): Promise<HistoryJobRecord> {
+    const existing = await this.getActiveCatchupJobForSession(opts.sessionId);
+    if (existing) return existing;
+
+    const now = Math.floor(Date.now() / 1000);
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId: opts.accountId, groupId: opts.groupId, status: 'queued',
+        jobKind: 'catchup', requestCount: opts.requestCount, requestedPages: 0,
+        fetchedCount: 0, savedCount: 0, exhausted: 0,
+        cursorMid: opts.cursorMid, targetMid: opts.targetMid, sessionId: opts.sessionId,
+        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+      })
+      .returning({ id: historyJobs.id });
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  }
+
+  async getActiveCatchupJobForSession(sessionId: number): Promise<HistoryJobRecord | undefined> {
+    const rows = await this.db
+      .select()
+      .from(historyJobs)
+      .where(and(
+        eq(historyJobs.sessionId, sessionId),
+        inArray(historyJobs.status, ['queued', 'running']),
+      ))
+      .limit(1);
+    return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async claimNextHistoryJob(accountId: string): Promise<HistoryJobRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    const result = await this.db.execute(sql`
+      UPDATE history_jobs
+      SET status = 'running', started_at = coalesce(started_at, ${now}),
+          finished_at = NULL, error = NULL, updated_at = ${now}
+      WHERE id = (
+        SELECT id FROM history_jobs
+        WHERE account_id = ${accountId} AND status = 'queued'
+        ORDER BY
+          CASE WHEN job_kind = 'catchup' THEN 0 ELSE 1 END,
+          created_at ASC, id ASC
+        FOR UPDATE SKIP LOCKED LIMIT 1
+      )
+      RETURNING id
+    `);
+    const jobId = (result.rows[0] as { id?: number } | undefined)?.id;
+    return jobId != null ? await this.getHistoryJob(Number(jobId)) : undefined;
+  }
+
+  async completeHistoryJob(
+    id: number,
+    patch: { fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string; error?: string },
+  ): Promise<HistoryJobRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    const status = patch.error ? 'failed' : 'succeeded';
+    await this.db
+      .update(historyJobs)
+      .set({
+        status, fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
+        exhausted: patch.exhausted ? 1 : 0, cursorMid: patch.cursorMid ?? null,
+        error: patch.error ?? null, finishedAt: now, updatedAt: now,
+      })
+      .where(eq(historyJobs.id, id))
+      .execute();
+    return this.getHistoryJob(id);
+  }
+
+  async failHistoryJob(id: number, error: string): Promise<HistoryJobRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(historyJobs)
+      .set({ status: 'failed', error, finishedAt: now, updatedAt: now })
+      .where(eq(historyJobs.id, id))
+      .execute();
+    return this.getHistoryJob(id);
+  }
+
+  async getHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const rows = await this.db.select().from(historyJobs).where(eq(historyJobs.id, id)).limit(1);
+    return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async listRecentHistoryJobs(sinceUpdatedAt?: number): Promise<HistoryJobRecord[]> {
+    const rows = await this.db
+      .select()
+      .from(historyJobs)
+      .where(gt(historyJobs.updatedAt, sinceUpdatedAt ?? 0))
+      .orderBy(asc(historyJobs.updatedAt), asc(historyJobs.id))
+      .execute();
+    return rows
+      .map((row) => mapHistoryJobRow(row as unknown as Record<string, unknown>))
+      .filter((row): row is HistoryJobRecord => Boolean(row));
+  }
+
+  async updateHistoryJobCursor(id: number, cursorMid: string): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(historyJobs)
+      .set({ cursorMid, updatedAt: now })
+      .where(eq(historyJobs.id, id))
+      .execute();
+  }
+
+  async resetRunningJobs(accountId: string): Promise<void> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(historyJobs)
+      .set({ status: 'queued', startedAt: null, updatedAt: now })
+      .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'running')))
+      .execute();
+  }
+
+  async listHistoryJobsAdmin(opts: {
+    accountId?: string; status?: string; limit?: number; offset?: number;
+  }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
+    const lim = Math.min(opts.limit ?? 50, 200);
+    const off = opts.offset ?? 0;
+    const conditions = [];
+    if (opts.accountId) conditions.push(eq(historyJobs.accountId, opts.accountId));
+    if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));
+    const where = conditions.length ? and(...conditions) : undefined;
+
+    const cnt = sql<number>`count(*)`;
+    const totalRow = await this.db.select({ cnt }).from(historyJobs).where(where).limit(1);
+    const total = Number(totalRow[0]?.cnt ?? 0);
+
+    const rows = await this.db
+      .select({
+        id: historyJobs.id, accountId: historyJobs.accountId, groupId: historyJobs.groupId,
+        status: historyJobs.status, jobKind: historyJobs.jobKind,
+        requestCount: historyJobs.requestCount, requestedPages: historyJobs.requestedPages,
+        fetchedCount: historyJobs.fetchedCount, savedCount: historyJobs.savedCount,
+        exhausted: historyJobs.exhausted, cursorMid: historyJobs.cursorMid,
+        targetMid: historyJobs.targetMid, sessionId: historyJobs.sessionId,
+        error: historyJobs.error,
+        createdAt: historyJobs.createdAt, startedAt: historyJobs.startedAt,
+        finishedAt: historyJobs.finishedAt, updatedAt: historyJobs.updatedAt,
+        groupName: groups.name,
+        accountLabel: sql<string | null>`coalesce(${accounts.screenName}, ${accounts.label}, ${historyJobs.accountId})`,
+      })
+      .from(historyJobs)
+      .leftJoin(groups, and(eq(groups.accountId, historyJobs.accountId), eq(groups.groupId, historyJobs.groupId)))
+      .leftJoin(accounts, eq(accounts.accountId, historyJobs.accountId))
+      .where(where)
+      .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
+      .limit(lim).offset(off)
+      .execute();
+
+    const jobs = rows
+      .map((row) => {
+        const base = mapHistoryJobRow(row as unknown as Record<string, unknown>);
+        if (!base) return null;
+        return {
+          ...base,
+          groupName: (row as { groupName?: string | null }).groupName ?? undefined,
+          accountLabel: (row as { accountLabel?: string | null }).accountLabel ?? undefined,
+        };
+      })
+      .filter((j): j is NonNullable<typeof j> => j !== null);
+    return { jobs, total };
+  }
+}

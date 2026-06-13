@@ -1,6 +1,6 @@
 import type { ViewerContext } from '../context.js';
 
-export { parseLimit } from '../../utils/helpers.js';
+export { parseLimit, parseSafeInt, compactMessages } from '../../utils/helpers.js';
 
 export function withActiveFlag(context: ViewerContext, rows: Array<Record<string, unknown>>): Array<Record<string, unknown>> {
   const now = Math.floor(Date.now() / 1000);

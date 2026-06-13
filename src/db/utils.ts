@@ -1,0 +1,150 @@
+import { and, asc, desc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import {
+  groups,
+  messageAssets,
+  messages,
+  users,
+} from './schema.js';
+import type * as schema from './schema.js';
+import type { ParsedSearchQuery } from './types.js';
+
+// ── Pure utilities (no db dependency) ───────────────────────────────────────
+
+export function safeParseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function parseSearchQuery(raw: string): ParsedSearchQuery {
+  const tokens = raw.match(/"[^"]+"|\S+/g) || [];
+  const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [] };
+
+  for (const token of tokens) {
+    const normalized = token.replace(/^"|"$/g, '').trim();
+    if (!normalized) continue;
+    if (normalized.toLowerCase().startsWith('from:')) {
+      const value = normalized.slice(5).trim();
+      if (value) parsed.senderTerms.push(value);
+      continue;
+    }
+    parsed.textTerms.push(normalized);
+  }
+
+  if (!parsed.senderTerms.length && !parsed.textTerms.length && raw.trim()) {
+    parsed.textTerms.push(raw.trim());
+  }
+
+  return parsed;
+}
+
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[%_\\]/g, '\\$&');
+}
+
+export function messageKey(row: Record<string, unknown>): string {
+  return `${row.accountId}\0${row.groupId}\0${row.messageId}`;
+}
+
+export function messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {
+  return sql`CASE WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = '' THEN lpad(${value}::text, 40, '0') ELSE ${value}::text END`;
+}
+
+// ── DB-dependent utilities ──────────────────────────────────────────────────
+
+type DrizzleDB = NodePgDatabase<typeof schema>;
+
+export async function first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {
+  const rows = await query.execute();
+  return rows[0];
+}
+
+export async function assetsForRows(
+  db: DrizzleDB,
+  rows: Array<Record<string, unknown>>,
+): Promise<Map<string, Array<Record<string, unknown>>>> {
+  const grouped = new Map<string, Array<Record<string, unknown>>>();
+  const chunkSize = 500;
+  for (let start = 0; start < rows.length; start += chunkSize) {
+    const chunk = rows.slice(start, start + chunkSize);
+    const tuples = sql.join(
+      chunk.map((row) => sql`(${String(row.accountId)}, ${String(row.groupId)}, ${String(row.messageId)})`),
+      sql`, `,
+    );
+    const assets = await db
+      .select({
+        accountId: messageAssets.accountId,
+        groupId: messageAssets.groupId,
+        messageId: messageAssets.messageId,
+        assetType: messageAssets.assetType,
+        assetKey: messageAssets.assetKey,
+        url: messageAssets.url,
+        title: messageAssets.title,
+      })
+      .from(messageAssets)
+      .where(sql`(${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId}) IN (${tuples})`)
+      .orderBy(asc(messageAssets.assetType), asc(messageAssets.id))
+      .execute() as unknown as Array<Record<string, unknown>>;
+    for (const asset of assets) {
+      const key = messageKey(asset);
+      const bucket = grouped.get(key) ?? [];
+      bucket.push(asset);
+      grouped.set(key, bucket);
+    }
+  }
+  return grouped;
+}
+
+export async function queryMessages(
+  db: DrizzleDB,
+  where: SQL<unknown>,
+  orderDesc: boolean,
+  limit: number,
+): Promise<Array<Record<string, unknown>>> {
+  const order = orderDesc
+    ? [desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`]
+    : [asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`];
+  return db
+    .select({
+      accountId: messages.accountId,
+      groupId: messages.groupId,
+      groupName: groups.name,
+      messageId: messages.messageId,
+      messageTime: messages.messageTime,
+      senderUid: messages.senderUid,
+      senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+      senderAvatarUrl: users.avatarUrl,
+      senderProfileUrl: users.profileUrl,
+      content: messages.content,
+      messageType: messages.messageType,
+      subType: messages.subType,
+      mediaType: messages.mediaType,
+      recallStatus: messages.recallStatus,
+      isSystem: messages.isSystem,
+      messageKind: messages.messageKind,
+      rawJson: messages.rawJson,
+    })
+    .from(messages)
+    .leftJoin(groups, and(eq(groups.accountId, messages.accountId), eq(groups.groupId, messages.groupId)))
+    .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+    .where(where)
+    .orderBy(...order)
+    .limit(limit)
+    .execute() as Promise<Array<Record<string, unknown>>>;
+}
+
+export async function hydrateMessageRows(
+  db: DrizzleDB,
+  rows: Array<Record<string, unknown>>,
+): Promise<Array<Record<string, unknown>>> {
+  if (!rows.length) return [];
+  const assetsByMessage = await assetsForRows(db, rows);
+  return rows.map((row) => ({
+    ...row,
+    rawJson: safeParseJson(String(row.rawJson || '{}')),
+    assets: assetsByMessage.get(messageKey(row)) || [],
+  }));
+}

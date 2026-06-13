@@ -1,0 +1,566 @@
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { compareMessageId } from '../../utils/message-id.js';
+import {
+  accounts,
+  groupMembers,
+  groups,
+  messageAssets,
+  messages,
+  proxyCache,
+  userProfiles,
+  users,
+} from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+import type {
+  CachedAsset,
+  MessageContextQuery,
+  MessageQuery,
+  MessageWindowQuery,
+  StoredAsset,
+  StoredMessage,
+  StoredUser,
+} from '../types.js';
+import {
+  escapeLikePattern,
+  hydrateMessageRows,
+  messageIdOrderExpr,
+  parseSearchQuery,
+  queryMessages,
+  safeParseJson,
+} from '../utils.js';
+import { classifyMessage } from '../../weibo/classifier.js';
+
+export class MessagesRepo {
+  constructor(private db: NodePgDatabase<typeof schema>) {}
+
+  async upsertUser(user: StoredUser): Promise<void> {
+    await this.db
+      .insert(users)
+      .values({
+        accountId: user.accountId,
+        uid: user.uid,
+        screenName: user.screenName ?? null,
+        profileUrl: user.profileUrl ?? null,
+        avatarUrl: user.avatarUrl ?? null,
+        rawJson: JSON.stringify(user.rawJson),
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [users.accountId, users.uid],
+        set: {
+          screenName: sql`coalesce(excluded.screen_name, users.screen_name)`,
+          profileUrl: sql`coalesce(excluded.profile_url, users.profile_url)`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, users.avatar_url)`,
+          rawJson: sql`excluded.raw_json`,
+          updatedAt: nowEpochSql,
+        },
+      })
+      .execute();
+  }
+
+  async upsertMessage(message: StoredMessage): Promise<{ changed: boolean; inserted: boolean }> {
+    const classification = classifyMessage(message);
+    const isSystem = message.isSystem ?? classification.isSystem;
+    const messageKind = message.messageKind ?? classification.messageKind;
+    const result = await this.db
+      .insert(messages)
+      .values({
+        accountId: message.accountId,
+        groupId: message.groupId,
+        messageId: message.messageId,
+        messageTime: message.messageTime ?? null,
+        senderUid: message.senderUid ?? null,
+        senderName: message.senderName ?? null,
+        content: message.content ?? null,
+        messageType: message.messageType ?? null,
+        subType: message.subType ?? null,
+        mediaType: message.mediaType ?? null,
+        recallStatus: message.recallStatus ?? null,
+        isSystem: isSystem ? 1 : 0,
+        messageKind,
+        rawJson: JSON.stringify(message.rawJson),
+        insertedAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [messages.accountId, messages.groupId, messages.messageId],
+        set: {
+          messageTime: sql`excluded.message_time`,
+          senderUid: sql`excluded.sender_uid`,
+          senderName: sql`excluded.sender_name`,
+          content: sql`excluded.content`,
+          messageType: sql`excluded.message_type`,
+          subType: sql`excluded.sub_type`,
+          mediaType: sql`excluded.media_type`,
+          recallStatus: sql`excluded.recall_status`,
+          isSystem: sql`excluded.is_system`,
+          messageKind: sql`excluded.message_kind`,
+          rawJson: sql`excluded.raw_json`,
+          updatedAt: nowEpochSql,
+        },
+        setWhere: sql`
+          coalesce(${messages.messageTime}::text, '__null__') <> coalesce(excluded.message_time::text, '__null__')
+          OR coalesce(${messages.senderUid}::text, '__null__') <> coalesce(excluded.sender_uid::text, '__null__')
+          OR coalesce(${messages.senderName}::text, '__null__') <> coalesce(excluded.sender_name::text, '__null__')
+          OR coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
+          OR coalesce(${messages.messageType}::text, '__null__') <> coalesce(excluded.message_type::text, '__null__')
+          OR coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
+          OR coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
+          OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
+          OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
+          OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
+          OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+        `,
+      })
+      .returning({ inserted: sql<boolean>`xmax = 0` })
+      .execute();
+
+    const row = result[0];
+    return { changed: Boolean(row), inserted: Boolean(row?.inserted) };
+  }
+
+  // ── Assets ────────────────────────────────────────────────────────────────
+
+  async upsertAsset(asset: StoredAsset): Promise<void> {
+    await this.db
+      .insert(messageAssets)
+      .values({
+        accountId: asset.accountId,
+        groupId: asset.groupId,
+        messageId: asset.messageId,
+        assetType: asset.assetType,
+        assetKey: asset.assetKey,
+        url: asset.url ?? null,
+        title: asset.title ?? null,
+        rawJson: asset.rawJson == null ? null : JSON.stringify(asset.rawJson),
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [messageAssets.accountId, messageAssets.groupId, messageAssets.messageId, messageAssets.assetType, messageAssets.assetKey],
+        set: {
+          url: sql`coalesce(excluded.url, message_assets.url)`,
+          title: sql`coalesce(excluded.title, message_assets.title)`,
+          rawJson: sql`coalesce(excluded.raw_json, message_assets.raw_json)`,
+          updatedAt: nowEpochSql,
+        },
+        setWhere: sql`
+          coalesce(${messageAssets.url}::text, '__null__') <> coalesce(excluded.url::text, '__null__')
+          OR coalesce(${messageAssets.title}::text, '__null__') <> coalesce(excluded.title::text, '__null__')
+          OR coalesce(${messageAssets.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+        `,
+      })
+      .execute();
+  }
+
+  async listBrokenFidAssets(): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
+    return this.db
+      .select({
+        accountId: messageAssets.accountId,
+        groupId: messageAssets.groupId,
+        messageId: messageAssets.messageId,
+        assetKey: messageAssets.assetKey,
+      })
+      .from(messageAssets)
+      .where(and(eq(messageAssets.assetType, 'fid'), or(isNull(messageAssets.url), eq(messageAssets.url, ''))))
+      .orderBy(desc(messageAssets.messageId))
+      .execute();
+  }
+
+  // ── Proxy cache ───────────────────────────────────────────────────────────
+
+  async getCachedAsset(cacheKey: string): Promise<CachedAsset | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    const rows = await this.db
+      .select({ contentType: proxyCache.contentType, data: proxyCache.data, expiresAt: proxyCache.expiresAt })
+      .from(proxyCache)
+      .where(and(eq(proxyCache.cacheKey, cacheKey), gt(proxyCache.expiresAt, now)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return undefined;
+    return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt * 1000 };
+  }
+
+  async setCachedAsset(cacheKey: string, entry: CachedAsset): Promise<void> {
+    await this.db
+      .insert(proxyCache)
+      .values({
+        cacheKey,
+        contentType: entry.contentType,
+        data: entry.data,
+        expiresAt: Math.floor(entry.expiresAt / 1000),
+      })
+      .onConflictDoUpdate({
+        target: proxyCache.cacheKey,
+        set: {
+          contentType: sql`excluded.content_type`,
+          data: sql`excluded.data`,
+          expiresAt: sql`excluded.expires_at`,
+        },
+      })
+      .execute();
+  }
+
+  async evictExpiredCachedAssets(): Promise<number> {
+    const now = Math.floor(Date.now() / 1000);
+    const result = await this.db.delete(proxyCache).where(lte(proxyCache.expiresAt, now)).execute();
+    return Number(result.rowCount || 0);
+  }
+
+  // ── Message queries ───────────────────────────────────────────────────────
+
+  async newestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
+      .orderBy(desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`)
+      .limit(1);
+    return rows[0]?.messageId;
+  }
+
+  async oldestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
+      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .limit(1);
+    return rows[0]?.messageId;
+  }
+
+  async listMessages(query: MessageQuery): Promise<Array<Record<string, unknown>>> {
+    const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
+    if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
+    if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
+    if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
+    if (query.search?.trim()) {
+      const parsed = parseSearchQuery(query.search);
+      for (const senderTerm of parsed.senderTerms) {
+        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
+        const senderSubq = this.db
+          .select({ uid: users.uid })
+          .from(users)
+          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
+        conditions.push(or(
+          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
+          inArray(messages.senderUid, senderSubq),
+        ));
+      }
+      for (const textTerm of parsed.textTerms) {
+        const textPattern = `%${escapeLikePattern(textTerm)}%`;
+        conditions.push(or(
+          sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
+        ));
+      }
+    }
+
+    const selected = this.db
+      .select()
+      .from(messages)
+      .where(and(...conditions))
+      .orderBy(desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`)
+      .limit(query.limit)
+      .as('selected');
+
+    const rows = await this.db
+      .select({
+        accountId: selected.accountId,
+        groupId: selected.groupId,
+        groupName: groups.name,
+        messageId: selected.messageId,
+        messageTime: selected.messageTime,
+        senderUid: selected.senderUid,
+        senderName: sql<string | null>`coalesce(${selected.senderName}, ${users.screenName})`,
+        senderAvatarUrl: users.avatarUrl,
+        senderProfileUrl: users.profileUrl,
+        content: selected.content,
+        messageType: selected.messageType,
+        subType: selected.subType,
+        mediaType: selected.mediaType,
+        recallStatus: selected.recallStatus,
+        isSystem: selected.isSystem,
+        messageKind: selected.messageKind,
+        rawJson: selected.rawJson,
+      })
+      .from(selected)
+      .leftJoin(groups, and(eq(groups.accountId, selected.accountId), eq(groups.groupId, selected.groupId)))
+      .leftJoin(users, and(eq(users.accountId, selected.accountId), eq(users.uid, selected.senderUid)))
+      .orderBy(asc(selected.messageTime), sql`${messageIdOrderExpr(selected.messageId)} ASC`)
+      .execute() as Array<Record<string, unknown>>;
+
+    return hydrateMessageRows(this.db, rows);
+  }
+
+  async messageContext(query: MessageContextQuery): Promise<Array<Record<string, unknown>>> {
+    const before = Math.max(0, query.before ?? 30);
+    const after = Math.max(0, query.after ?? 30);
+    const rows = await this.db
+      .select({
+        accountId: messages.accountId,
+        groupId: messages.groupId,
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+      })
+      .from(messages)
+      .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.messageId)))
+      .limit(1);
+    const target = rows[0];
+    if (!target) return [];
+
+    const t = target.messageTime ?? 0;
+    const mid = query.messageId;
+    const base = and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.isDeleted, 0))!;
+
+    const older = (await queryMessages(
+      this.db,
+      and(base, or(
+        lt(messages.messageTime, t),
+        and(eq(messages.messageTime, t), lte(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+      ))!,
+      true, before + 1,
+    )).reverse();
+
+    const newer = await queryMessages(
+      this.db,
+      and(base, or(
+        gt(messages.messageTime, t),
+        and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+      ))!,
+      false, after,
+    );
+
+    const deduped = new Map<string, Record<string, unknown>>();
+    const mk = (row: Record<string, unknown>) => `${row.accountId}\0${row.groupId}\0${row.messageId}`;
+    for (const row of [...older, ...newer]) deduped.set(mk(row), row);
+    return hydrateMessageRows(this.db, [...deduped.values()].sort((a, b) => {
+      const timeA = Number(a.messageTime || 0);
+      const timeB = Number(b.messageTime || 0);
+      if (timeA !== timeB) return timeA - timeB;
+      return compareMessageId(String(a.messageId), String(b.messageId));
+    }));
+  }
+
+  async messageWindow(query: MessageWindowQuery): Promise<Array<Record<string, unknown>>> {
+    const limit = Math.max(1, query.limit);
+    const base = and(
+      eq(messages.accountId, query.accountId),
+      eq(messages.groupId, query.groupId),
+      eq(messages.isDeleted, 0),
+      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
+    )!;
+
+    const cursorWhere = and(
+      eq(messages.accountId, query.accountId),
+      eq(messages.groupId, query.groupId),
+      eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
+      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
+    );
+
+    if (query.beforeMessageId) {
+      const rows = await this.db
+        .select({ messageTime: messages.messageTime })
+        .from(messages)
+        .where(cursorWhere)
+        .limit(1);
+      const cursor = rows[0];
+      if (!cursor) return [];
+      const t = cursor.messageTime ?? 0;
+      return hydrateMessageRows(this.db, (await queryMessages(
+        this.db,
+        and(base, or(
+          lt(messages.messageTime, t),
+          and(eq(messages.messageTime, t), lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(query.beforeMessageId))),
+        ))!,
+        true, limit,
+      )).reverse());
+    }
+
+    if (query.afterMessageId) {
+      const rows = await this.db
+        .select({ messageTime: messages.messageTime })
+        .from(messages)
+        .where(cursorWhere)
+        .limit(1);
+      const cursor = rows[0];
+      if (!cursor) return [];
+      const t = cursor.messageTime ?? 0;
+      return hydrateMessageRows(this.db, await queryMessages(
+        this.db,
+        and(base, or(
+          gt(messages.messageTime, t),
+          and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(query.afterMessageId))),
+        ))!,
+        false, limit,
+      ));
+    }
+
+    return hydrateMessageRows(this.db, (await queryMessages(this.db, base, true, limit)).reverse());
+  }
+
+  async findFirstMessageInRange(accountId: string, groupId: string, fromTs: number, toTs: number): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        eq(messages.isDeleted, 0),
+        gte(messages.messageTime, fromTs),
+        lte(messages.messageTime, toTs),
+      ))
+      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .limit(1);
+    return rows[0]?.messageId;
+  }
+
+  async exportMessages(opts: {
+    accountId: string; groupId: string; from?: number; to?: number;
+  }): Promise<Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }>> {
+    const conditions: (SQL<unknown> | undefined)[] = [
+      eq(messages.isDeleted, 0),
+      eq(messages.accountId, opts.accountId),
+      eq(messages.groupId, opts.groupId),
+    ];
+    if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
+    if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
+    const rows = await this.db
+      .select({
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+        senderUid: messages.senderUid,
+        senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+        content: messages.content,
+        messageKind: messages.messageKind,
+      })
+      .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(and(...conditions))
+      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .execute();
+    return rows.map((row) => ({
+      messageId: String(row.messageId),
+      messageTime: row.messageTime != null ? Number(row.messageTime) : null,
+      senderUid: row.senderUid != null ? String(row.senderUid) : null,
+      senderName: row.senderName != null ? String(row.senderName) : null,
+      content: row.content != null ? String(row.content) : null,
+      messageKind: String(row.messageKind),
+    }));
+  }
+
+  async deleteMessages(accountId: string, groupId?: string): Promise<number> {
+    const messageWhere = groupId
+      ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0))
+      : and(eq(messages.accountId, accountId), eq(messages.isDeleted, 0));
+    const result = await this.db
+      .update(messages)
+      .set({ isDeleted: 1, updatedAt: nowEpochSql })
+      .where(messageWhere)
+      .execute();
+    return Number(result.rowCount ?? 0);
+  }
+
+  async pruneNonGroupConversations(accountId: string): Promise<number> {
+    const untracked = await this.db
+      .select({ accountId: groups.accountId, groupId: groups.groupId, rawJson: groups.rawJson })
+      .from(groups)
+      .where(and(
+        eq(groups.accountId, accountId),
+        eq(groups.tracked, 0),
+        notExists(
+          this.db.select({ one: sql<number>`1` })
+            .from(messages)
+            .where(and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0))),
+        ),
+      ))
+      .execute();
+
+    const toDelete: Array<{ accountId: string; groupId: string }> = [];
+    for (const row of untracked) {
+      const raw = row.rawJson ? safeParseJson(row.rawJson) : undefined;
+      const type = typeof raw === 'object' && raw !== null && 'type' in raw ? Number((raw as { type?: unknown }).type) : undefined;
+      if (type === 2) continue;
+      toDelete.push(row);
+    }
+    if (toDelete.length === 0) return 0;
+
+    const tuples = sql.join(
+      toDelete.map((g) => sql`(${g.accountId}, ${g.groupId})`),
+      sql`, `,
+    );
+    const result = await this.db
+      .delete(groups)
+      .where(sql`(${groups.accountId}, ${groups.groupId}) IN (${tuples})`)
+      .execute();
+    return Number(result.rowCount || 0);
+  }
+
+  // ── Stats ─────────────────────────────────────────────────────────────────
+
+  async getAdminStats(): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
+    const cnt = sql<number>`count(*)`;
+    const trackedGroups = await this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).limit(1);
+    const totalMessages = await this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).limit(1);
+    const scrapedUsers = await this.db.select({ cnt }).from(userProfiles).limit(1);
+    const totalMembers = await this.db.select({ cnt }).from(groupMembers).limit(1);
+    return {
+      trackedGroups: Number(trackedGroups[0]?.cnt ?? 0),
+      totalMessages: Number(totalMessages[0]?.cnt ?? 0),
+      scrapedUsers: Number(scrapedUsers[0]?.cnt ?? 0),
+      totalMembers: Number(totalMembers[0]?.cnt ?? 0),
+    };
+  }
+
+  async getMessageTimeSeries(
+    period: 'daily' | 'weekly' | 'monthly',
+    accountId?: string,
+    groupId?: string,
+  ): Promise<Array<{ label: string; count: number }>> {
+    const bucket = period === 'daily'
+      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
+      : period === 'weekly'
+        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
+        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
+    const cnt = sql<number>`count(*)`;
+    const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
+    if (accountId) conditions.push(eq(messages.accountId, accountId));
+    if (groupId) conditions.push(eq(messages.groupId, groupId));
+    const rows = await this.db
+      .select({ label: bucket, count: cnt })
+      .from(messages)
+      .where(and(...conditions))
+      .groupBy(bucket)
+      .orderBy(asc(bucket))
+      .execute();
+    return rows
+      .filter((row) => row.label !== null)
+      .map((row) => ({ label: String(row.label), count: Number(row.count) }));
+  }
+
+  async getUserMessageStats(accountId: string, groupId?: string): Promise<Array<{
+    uid: string | null; screenName: string | null; msgCount: number; lastMessageTime: number | null;
+  }>> {
+    const base = and(
+      eq(messages.isDeleted, 0),
+      eq(messages.accountId, accountId),
+      ...(groupId ? [eq(messages.groupId, groupId)] : []),
+    );
+    return this.db
+      .select({
+        uid: messages.senderUid,
+        screenName: sql<string | null>`coalesce(max(${users.screenName}::text), max(${messages.senderName}::text))`,
+        msgCount: sql<number>`count(*)::int`,
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+      })
+      .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(base)
+      .groupBy(messages.senderUid)
+      .orderBy(sql`count(*) DESC`)
+      .limit(200)
+      .execute();
+  }
+}
