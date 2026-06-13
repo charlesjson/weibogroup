@@ -47,7 +47,14 @@ export abstract class ChatDatabaseBase {
     return Promise.all(statements.map((statement) => this.pool.query(statement).then(() => undefined)));
   }
 
+  private bootstrapRun = false;
+
   protected async bootstrap(): Promise<void> {
+    // Only run bootstrap once per process lifetime. The file contains
+    // idempotent DDL (IF NOT EXISTS) but also data-migration INSERTs
+    // that would re-execute on every ChatDatabase.open() call.
+    if (this.bootstrapRun) return;
+    this.bootstrapRun = true;
     await this.executeSqlFile('bootstrap_telegram.sql');
   }
 

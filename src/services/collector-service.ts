@@ -12,8 +12,7 @@ import { compareMessageId } from '../utils/message-id.js';
 import { isRecord } from '../utils/helpers.js';
 import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
 import { syncConfiguredGroupTracking } from './group-tracking.js';
-import { TelegramAlertService } from './telegram-alert-service.js';
-
+// Alert events are written to the DB outbox for matcher to consume.
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
@@ -283,7 +282,6 @@ async function persistMessages(
   group: ResolvedGroup,
   messages: WeiboMessage[],
   fidQueue: ReturnType<typeof createFidWorkQueue> | undefined,
-  telegramAlerts: TelegramAlertService,
 ): Promise<PersistBatchResult> {
   const result = await persistBatch(db, group.accountId, group.id, messages);
 
@@ -297,21 +295,48 @@ async function persistMessages(
     lastPollAt: Math.floor(Date.now() / 1000),
   });
 
-  // Check keyword alerts after persist (fire-and-forget — errors are logged internally)
+  // Write alert events into the DB outbox. matcher will consume them and
+  // backfill any missed rows if the process crashes mid-batch.
   if (result.saved > 0) {
-    telegramAlerts.handlePersistedMessages(db, group, messages, result.saved, result.savedMessageIds).catch((error) => {
-      collectorLog.warn({
-        groupName: group.name,
-        inserted: result.savedMessageIds.size,
-        err: error instanceof Error ? error.message : String(error),
-      }, 'telegram notify pipeline failed');
-    });
+    const alertMessages = messages
+      .filter((msg) => result.savedMessageIds.has(String(msg.mid ?? msg.id ?? '')))
+      .map((msg) => {
+        const fromUser = msg.from_user as Record<string, unknown> | undefined;
+        return {
+          messageId: String(msg.mid ?? msg.id ?? ''),
+          content: String(msg.content || ''),
+          accountId: group.accountId,
+          groupId: group.id,
+          groupName: group.name,
+          senderUid: String(msg.from_uid ?? fromUser?.idstr ?? fromUser?.id ?? ''),
+          senderName: String(fromUser?.screen_name ?? fromUser?.name ?? msg.from_uid ?? ''),
+          messageTime: typeof msg.time === 'number' ? msg.time : undefined,
+        };
+      });
+    if (alertMessages.length > 0) {
+      await Promise.all(alertMessages.map((msg) => (
+        db.insertAlertEvent({
+          accountId: group.accountId,
+          groupId: group.id,
+          messageId: msg.messageId,
+          source: 'weibo-collector',
+          payloadJson: JSON.stringify({
+            content: msg.content,
+            senderUid: msg.senderUid,
+            senderName: msg.senderName,
+            messageTime: msg.messageTime,
+            groupName: group.name,
+          }),
+        })
+      )));
+      collectorLog.info({ groupId: group.id, inserted: alertMessages.length }, 'collector queued alert_events');
+    }
   }
 
   return result;
 }
 
-async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
+async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   // Always start from the actual oldest message in the DB (not a cached value), so
   // every restart continues exactly where the previous history crawl left off.
   let max = await db.oldestMessageId(group.accountId, group.id) || '0';
@@ -321,7 +346,7 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
     const messages = apiResult.messages || [];
     if (!messages.length) break;
 
-    const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
+    const p = await persistMessages(db, group, messages, fidQueue);
     log.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history page');
 
     if (!p.oldestMid || p.oldestMid === max) break;
@@ -344,10 +369,10 @@ async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGro
   });
 }
 
-async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
+async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, source: string, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
+  const p = await persistMessages(db, group, messages, fidQueue);
   log.info({
     source,
     fetched: messages.length,
@@ -358,13 +383,13 @@ async function pollLatest(db: ChatDatabase, page: Page, config: AppConfig, publi
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, source);
 }
 
-async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, log: Logger): Promise<void> {
+async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
   if (!messages.length) return;
 
   // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
+  const p = await persistMessages(db, group, messages, fidQueue);
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
 
   if (!p.newestMid || !p.oldestMid) return;
@@ -429,7 +454,6 @@ async function processHistoryJobs(
   publisher: EventPublisher,
   account: RuntimeAccount,
   fidQueue: ReturnType<typeof createFidWorkQueue>,
-  telegramAlerts: TelegramAlertService,
   shouldStop: () => boolean,
   log: Logger,
 ): Promise<void> {
@@ -481,7 +505,7 @@ async function processHistoryJobs(
         }
 
         fetchedCount += messages.length;
-        const p = await persistMessages(db, group, messages, fidQueue, telegramAlerts);
+        const p = await persistMessages(db, group, messages, fidQueue);
         savedCount += p.saved;
         lastLastMessageTime = p.lastMessageTime;
         jobLog.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history job page');
@@ -553,7 +577,7 @@ async function processHistoryJobs(
   }
 }
 
-function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, fidQueue: ReturnType<typeof createFidWorkQueue>, telegramAlerts: TelegramAlertService, account: RuntimeAccount, log: Logger) {
+function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, publisher: EventPublisher, fidQueue: ReturnType<typeof createFidWorkQueue>, account: RuntimeAccount, log: Logger) {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
   const pending = new Set<string>();
@@ -573,7 +597,7 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, page, config, publisher, group, reason, fidQueue, telegramAlerts, gLog);
+      await pollLatest(db, page, config, publisher, group, reason, fidQueue, gLog);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');
@@ -614,7 +638,6 @@ async function runAccountWorker(
   let realtimeDone: Promise<void> | undefined;
   let stopRealtime = false;
   let fidQueue: ReturnType<typeof createFidWorkQueue> | undefined;
-  const telegramAlerts = new TelegramAlertService(log.child({ component: 'telegram-alerts' }));
 
   try {
     context = await launchWeiboContext(config, account.profileDir, log);
@@ -637,7 +660,7 @@ async function runAccountWorker(
     // every batch enqueues work into the same semaphore-guarded consumer.
     fidQueue = createFidWorkQueue(db, page, log);
 
-    const scheduler = createLatestScheduler(db, page, config, publisher, fidQueue, telegramAlerts, account, log);
+    const scheduler = createLatestScheduler(db, page, config, publisher, fidQueue, account, log);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
@@ -647,11 +670,11 @@ async function runAccountWorker(
     // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await initSessionAndQueueGapFills(db, page, config, publisher, group, fidQueue, telegramAlerts, gLog);
+      await initSessionAndQueueGapFills(db, page, config, publisher, group, fidQueue, gLog);
     }
     for (const group of groups) {
       const gLog = log.child({ group: group.name });
-      await crawlHistory(db, page, config, group, fidQueue, telegramAlerts, gLog);
+      await crawlHistory(db, page, config, group, fidQueue, gLog);
     }
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
@@ -685,7 +708,7 @@ async function runAccountWorker(
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
 
     while (!shouldStop()) {
-      await processHistoryJobs(db, page, config, publisher, account, fidQueue, telegramAlerts, shouldStop, log).catch((error) => {
+      await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
         log.warn({ err: error instanceof Error ? error.message : String(error) }, 'history job loop error');
       });
       if (shouldStop()) break;

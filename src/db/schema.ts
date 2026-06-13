@@ -76,8 +76,9 @@ export const messages = pgTable(
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
-    index('idx_messages_search').on(t.content, t.senderName, t.senderUid),
+    index('idx_messages_search').on(t.senderName, t.senderUid),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
+    // content full-text search is accelerated by idx_messages_content_trgm (GIN + pg_trgm) — see migration 0009
   ],
 );
 
@@ -267,6 +268,35 @@ export const telegramBots = pgTable(
   },
 );
 
+export const telegramRoutes = pgTable(
+  'telegram_routes',
+  {
+    id: serial('id').primaryKey(),
+    botId: integer('bot_id').notNull(),
+    label: text('label').notNull().default(''),
+    targetChats: text('target_chats').notNull().default(''),
+    keywords: text('keywords').notNull().default(''),
+    messageTemplate: text('message_template').notNull().default(''),
+    enabled: integer('enabled').notNull().default(1),
+    filterAccounts: text('filter_accounts').notNull().default(''),
+    filterGroups: text('filter_groups').notNull().default(''),
+    filterSenderUids: text('filter_sender_uids').notNull().default(''),
+    filterSenderNames: text('filter_sender_names').notNull().default(''),
+    commandManaged: integer('command_managed').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_telegram_routes_bot_updated').on(t.botId, t.updatedAt),
+    index('idx_telegram_routes_enabled').on(t.enabled),
+    foreignKey({
+      columns: [t.botId],
+      foreignColumns: [telegramBots.id],
+      name: 'telegram_routes_bot_fk',
+    }).onDelete('cascade'),
+  ],
+);
+
 export const keywordHitDeliveries = pgTable(
   'keyword_hit_deliveries',
   {
@@ -295,6 +325,72 @@ export const keywordHitDeliveries = pgTable(
       columns: [t.botId],
       foreignColumns: [telegramBots.id],
       name: 'keyword_hit_deliveries_bot_fk',
-    }).onUpdate('cascade'),
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
+// ── Outbox / queue tables (DB-driven alert pipeline) ───────────────────────
+
+export const alertEvents = pgTable(
+  'alert_events',
+  {
+    id: serial('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    source: text('source').notNull().default(''),
+    payloadJson: text('payload_json').notNull(),
+    status: text('status').notNull().default('pending'),
+    error: text('error'),
+    claimedAt: integer('claimed_at'),
+    processedAt: integer('processed_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    unique('uq_alert_events_msg').on(t.accountId, t.groupId, t.messageId),
+    index('idx_alert_events_status').on(t.status),
+  ],
+);
+
+export const telegramJobs = pgTable(
+  'telegram_jobs',
+  {
+    id: serial('id').primaryKey(),
+    alertEventId: integer('alert_event_id'),
+    routeId: integer('route_id'),
+    botId: integer('bot_id').notNull(),
+    targetChat: text('target_chat').notNull(),
+    keywords: text('keywords').array().notNull().default([]),
+    keywordHitIds: integer('keyword_hit_ids').array().notNull().default([]),
+    alertJson: text('alert_json').notNull(),
+    template: text('template'),
+    status: text('status').notNull().default('queued'),
+    attempts: integer('attempts').notNull().default(0),
+    nextRetryAt: integer('next_retry_at'),
+    lastError: text('last_error'),
+    claimedAt: integer('claimed_at'),
+    sentAt: integer('sent_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_telegram_jobs_alert_route_target').on(t.alertEventId, t.routeId, t.targetChat),
+    index('idx_telegram_jobs_status_retry').on(t.status, t.nextRetryAt),
+    index('idx_telegram_jobs_bot_created').on(t.botId, t.createdAt),
+    foreignKey({
+      columns: [t.alertEventId],
+      foreignColumns: [alertEvents.id],
+      name: 'telegram_jobs_alert_event_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.routeId],
+      foreignColumns: [telegramRoutes.id],
+      name: 'telegram_jobs_route_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.botId],
+      foreignColumns: [telegramBots.id],
+      name: 'telegram_jobs_bot_fk',
+    }).onDelete('cascade'),
   ],
 );

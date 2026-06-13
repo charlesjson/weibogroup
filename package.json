@@ -10,6 +10,7 @@
     "collector:latest": "tsx src/app/collector.ts --once --no-history",
     "history": "tsx src/tools/history-crawl.ts",
     "history:full": "tsx src/tools/history-crawler.ts",
+    "matcher": "tsx src/app/matcher.ts",
     "verify-range": "tsx src/tools/verify-range.ts",
     "research": "tsx src/tools/research.ts",
     "scrape": "tsx src/app/collector.ts",
@@ -19,6 +20,8 @@
     "build": "vite build",
     "db:generate": "drizzle-kit generate",
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/app/viewer.ts\" \"vite\"",
+
+    "telegram-worker": "tsx src/app/telegram-worker.ts",
     "test": "node --import tsx --test src/*.test.ts src/**/*.test.ts",
     "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit",
     "viewer": "tsx src/app/viewer.ts",

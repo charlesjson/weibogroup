@@ -4,6 +4,7 @@ import { compareMessageId } from '../utils/message-id.js';
 import {
   accounts,
   crawlSessions,
+  alertEvents,
   groupMembers,
   groups,
   historyJobs,
@@ -14,6 +15,8 @@ import {
   messages,
   proxyCache,
   telegramBots,
+  telegramRoutes,
+  telegramJobs,
   userProfiles,
   users,
 } from './schema.js';
@@ -288,11 +291,11 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     const sessions = await this.listSessions(accountId, groupId);
     if (sessions.length <= keepCount) return;
     const candidates = sessions.slice(0, sessions.length - keepCount);
-    for (const s of candidates) {
-      if (s.gapFilledAt != null) {
-        await this.db.delete(crawlSessions).where(eq(crawlSessions.id, s.id)).execute();
-      }
-    }
+    const idsToDelete = candidates
+      .filter((s) => s.gapFilledAt != null)
+      .map((s) => s.id);
+    if (idsToDelete.length === 0) return;
+    await this.db.delete(crawlSessions).where(inArray(crawlSessions.id, idsToDelete)).execute();
   }
 
   async getActiveHistoryJob(accountId: string, groupId: string): Promise<HistoryJobRecord | undefined> {
@@ -809,7 +812,6 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
           sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
           sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
           sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
-          sql`${messages.rawJson} LIKE ${textPattern} ESCAPE '\\'`,
         ));
       }
     }
@@ -977,18 +979,26 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       ))
       .execute();
 
-    let deleted = 0;
+    // Filter out type-2 groups (non-group conversations) in JS and collect IDs
+    const toDelete: Array<{ accountId: string; groupId: string }> = [];
     for (const row of untracked) {
       const raw = row.rawJson ? this.safeParseJson(row.rawJson) : undefined;
       const type = typeof raw === 'object' && raw !== null && 'type' in raw ? Number((raw as { type?: unknown }).type) : undefined;
       if (type === 2) continue;
-      const result = await this.db
-        .delete(groups)
-        .where(and(eq(groups.accountId, row.accountId), eq(groups.groupId, row.groupId)))
-        .execute();
-      deleted += Number(result.rowCount || 0);
+      toDelete.push(row);
     }
-    return deleted;
+    if (toDelete.length === 0) return 0;
+
+    // Batch delete with a single IN clause
+    const tuples = sql.join(
+      toDelete.map((g) => sql`(${g.accountId}, ${g.groupId})`),
+      sql`, `,
+    );
+    const result = await this.db
+      .delete(groups)
+      .where(sql`(${groups.accountId}, ${groups.groupId}) IN (${tuples})`)
+      .execute();
+    return Number(result.rowCount || 0);
   }
 
   // ── Keyword alerts ─────────────────────────────────────────────────────────
@@ -1014,10 +1024,11 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     const hitIds = new Map<string, number>();
     if (entries.length === 0) return hitIds;
 
-    for (const entry of entries) {
-      const rows = await this.db
-        .insert(keywordHits)
-        .values({
+    // Batch-insert all entries in a single query to avoid N+1 round-trips
+    const rows = await this.db
+      .insert(keywordHits)
+      .values(
+        entries.map((entry) => ({
           accountId: entry.accountId,
           groupId: entry.groupId,
           messageId: entry.messageId,
@@ -1027,20 +1038,22 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
           senderName: entry.senderName ?? null,
           createdAt: nowEpochSql,
           updatedAt: nowEpochSql,
-        })
-        .onConflictDoUpdate({
-          target: [keywordHits.accountId, keywordHits.groupId, keywordHits.messageId, keywordHits.keyword],
-          set: {
-            messageTime: sql`coalesce(excluded.message_time, ${keywordHits.messageTime})`,
-            senderUid: sql`coalesce(excluded.sender_uid, ${keywordHits.senderUid})`,
-            senderName: sql`coalesce(excluded.sender_name, ${keywordHits.senderName})`,
-            updatedAt: nowEpochSql,
-          },
-        })
-        .returning({ id: keywordHits.id, keyword: keywordHits.keyword })
-        .execute();
-      const row = rows[0];
-      if (row) hitIds.set(`${entry.messageId}\0${row.keyword}`, Number(row.id));
+        })),
+      )
+      .onConflictDoUpdate({
+        target: [keywordHits.accountId, keywordHits.groupId, keywordHits.messageId, keywordHits.keyword],
+        set: {
+          messageTime: sql`coalesce(excluded.message_time, ${keywordHits.messageTime})`,
+          senderUid: sql`coalesce(excluded.sender_uid, ${keywordHits.senderUid})`,
+          senderName: sql`coalesce(excluded.sender_name, ${keywordHits.senderName})`,
+          updatedAt: nowEpochSql,
+        },
+      })
+      .returning({ id: keywordHits.id, keyword: keywordHits.keyword, messageId: keywordHits.messageId })
+      .execute();
+
+    for (const row of rows) {
+      hitIds.set(`${row.messageId}\0${row.keyword}`, Number(row.id));
     }
 
     return hitIds;
@@ -1084,8 +1097,36 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       .execute();
   }
 
-  async listKeywordAlerts(): Promise<Array<{ id: number; keyword: string; enabled: number; createdAt: number; updatedAt: number }>> {
-    return this.db.select().from(keywordAlerts).orderBy(asc(keywordAlerts.createdAt)).execute();
+  async listKeywordAlerts(): Promise<Array<{
+    id: number;
+    keyword: string;
+    enabled: number;
+    createdAt: number;
+    updatedAt: number;
+    hitCount: number;
+    lastHitAt: number | null;
+  }>> {
+    return this.db
+      .select({
+        id: keywordAlerts.id,
+        keyword: keywordAlerts.keyword,
+        enabled: keywordAlerts.enabled,
+        createdAt: keywordAlerts.createdAt,
+        updatedAt: keywordAlerts.updatedAt,
+        hitCount: sql<number>`count(${keywordHits.id})::int`,
+        lastHitAt: sql<number | null>`max(${keywordHits.messageTime})`,
+      })
+      .from(keywordAlerts)
+      .leftJoin(keywordHits, eq(keywordHits.keyword, keywordAlerts.keyword))
+      .groupBy(
+        keywordAlerts.id,
+        keywordAlerts.keyword,
+        keywordAlerts.enabled,
+        keywordAlerts.createdAt,
+        keywordAlerts.updatedAt,
+      )
+      .orderBy(asc(keywordAlerts.createdAt))
+      .execute();
   }
 
   async addKeywordAlert(keyword: string): Promise<{ id: number; keyword: string }> {
@@ -1123,34 +1164,24 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     id: number;
     label: string;
     botToken: string;
-    chatId: string;
-    targetChats: string;
-    keywords: string;
-    messageTemplate: string;
+    enabled: number;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
     proxyUsername: string;
     proxyPassword: string;
-    filterAccounts: string;
-    filterGroups: string;
   }>> {
     const rows = await this.db
       .select({
         id: telegramBots.id,
         label: telegramBots.label,
         botToken: telegramBots.botToken,
-        chatId: telegramBots.chatId,
-        targetChats: telegramBots.targetChats,
-        keywords: telegramBots.keywords,
-        messageTemplate: telegramBots.messageTemplate,
+        enabled: telegramBots.enabled,
         proxyType: telegramBots.proxyType,
         proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort,
         proxyUsername: telegramBots.proxyUsername,
         proxyPassword: telegramBots.proxyPassword,
-        filterAccounts: telegramBots.filterAccounts,
-        filterGroups: telegramBots.filterGroups,
       })
       .from(telegramBots)
       .where(eq(telegramBots.enabled, 1))
@@ -1163,55 +1194,56 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     label: string;
     botToken: string;
     chatId: string;
-    targetChats: string;
-    keywords: string;
-    messageTemplate: string;
     enabled: number;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
     proxyUsername: string;
-    filterAccounts: string;
-    filterGroups: string;
     createdAt: number;
     updatedAt: number;
   }>> {
-    return this.db.select().from(telegramBots).orderBy(asc(telegramBots.createdAt)).execute();
+    return this.db
+      .select({
+        id: telegramBots.id,
+        label: telegramBots.label,
+        botToken: telegramBots.botToken,
+        chatId: telegramBots.chatId,
+        enabled: telegramBots.enabled,
+        proxyType: telegramBots.proxyType,
+        proxyHost: telegramBots.proxyHost,
+        proxyPort: telegramBots.proxyPort,
+        proxyUsername: telegramBots.proxyUsername,
+        createdAt: telegramBots.createdAt,
+        updatedAt: telegramBots.updatedAt,
+      })
+      .from(telegramBots)
+      .orderBy(asc(telegramBots.createdAt))
+      .execute();
   }
 
   async upsertTelegramBot(bot: {
     id?: number;
     label: string;
     botToken: string;
-    chatId: string;
-    targetChats?: string;
-    keywords?: string;
-    messageTemplate?: string;
+    chatId?: string;
     enabled?: boolean;
     proxyType?: string;
     proxyHost?: string;
     proxyPort?: number;
     proxyUsername?: string;
     proxyPassword?: string;
-    filterAccounts?: string;
-    filterGroups?: string;
   }): Promise<{ id: number }> {
     const now = nowEpochSql;
     if (bot.id != null) {
       const update: Record<string, unknown> = { label: bot.label, updatedAt: now };
-      if (bot.botToken) { update.botToken = bot.botToken; update.chatId = bot.chatId; }
-      else { update.chatId = bot.chatId; }
-      if (bot.targetChats !== undefined) update.targetChats = bot.targetChats;
-      if (bot.keywords !== undefined) update.keywords = bot.keywords;
-      if (bot.messageTemplate !== undefined) update.messageTemplate = bot.messageTemplate;
+      if (bot.botToken) update.botToken = bot.botToken;
+      if (bot.chatId !== undefined) update.chatId = bot.chatId;
       if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
       if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
       if (bot.proxyHost !== undefined) update.proxyHost = bot.proxyHost;
       if (bot.proxyPort !== undefined) update.proxyPort = bot.proxyPort;
       if (bot.proxyUsername !== undefined) update.proxyUsername = bot.proxyUsername;
       if (bot.proxyPassword !== undefined) update.proxyPassword = bot.proxyPassword;
-      if (bot.filterAccounts !== undefined) update.filterAccounts = bot.filterAccounts;
-      if (bot.filterGroups !== undefined) update.filterGroups = bot.filterGroups;
       await this.db.update(telegramBots).set(update).where(eq(telegramBots.id, bot.id)).execute();
       return { id: bot.id };
     }
@@ -1220,18 +1252,18 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       .values({
         label: bot.label,
         botToken: bot.botToken,
-        chatId: bot.chatId,
-        targetChats: bot.targetChats || '',
-        keywords: bot.keywords || '',
-        messageTemplate: bot.messageTemplate || '',
+        chatId: bot.chatId || '',
         enabled: bot.enabled === false ? 0 : 1,
         proxyType: bot.proxyType || '',
         proxyHost: bot.proxyHost || '',
         proxyPort: bot.proxyPort || 0,
         proxyUsername: bot.proxyUsername || '',
         proxyPassword: bot.proxyPassword || '',
-        filterAccounts: bot.filterAccounts || '',
-        filterGroups: bot.filterGroups || '',
+        targetChats: '',
+        keywords: '',
+        messageTemplate: '',
+        filterAccounts: '',
+        filterGroups: '',
         createdAt: now,
         updatedAt: now,
       })
@@ -1245,21 +1277,33 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
     label: string;
     botToken: string;
     chatId: string;
-    targetChats: string;
-    keywords: string;
-    messageTemplate: string;
     enabled: number;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
     proxyUsername: string;
     proxyPassword: string;
-    filterAccounts: string;
-    filterGroups: string;
     createdAt: number;
     updatedAt: number;
   } | undefined> {
-    const rows = await this.db.select().from(telegramBots).where(eq(telegramBots.id, id)).execute();
+    const rows = await this.db
+      .select({
+        id: telegramBots.id,
+        label: telegramBots.label,
+        botToken: telegramBots.botToken,
+        chatId: telegramBots.chatId,
+        enabled: telegramBots.enabled,
+        proxyType: telegramBots.proxyType,
+        proxyHost: telegramBots.proxyHost,
+        proxyPort: telegramBots.proxyPort,
+        proxyUsername: telegramBots.proxyUsername,
+        proxyPassword: telegramBots.proxyPassword,
+        createdAt: telegramBots.createdAt,
+        updatedAt: telegramBots.updatedAt,
+      })
+      .from(telegramBots)
+      .where(eq(telegramBots.id, id))
+      .execute();
     return rows[0];
   }
 
@@ -1272,6 +1316,465 @@ export class ChatDatabaseRecords extends ChatDatabaseUsers {
       .update(telegramBots)
       .set({ enabled: enabled ? 1 : 0, updatedAt: nowEpochSql })
       .where(eq(telegramBots.id, id))
+      .execute();
+  }
+
+  // ── Telegram routes ───────────────────────────────────────────────────────
+
+  async listEnabledTelegramRoutes(): Promise<Array<{
+    id: number;
+    botId: number;
+    label: string;
+    targetChats: string;
+    keywords: string;
+    messageTemplate: string;
+    filterAccounts: string;
+    filterGroups: string;
+    filterSenderUids: string;
+    filterSenderNames: string;
+    commandManaged: number;
+  }>> {
+    return this.db
+      .select({
+        id: telegramRoutes.id,
+        botId: telegramRoutes.botId,
+        label: telegramRoutes.label,
+        targetChats: telegramRoutes.targetChats,
+        keywords: telegramRoutes.keywords,
+        messageTemplate: telegramRoutes.messageTemplate,
+        filterAccounts: telegramRoutes.filterAccounts,
+        filterGroups: telegramRoutes.filterGroups,
+        filterSenderUids: telegramRoutes.filterSenderUids,
+        filterSenderNames: telegramRoutes.filterSenderNames,
+        commandManaged: telegramRoutes.commandManaged,
+      })
+      .from(telegramRoutes)
+      .innerJoin(telegramBots, eq(telegramBots.id, telegramRoutes.botId))
+      .where(and(eq(telegramRoutes.enabled, 1), eq(telegramBots.enabled, 1)))
+      .orderBy(asc(telegramRoutes.createdAt))
+      .execute();
+  }
+
+  async listTelegramRoutes(): Promise<Array<{
+    id: number;
+    botId: number;
+    label: string;
+    targetChats: string;
+    keywords: string;
+    messageTemplate: string;
+    enabled: number;
+    filterAccounts: string;
+    filterGroups: string;
+    filterSenderUids: string;
+    filterSenderNames: string;
+    commandManaged: number;
+    createdAt: number;
+    updatedAt: number;
+  }>> {
+    return this.db
+      .select({
+        id: telegramRoutes.id,
+        botId: telegramRoutes.botId,
+        label: telegramRoutes.label,
+        targetChats: telegramRoutes.targetChats,
+        keywords: telegramRoutes.keywords,
+        messageTemplate: telegramRoutes.messageTemplate,
+        enabled: telegramRoutes.enabled,
+        filterAccounts: telegramRoutes.filterAccounts,
+        filterGroups: telegramRoutes.filterGroups,
+        filterSenderUids: telegramRoutes.filterSenderUids,
+        filterSenderNames: telegramRoutes.filterSenderNames,
+        commandManaged: telegramRoutes.commandManaged,
+        createdAt: telegramRoutes.createdAt,
+        updatedAt: telegramRoutes.updatedAt,
+      })
+      .from(telegramRoutes)
+      .orderBy(asc(telegramRoutes.createdAt))
+      .execute();
+  }
+
+  async createTelegramRoute(route: {
+    botId: number;
+    label: string;
+    targetChats: string;
+    keywords?: string;
+    messageTemplate?: string;
+    enabled?: boolean;
+    filterAccounts?: string;
+    filterGroups?: string;
+    filterSenderUids?: string;
+    filterSenderNames?: string;
+    commandManaged?: boolean;
+  }): Promise<{ id: number }> {
+    const result = await this.db
+      .insert(telegramRoutes)
+      .values({
+        botId: route.botId,
+        label: route.label,
+        targetChats: route.targetChats,
+        keywords: route.keywords || '',
+        messageTemplate: route.messageTemplate || '',
+        enabled: route.enabled === false ? 0 : 1,
+        filterAccounts: route.filterAccounts || '',
+        filterGroups: route.filterGroups || '',
+        filterSenderUids: route.filterSenderUids || '',
+        filterSenderNames: route.filterSenderNames || '',
+        commandManaged: route.commandManaged ? 1 : 0,
+        createdAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
+      .returning({ id: telegramRoutes.id })
+      .execute();
+    return result[0];
+  }
+
+  async updateTelegramRoute(route: {
+    id: number;
+    botId?: number;
+    label?: string;
+    targetChats?: string;
+    keywords?: string;
+    messageTemplate?: string;
+    enabled?: boolean;
+    filterAccounts?: string;
+    filterGroups?: string;
+    filterSenderUids?: string;
+    filterSenderNames?: string;
+    commandManaged?: boolean;
+  }): Promise<void> {
+    const update: Record<string, unknown> = { updatedAt: nowEpochSql };
+    if (route.botId !== undefined) update.botId = route.botId;
+    if (route.label !== undefined) update.label = route.label;
+    if (route.targetChats !== undefined) update.targetChats = route.targetChats;
+    if (route.keywords !== undefined) update.keywords = route.keywords;
+    if (route.messageTemplate !== undefined) update.messageTemplate = route.messageTemplate;
+    if (route.enabled !== undefined) update.enabled = route.enabled ? 1 : 0;
+    if (route.filterAccounts !== undefined) update.filterAccounts = route.filterAccounts;
+    if (route.filterGroups !== undefined) update.filterGroups = route.filterGroups;
+    if (route.filterSenderUids !== undefined) update.filterSenderUids = route.filterSenderUids;
+    if (route.filterSenderNames !== undefined) update.filterSenderNames = route.filterSenderNames;
+    if (route.commandManaged !== undefined) update.commandManaged = route.commandManaged ? 1 : 0;
+    await this.db.update(telegramRoutes).set(update).where(eq(telegramRoutes.id, route.id)).execute();
+  }
+
+  async deleteTelegramRoute(id: number): Promise<void> {
+    await this.db.delete(telegramRoutes).where(eq(telegramRoutes.id, id)).execute();
+  }
+
+  async getCommandManagedTelegramRoute(botId: number): Promise<{
+    id: number;
+    botId: number;
+    keywords: string;
+  } | undefined> {
+    const rows = await this.db
+      .select({
+        id: telegramRoutes.id,
+        botId: telegramRoutes.botId,
+        keywords: telegramRoutes.keywords,
+      })
+      .from(telegramRoutes)
+      .where(and(eq(telegramRoutes.botId, botId), eq(telegramRoutes.commandManaged, 1)))
+      .orderBy(asc(telegramRoutes.createdAt))
+      .limit(1)
+      .execute();
+    return rows[0];
+  }
+
+  async ensureCommandManagedTelegramRoute(botId: number, label = '默认规则'): Promise<number> {
+    const existing = await this.getCommandManagedTelegramRoute(botId);
+    if (existing) return existing.id;
+    const result = await this.createTelegramRoute({
+      botId,
+      label,
+      targetChats: '',
+      commandManaged: true,
+    });
+    return result.id;
+  }
+
+  // ── alert_events ────────────────────────────────────────────────────────────
+
+  async insertAlertEvent(event: {
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    source: string;
+    payloadJson: string;
+  }): Promise<void> {
+    await this.db
+      .insert(alertEvents)
+      .values({
+        accountId: event.accountId,
+        groupId: event.groupId,
+        messageId: event.messageId,
+        source: event.source,
+        payloadJson: event.payloadJson,
+        status: 'pending',
+        createdAt: nowEpochSql,
+      })
+      .onConflictDoNothing()
+      .execute();
+  }
+
+  async backfillAlertEventsFromMessages(limit: number): Promise<number> {
+    const result = await this.pool.query(
+      `
+        INSERT INTO alert_events (
+          account_id,
+          group_id,
+          message_id,
+          source,
+          payload_json,
+          status,
+          created_at
+        )
+        SELECT
+          m.account_id,
+          m.group_id,
+          m.message_id,
+          'weibo-collector',
+          json_build_object(
+            'content', m.content,
+            'senderUid', m.sender_uid,
+            'senderName', coalesce(m.sender_name, u.screen_name),
+            'messageTime', m.message_time,
+            'groupName', g.name
+          )::text,
+          'pending',
+          m.inserted_at
+        FROM messages m
+        LEFT JOIN alert_events ae
+          ON ae.account_id = m.account_id
+         AND ae.group_id = m.group_id
+         AND ae.message_id = m.message_id
+        LEFT JOIN groups g
+          ON g.account_id = m.account_id
+         AND g.group_id = m.group_id
+        LEFT JOIN users u
+          ON u.account_id = m.account_id
+         AND u.uid = m.sender_uid
+        WHERE ae.id IS NULL
+          AND coalesce(m.is_deleted, 0) = 0
+        ORDER BY m.inserted_at
+        LIMIT $1
+        ON CONFLICT DO NOTHING
+      `,
+      [limit],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async claimPendingAlertEvents(limit: number): Promise<Array<{
+    id: number;
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    source: string;
+    payloadJson: string;
+  }>> {
+    const staleEpoch = sql`${nowEpochSql} - 300`;
+    const claimed = await this.db
+      .update(alertEvents)
+      .set({ status: 'processing', claimedAt: nowEpochSql })
+      .where(
+        sql`id IN (
+          SELECT id
+          FROM ${alertEvents}
+          WHERE status = 'pending'
+             OR (status = 'processing' AND claimed_at IS NOT NULL AND claimed_at <= ${staleEpoch})
+          ORDER BY id
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )`,
+      )
+      .returning({
+        id: alertEvents.id,
+        accountId: alertEvents.accountId,
+        groupId: alertEvents.groupId,
+        messageId: alertEvents.messageId,
+        source: alertEvents.source,
+        payloadJson: alertEvents.payloadJson,
+      })
+      .execute();
+    return claimed;
+  }
+
+  async markAlertEventDone(id: number): Promise<void> {
+    await this.db
+      .update(alertEvents)
+      .set({ status: 'done', processedAt: nowEpochSql })
+      .where(eq(alertEvents.id, id))
+      .execute();
+  }
+
+  async markAlertEventDead(id: number, error: string): Promise<void> {
+    await this.db
+      .update(alertEvents)
+      .set({ status: 'dead', processedAt: nowEpochSql, error })
+      .where(eq(alertEvents.id, id))
+      .execute();
+  }
+
+  // ── telegram_jobs ───────────────────────────────────────────────────────────
+
+  async insertTelegramJobs(jobs: Array<{
+    alertEventId: number;
+    routeId: number;
+    botId: number;
+    targetChat: string;
+    keywords: string[];
+    keywordHitIds: number[];
+    alertJson: string;
+    template?: string;
+  }>): Promise<void> {
+    if (jobs.length === 0) return;
+    const now = nowEpochSql;
+    await this.db
+      .insert(telegramJobs)
+      .values(
+        jobs.map((j) => ({
+          alertEventId: j.alertEventId,
+          routeId: j.routeId,
+          botId: j.botId,
+          targetChat: j.targetChat,
+          keywords: j.keywords,
+          keywordHitIds: j.keywordHitIds,
+          alertJson: j.alertJson,
+          template: j.template,
+          status: 'queued',
+          attempts: 0,
+          createdAt: now,
+          updatedAt: now,
+        })),
+      )
+      .onConflictDoNothing({
+        target: [telegramJobs.alertEventId, telegramJobs.routeId, telegramJobs.targetChat],
+      })
+      .execute();
+  }
+
+  async claimTelegramJobs(limit: number): Promise<Array<{
+    id: number;
+    routeId: number | null;
+    botId: number;
+    targetChat: string;
+    keywords: string[];
+    keywordHitIds: number[];
+    alertJson: string;
+    template: string | null;
+    attempts: number;
+  }>> {
+    const staleEpoch = sql`${nowEpochSql} - 900`;
+    const claimed = await this.db
+      .update(telegramJobs)
+      .set({ status: 'sending', claimedAt: nowEpochSql })
+      .where(
+        sql`id IN (
+          SELECT id FROM ${telegramJobs}
+          WHERE (
+              status IN ('queued', 'failed')
+              AND (next_retry_at IS NULL OR next_retry_at <= ${nowEpochSql})
+            )
+             OR (
+              status = 'sending'
+              AND claimed_at IS NOT NULL
+              AND claimed_at <= ${staleEpoch}
+            )
+          ORDER BY created_at
+          LIMIT ${limit}
+          FOR UPDATE SKIP LOCKED
+        )`,
+      )
+      .returning({
+        id: telegramJobs.id,
+        routeId: telegramJobs.routeId,
+        botId: telegramJobs.botId,
+        targetChat: telegramJobs.targetChat,
+        keywords: telegramJobs.keywords,
+        keywordHitIds: telegramJobs.keywordHitIds,
+        alertJson: telegramJobs.alertJson,
+        template: telegramJobs.template,
+        attempts: telegramJobs.attempts,
+      })
+      .execute();
+    return claimed;
+  }
+
+  async markTelegramJobSent(id: number): Promise<void> {
+    await this.db
+      .update(telegramJobs)
+      .set({ status: 'sent', sentAt: nowEpochSql, nextRetryAt: null, lastError: null, updatedAt: nowEpochSql })
+      .where(eq(telegramJobs.id, id))
+      .execute();
+  }
+
+  async markTelegramJobFailed(id: number, error: string, nextRetryDelaySec: number): Promise<void> {
+    const now = nowEpochSql;
+    await this.db
+      .update(telegramJobs)
+      .set({
+        status: 'failed',
+        attempts: sql`${telegramJobs.attempts} + 1`,
+        nextRetryAt: sql`${now} + ${nextRetryDelaySec}`,
+        lastError: error,
+        updatedAt: now,
+      })
+      .where(eq(telegramJobs.id, id))
+      .execute();
+  }
+
+  async markTelegramJobDead(id: number, error: string): Promise<void> {
+    await this.db
+      .update(telegramJobs)
+      .set({ status: 'dead', lastError: error, updatedAt: nowEpochSql })
+      .where(eq(telegramJobs.id, id))
+      .execute();
+  }
+
+  async cancelBotTelegramJobs(botId: number): Promise<void> {
+    await this.db
+      .update(telegramJobs)
+      .set({ status: 'cancelled', updatedAt: nowEpochSql })
+      .where(and(eq(telegramJobs.botId, botId), sql`status IN ('queued', 'failed')`))
+      .execute();
+  }
+
+  async listRecentTelegramJobs(limit: number): Promise<Array<{
+    id: number;
+    routeId: number | null;
+    routeLabel: string | null;
+    botId: number;
+    botLabel: string | null;
+    targetChat: string;
+    status: string;
+    attempts: number;
+    lastError: string | null;
+    createdAt: number;
+    updatedAt: number;
+    sentAt: number | null;
+    alertJson: string;
+  }>> {
+    return this.db
+      .select({
+        id: telegramJobs.id,
+        routeId: telegramJobs.routeId,
+        routeLabel: telegramRoutes.label,
+        botId: telegramJobs.botId,
+        botLabel: telegramBots.label,
+        targetChat: telegramJobs.targetChat,
+        status: telegramJobs.status,
+        attempts: telegramJobs.attempts,
+        lastError: telegramJobs.lastError,
+        createdAt: telegramJobs.createdAt,
+        updatedAt: telegramJobs.updatedAt,
+        sentAt: telegramJobs.sentAt,
+        alertJson: telegramJobs.alertJson,
+      })
+      .from(telegramJobs)
+      .leftJoin(telegramRoutes, eq(telegramRoutes.id, telegramJobs.routeId))
+      .leftJoin(telegramBots, eq(telegramBots.id, telegramJobs.botId))
+      .orderBy(desc(telegramJobs.createdAt), desc(telegramJobs.id))
+      .limit(limit)
       .execute();
   }
 }

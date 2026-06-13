@@ -57,6 +57,20 @@
       "when": 1784001000000,
       "tag": "0007_solid_keyword_fks",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789800000000,
+      "tag": "0008_handy_route_split",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1790000000000,
+      "tag": "0009_tidy_indexes_fks",
+      "breakpoints": true
     }
   ]
 }
