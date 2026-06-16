@@ -3,7 +3,7 @@ node_modules/
 data/
 captures/
 *.log
-
+logs/
 # Runtime config (contains credentials — use config.example.json as template)
 config/config.json
 

@@ -21,6 +21,11 @@ function withSearchPath(connectionString: string, schema: string): string {
   return url.toString();
 }
 
+async function getCurrentSchema(pool: Pool): Promise<string> {
+  const result = await pool.query<{ current_schema: string }>('select current_schema()');
+  return result.rows[0]?.current_schema || 'public';
+}
+
 export async function createTestDatabase(): Promise<ChatDatabase> {
   const connectionString = resolveTestDatabaseUrl();
   const schema = createSchemaName();
@@ -38,9 +43,12 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
 
   try {
     await pool.query(`set search_path to "${schema}"`);
-    // Use Drizzle's migrate() — creates __drizzle_migrations tracking table
-    // and applies all incremental SQL files from drizzle-pg/ in order
-    await migrate(drizzle(pool), { migrationsFolder: './drizzle-pg' });
+    // Keep the migration journal inside the same schema as the test tables so
+    // each isolated test database is migrated independently.
+    await migrate(drizzle(pool), {
+      migrationsFolder: './drizzle-pg',
+      migrationsSchema: await getCurrentSchema(pool),
+    });
     const db = new ChatDatabase(pool);
     const originalClose = db.close.bind(db);
     db.close = async (): Promise<void> => {

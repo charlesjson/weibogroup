@@ -34,10 +34,29 @@ interface ResolvedGroup {
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
   await gotoWithRetry(page, config.chatUrl, 6, 'collector');
 
-  for (let i = 0; i < 180; i += 1) {
+  // Headless: SPA may take a few seconds to render after navigation, so we retry
+  // a handful of times before giving up.  Headed: wait up to ~9 min for the user
+  // to log in manually (scan QR code, enter phone number, etc.).
+  const maxRetries = config.headless ? 10 : 180;
+
+  for (let i = 0; i < maxRetries; i += 1) {
     const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
-    if (/聊天|消息|联系人|群/.test(bodyText) && !/扫码登录|账号登录|请输入手机号|验证码/.test(bodyText)) return;
-    if (config.headless) throw new Error('Not logged in and headless=true. Run with --headed once and login in the browser window.');
+    const looksLoggedIn = /聊天|消息|联系人|群/.test(bodyText) && !/扫码登录|账号登录|请输入手机号|验证码/.test(bodyText);
+    if (looksLoggedIn) {
+      // Verify session is genuinely valid by making an API call.
+      // Page body text can show the chat UI from cache / service-worker even
+      // with expired cookies, so we cross-check with a lightweight API request.
+      try {
+        const primary = await queryPrimaryInfo(page);
+        if (primary?.profile?.id != null) return;
+        collectorLog.info('chat UI visible but API auth failed — waiting for fresh login');
+      } catch {
+        collectorLog.info('chat UI visible but API call failed — waiting for fresh login');
+      }
+    }
+    if (config.headless && i === maxRetries - 1) {
+      throw new Error('Not logged in and headless=true. Run with --headed once and login in the browser window.');
+    }
     collectorLog.info('waiting for Weibo login in the browser window');
     await page.waitForTimeout(3000);
   }
@@ -117,6 +136,8 @@ async function syncAccountProfile(db: ChatDatabase, page: Page, account: Runtime
   return uid;
 }
 
+type CookieEntry = { name?: string; value?: string; domain?: string; expires?: number };
+
 async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, accountId: string, log?: Logger): Promise<void> {
   const cookies = await context.cookies([
     'https://weibo.com',
@@ -124,8 +145,35 @@ async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, acc
     'https://upload.api.weibo.com',
     'https://web.im.weibo.com',
   ]);
+
+  const currentJson = JSON.stringify(cookies);
+
+  // Compare with stored cookies — skip DB write if nothing changed.
+  const account = await db.getAccount(accountId);
+  const storedJson = typeof account?.cookiesJson === 'string' ? account.cookiesJson : '';
+
+  if (currentJson === storedJson) return;
+
   await db.updateAccountCookies(accountId, cookies);
-  log?.info({ count: cookies.length }, 'cookies synced');
+
+  // Build a human-readable diff so we can see what the main-site refresh actually did.
+  const storedList: CookieEntry[] = storedJson ? JSON.parse(storedJson) : [];
+  const currentList: CookieEntry[] = cookies as CookieEntry[];
+
+  const key = (c: CookieEntry) => `${c.name ?? '?'}@${c.domain ?? '?'}`;
+  const storedMap = new Map(storedList.map((c) => [key(c), c]));
+  const currentMap = new Map(currentList.map((c) => [key(c), c]));
+
+  const added = currentList.filter((c) => !storedMap.has(key(c))).map((c) => c.name);
+  const removed = storedList.filter((c) => !currentMap.has(key(c))).map((c) => c.name);
+  const changed = currentList
+    .filter((c) => {
+      const prev = storedMap.get(key(c));
+      return prev && String(prev.value ?? '') !== String(c.value ?? '');
+    })
+    .map((c) => c.name);
+
+  (log ?? collectorLog).info({ count: cookies.length, added, removed, changed }, '🍪 cookies updated');
 }
 
 async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<void> {
@@ -703,9 +751,11 @@ async function runAccountWorker(
 
     const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000;
     const HEARTBEAT_INTERVAL_MS = 30_000;
+    const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
     let nextPollAt = Date.now() + config.pollIntervalMs;
     let nextProfileSyncAt = Date.now() + PROFILE_SYNC_INTERVAL_MS;
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
+    let nextSessionRefreshAt = 0; // run once immediately after startup
 
     while (!shouldStop()) {
       await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
@@ -725,6 +775,23 @@ async function runAccountWorker(
       if (now >= nextHeartbeatAt) {
         nextHeartbeatAt = now + HEARTBEAT_INTERVAL_MS;
         await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true }).catch(() => undefined);
+      }
+
+      if (now >= nextSessionRefreshAt) {
+        nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
+        try {
+          // Visit weibo.com so its JavaScript can refresh session cookies.
+          // The chat SPA alone does not trigger the SSO keepalive that the
+          // main site's passport / visitor pings provide.
+          const refreshPage = await context.newPage();
+          await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
+          await refreshPage.waitForTimeout(15000); // let JS pings run
+          await refreshPage.close().catch(() => undefined);
+          await syncAccountCookies(db, context, account.id).catch(() => undefined);
+          log.info({ intervalMs: SESSION_REFRESH_INTERVAL_MS }, 'session refreshed via weibo.com');
+        } catch (err) {
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'session refresh failed');
+        }
       }
 
       if (now >= nextProfileSyncAt) {

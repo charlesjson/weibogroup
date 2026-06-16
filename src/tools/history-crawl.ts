@@ -13,7 +13,7 @@ import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
-import { queryGroupMessages } from '../weibo/api.js';
+import { queryGroupMessages, queryPrimaryInfo } from '../weibo/api.js';
 import { gotoWithRetry } from '../utils/navigation.js';
 import { minMessageId } from '../utils/message-id.js';
 import { persistBatch } from '../weibo/persist.js';
@@ -142,13 +142,47 @@ async function main(): Promise<void> {
     return;
   }
 
-  // ── Launch browser ─────────────────────────────────────────────────────────
+  // ── Launch browser & inject cookies from DB ──────────────────────────────────
   const context: BrowserContext = await launchWeiboContext(config);
   const page: Page = context.pages()[0] ?? (await context.newPage());
 
-  // Hit api.weibo.com to establish session cookies
-  const origin = new URL(config.chatUrl).origin;
-  await gotoWithRetry(page, `${origin}/robots.txt`, 6, 'history-crawl');
+  // Load cookies synced by the collector from the database. The local profile
+  // directory may have stale cookies (especially when the collector runs in
+  // Docker with a separate profile), but the collector syncs live cookies to
+  // the DB on every poll cycle. Injecting them into the browser context lets
+  // us make authenticated API calls immediately.
+  const accountRow = await db.getAccount(accountId);
+  if (accountRow?.cookiesJson) {
+    try {
+      const cookies = JSON.parse(String(accountRow.cookiesJson)) as Array<Record<string, unknown>>;
+      if (cookies.length > 0) {
+        await context.addCookies(cookies as unknown as Parameters<BrowserContext['addCookies']>[0]);
+        log.info({ count: cookies.length }, 'cookies loaded from DB');
+      }
+    } catch (err) {
+      log.warn({ err: err instanceof Error ? err.message : String(err) }, 'failed to parse DB cookies, falling back to profile');
+    }
+  }
+
+  // Navigate to the chat SPA so its JavaScript can refresh session tokens.
+  await gotoWithRetry(page, config.chatUrl, 6, 'history-crawl');
+
+  // Cross-check session validity with a real API call.
+  // Body text alone can show cached UI even with expired cookies.
+  for (let i = 0; i < 15; i += 1) {
+    try {
+      const primary = await queryPrimaryInfo(page);
+      if (primary?.profile?.id != null) break;
+    } catch {
+      // SPA may still be loading — retry
+    }
+    if (i === 14) {
+      log.error('Log in once with: npm run collector:headed -- --once --no-history');
+      throw new Error('Session invalid. Run collector:headed to log in first.');
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  log.info('session verified — starting history crawl');
 
   let maxMid = oldest;        // cursor: we query messages older than this
   let totalSaved = 0;

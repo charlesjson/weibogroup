@@ -29,6 +29,11 @@ function createDb(pool: Pool): NodePgDatabase<typeof schema> {
   return drizzle(pool, { schema });
 }
 
+async function getCurrentSchema(pool: Pool): Promise<string> {
+  const result = await pool.query<{ current_schema: string }>('select current_schema()');
+  return result.rows[0]?.current_schema || 'public';
+}
+
 export class ChatDatabase {
   readonly accounts: AccountsRepo;
   readonly alerts: AlertRepo;
@@ -63,12 +68,18 @@ export class ChatDatabase {
   /**
    * Run pending Drizzle migrations from the drizzle-pg folder.
    *
-   * Uses Drizzle Kit's built-in migration runner which tracks applied
-   * migrations in a `__drizzle_migrations` table — no manual bootstrap
-   * SQL file needed.  Idempotent: skipped when there is nothing new.
+   * Use the current connection schema for the migration journal so the
+   * tracking table lives alongside the app tables. Drizzle defaults the
+   * journal to a separate `drizzle` schema, which breaks existing databases
+   * that already baseline `public.__drizzle_migrations` and also causes
+   * per-schema test databases to skip required setup.
    */
   private async migrate(): Promise<void> {
-    await migrate(createDb(this.pool), { migrationsFolder: './drizzle-pg' });
+    const migrationsSchema = await getCurrentSchema(this.pool);
+    await migrate(createDb(this.pool), {
+      migrationsFolder: './drizzle-pg',
+      migrationsSchema,
+    });
   }
 
   async close(): Promise<void> {
