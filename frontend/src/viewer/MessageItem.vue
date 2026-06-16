@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { buildMessageUrl } from '../composables/useUrlState';
 import { proxiedAvatarUrl } from '../utils/assets';
@@ -12,6 +13,31 @@ function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
   emit('anchor-click', props.message);
 }
+
+interface ContentSegment {
+  text: string;
+  href?: string;
+}
+
+const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
+
+const contentSegments = computed<ContentSegment[]>(() => {
+  const raw = props.message.content;
+  if (!raw) return [];
+  const segments: ContentSegment[] = [];
+  let lastIndex = 0;
+  for (const match of raw.matchAll(URL_RE)) {
+    if (match.index! > lastIndex) {
+      segments.push({ text: raw.slice(lastIndex, match.index!) });
+    }
+    segments.push({ text: match[0], href: match[0] });
+    lastIndex = match.index! + match[0].length;
+  }
+  if (lastIndex < raw.length) {
+    segments.push({ text: raw.slice(lastIndex) });
+  }
+  return segments;
+});
 </script>
 
 <template>
@@ -34,7 +60,15 @@ function onAnchorClick(event: MouseEvent): void {
           @click="onAnchorClick"
         >#</a>
       </div>
-      <div class="message-content">{{ message.content ?? `[media_type=${message.mediaType ?? 'unknown'}]` }}</div>
+      <div class="message-content">
+        <template v-if="contentSegments.length">
+          <template v-for="(seg, i) in contentSegments" :key="i">
+            <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+            <template v-else>{{ seg.text }}</template>
+          </template>
+        </template>
+        <template v-else>{{ `[media_type=${props.message.mediaType ?? 'unknown'}]` }}</template>
+      </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
     </div>
   </article>
@@ -112,5 +146,15 @@ function onAnchorClick(event: MouseEvent): void {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   line-height: 1.6;
+}
+
+.message-content a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.message-content a:hover {
+  color: #265e2b;
 }
 </style>

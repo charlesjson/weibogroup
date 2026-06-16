@@ -193,22 +193,21 @@ export async function refetchMissingFidMeta(context: ViewerContext): Promise<Fid
   for (const asset of broken) {
     try {
       const meta = await fetchFidMeta(context, asset.accountId, asset.assetKey);
-      const thumbUrl = meta.thumbnail_600 ?? meta.thumbnail_240;
-      if (thumbUrl) {
-        await context.db.upsertAsset({
-          accountId: asset.accountId,
-          groupId: asset.groupId,
-          messageId: asset.messageId,
-          assetType: 'fid',
-          assetKey: asset.assetKey,
-          url: String(thumbUrl),
-          title: meta.filename ? String(meta.filename) : undefined,
-          rawJson: meta,
-        });
-        updated++;
-      } else {
-        failed++;
-      }
+      // Use msget (original file) instead of msget_thumbnail so the
+      // frontend always gets the original resolution.  The msget_thumbnail
+      // URL caps at 600px even with imageType=origin.
+      const msgetUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`;
+      await context.db.upsertAsset({
+        accountId: asset.accountId,
+        groupId: asset.groupId,
+        messageId: asset.messageId,
+        assetType: 'fid',
+        assetKey: asset.assetKey,
+        url: msgetUrl,
+        title: meta.filename ? String(meta.filename) : undefined,
+        rawJson: meta,
+      });
+      updated++;
     } catch {
       failed++;
     }
@@ -306,8 +305,18 @@ export async function proxyAsset(
   if (requiresWeiboCookie(assetUrl) && !cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
 
   if (assetUrl.hostname === 'upload.api.weibo.com' && assetUrl.pathname.includes('/msget_thumbnail')) {
+    // Rewrite as msget (original file) — the thumbnail endpoint caps at 600px
+    // even with imageType=origin when the high=/width= params stay small.
+    assetUrl.pathname = assetUrl.pathname.replace('/msget_thumbnail', '/msget');
+  }
+  if (assetUrl.hostname === 'upload.api.weibo.com' && assetUrl.pathname.includes('/mss/msget')) {
     if (!assetUrl.searchParams.has('source')) assetUrl.searchParams.set('source', '209678993');
     if (!assetUrl.searchParams.has('imageType')) assetUrl.searchParams.set('imageType', 'origin');
+    // Strip thumbnail size params that may have leaked from old data —
+    // they clamp the response regardless of imageType=origin.
+    assetUrl.searchParams.delete('high');
+    assetUrl.searchParams.delete('width');
+    assetUrl.searchParams.delete('size');
   }
 
   const upstream = await fetchUpstreamAsset(assetUrl, {

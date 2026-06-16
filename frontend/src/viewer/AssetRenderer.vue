@@ -81,7 +81,10 @@ const processed = computed((): ProcessedItem[] => {
     if (asset.assetType === 'weibo_status' && !asset.title) continue;
 
     let displayUrl = resolvedAssetUrl(asset, props.message);
-    if (!displayUrl && asset.assetType === 'fid' && !fidIsFile(asset)) {
+    // fid images always use the direct msget endpoint (original file) rather
+    // than the stored asset.url, which may be a lower-resolution thumbnail
+    // cached by refetchMissingFidMeta.
+    if (asset.assetType === 'fid' && !fidIsFile(asset)) {
       displayUrl = fidDirectUrl(props.message.accountId, asset.assetKey);
     }
     const rawKey = asset.assetType === 'fid' ? asset.assetKey : (displayUrl || asset.assetKey);

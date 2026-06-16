@@ -279,7 +279,9 @@ function createFidWorkQueue(
     try {
       const meta = await queryFileMeta(page, fid);
       const metaRecord = isRecord(meta) ? meta : {};
-      const thumbUrl = metaRecord.thumbnail_600 ?? metaRecord.thumbnail_240;
+      // Prefer msget (original file) over msget_thumbnail — the thumbnail
+      // endpoint caps at 600px regardless of imageType=origin.
+      const thumbUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(fid)}&source=209678993`;
       for (const messageId of messageIds) {
         await db.upsertAsset({
           accountId,
@@ -287,7 +289,7 @@ function createFidWorkQueue(
           messageId,
           assetType: 'fid',
           assetKey: fid,
-          url: thumbUrl != null ? String(thumbUrl) : undefined,
+          url: thumbUrl,
           title: String(metaRecord.filename ?? fid),
           rawJson: meta,
         });
