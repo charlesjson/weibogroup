@@ -38,11 +38,14 @@ services:
         condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: collector
+      LOG_DIR: /app/logs
     command: ["npm", "run", "collector", "--", "--no-history"]
     volumes:
       - ./config:/app/config
       - ./data:/app/data
       - ./profiles:/app/profiles
+      - ./logs/collector:/app/logs
 
   viewer:
     build:
@@ -56,10 +59,13 @@ services:
         condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: viewer
+      LOG_DIR: /app/logs
     command: ["npm", "run", "viewer"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
+      - ./logs/viewer:/app/logs
     ports:
       - "8787:8787"
 
@@ -73,9 +79,12 @@ services:
         condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: matcher
+      LOG_DIR: /app/logs
     command: ["npm", "run", "matcher"]
     volumes:
       - ./config:/app/config:ro
+      - ./logs/matcher:/app/logs
 
   telegram-worker:
     build:
@@ -87,9 +96,12 @@ services:
         condition: service_healthy
     environment:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: telegram-worker
+      LOG_DIR: /app/logs
     command: ["npm", "run", "telegram-worker"]
     volumes:
       - ./config:/app/config:ro
+      - ./logs/telegram-worker:/app/logs
 
 volumes:
   postgres-data:

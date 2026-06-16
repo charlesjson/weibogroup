@@ -15,10 +15,6 @@ COPY src ./src
 COPY drizzle-pg ./drizzle-pg
 COPY --from=builder /app/public ./public
 COPY config.example.yaml README.md ./
-RUN groupadd -r appuser && useradd -r -g appuser -d /app -s /sbin/nologin appuser \
-  && mkdir -p /app/config /app/data \
-  && chown -R appuser:appuser /app
-
-USER appuser
+RUN mkdir -p /app/config /app/data /app/logs
 
 CMD ["npm", "run", "viewer"]
