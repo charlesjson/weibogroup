@@ -4,28 +4,49 @@ import pino from 'pino';
 
 export type Logger = pino.Logger;
 
-const LOG_DIR = process.env.LOG_DIR || './logs';
-const SERVICE_NAME = process.env.SERVICE_NAME || 'default';
+let _rootLogger: Logger | undefined;
 
-// Ensure log directory exists
-mkdirSync(LOG_DIR, { recursive: true });
+function createRootLogger(): Logger {
+  const logDir = process.env.LOG_DIR || './logs';
+  const serviceName = process.env.SERVICE_NAME || 'default';
 
-const logFile = join(LOG_DIR, `${SERVICE_NAME}.log`);
-const fileStream = createWriteStream(logFile, { flags: 'a' });
+  mkdirSync(logDir, { recursive: true });
 
-const logLevel = (process.env.LOG_LEVEL ?? 'info') as pino.Level;
+  const logFile = join(logDir, `${serviceName}.log`);
+  const fileStream = createWriteStream(logFile, { flags: 'a' });
 
-const streams: pino.StreamEntry[] = [
-  { level: logLevel, stream: process.stdout },
-  { level: logLevel, stream: fileStream },
-];
+  const logLevel = (process.env.LOG_LEVEL ?? 'info') as pino.Level;
 
-export const rootLogger: Logger = pino({
-  level: logLevel,
-  base: undefined, // omit default pid/hostname — docker already tags the container
-  timestamp: pino.stdTimeFunctions.isoTime,
-}, pino.multistream(streams));
+  const streams: pino.StreamEntry[] = [
+    { level: logLevel, stream: process.stdout },
+    { level: logLevel, stream: fileStream },
+  ];
+
+  _rootLogger = pino({
+    level: logLevel,
+    base: undefined,
+    timestamp: pino.stdTimeFunctions.isoTime,
+  }, pino.multistream(streams));
+
+  return _rootLogger;
+}
+
+function getRootLogger(): Logger {
+  return _rootLogger ?? createRootLogger();
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const loggerProxy: Logger = new Proxy({} as any, {
+  get(_, prop) {
+    return (getRootLogger() as any)[prop];
+  },
+  apply(_, thisArg, args) {
+    return (getRootLogger() as any).apply(thisArg, args);
+  },
+}) as unknown as Logger;
+
+export const rootLogger: Logger = loggerProxy;
 
 export function childLogger(fields: Record<string, string | number>): Logger {
-  return rootLogger.child(fields);
+  return getRootLogger().child(fields);
 }
