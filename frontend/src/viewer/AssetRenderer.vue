@@ -15,7 +15,8 @@ function onImageError(key: string): void {
 }
 
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
-const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv|mp4|mov|avi|mkv|webm|flv|m4v|mp3|aac|wav|m4a)$/i;
+const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
+const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv|mp3|aac|wav|m4a)$/i;
 
 function isImageUrl(url: string): boolean {
   if (IMAGE_EXT.test(url)) return true;
@@ -32,8 +33,15 @@ function fidFilename(asset: Asset): string {
   return asset.title || props.message.content || asset.assetKey;
 }
 
+function fidIsVideo(asset: Asset): boolean {
+  const name = fidFilename(asset);
+  if (VIDEO_EXT.test(name)) return true;
+  return false;
+}
+
 function fidIsFile(asset: Asset): boolean {
   const name = fidFilename(asset);
+  if (fidIsVideo(asset)) return false;
   if (FILE_EXT.test(name)) return true;
   if ((props.message.mediaType === 5 || props.message.mediaType === 10) && !IMAGE_EXT.test(name)) return true;
   return false;
@@ -94,7 +102,7 @@ const processed = computed((): ProcessedItem[] => {
 
     const isImage =
       asset.assetType === 'image' ||
-      (asset.assetType === 'fid' && !fidIsFile(asset)) ||
+      (asset.assetType === 'fid' && !fidIsFile(asset) && !fidIsVideo(asset)) ||
       (asset.assetType !== 'fid' && isImageUrl(asset.url ?? ''));
 
     result.push({ asset, displayUrl, isImage, key: dedupeKey });
@@ -104,6 +112,10 @@ const processed = computed((): ProcessedItem[] => {
 
 const fileItems = computed(() =>
   processed.value.filter((i) => i.asset.assetType === 'fid' && fidIsFile(i.asset)),
+);
+
+const videoItems = computed(() =>
+  processed.value.filter((i) => i.asset.assetType === 'fid' && fidIsVideo(i.asset)),
 );
 
 const urlItems = computed(() =>
@@ -124,6 +136,7 @@ const linkCard = computed(() => {
 const standaloneItems = computed(() => {
   const excludeKeys = new Set<string>([
     ...fileItems.value.map((i) => i.key),
+    ...videoItems.value.map((i) => i.key),
     ...(linkCard.value
       ? [
           linkCard.value.thumbnail.key,
@@ -134,10 +147,69 @@ const standaloneItems = computed(() => {
   ]);
   return processed.value.filter((i) => !excludeKeys.has(i.key));
 });
+
+// ---- video player ----
+const SEEK_SECONDS = 5;
+const VOLUME_STEP = 0.1;
+
+function onVideoKeydown(event: KeyboardEvent): void {
+  const video = event.target as HTMLVideoElement | null;
+  if (!video || video.tagName !== 'VIDEO') return;
+
+  if (event.key === ' ' || event.code === 'Space') {
+    event.preventDefault();
+    if (video.paused) {
+      video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+    return;
+  }
+
+  if (event.key === 'ArrowLeft') {
+    event.preventDefault();
+    video.currentTime = Math.max(0, video.currentTime - SEEK_SECONDS);
+    return;
+  }
+
+  if (event.key === 'ArrowRight') {
+    event.preventDefault();
+    video.currentTime = Math.min(video.duration || Infinity, video.currentTime + SEEK_SECONDS);
+    return;
+  }
+
+  if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    video.volume = Math.min(1, video.volume + VOLUME_STEP);
+    return;
+  }
+
+  if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    video.volume = Math.max(0, video.volume - VOLUME_STEP);
+    return;
+  }
+}
 </script>
 
 <template>
-  <div v-if="fileItems.length || linkCard || standaloneItems.length" class="assets">
+  <div v-if="videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
+    <!-- Video player -->
+    <div v-for="item in videoItems" :key="item.key" class="video-player-wrap">
+      <video
+        class="video-player"
+        :src="item.displayUrl"
+        controls
+        preload="metadata"
+        playsinline
+        tabindex="0"
+        @keydown="onVideoKeydown"
+      >
+        您的浏览器不支持视频播放
+      </video>
+      <div class="video-filename">{{ fidFilename(item.asset) }}</div>
+    </div>
+
     <a
       v-for="item in fileItems"
       :key="item.key"
@@ -347,5 +419,39 @@ const standaloneItems = computed(() => {
 /* Clickable image wrapper */
 .asset-image-wrap {
   cursor: zoom-in;
+}
+
+/* Video player */
+.video-player-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 400px;
+  width: 100%;
+}
+
+.video-player {
+  display: block;
+  width: 100%;
+  max-width: 400px;
+  max-height: 320px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: #000;
+  outline: none;
+}
+
+.video-player:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px var(--color-accent-soft);
+}
+
+.video-filename {
+  font-size: 11px;
+  color: var(--color-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 0 2px;
 }
 </style>
