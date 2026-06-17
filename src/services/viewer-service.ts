@@ -16,7 +16,7 @@ export async function startViewer(): Promise<void> {
   const config = loadConfig();
   rootLogger.info({ db: config.databaseUrl, port: config.webPort }, 'viewer starting');
 
-  const app = Fastify({ logger: false });
+  const app = Fastify({ logger: false, trustProxy: true });
   const db = await ChatDatabase.open(config.databaseUrl);
 
   rootLogger.info({ redisUrl: config.redisUrl ?? '(db polling fallback)' }, 'initialising asset cache');

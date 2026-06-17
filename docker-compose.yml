@@ -67,7 +67,7 @@ services:
       - ./data:/app/data
       - ./logs/viewer:/app/logs
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
 
   matcher:
     build:
@@ -103,5 +103,20 @@ services:
       - ./config:/app/config:ro
       - ./logs/telegram-worker:/app/logs
 
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - viewer
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - ./public:/app/public:ro
+      - logs-nginx:/var/log/nginx
+
 volumes:
   postgres-data:
+  logs-nginx:
