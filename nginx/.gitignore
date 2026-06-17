@@ -1,0 +1,3 @@
+# 自签证书（仅开发/内网使用）
+certs/server.crt
+certs/server.key
