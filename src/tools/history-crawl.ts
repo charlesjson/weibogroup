@@ -300,6 +300,9 @@ async function main(): Promise<void> {
 }
 
 main().catch((error) => {
-  log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'history crawler crashed');
+  const msg = error instanceof Error ? error.message : String(error);
+  const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
+  const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
+  log.fatal({ err: msg, cause: causeMsg }, 'history crawler crashed');
   process.exit(1);
 });

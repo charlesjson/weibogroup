@@ -52,7 +52,15 @@ export async function persistBatch(
     const normalized = normalizeMessage(accountId, groupId, raw);
 
     if (normalized.user) await db.upsertUser(normalized.user);
-    const write = await db.upsertMessage(normalized.message);
+    let write: { changed: boolean; inserted: boolean };
+    try {
+      write = await db.upsertMessage(normalized.message);
+    } catch (error) {
+      throw new Error(
+        `persistBatch: upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
     if (write.changed) {
       saved += 1;
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);

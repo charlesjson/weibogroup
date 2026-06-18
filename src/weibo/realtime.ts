@@ -58,6 +58,31 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function dispatchGroupEvent(
+  event: RealtimeGroupEvent,
+  options: RealtimeOptions,
+  inFlightHandlers: Set<Promise<void>>,
+): void {
+  let task: Promise<void>;
+  task = Promise.resolve()
+    .then(async () => {
+      await options.onGroupEvent(event);
+    })
+    .catch((eventError) => {
+      options.log?.warn({ err: errorMessage(eventError) }, 'realtime group event handler failed');
+    })
+    .finally(() => {
+      inFlightHandlers.delete(task);
+    });
+  inFlightHandlers.add(task);
+}
+
+async function drainInFlightHandlers(inFlightHandlers: Set<Promise<void>>, log?: Logger): Promise<void> {
+  if (inFlightHandlers.size === 0) return;
+  log?.info({ count: inFlightHandlers.size }, 'waiting for realtime event handlers to finish');
+  await Promise.allSettled([...inFlightHandlers]);
+}
+
 async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs: number): Promise<BayeuxMessage[]> {
   return page.evaluate(
     async ({ requestUrl, requestPayload, requestTimeoutMs }) => {
@@ -187,6 +212,7 @@ function extractGroupEvent(message: BayeuxMessage, isTrackedGroup: (groupId: str
 export async function runRealtimeListener(page: Page, options: RealtimeOptions): Promise<void> {
   const groupIds = new Set(options.groupIds || []);
   const isTrackedGroup = options.isTrackedGroup || ((groupId: string) => groupIds.has(groupId));
+  const inFlightHandlers = new Set<Promise<void>>();
   let clientId = '';
   let nextId = 3;
   let consecutiveFailures = 0;
@@ -194,7 +220,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
   let lastRecoveryAt = 0;
 
   while (!options.shouldStop()) {
-    if (page.isClosed()) return;
+    if (page.isClosed()) break;
     try {
       if (!clientId) {
         options.log?.info('realtime handshake starting');
@@ -224,14 +250,10 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
         const event = extractGroupEvent(message, isTrackedGroup);
         if (event) {
           groupEvents += 1;
-          try {
-            await options.onGroupEvent(event);
-          } catch (eventError) {
-            options.log?.warn({ err: eventError instanceof Error ? eventError.message : String(eventError) }, 'realtime group event handler failed');
-          }
+          dispatchGroupEvent(event, options, inFlightHandlers);
         }
       }
-      if (groupEvents > 0) options.log?.info({ count: groupEvents }, 'realtime received group events');
+      if (groupEvents > 0) options.log?.info({ count: groupEvents }, 'realtime dispatched group events');
 
       const advice = response.find((message) => message.channel === '/meta/connect')?.advice;
       if (advice?.reconnect === 'handshake') {
@@ -242,7 +264,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       totalFailuresSinceLastSuccess = 0;
       if (advice?.interval) await delay(advice.interval);
     } catch (error) {
-      if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) return;
+      if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) break;
       consecutiveFailures += 1;
       totalFailuresSinceLastSuccess += 1;
       const err = errorMessage(error);
@@ -273,4 +295,6 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       await delay(backoffMs);
     }
   }
+
+  await drainInFlightHandlers(inFlightHandlers, options.log);
 }
