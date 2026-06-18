@@ -66,6 +66,7 @@ export const messages = pgTable(
     subType: integer('sub_type'),
     mediaType: integer('media_type'),
     recallStatus: integer('recall_status'),
+    isRecalled: integer('is_recalled').notNull().default(0),
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),
     messageKind: text('message_kind').notNull().default('user_message'),

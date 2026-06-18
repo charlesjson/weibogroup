@@ -35,6 +35,7 @@ export interface StoredMessage {
   subType?: number;
   mediaType?: number;
   recallStatus?: number;
+  isRecalled?: boolean;
   isSystem?: boolean;
   messageKind?: MessageKind;
   rawJson: unknown;

@@ -14,6 +14,7 @@ function isPathSafe(baseDir: string, target: string): boolean {
 
 export async function registerStaticRoutes(app: FastifyInstance, context: ViewerContext): Promise<void> {
   const publicDir = resolve(context.publicDir);
+  const htmlCacheControl = 'no-store, no-cache, must-revalidate';
 
   app.setNotFoundHandler(async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
@@ -21,9 +22,11 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
 
     // Well-known SPA routes — always map to the two HTML entry points.
     if (rawPath === '/' || rawPath === '/index.html') {
+      reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('index.html');
     }
     if (rawPath === '/admin' || rawPath === '/admin/' || rawPath === '/admin.html') {
+      reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('admin.html');
     }
 
@@ -41,7 +44,10 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
     }
 
     const filePath = join(publicDir, directPath);
-    if (existsSync(filePath)) return reply.sendFile(directPath);
+    if (existsSync(filePath)) {
+      if (directPath.endsWith('.html')) reply.header('cache-control', htmlCacheControl);
+      return reply.sendFile(directPath);
+    }
     return reply.code(404).type('text/plain; charset=utf-8').send('Not found');
   });
 }

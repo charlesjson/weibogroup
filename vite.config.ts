@@ -1,11 +1,30 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import tailwindcss from '@tailwindcss/vite';
 import { resolve } from 'path';
 
+const buildVersion = String(Date.now());
+
+function versionedHtmlPlugin(): Plugin {
+  return {
+    name: 'versioned-html',
+    apply: 'build',
+    generateBundle(_, bundle) {
+      for (const file of Object.values(bundle)) {
+        if (file.type !== 'asset' || !file.fileName.endsWith('.html')) continue;
+        const source = typeof file.source === 'string' ? file.source : file.source.toString();
+        file.source = source.replace(
+          /((?:src|href)="[^"]+\.(?:js|css))(?:")/g,
+          `$1?v=${buildVersion}"`,
+        );
+      }
+    },
+  };
+}
+
 export default defineConfig({
   root: 'frontend',
-  plugins: [tailwindcss(), vue()],
+  plugins: [tailwindcss(), vue(), versionedHtmlPlugin()],
   build: {
     outDir: '../public',
     emptyOutDir: true,
