@@ -7,7 +7,7 @@ import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { runRealtimeListener } from '../weibo/realtime.js';
 import { queryContacts, queryFileMeta, queryGroupMessages, queryPrimaryInfo, type WeiboMessage } from '../weibo/api.js';
 import { runGroupProfileSync } from './profile-scraper.js';
-import { gotoWithRetry, sleep } from '../utils/navigation.js';
+import { gotoWithRetry, sleep, sleepInterruptibly } from '../utils/navigation.js';
 import { compareMessageId } from '../utils/message-id.js';
 import { isRecord } from '../utils/helpers.js';
 import { persistBatch, type PersistBatchResult } from '../weibo/persist.js';
@@ -636,6 +636,7 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
 
   async function refreshGroups(): Promise<void> {
     const groups = await trackedGroups(db, page, account, log);
+    byId.clear();
     for (const group of groups) byId.set(group.id, group);
   }
 
@@ -675,6 +676,49 @@ function createLatestScheduler(db: ChatDatabase, page: Page, config: AppConfig, 
       return [...byId.values()];
     },
   };
+}
+
+async function runRealtimeWorker(
+  page: Page,
+  config: AppConfig,
+  userId: string,
+  scheduler: ReturnType<typeof createLatestScheduler>,
+  shouldStop: () => boolean,
+  log: Logger,
+): Promise<void> {
+  let startupFailures = 0;
+
+  while (!shouldStop()) {
+    try {
+      await gotoWithRetry(page, config.chatUrl, 6, 'collector-realtime-init', shouldStop);
+      startupFailures = 0;
+      await runRealtimeListener(page, {
+        userId,
+        isTrackedGroup: (groupId: string) => scheduler.has(groupId),
+        connectTimeoutMs: config.realtimeConnectTimeoutMs,
+        shouldStop,
+        recoverPage: async () => {
+          await gotoWithRetry(page, config.chatUrl, 6, 'collector-realtime-recover', shouldStop);
+        },
+        log,
+        onGroupEvent: async (event) => {
+          log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
+          await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
+        },
+      });
+      if (shouldStop() || page.isClosed()) return;
+      log.warn('realtime listener exited unexpectedly, restarting');
+    } catch (error) {
+      if (shouldStop() || page.isClosed()) return;
+      startupFailures += 1;
+      const backoffMs = Math.min(5000 * Math.pow(2, Math.min(startupFailures - 1, 4)), 60_000);
+      log.warn(
+        { err: error instanceof Error ? error.message : String(error), startupFailures, backoffMs },
+        'realtime worker failed, retrying in background',
+      );
+      if (!(await sleepInterruptibly(backoffMs, shouldStop))) return;
+    }
+  }
 }
 
 async function runAccountWorker(
@@ -737,24 +781,10 @@ async function runAccountWorker(
     }
 
     if (config.realtimeEnabled && userId) {
-      log.info('starting realtime listener');
+      log.info('starting realtime listener in background');
       realtimePage = await context.newPage();
       const activeRealtimePage = realtimePage;
-      await gotoWithRetry(activeRealtimePage, config.chatUrl, 6, 'collector-realtime-init', () => stopRealtime || shouldStop());
-      realtimeDone = runRealtimeListener(activeRealtimePage, {
-        userId,
-        isTrackedGroup: (groupId) => scheduler.has(groupId),
-        connectTimeoutMs: config.realtimeConnectTimeoutMs,
-        shouldStop: () => stopRealtime || shouldStop(),
-        recoverPage: async () => {
-          await gotoWithRetry(activeRealtimePage, config.chatUrl, 6, 'collector-realtime-recover', () => stopRealtime || shouldStop());
-        },
-        log,
-        onGroupEvent: async (event) => {
-          log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
-          await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
-        },
-      });
+      realtimeDone = runRealtimeWorker(activeRealtimePage, config, userId, scheduler, () => stopRealtime || shouldStop(), log);
     }
 
     const PROFILE_SYNC_INTERVAL_MS = 60 * 60 * 1000;

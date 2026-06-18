@@ -34,6 +34,24 @@ export async function gotoWithRetry(
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
+/**
+ * Sleep up to `ms`, but wake early when `shouldStop` becomes true.
+ *
+ * Returns `true` when the full delay elapsed, `false` when interrupted.
+ */
+export async function sleepInterruptibly(
+  ms: number,
+  shouldStop?: () => boolean,
+  pollMs = 250,
+): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (shouldStop?.()) return false;
+    await sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())));
+  }
+  return !shouldStop?.();
+}
+
 /** Sleep for `ms` milliseconds. */
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
