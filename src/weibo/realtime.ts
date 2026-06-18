@@ -1,5 +1,6 @@
 import type { Page } from 'playwright';
 import type { Logger } from '../logger.js';
+import { sleepInterruptibly } from '../utils/navigation.js';
 
 interface BayeuxMessage {
   id?: string;
@@ -49,10 +50,6 @@ export interface RealtimeOptions {
 const endpoint = 'https://web.im.weibo.com/im/';
 const handshakeEndpoint = 'https://web.im.weibo.com/im/handshake';
 const connectEndpoint = 'https://web.im.weibo.com/im/connect';
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -262,7 +259,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       }
       consecutiveFailures = 0;
       totalFailuresSinceLastSuccess = 0;
-      if (advice?.interval) await delay(advice.interval);
+      if (advice?.interval && !(await sleepInterruptibly(advice.interval, options.shouldStop))) break;
     } catch (error) {
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) break;
       consecutiveFailures += 1;
@@ -292,7 +289,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
           if (page.isClosed()) return;
         });
       }
-      await delay(backoffMs);
+      if (!(await sleepInterruptibly(backoffMs, options.shouldStop))) break;
     }
   }
 
