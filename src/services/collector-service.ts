@@ -619,8 +619,10 @@ async function processHistoryJobs(
       await page.waitForTimeout(800);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      jobLog.warn({ err: message }, 'history job failed');
-      const failed = await db.failHistoryJob(job.id, message);
+      const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
+      const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
+      jobLog.warn({ err: message, cause: causeMsg }, 'history job failed');
+      const failed = await db.failHistoryJob(job.id, causeMsg ? `${message} | cause: ${causeMsg}` : message);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
       await page.waitForTimeout(3000);
     }
@@ -765,7 +767,10 @@ async function runAccountWorker(
 
     while (!shouldStop()) {
       await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
-        log.warn({ err: error instanceof Error ? error.message : String(error) }, 'history job loop error');
+        const msg = error instanceof Error ? error.message : String(error);
+        const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
+        const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
+        log.warn({ err: msg, cause: causeMsg }, 'history job loop error');
       });
       if (shouldStop()) break;
 
@@ -866,8 +871,11 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
             await runAccountWorker(db, config, publisher, account, () => shuttingDown);
             return; // clean exit (once mode or normal shutdown)
           } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
+            const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
             rootLogger.error(
-              { account: account.id, err: error instanceof Error ? error.message : String(error) },
+              { account: account.id, err: msg, cause: causeMsg },
               'account worker crashed — restarting in 5 s',
             );
             if (!shuttingDown) await sleep(5000);
