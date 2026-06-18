@@ -14,6 +14,19 @@ function onImageError(key: string): void {
   failedKeys.value = new Set(failedKeys.value).add(key);
 }
 
+const failedVideoKeys = ref<Set<string>>(new Set());
+function onVideoError(key: string): void {
+  if (failedVideoKeys.value.has(key)) return;
+  failedVideoKeys.value = new Set(failedVideoKeys.value).add(key);
+}
+
+function onVideoCanPlay(key: string): void {
+  if (!failedVideoKeys.value.has(key)) return;
+  const next = new Set(failedVideoKeys.value);
+  next.delete(key);
+  failedVideoKeys.value = next;
+}
+
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
 const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
 const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv|mp3|aac|wav|m4a)$/i;
@@ -58,6 +71,13 @@ function fidDownloadUrl(asset: Asset): string {
     `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
   );
   return `${base}&filename=${encodeURIComponent(fidFilename(asset))}`;
+}
+
+function fidOpenUrl(asset: Asset): string {
+  return proxiedAssetUrl(
+    props.message.accountId,
+    `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
+  );
 }
 
 function friendlyUrl(url: string): string {
@@ -203,11 +223,35 @@ function onVideoKeydown(event: KeyboardEvent): void {
         preload="metadata"
         playsinline
         tabindex="0"
+        @canplay="onVideoCanPlay(item.key)"
+        @error="onVideoError(item.key)"
         @keydown="onVideoKeydown"
       >
         您的浏览器不支持视频播放
       </video>
-      <div class="video-filename">{{ fidFilename(item.asset) }}</div>
+      <div class="video-meta">
+        <div class="video-filename">{{ fidFilename(item.asset) }}</div>
+        <div class="video-actions">
+          <a
+            class="video-action"
+            :href="fidOpenUrl(item.asset)"
+            target="_blank"
+            rel="noreferrer"
+          >打开原文件</a>
+          <a
+            class="video-action"
+            :href="fidDownloadUrl(item.asset)"
+            :download="fidFilename(item.asset)"
+            rel="noreferrer"
+          >下载原文件</a>
+        </div>
+        <div v-if="failedVideoKeys.has(item.key)" class="video-hint video-hint-error">
+          当前浏览器可能不支持这个视频编码。请尝试“打开原文件”或“下载原文件”。
+        </div>
+        <div v-else class="video-hint">
+          如果画面黑屏，通常是当前浏览器不支持该视频编码，可改用“打开原文件”或“下载原文件”。
+        </div>
+      </div>
     </div>
 
     <a
@@ -453,5 +497,36 @@ function onVideoKeydown(event: KeyboardEvent): void {
   text-overflow: ellipsis;
   white-space: nowrap;
   padding: 0 2px;
+}
+
+.video-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.video-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.video-action {
+  color: var(--color-accent);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.video-hint {
+  padding: 0 2px;
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.video-hint-error {
+  color: #8d4a28;
 }
 </style>

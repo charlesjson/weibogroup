@@ -71,6 +71,13 @@
       "when": 1790000000000,
       "tag": "0009_tidy_indexes_fks",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1790100000000,
+      "tag": "0010_fine_recalled_flag",
+      "breakpoints": true
     }
   ]
 }

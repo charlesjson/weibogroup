@@ -123,6 +123,7 @@ export async function queryMessages(
       subType: messages.subType,
       mediaType: messages.mediaType,
       recallStatus: messages.recallStatus,
+      isRecalled: messages.isRecalled,
       isSystem: messages.isSystem,
       messageKind: messages.messageKind,
       rawJson: messages.rawJson,
@@ -142,9 +143,12 @@ export async function hydrateMessageRows(
 ): Promise<Array<Record<string, unknown>>> {
   if (!rows.length) return [];
   const assetsByMessage = await assetsForRows(db, rows);
-  return rows.map((row) => ({
-    ...row,
-    rawJson: safeParseJson(String(row.rawJson || '{}')),
-    assets: assetsByMessage.get(messageKey(row)) || [],
-  }));
+  return rows.map((row) => {
+    const rawJson = safeParseJson(String(row.rawJson || '{}'));
+    return {
+      ...row,
+      rawJson,
+      assets: assetsByMessage.get(messageKey(row)) || [],
+    };
+  });
 }

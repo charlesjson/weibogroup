@@ -9,6 +9,8 @@ import type { Message } from '../types';
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{ (e: 'anchor-click', message: Message): void }>();
 
+const showRecalled = computed(() => Boolean(props.message.isRecalled));
+
 function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
   emit('anchor-click', props.message);
@@ -67,9 +69,10 @@ const contentSegments = computed<ContentSegment[]>(() => {
             <template v-else>{{ seg.text }}</template>
           </template>
         </template>
-        <template v-else>{{ `[media_type=${props.message.mediaType ?? 'unknown'}]` }}</template>
+        <template v-else>{{ `[media_type=${message.mediaType ?? 'unknown'}]` }}</template>
       </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
+      <div v-if="showRecalled" class="message-status">已撤回</div>
     </div>
   </article>
 </template>
@@ -156,5 +159,13 @@ const contentSegments = computed<ContentSegment[]>(() => {
 
 .message-content a:hover {
   color: #265e2b;
+}
+
+.message-status {
+  margin-top: 6px;
+  color: #8d4a28;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
 }
 </style>

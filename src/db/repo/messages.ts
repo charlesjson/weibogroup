@@ -32,6 +32,15 @@ import {
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
 
+const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
+
+function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
+  return message.messageType === 344
+    && message.subType === 101
+    && (message.recallStatus ?? 0) === 0
+    && (message.content ?? '').includes('撤回了一条消息');
+}
+
 export class MessagesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
@@ -64,6 +73,7 @@ export class MessagesRepo {
     const classification = classifyMessage(message);
     const isSystem = message.isSystem ?? classification.isSystem;
     const messageKind = message.messageKind ?? classification.messageKind;
+    const isRecalled = message.isRecalled ?? isRecallPlaceholderMessage(message);
     const result = await this.db
       .insert(messages)
       .values({
@@ -78,6 +88,7 @@ export class MessagesRepo {
         subType: message.subType ?? null,
         mediaType: message.mediaType ?? null,
         recallStatus: message.recallStatus ?? null,
+        isRecalled: isRecalled ? 1 : 0,
         isSystem: isSystem ? 1 : 0,
         messageKind,
         rawJson: JSON.stringify(message.rawJson),
@@ -90,11 +101,54 @@ export class MessagesRepo {
           messageTime: sql`excluded.message_time`,
           senderUid: sql`excluded.sender_uid`,
           senderName: sql`excluded.sender_name`,
-          content: sql`excluded.content`,
-          messageType: sql`excluded.message_type`,
+          content: sql`
+            CASE
+              WHEN excluded.message_type = 344
+                AND excluded.sub_type = 101
+                AND coalesce(excluded.recall_status, 0) = 0
+                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+                AND coalesce(${messages.content}, '') <> ''
+                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              THEN ${messages.content}
+              ELSE excluded.content
+            END
+          `,
+          messageType: sql`
+            CASE
+              WHEN excluded.message_type = 344
+                AND excluded.sub_type = 101
+                AND coalesce(excluded.recall_status, 0) = 0
+                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+                AND coalesce(${messages.content}, '') <> ''
+                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              THEN ${messages.messageType}
+              ELSE excluded.message_type
+            END
+          `,
           subType: sql`excluded.sub_type`,
-          mediaType: sql`excluded.media_type`,
+          mediaType: sql`
+            CASE
+              WHEN excluded.message_type = 344
+                AND excluded.sub_type = 101
+                AND coalesce(excluded.recall_status, 0) = 0
+                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+                AND coalesce(${messages.content}, '') <> ''
+                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              THEN ${messages.mediaType}
+              ELSE excluded.media_type
+            END
+          `,
           recallStatus: sql`excluded.recall_status`,
+          isRecalled: sql`
+            CASE
+              WHEN excluded.message_type = 344
+                AND excluded.sub_type = 101
+                AND coalesce(excluded.recall_status, 0) = 0
+                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              THEN 1
+              ELSE 0
+            END
+          `,
           isSystem: sql`excluded.is_system`,
           messageKind: sql`excluded.message_kind`,
           rawJson: sql`excluded.raw_json`,
@@ -109,6 +163,7 @@ export class MessagesRepo {
           OR coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
           OR coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
           OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
+          OR coalesce(${messages.isRecalled}::text, '__null__') <> coalesce(excluded.is_recalled::text, '__null__')
           OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
           OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
           OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
@@ -282,6 +337,7 @@ export class MessagesRepo {
         subType: selected.subType,
         mediaType: selected.mediaType,
         recallStatus: selected.recallStatus,
+        isRecalled: selected.isRecalled,
         isSystem: selected.isSystem,
         messageKind: selected.messageKind,
         rawJson: selected.rawJson,

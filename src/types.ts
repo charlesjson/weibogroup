@@ -58,6 +58,7 @@ export interface ApiMessage {
   senderAvatarUrl?: string;
   content?: string;
   mediaType?: number;
+  isRecalled?: number | boolean;
   assets?: ApiAsset[];
 }
 

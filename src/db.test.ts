@@ -125,6 +125,40 @@ describe('listMessages', () => {
     assert.equal(msgs[0].messageId, '400');
     await db.close();
   });
+
+  test('preserves original content when Weibo rewrites a message into a recall placeholder', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.upsertMessage({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      messageTime: 1000,
+      content: '[doge][doge]',
+      messageType: 1,
+      mediaType: 0,
+      rawJson: { content: '[doge][doge]', type: 1 },
+    });
+
+    await db.upsertMessage({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      messageTime: 1000,
+      content: '你撤回了一条消息',
+      messageType: 344,
+      subType: 101,
+      recallStatus: 0,
+      mediaType: 0,
+      rawJson: { content: '你撤回了一条消息', template: '你撤回了一条消息', type: 344, sub_type: 101, recall_status: 0 },
+    });
+
+    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].content, '[doge][doge]');
+    assert.equal(msgs[0].isRecalled, 1);
+    await db.close();
+  });
 });
 
 // ---------------------------------------------------------------------------
