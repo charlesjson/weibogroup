@@ -41,6 +41,7 @@ export interface RealtimeOptions {
   isTrackedGroup?: (groupId: string) => boolean;
   connectTimeoutMs: number;
   shouldStop: () => boolean;
+  recoverPage?: () => Promise<void>;
   onGroupEvent: (event: RealtimeGroupEvent) => Promise<void> | void;
   log?: Logger;
 }
@@ -51,6 +52,10 @@ const connectEndpoint = 'https://web.im.weibo.com/im/connect';
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs: number): Promise<BayeuxMessage[]> {
@@ -87,6 +92,29 @@ async function postBayeux(page: Page, url: string, payload: unknown[], timeoutMs
 function isTransientRealtimeError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return error.message.includes('AbortError') || error.message.includes('Failed to fetch');
+}
+
+export function isDnsResolutionError(error: unknown): boolean {
+  return errorMessage(error).includes('ERR_NAME_NOT_RESOLVED');
+}
+
+export function isNavigationTimeoutError(error: unknown): boolean {
+  return errorMessage(error).includes('Timeout') && errorMessage(error).includes('domcontentloaded');
+}
+
+export function computeRealtimeBackoffMs(consecutiveFailures: number, error: unknown): number {
+  const exponentialBackoffMs = Math.min(3000 * Math.pow(2, Math.max(0, Math.min(consecutiveFailures - 1, 4))), 60_000);
+  if (isDnsResolutionError(error)) return Math.max(exponentialBackoffMs, 30_000);
+  return exponentialBackoffMs;
+}
+
+export function shouldRecoverRealtimePage(
+  consecutiveFailures: number,
+  lastRecoveryAt: number,
+  now = Date.now(),
+  cooldownMs = 2 * 60_000,
+): boolean {
+  return consecutiveFailures >= 3 && now - lastRecoveryAt >= cooldownMs;
 }
 
 function isClosedTargetError(error: unknown): boolean {
@@ -163,6 +191,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
   let nextId = 3;
   let consecutiveFailures = 0;
   let totalFailuresSinceLastSuccess = 0;
+  let lastRecoveryAt = 0;
 
   while (!options.shouldStop()) {
     if (page.isClosed()) return;
@@ -216,21 +245,30 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) return;
       consecutiveFailures += 1;
       totalFailuresSinceLastSuccess += 1;
-      if (isTransientRealtimeError(error)) {
-        options.log?.info({ consecutiveFailures }, 'realtime connect interrupted, retrying');
+      const err = errorMessage(error);
+      if (isDnsResolutionError(error)) {
+        options.log?.warn({ consecutiveFailures, err }, 'realtime DNS resolution failed, backing off');
+      } else if (isTransientRealtimeError(error) || isNavigationTimeoutError(error)) {
+        options.log?.info({ consecutiveFailures, err }, 'realtime connect interrupted, retrying');
       } else {
-        options.log?.warn({ err: error instanceof Error ? error.message : String(error) }, 'realtime connect error');
+        options.log?.warn({ consecutiveFailures, err }, 'realtime connect error');
       }
       clientId = '';
-      // Exponential backoff: 3s, 6s, 12s, 24s, 48s, 60s (capped)
-      const backoffMs = Math.min(3000 * Math.pow(2, Math.min(consecutiveFailures, 4)), 60_000);
-      if (consecutiveFailures >= 3) {
-        options.log?.info({ consecutiveFailures, totalFailuresSinceLastSuccess }, 'realtime page reloading after repeated connect failures');
-        await page.reload({ waitUntil: 'domcontentloaded' }).catch((reloadError) => {
-          options.log?.warn({ err: reloadError instanceof Error ? reloadError.message : String(reloadError) }, 'realtime page reload failed');
+      const backoffMs = computeRealtimeBackoffMs(consecutiveFailures, error);
+      const now = Date.now();
+      if (shouldRecoverRealtimePage(consecutiveFailures, lastRecoveryAt, now)) {
+        lastRecoveryAt = now;
+        options.log?.info(
+          { consecutiveFailures, totalFailuresSinceLastSuccess, cooldownMs: 2 * 60_000 },
+          'realtime page recovery starting after repeated connect failures',
+        );
+        await (options.recoverPage
+          ? options.recoverPage()
+          : page.reload({ waitUntil: 'domcontentloaded', timeout: options.connectTimeoutMs })
+        ).catch((recoveryError) => {
+          options.log?.warn({ err: errorMessage(recoveryError) }, 'realtime page recovery failed');
           if (page.isClosed()) return;
         });
-        consecutiveFailures = 0;
       }
       await delay(backoffMs);
     }
