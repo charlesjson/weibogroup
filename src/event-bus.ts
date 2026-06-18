@@ -21,8 +21,8 @@ export interface EventSubscriber {
   close(): Promise<void>;
 }
 
-function createRedis(url: string): RedisClientType {
-  return createClient({
+function createRedis(url: string, onError?: (message: string) => void): RedisClientType {
+  const client = createClient({
     url,
     socket: {
       reconnectStrategy(retries) {
@@ -30,6 +30,12 @@ function createRedis(url: string): RedisClientType {
       },
     },
   });
+  // Attach error handler immediately — before any async operation can emit an
+  // error that would otherwise become an unhandled 'error' event and crash the process.
+  client.on('error', (error) => {
+    onError?.(`redis error: ${error instanceof Error ? error.message : String(error)}`);
+  });
+  return client;
 }
 
 async function connectWithTimeout(client: RedisClientType, timeoutMs: number): Promise<void> {
@@ -52,13 +58,10 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     };
   }
 
-  const client = createRedis(config.redisUrl);
-  client.on('error', (error) => {
-    onStatus?.(`event publisher redis error: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  const client = createRedis(config.redisUrl, (msg) => onStatus?.(`event publisher ${msg}`));
 
   try {
-  await connectWithTimeout(client, config.redisConnectTimeoutMs);
+    await connectWithTimeout(client, config.redisConnectTimeoutMs);
     onStatus?.(`event publisher connected to ${config.redisUrl}`);
   } catch (error) {
     onStatus?.(`event publisher disabled: ${error instanceof Error ? error.message : String(error)}`);
@@ -71,18 +74,24 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     };
   }
 
+  const publishSafe = async (label: string, event: RealtimeEvent): Promise<void> => {
+    if (!client.isOpen) return;
+    try {
+      await client.publish(config.redisChannel, JSON.stringify(event));
+    } catch (error) {
+      onStatus?.(`event publisher ${label} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   return {
     async publishGroupUpdated(event: GroupUpdateEvent): Promise<void> {
-      if (!client.isOpen) return;
-      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
+      await publishSafe('group-updated', event);
     },
     async publishHistoryJobUpdated(event: HistoryJobUpdateEvent): Promise<void> {
-      if (!client.isOpen) return;
-      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
+      await publishSafe('history-job-updated', event);
     },
     async publishAccountStatus(event: AccountStatusEvent): Promise<void> {
-      if (!client.isOpen) return;
-      try { await client.publish(config.redisChannel, JSON.stringify(event)); } catch { /* connection dropped */ }
+      await publishSafe('account-status', event);
     },
     async close(): Promise<void> {
       if (client.isOpen) await client.quit().catch(() => undefined);
@@ -100,13 +109,10 @@ export async function createEventSubscriber(
     return { available: false, async close() {} };
   }
 
-  const client = createRedis(config.redisUrl);
-  client.on('error', (error) => {
-    onStatus?.(`event subscriber redis error: ${error instanceof Error ? error.message : String(error)}`);
-  });
+  const client = createRedis(config.redisUrl, (msg) => onStatus?.(`event subscriber ${msg}`));
 
   try {
-  await connectWithTimeout(client, config.redisConnectTimeoutMs);
+    await connectWithTimeout(client, config.redisConnectTimeoutMs);
     await client.subscribe(config.redisChannel, (raw) => {
       try {
         const payload = JSON.parse(raw) as RealtimeEvent;

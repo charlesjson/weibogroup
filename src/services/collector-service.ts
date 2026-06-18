@@ -31,6 +31,82 @@ interface ResolvedGroup {
   id: string;
 }
 
+function randomInt(min: number, max: number): number {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function shuffle<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+async function collectWeiboPostUrls(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const postHrefPatterns = [
+      /\/detail\/[A-Za-z0-9]+(?:[/?#]|$)/,
+      /\/status\/[A-Za-z0-9]+(?:[/?#]|$)/,
+      /\/\d+\/[A-Za-z0-9]+(?:[/?#]|$)/,
+    ];
+
+    const isVisible = (element: Element): boolean => {
+      if (!(element instanceof HTMLElement)) return false;
+      const style = window.getComputedStyle(element);
+      if (style.visibility === 'hidden' || style.display === 'none') return false;
+      const rect = element.getBoundingClientRect();
+      return rect.width >= 24 && rect.height >= 18;
+    };
+
+    const normalizeHref = (href: string): string | undefined => {
+      try {
+        const url = new URL(href, window.location.href);
+        if (url.hostname !== 'weibo.com' && !url.hostname.endsWith('.weibo.com')) return undefined;
+        if (!postHrefPatterns.some((pattern) => pattern.test(url.pathname))) return undefined;
+        url.hash = '';
+        return url.toString();
+      } catch {
+        return undefined;
+      }
+    };
+
+    const candidates = new Set<string>();
+    for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
+      if (!isVisible(anchor)) continue;
+      const text = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
+      if (text.includes('关注')) continue;
+      const followContainer = anchor.closest('[role="button"], button, aside, header, nav');
+      if (followContainer && (followContainer.textContent || '').includes('关注')) continue;
+      const normalized = normalizeHref(anchor.getAttribute('href') || '');
+      if (!normalized) continue;
+      candidates.add(normalized);
+    }
+    return [...candidates];
+  });
+}
+
+async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> {
+  const postUrls = shuffle(await collectWeiboPostUrls(page));
+  if (postUrls.length === 0) return 0;
+
+  const visitCount = Math.min(postUrls.length, randomInt(2, 4));
+  let visited = 0;
+
+  for (const postUrl of postUrls.slice(0, visitCount)) {
+    try {
+      await page.goto(postUrl, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      visited += 1;
+      await page.waitForTimeout(randomInt(2000, 5000));
+    } catch (error) {
+      log.warn({ err: error instanceof Error ? error.message : String(error), postUrl }, 'random weibo post browse failed');
+    }
+  }
+
+  return visited;
+}
+
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
   await gotoWithRetry(page, config.chatUrl, 6, 'collector');
 
@@ -820,18 +896,26 @@ async function runAccountWorker(
 
       if (now >= nextSessionRefreshAt) {
         nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
+        let refreshPage: Page | undefined;
         try {
           // Visit weibo.com so its JavaScript can refresh session cookies.
           // The chat SPA alone does not trigger the SSO keepalive that the
           // main site's passport / visitor pings provide.
-          const refreshPage = await context.newPage();
+          refreshPage = await context.newPage();
           await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
-          await refreshPage.waitForTimeout(15000); // let JS pings run
-          await refreshPage.close().catch(() => undefined);
+          await refreshPage.waitForTimeout(randomInt(4000, 8000));
+          const browsedPosts = await browseRandomWeiboPosts(refreshPage, log).catch((err) => {
+            log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
+            return 0;
+          });
+          await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined);
+          await refreshPage.waitForTimeout(randomInt(6000, 10000)); // let JS pings run after browsing
           await syncAccountCookies(db, context, account.id).catch(() => undefined);
-          log.info({ intervalMs: SESSION_REFRESH_INTERVAL_MS }, 'session refreshed via weibo.com');
+          log.info({ intervalMs: SESSION_REFRESH_INTERVAL_MS, browsedPosts }, 'session refreshed via weibo.com');
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'session refresh failed');
+        } finally {
+          await refreshPage?.close().catch(() => undefined);
         }
       }
 

@@ -18,7 +18,12 @@ import type {
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
-  const pool = new Pool({ connectionString: connection });
+  const pool = new Pool({
+    connectionString: connection,
+    max: Number(process.env.PG_POOL_MAX || 10),
+    idleTimeoutMillis: Number(process.env.PG_POOL_IDLE_TIMEOUT_MS || 30_000),
+    connectionTimeoutMillis: Number(process.env.PG_POOL_CONNECT_TIMEOUT_MS || 5_000),
+  });
   pool.on('error', (err) => {
     rootLogger.warn({ err }, 'pg-pool idle-client error (pool will replace)');
   });

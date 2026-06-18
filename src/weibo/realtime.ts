@@ -281,13 +281,20 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
           { consecutiveFailures, totalFailuresSinceLastSuccess, cooldownMs: 2 * 60_000 },
           'realtime page recovery starting after repeated connect failures',
         );
+        let recoveryFailed = false;
         await (options.recoverPage
           ? options.recoverPage()
           : page.reload({ waitUntil: 'domcontentloaded', timeout: options.connectTimeoutMs })
         ).catch((recoveryError) => {
           options.log?.warn({ err: errorMessage(recoveryError) }, 'realtime page recovery failed');
           if (page.isClosed()) return;
+          recoveryFailed = true;
         });
+        // If recovery failed but the page is still open, the page is likely in
+        // a broken state.  Exit the loop so the caller can restart the worker
+        // with a fresh page — endlessly retrying against a broken page wastes
+        // resources and produces no progress.
+        if (recoveryFailed) break;
       }
       if (!(await sleepInterruptibly(backoffMs, options.shouldStop))) break;
     }
