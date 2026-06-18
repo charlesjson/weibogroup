@@ -737,12 +737,16 @@ async function runAccountWorker(
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener');
       realtimePage = await context.newPage();
-      await realtimePage.goto(config.chatUrl, { waitUntil: 'domcontentloaded' });
-      realtimeDone = runRealtimeListener(realtimePage, {
+      const activeRealtimePage = realtimePage;
+      await gotoWithRetry(activeRealtimePage, config.chatUrl, 6, 'collector-realtime-init', () => stopRealtime || shouldStop());
+      realtimeDone = runRealtimeListener(activeRealtimePage, {
         userId,
         isTrackedGroup: (groupId) => scheduler.has(groupId),
         connectTimeoutMs: config.realtimeConnectTimeoutMs,
         shouldStop: () => stopRealtime || shouldStop(),
+        recoverPage: async () => {
+          await gotoWithRetry(activeRealtimePage, config.chatUrl, 6, 'collector-realtime-recover', () => stopRealtime || shouldStop());
+        },
         log,
         onGroupEvent: async (event) => {
           log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
