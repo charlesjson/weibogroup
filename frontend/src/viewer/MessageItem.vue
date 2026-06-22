@@ -168,4 +168,12 @@ const contentSegments = computed<ContentSegment[]>(() => {
   font-weight: 500;
   text-align: right;
 }
+
+.message-status {
+  margin-top: 6px;
+  color: #8d4a28;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
+}
 </style>
