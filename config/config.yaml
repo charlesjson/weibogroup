@@ -3,7 +3,7 @@ chatUrl: "https://api.weibo.com/chat#/chat"
 accounts:
   - id: default
     label: 默认账号
-    profileDir: /app/profiles/default
+    profileDir: /app/profiles/chnut
     enabled: true
     targetGroups:
       - name: 茧房建筑师协会

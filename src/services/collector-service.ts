@@ -45,46 +45,50 @@ function shuffle<T>(items: T[]): T[] {
 }
 
 async function collectWeiboPostUrls(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const postHrefPatterns = [
-      /\/detail\/[A-Za-z0-9]+(?:[/?#]|$)/,
-      /\/status\/[A-Za-z0-9]+(?:[/?#]|$)/,
-      /\/\d+\/[A-Za-z0-9]+(?:[/?#]|$)/,
-    ];
+  const postHrefPatterns = [
+    /\/detail\/[A-Za-z0-9]+(?:[/?#]|$)/,
+    /\/status\/[A-Za-z0-9]+(?:[/?#]|$)/,
+    /\/\d+\/[A-Za-z0-9]+(?:[/?#]|$)/,
+  ];
 
-    const isVisible = (element: Element): boolean => {
-      if (!(element instanceof HTMLElement)) return false;
-      const style = window.getComputedStyle(element);
-      if (style.visibility === 'hidden' || style.display === 'none') return false;
-      const rect = element.getBoundingClientRect();
-      return rect.width >= 24 && rect.height >= 18;
-    };
-
-    const normalizeHref = (href: string): string | undefined => {
-      try {
-        const url = new URL(href, window.location.href);
-        if (url.hostname !== 'weibo.com' && !url.hostname.endsWith('.weibo.com')) return undefined;
-        if (!postHrefPatterns.some((pattern) => pattern.test(url.pathname))) return undefined;
-        url.hash = '';
-        return url.toString();
-      } catch {
-        return undefined;
+  const patternSources = JSON.stringify(postHrefPatterns.map((r) => r.source));
+  return page.evaluate(`
+    (() => {
+      var __name = function(fn){ return fn; };
+      const patterns = ${patternSources};
+      const postHrefPatterns = patterns.map(function(s){ return new RegExp(s); });
+      const isVisible = function(element){
+        if (!(element instanceof HTMLElement)) return false;
+        var style = window.getComputedStyle(element);
+        if (style.visibility === 'hidden' || style.display === 'none') return false;
+        var rect = element.getBoundingClientRect();
+        return rect.width >= 24 && rect.height >= 18;
+      };
+      const normalizeHref = function(href){
+        try {
+          var url = new URL(href, window.location.href);
+          if (url.hostname !== 'weibo.com' && !url.hostname.endsWith('.weibo.com')) return;
+          if (!postHrefPatterns.some(function(p){ return p.test(url.pathname); })) return;
+          url.hash = '';
+          return url.toString();
+        } catch (e) {}
+      };
+      const candidates = new Set();
+      var anchors = document.querySelectorAll('a[href]');
+      for (var i = 0; i < anchors.length; i++) {
+        var anchor = anchors[i];
+        if (!isVisible(anchor)) continue;
+        var text = (anchor.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (text.includes('关注')) continue;
+        var followContainer = anchor.closest('[role="button"], button, aside, header, nav');
+        if (followContainer && (followContainer.textContent || '').includes('关注')) continue;
+        var normalized = normalizeHref(anchor.getAttribute('href') || '');
+        if (!normalized) continue;
+        candidates.add(normalized);
       }
-    };
-
-    const candidates = new Set<string>();
-    for (const anchor of Array.from(document.querySelectorAll('a[href]'))) {
-      if (!isVisible(anchor)) continue;
-      const text = (anchor.textContent || '').replace(/\s+/g, ' ').trim();
-      if (text.includes('关注')) continue;
-      const followContainer = anchor.closest('[role="button"], button, aside, header, nav');
-      if (followContainer && (followContainer.textContent || '').includes('关注')) continue;
-      const normalized = normalizeHref(anchor.getAttribute('href') || '');
-      if (!normalized) continue;
-      candidates.add(normalized);
-    }
-    return [...candidates];
-  });
+      return Array.from(candidates);
+    })()
+  `);
 }
 
 async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> {

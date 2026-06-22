@@ -42,7 +42,7 @@ services:
       LOG_DIR: /app/logs
     command: ["npm", "run", "collector", "--", "--no-history"]
     volumes:
-      - ./config:/app/config
+      - ./config:/app/config:ro
       - ./data:/app/data
       - ./profiles:/app/profiles
       - ./logs/collector:/app/logs

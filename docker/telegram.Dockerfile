@@ -15,6 +15,10 @@ COPY src ./src
 COPY drizzle-pg ./drizzle-pg
 COPY --from=builder /app/public ./public
 COPY config.example.yaml README.md ./
-RUN mkdir -p /app/config /app/data /app/logs
+RUN mkdir -p /app/config /app/data /app/logs && \
+    chown -R node:node /app
+
+# node 用户 uid=1000，与宿主机 chnut 一致
+USER node
 
 CMD ["npm", "run", "telegram-worker"]
