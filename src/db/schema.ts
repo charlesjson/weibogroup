@@ -1,4 +1,4 @@
-import { pgTable, text, integer, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, jsonb, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -19,7 +19,7 @@ export const accounts = pgTable('accounts', {
   screenName: text('screen_name'),
   avatarUrl: text('avatar_url'),
   enabled: integer('enabled').notNull().default(1),
-  rawJson: text('raw_json'),
+  rawJson: jsonb('raw_json'),
   cookiesJson: text('cookies_json'),
   configId: text('config_id'),
   updatedAt: integer('updated_at').notNull(),
@@ -32,7 +32,7 @@ export const groups = pgTable(
     groupId: text('group_id').notNull(),
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
-    rawJson: text('raw_json'),
+    rawJson: jsonb('raw_json'),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.accountId, t.groupId] })],
@@ -46,7 +46,7 @@ export const users = pgTable(
     screenName: text('screen_name'),
     profileUrl: text('profile_url'),
     avatarUrl: text('avatar_url'),
-    rawJson: text('raw_json').notNull(),
+    rawJson: jsonb('raw_json').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [primaryKey({ columns: [t.accountId, t.uid] })],
@@ -70,7 +70,7 @@ export const messages = pgTable(
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),
     messageKind: text('message_kind').notNull().default('user_message'),
-    rawJson: text('raw_json').notNull(),
+    rawJson: jsonb('raw_json').notNull(),
     insertedAt: integer('inserted_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -94,7 +94,7 @@ export const messageAssets = pgTable(
     assetKey: text('asset_key').notNull(),
     url: text('url'),
     title: text('title'),
-    rawJson: text('raw_json'),
+    rawJson: jsonb('raw_json'),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey)],
@@ -176,7 +176,7 @@ export const userProfiles = pgTable(
     verified: integer('verified').notNull().default(0),
     verifiedType: integer('verified_type'),
     verifiedReason: text('verified_reason'),
-    rawJson: text('raw_json'),
+    rawJson: jsonb('raw_json'),
     scrapedAt: integer('scraped_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },

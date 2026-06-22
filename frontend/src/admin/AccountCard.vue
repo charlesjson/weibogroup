@@ -61,7 +61,7 @@ const status = computed(() => {
   text-align: left;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: white;
+  background: var(--color-panel);
   padding: 14px 16px;
   transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
 }

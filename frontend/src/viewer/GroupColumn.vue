@@ -91,7 +91,7 @@ const emit = defineEmits<{
 }
 
 .group-button:hover:not(.active) { background: rgb(255 255 255 / 75%); }
-.group-button.active { border-color: var(--color-accent); background: white; }
+.group-button.active { border-color: var(--color-accent); background: var(--color-panel); }
 
 .tracked-mark {
   float: right;
@@ -122,7 +122,7 @@ const emit = defineEmits<{
 
 .icon-button:hover {
   background: var(--color-wash);
-  border-color: #c8d4c7;
+  border-color: var(--color-line);
   color: var(--color-ink);
 }
 

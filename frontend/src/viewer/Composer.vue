@@ -65,7 +65,7 @@ textarea {
   border-radius: 9px;
   padding: 8px 12px;
   outline: none;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   line-height: 1.55;
   transition: border-color 140ms ease, box-shadow 140ms ease;
@@ -97,7 +97,7 @@ button {
   border: none;
   border-radius: 7px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 7px 20px;
   font-weight: 600;
   font-size: 13px;

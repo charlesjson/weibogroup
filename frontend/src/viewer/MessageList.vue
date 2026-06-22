@@ -8,6 +8,7 @@ const props = defineProps<{
   messages: Message[];
   focusMessageId: string | null;
   historyHint: string;
+  loading?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -159,7 +160,8 @@ defineExpose({ captureSnapshot, stickToBottom });
   <div class="messages-wrapper">
     <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
       <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
-      <div v-if="!messages.length" class="empty-state">没有匹配消息</div>
+      <div v-if="loading && !messages.length" class="empty-state">加载中…</div>
+      <div v-else-if="!messages.length" class="empty-state">没有匹配消息</div>
       <template v-for="msg in messages" :key="msg.messageId">
         <SystemMessage
           v-if="isSystemMessage(msg)"
@@ -205,7 +207,7 @@ defineExpose({ captureSnapshot, stickToBottom });
   font-size: 12px;
   color: var(--color-accent);
   background: var(--color-accent-soft);
-  border-bottom: 1px solid #c8e4da;
+  border-bottom: 1px solid var(--color-line);
   margin: 0 -20px;
 }
 
@@ -225,7 +227,7 @@ defineExpose({ captureSnapshot, stickToBottom });
   height: 36px;
   border-radius: 50%;
   border: 1px solid var(--color-line);
-  background: white;
+  background: var(--color-panel);
   color: var(--color-accent);
   font-size: 18px;
   line-height: 1;
@@ -248,7 +250,7 @@ defineExpose({ captureSnapshot, stickToBottom });
 .scroll-to-top:hover,
 .scroll-to-bottom:hover {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
 }
 
 .scroll-btn-enter-active,

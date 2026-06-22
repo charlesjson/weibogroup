@@ -18,6 +18,7 @@ const filterAccountId = ref('');
 const filterGroupId = ref('');
 const users = ref<UserStat[]>([]);
 const loading = ref(false);
+const errorMsg = ref('');
 
 const filteredGroups = computed(() =>
   filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
@@ -28,11 +29,15 @@ watch(() => filterAccountId.value, () => { filterGroupId.value = ''; });
 async function load() {
   if (!filterAccountId.value) { users.value = []; return; }
   loading.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({ accountId: filterAccountId.value });
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     const data = await fetchJson<{ users: UserStat[] }>(`/api/admin/stats/users?${params}`);
     users.value = data.users ?? [];
+  } catch (err) {
+    users.value = [];
+    errorMsg.value = err instanceof Error ? err.message : '加载发言统计失败';
   } finally {
     loading.value = false;
   }
@@ -62,6 +67,7 @@ function label(name: string | null, uid: string | null): string {
 
     <div v-if="!filterAccountId" class="empty">请选择账号查看发言统计</div>
     <div v-else-if="loading" class="empty">加载中…</div>
+    <div v-else-if="errorMsg" class="empty error">{{ errorMsg }}</div>
     <div v-else-if="!users.length" class="empty">暂无数据</div>
     <div v-else class="table-wrap">
       <table class="stats-table">
@@ -108,19 +114,20 @@ function label(name: string | null, uid: string | null): string {
   border-radius: 7px;
   padding: 6px 10px;
   font-size: 13px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
 }
 
 .filter-select:disabled { opacity: 0.5; }
 
 .empty { text-align: center; padding: 40px; color: var(--color-muted); font-size: 13px; }
+.empty.error { color: var(--color-warn); }
 
 .table-wrap {
   overflow-x: auto;
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  background: white;
+  background: var(--color-panel);
 }
 
 .stats-table {

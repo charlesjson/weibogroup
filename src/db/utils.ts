@@ -11,14 +11,6 @@ import type { ParsedSearchQuery } from './types.js';
 
 // ── Pure utilities (no db dependency) ───────────────────────────────────────
 
-export function safeParseJson(raw: string): unknown {
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const tokens = raw.match(/"[^"]+"|\S+/g) || [];
   const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [] };
@@ -144,10 +136,8 @@ export async function hydrateMessageRows(
   if (!rows.length) return [];
   const assetsByMessage = await assetsForRows(db, rows);
   return rows.map((row) => {
-    const rawJson = safeParseJson(String(row.rawJson || '{}'));
     return {
       ...row,
-      rawJson,
       assets: assetsByMessage.get(messageKey(row)) || [],
     };
   });

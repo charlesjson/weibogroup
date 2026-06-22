@@ -16,11 +16,11 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
-  await db.upsertAccount({ accountId, profileDir: '/tmp/test' });
+  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test' });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'Group'): Promise<void> {
-  await db.upsertGroup(accountId, groupId, name);
+  await db.groups.upsertGroup(accountId, groupId, name);
 }
 
 /**
@@ -28,7 +28,7 @@ async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', n
  */
 async function seedMessages(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', count = 5): Promise<void> {
   for (let i = 1; i <= count; i++) {
-    await db.upsertMessage({
+    await db.messages.upsertMessage({
       accountId,
       groupId,
       messageId: String(i * 100),
@@ -49,7 +49,7 @@ describe('listMessages', () => {
   test('returns all messages sorted ASC by time', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 5);
     assert.equal(msgs[0].messageId, '100');
     assert.equal(msgs[4].messageId, '500');
@@ -59,7 +59,7 @@ describe('listMessages', () => {
   test('limit selects most-recent N then returns ASC', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 3 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 3 });
     assert.equal(msgs.length, 3);
     assert.equal(msgs[0].messageId, '300'); // oldest of the 3 most-recent
     assert.equal(msgs[2].messageId, '500');
@@ -69,27 +69,27 @@ describe('listMessages', () => {
   test('excludes soft-deleted messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
     await db.close();
   });
 
   test('scopes to accountId + groupId', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.upsertGroup('acc1', 'g2', 'G2');
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'a', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2000, content: 'b', rawJson: {} });
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 1);
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 1);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.upsertGroup('acc1', 'g2', 'G2');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'a', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2000, content: 'b', rawJson: {} });
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 1);
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 1);
     await db.close();
   });
 
   test('text search matches content', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'world 3', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'world 3', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '300');
     await db.close();
@@ -99,7 +99,7 @@ describe('listMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     // Alice sends messages 200, 400
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'Alice', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'Alice', limit: 10 });
     assert.equal(msgs.length, 2);
     assert.equal(msgs[0].messageId, '200');
     assert.equal(msgs[1].messageId, '400');
@@ -110,7 +110,7 @@ describe('listMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     // Bob sends messages 100, 300, 500
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Bob', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Bob', limit: 10 });
     assert.equal(msgs.length, 3);
     assert.deepEqual(msgs.map((m) => m.messageId), ['100', '300', '500']);
     await db.close();
@@ -120,7 +120,7 @@ describe('listMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     // from:Alice AND "world 4" → only message 400
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Alice world 4', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Alice world 4', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '400');
     await db.close();
@@ -129,7 +129,7 @@ describe('listMessages', () => {
   test('preserves original content when Weibo rewrites a message into a recall placeholder', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertMessage({
+    await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: '1',
@@ -140,7 +140,7 @@ describe('listMessages', () => {
       rawJson: { content: '[doge][doge]', type: 1 },
     });
 
-    await db.upsertMessage({
+    await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: '1',
@@ -153,9 +153,59 @@ describe('listMessages', () => {
       rawJson: { content: '你撤回了一条消息', template: '你撤回了一条消息', type: 344, sub_type: 101, recall_status: 0 },
     });
 
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, '[doge][doge]');
+    assert.equal(msgs[0].isRecalled, 1);
+    await db.close();
+  });
+
+  test('isRecalled flag survives a subsequent re-poll of the same message slot', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    // 1. Insert original message
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000,
+      content: '[doge][doge]', messageType: 1, mediaType: 0,
+      rawJson: { content: '[doge][doge]', type: 1 },
+    });
+    // 2. Recall placeholder arrives → isRecalled = 1
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000,
+      content: '你撤回了一条消息', messageType: 344, subType: 101, recallStatus: 0, mediaType: 0,
+      rawJson: { content: '你撤回了一条消息', type: 344, sub_type: 101, recall_status: 0 },
+    });
+    // 3. Same message slot re-delivered by a later poll (different rawJson to trigger setWhere)
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000,
+      content: '[doge][doge]', messageType: 1, mediaType: 0,
+      rawJson: { content: '[doge][doge]', type: 1, repoll: true },
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].isRecalled, 1, 'isRecalled must not be cleared by a re-poll');
+    assert.equal(msgs[0].content, '[doge][doge]');
+    await db.close();
+  });
+
+  test('original subType is preserved when a recall placeholder arrives', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    // Original message with a meaningful subType (e.g. 2)
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000,
+      content: 'hello', messageType: 1, subType: 2, mediaType: 0,
+      rawJson: { content: 'hello', type: 1, sub_type: 2 },
+    });
+    // Recall placeholder arrives
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000,
+      content: '你撤回了一条消息', messageType: 344, subType: 101, recallStatus: 0, mediaType: 0,
+      rawJson: { content: '你撤回了一条消息', type: 344, sub_type: 101, recall_status: 0 },
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].subType, 2, 'original subType must not be clobbered with 101');
     assert.equal(msgs[0].isRecalled, 1);
     await db.close();
   });
@@ -169,7 +219,7 @@ describe('messageWindow', () => {
   test('initial load returns most-recent N messages sorted ASC', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db); // ids 100–500
-    const msgs = await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 3 });
+    const msgs = await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 3 });
     assert.equal(msgs.length, 3);
     assert.equal(msgs[0].messageId, '300');
     assert.equal(msgs[2].messageId, '500');
@@ -179,7 +229,7 @@ describe('messageWindow', () => {
   test('beforeMessageId returns older messages excluding cursor', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, beforeMessageId: '300' });
+    const msgs = await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, beforeMessageId: '300' });
     assert.deepEqual(msgs.map((m) => m.messageId), ['100', '200']);
     await db.close();
   });
@@ -187,7 +237,7 @@ describe('messageWindow', () => {
   test('afterMessageId returns newer messages excluding cursor', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, afterMessageId: '300' });
+    const msgs = await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, afterMessageId: '300' });
     assert.deepEqual(msgs.map((m) => m.messageId), ['400', '500']);
     await db.close();
   });
@@ -196,7 +246,7 @@ describe('messageWindow', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     assert.equal(
-      (await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, beforeMessageId: '9999' })).length,
+      (await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10, beforeMessageId: '9999' })).length,
       0,
     );
     await db.close();
@@ -205,8 +255,8 @@ describe('messageWindow', () => {
   test('excludes soft-deleted messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal((await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal((await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
     await db.close();
   });
 
@@ -214,7 +264,7 @@ describe('messageWindow', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db); // 100–500
     // before '500' → candidates are 100,200,300,400; limit 2 → most recent 2 = 300,400
-    const msgs = await db.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 2, beforeMessageId: '500' });
+    const msgs = await db.messages.messageWindow({ accountId: 'acc1', groupId: 'g1', limit: 2, beforeMessageId: '500' });
     assert.deepEqual(msgs.map((m) => m.messageId), ['300', '400']);
     await db.close();
   });
@@ -228,7 +278,7 @@ describe('messageContext', () => {
   test('returns messages around target including target itself', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '300', before: 2, after: 2 });
+    const msgs = await db.messages.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '300', before: 2, after: 2 });
     assert.deepEqual(msgs.map((m) => m.messageId), ['100', '200', '300', '400', '500']);
     await db.close();
   });
@@ -236,7 +286,7 @@ describe('messageContext', () => {
   test('clamps at history edge — target is first message', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '100', before: 5, after: 2 });
+    const msgs = await db.messages.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '100', before: 5, after: 2 });
     assert.deepEqual(msgs.map((m) => m.messageId), ['100', '200', '300']);
     await db.close();
   });
@@ -244,7 +294,7 @@ describe('messageContext', () => {
   test('clamps at history edge — target is last message', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    const msgs = await db.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '500', before: 2, after: 5 });
+    const msgs = await db.messages.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '500', before: 2, after: 5 });
     assert.deepEqual(msgs.map((m) => m.messageId), ['300', '400', '500']);
     await db.close();
   });
@@ -253,7 +303,7 @@ describe('messageContext', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     assert.equal(
-      (await db.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '9999' })).length,
+      (await db.messages.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '9999' })).length,
       0,
     );
     await db.close();
@@ -265,12 +315,12 @@ describe('messageContext', () => {
     // IDs 100–500 with unique ids so no upsert conflict
     await seedMessages(db, 'acc1', 'g1', 5);
     // Soft-delete 200, then insert a fresh message 201 nearby
-    await db.deleteMessages('acc1', 'g1');
+    await db.messages.deleteMessages('acc1', 'g1');
     // Fresh inserts (new IDs — no conflict with deleted ones)
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '290', messageTime: 2900, content: 'prev', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '300b', messageTime: 3001, content: 'target', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '310', messageTime: 3100, content: 'next', rawJson: {} });
-    const msgs = await db.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '300b', before: 3, after: 3 });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '290', messageTime: 2900, content: 'prev', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '300b', messageTime: 3001, content: 'target', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '310', messageTime: 3100, content: 'next', rawJson: {} });
+    const msgs = await db.messages.messageContext({ accountId: 'acc1', groupId: 'g1', messageId: '300b', before: 3, after: 3 });
     // Only non-deleted neighbours should appear
     assert.ok(msgs.every((m) => !['100', '200', '300', '400', '500'].includes(String(m.messageId))));
     assert.ok(msgs.some((m) => m.messageId === '290'));
@@ -287,60 +337,60 @@ describe('deleteMessages (soft delete)', () => {
   test('returns count of flagged rows', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db, 'acc1', 'g1', 3);
-    assert.equal(await db.deleteMessages('acc1', 'g1'), 3);
+    assert.equal(await db.messages.deleteMessages('acc1', 'g1'), 3);
     await db.close();
   });
 
   test('scopes deletion to specified group', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.upsertGroup('acc1', 'g2', 'G2');
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'a', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2, content: 'b', rawJson: {} });
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 1);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.upsertGroup('acc1', 'g2', 'G2');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'a', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2, content: 'b', rawJson: {} });
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 1);
     await db.close();
   });
 
   test('without groupId soft-deletes all messages for account', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.upsertGroup('acc1', 'g2', 'G2');
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'a', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2, content: 'b', rawJson: {} });
-    await db.deleteMessages('acc1');
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 0);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.upsertGroup('acc1', 'g2', 'G2');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'a', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g2', messageId: '2', messageTime: 2, content: 'b', rawJson: {} });
+    await db.messages.deleteMessages('acc1');
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g2', limit: 10 })).length, 0);
     await db.close();
   });
 
   test('re-inserting a deleted message does not un-delete it (upsert preserves is_deleted)', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'original', rawJson: {} });
-    await db.deleteMessages('acc1', 'g1');
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'updated', rawJson: {} });
-    assert.equal((await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'original', rawJson: {} });
+    await db.messages.deleteMessages('acc1', 'g1');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'updated', rawJson: {} });
+    assert.equal((await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 })).length, 0);
     await db.close();
   });
 
   test('getAdminStats excludes soft-deleted from totalMessages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db, 'acc1', 'g1', 4);
-    assert.equal((await db.getAdminStats()).totalMessages, 4);
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal((await db.getAdminStats()).totalMessages, 0);
+    assert.equal((await db.messages.getAdminStats()).totalMessages, 4);
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal((await db.messages.getAdminStats()).totalMessages, 0);
     await db.close();
   });
 
   test('returns 0 when called a second time (nothing left to delete)', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db, 'acc1', 'g1', 2);
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal(await db.deleteMessages('acc1', 'g1'), 0);
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal(await db.messages.deleteMessages('acc1', 'g1'), 0);
     await db.close();
   });
 });
@@ -353,15 +403,15 @@ describe('history jobs', () => {
   test('enqueue → claim → complete lifecycle', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const job = await db.enqueueHistoryJob('acc1', 'g1', 20);
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     assert.equal(job.status, 'queued');
 
-    const claimed = await db.claimNextHistoryJob('acc1');
+    const claimed = await db.groups.claimNextHistoryJob('acc1');
     assert.ok(claimed);
     assert.equal(claimed.id, job.id);
     assert.equal(claimed.status, 'running');
 
-    const done = await db.completeHistoryJob(job.id, { fetchedCount: 50, savedCount: 30, exhausted: false });
+    const done = await db.groups.completeHistoryJob(job.id, { fetchedCount: 50, savedCount: 30, exhausted: false });
     assert.ok(done);
     assert.equal(done.status, 'succeeded');
     assert.equal(done.fetchedCount, 50);
@@ -373,9 +423,9 @@ describe('history jobs', () => {
   test('completeHistoryJob with error → status becomes failed', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const job = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.claimNextHistoryJob('acc1');
-    const done = await db.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: false, error: 'timeout' });
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.claimNextHistoryJob('acc1');
+    const done = await db.groups.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: false, error: 'timeout' });
     assert.ok(done);
     assert.equal(done.status, 'failed');
     assert.equal(done.error, 'timeout');
@@ -385,9 +435,9 @@ describe('history jobs', () => {
   test('failHistoryJob marks job as failed with error message', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const job = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.claimNextHistoryJob('acc1');
-    const done = await db.failHistoryJob(job.id, 'network error');
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.claimNextHistoryJob('acc1');
+    const done = await db.groups.failHistoryJob(job.id, 'network error');
     assert.ok(done);
     assert.equal(done.status, 'failed');
     assert.equal(done.error, 'network error');
@@ -397,9 +447,9 @@ describe('history jobs', () => {
   test('completeHistoryJob sets exhausted flag', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const job = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.claimNextHistoryJob('acc1');
-    const done = await db.completeHistoryJob(job.id, { fetchedCount: 5, savedCount: 5, exhausted: true });
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.claimNextHistoryJob('acc1');
+    const done = await db.groups.completeHistoryJob(job.id, { fetchedCount: 5, savedCount: 5, exhausted: true });
     assert.ok(done);
     assert.equal(done.exhausted, true);
     await db.close();
@@ -408,8 +458,8 @@ describe('history jobs', () => {
   test('enqueueHistoryJob returns existing active job to prevent duplicates', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const j1 = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    const j2 = await db.enqueueHistoryJob('acc1', 'g1', 20);
+    const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    const j2 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     assert.equal(j1.id, j2.id);
     await db.close();
   });
@@ -417,35 +467,35 @@ describe('history jobs', () => {
   test('claimNextHistoryJob returns undefined when queue is empty', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    assert.equal(await db.claimNextHistoryJob('acc1'), undefined);
+    assert.equal(await db.groups.claimNextHistoryJob('acc1'), undefined);
     await db.close();
   });
 
   test('getActiveHistoryJob finds queued and running jobs', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const job = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    assert.ok(await db.getActiveHistoryJob('acc1', 'g1'));
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    assert.ok(await db.groups.getActiveHistoryJob('acc1', 'g1'));
 
-    await db.claimNextHistoryJob('acc1');
-    assert.ok(await db.getActiveHistoryJob('acc1', 'g1')); // still active while running
+    await db.groups.claimNextHistoryJob('acc1');
+    assert.ok(await db.groups.getActiveHistoryJob('acc1', 'g1')); // still active while running
 
-    await db.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: true });
-    assert.equal(await db.getActiveHistoryJob('acc1', 'g1'), undefined); // gone after completion
+    await db.groups.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: true });
+    assert.equal(await db.groups.getActiveHistoryJob('acc1', 'g1'), undefined); // gone after completion
     await db.close();
   });
 
   test('listRecentHistoryJobs filters by updatedAt', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertGroup('acc1', 'g2', 'G2');
-    const j1 = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    const j2 = await db.enqueueHistoryJob('acc1', 'g2', 20);
+    await db.groups.upsertGroup('acc1', 'g2', 'G2');
+    const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    const j2 = await db.groups.enqueueHistoryJob('acc1', 'g2', 20);
     // Both updatedAt = now (in seconds). sinceUpdatedAt = 0 returns all.
-    const all = await db.listRecentHistoryJobs(0);
+    const all = await db.groups.listRecentHistoryJobs(0);
     assert.ok(all.length >= 2);
     // sinceUpdatedAt far in the future returns none
-    const none = await db.listRecentHistoryJobs(Math.floor(Date.now() / 1000) + 9999);
+    const none = await db.groups.listRecentHistoryJobs(Math.floor(Date.now() / 1000) + 9999);
     assert.equal(none.length, 0);
     void j1; void j2;
     await db.close();
@@ -459,27 +509,27 @@ describe('history jobs', () => {
 describe('renameAccount', () => {
   test('cascades rename to all related tables', async () => {
     const db = await makeDb();
-    await db.upsertAccount({ accountId: 'old', profileDir: '/tmp' });
-    await db.upsertGroup('old', 'g1', 'G1');
-    await db.upsertMessage({ accountId: 'old', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'x', rawJson: {} });
-    await db.createSession('old', 'g1', '1', '1');
+    await db.accounts.upsertAccount({ accountId: 'old', profileDir: '/tmp' });
+    await db.groups.upsertGroup('old', 'g1', 'G1');
+    await db.messages.upsertMessage({ accountId: 'old', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'x', rawJson: {} });
+    await db.groups.createSession('old', 'g1', '1', '1');
 
-    await db.renameAccount('old', 'new');
+    await db.accounts.renameAccount('old', 'new');
 
-    assert.equal((await db.listMessages({ accountId: 'old', groupId: 'g1', limit: 10 })).length, 0);
-    assert.equal((await db.listMessages({ accountId: 'new', groupId: 'g1', limit: 10 })).length, 1);
-    assert.ok(await db.getAccount('new'));
-    assert.equal(await db.getAccount('old'), undefined);
-    const state = await db.getState('new', 'g1');
+    assert.equal((await db.messages.listMessages({ accountId: 'old', groupId: 'g1', limit: 10 })).length, 0);
+    assert.equal((await db.messages.listMessages({ accountId: 'new', groupId: 'g1', limit: 10 })).length, 1);
+    assert.ok(await db.accounts.getAccount('new'));
+    assert.equal(await db.accounts.getAccount('old'), undefined);
+    const state = await db.groups.getState('new', 'g1');
     assert.equal(state.newestMid, '1');
     await db.close();
   });
 
   test('no-op when old === new', async () => {
     const db = await makeDb();
-    await db.upsertAccount({ accountId: 'acc', profileDir: '/tmp' });
-    await db.renameAccount('acc', 'acc');
-    assert.ok(await db.getAccount('acc'));
+    await db.accounts.upsertAccount({ accountId: 'acc', profileDir: '/tmp' });
+    await db.accounts.renameAccount('acc', 'acc');
+    assert.ok(await db.accounts.getAccount('acc'));
     await db.close();
   });
 });
@@ -495,11 +545,11 @@ describe('listAccounts', () => {
     await seedGroup(db, 'acc1', 'g1', 'G1');
     await seedMessages(db, 'acc1', 'g1', 3);
 
-    let accounts = await db.listAccounts();
+    let accounts = await db.accounts.listAccounts();
     assert.equal(Number(accounts[0].messageCount), 3);
 
-    await db.deleteMessages('acc1', 'g1');
-    accounts = await db.listAccounts();
+    await db.messages.deleteMessages('acc1', 'g1');
+    accounts = await db.accounts.listAccounts();
     assert.equal(Number(accounts[0].messageCount), 0);
     await db.close();
   });
@@ -514,7 +564,7 @@ describe('listGroups', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await seedMessages(db, 'acc1', 'g1', 3); // times 1000, 2000, 3000
-    const groups = await db.listGroups('acc1');
+    const groups = await db.groups.listGroups('acc1');
     assert.equal(groups.length, 1);
     assert.equal(Number(groups[0].messageCount), 3);
     assert.equal(Number(groups[0].firstMessageTime), 1000);
@@ -525,8 +575,8 @@ describe('listGroups', () => {
   test('messageCount excludes soft-deleted messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db, 'acc1', 'g1', 3);
-    await db.deleteMessages('acc1', 'g1');
-    const groups = await db.listGroups('acc1');
+    await db.messages.deleteMessages('acc1', 'g1');
+    const groups = await db.groups.listGroups('acc1');
     assert.equal(Number(groups[0].messageCount), 0);
     await db.close();
   });
@@ -534,8 +584,8 @@ describe('listGroups', () => {
   test('includes crawl state fields when present', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.createSession('acc1', 'g1', '500', '100');
-    const g = (await db.listGroups('acc1'))[0];
+    await db.groups.createSession('acc1', 'g1', '500', '100');
+    const g = (await db.groups.listGroups('acc1'))[0];
     assert.equal(g.newestMid, '500');
     assert.equal(g.oldestMid, '100');
     await db.close();
@@ -543,11 +593,11 @@ describe('listGroups', () => {
 
   test('without accountId returns all accounts\' groups', async () => {
     const db = await makeDb();
-    await db.upsertAccount({ accountId: 'a1', profileDir: '/tmp/a' });
-    await db.upsertAccount({ accountId: 'a2', profileDir: '/tmp/b' });
-    await db.upsertGroup('a1', 'g1', 'G1');
-    await db.upsertGroup('a2', 'g2', 'G2');
-    assert.equal((await db.listGroups()).length, 2);
+    await db.accounts.upsertAccount({ accountId: 'a1', profileDir: '/tmp/a' });
+    await db.accounts.upsertAccount({ accountId: 'a2', profileDir: '/tmp/b' });
+    await db.groups.upsertGroup('a1', 'g1', 'G1');
+    await db.groups.upsertGroup('a2', 'g2', 'G2');
+    assert.equal((await db.groups.listGroups()).length, 2);
     await db.close();
   });
 });
@@ -561,7 +611,7 @@ describe('listGroupRealtimeStates', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await seedMessages(db, 'acc1', 'g1', 5); // newest time=5000, id='500'
-    const states = await db.listGroupRealtimeStates('acc1');
+    const states = await db.groups.listGroupRealtimeStates('acc1');
     assert.equal(states.length, 1);
     assert.equal(states[0].newestMessageId, '500');
     assert.equal(states[0].messageCount, 5);
@@ -572,10 +622,10 @@ describe('listGroupRealtimeStates', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await seedMessages(db, 'acc1', 'g1', 3); // ids 100,200,300
-    await db.deleteMessages('acc1', 'g1');
+    await db.messages.deleteMessages('acc1', 'g1');
     // Insert a fresh non-deleted message
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '50', messageTime: 500, content: 'new', rawJson: {} });
-    const states = await db.listGroupRealtimeStates('acc1');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '50', messageTime: 500, content: 'new', rawJson: {} });
+    const states = await db.groups.listGroupRealtimeStates('acc1');
     assert.equal(states[0].newestMessageId, '50');
     assert.equal(states[0].messageCount, 1);
     await db.close();
@@ -584,7 +634,7 @@ describe('listGroupRealtimeStates', () => {
   test('returns undefined newestMessageId when group is empty', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const states = await db.listGroupRealtimeStates('acc1');
+    const states = await db.groups.listGroupRealtimeStates('acc1');
     assert.equal(states[0].newestMessageId, undefined);
     assert.equal(states[0].messageCount, 0);
     await db.close();
@@ -599,24 +649,24 @@ describe('findFirstMessageInRange', () => {
   test('returns the first non-deleted message within the inclusive time range', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'target-a', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'target-b', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'target-a', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'target-b', rawJson: {} });
 
-    assert.equal(await db.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '2');
+    assert.equal(await db.messages.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '2');
     await db.close();
   });
 
   test('skips soft-deleted messages in the range', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'deleted', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'live', rawJson: {} });
-    await db.deleteMessages('acc1', 'g1');
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '4', messageTime: 3000, content: 'replacement', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'before', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'deleted', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '3', messageTime: 3000, content: 'live', rawJson: {} });
+    await db.messages.deleteMessages('acc1', 'g1');
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '4', messageTime: 3000, content: 'replacement', rawJson: {} });
 
-    assert.equal(await db.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '4');
+    assert.equal(await db.messages.findFirstMessageInRange('acc1', 'g1', 1500, 3500), '4');
     await db.close();
   });
 });
@@ -629,39 +679,39 @@ describe('pruneNonGroupConversations', () => {
   test('deletes untracked groups that have no non-deleted messages', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.setGroupTracked('acc1', 'g1', false);
-    assert.equal(await db.pruneNonGroupConversations('acc1'), 1);
-    assert.equal((await db.listGroups('acc1')).length, 0);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.setGroupTracked('acc1', 'g1', false);
+    assert.equal(await db.messages.pruneNonGroupConversations('acc1'), 1);
+    assert.equal((await db.groups.listGroups('acc1')).length, 0);
     await db.close();
   });
 
   test('keeps untracked groups that have live messages', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.setGroupTracked('acc1', 'g1', false);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'x', rawJson: {} });
-    assert.equal(await db.pruneNonGroupConversations('acc1'), 0);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.setGroupTracked('acc1', 'g1', false);
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'x', rawJson: {} });
+    assert.equal(await db.messages.pruneNonGroupConversations('acc1'), 0);
     await db.close();
   });
 
   test('prunes untracked group after all its messages are soft-deleted', async () => {
     const db = await makeDb();
     await seedAccount(db);
-    await db.upsertGroup('acc1', 'g1', 'G1');
-    await db.setGroupTracked('acc1', 'g1', false);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'x', rawJson: {} });
-    await db.deleteMessages('acc1', 'g1');
-    assert.equal(await db.pruneNonGroupConversations('acc1'), 1);
+    await db.groups.upsertGroup('acc1', 'g1', 'G1');
+    await db.groups.setGroupTracked('acc1', 'g1', false);
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1, content: 'x', rawJson: {} });
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.equal(await db.messages.pruneNonGroupConversations('acc1'), 1);
     await db.close();
   });
 
   test('keeps tracked groups regardless of message count', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); // tracked=true by default, no messages
-    assert.equal(await db.pruneNonGroupConversations('acc1'), 0);
-    assert.equal((await db.listGroups('acc1')).length, 1);
+    assert.equal(await db.messages.pruneNonGroupConversations('acc1'), 0);
+    assert.equal((await db.groups.listGroups('acc1')).length, 1);
     await db.close();
   });
 });
@@ -679,18 +729,18 @@ describe('user profile filters', () => {
     await seedGroup(db, 'acc1', 'g2', 'A1-G2');
     await seedGroup(db, 'acc2', 'g9', 'A2-G9');
 
-    await db.upsertUserProfile({ uid: 'u1', screenName: 'User 1', verified: 0 });
-    await db.upsertUserProfile({ uid: 'u2', screenName: 'User 2', verified: 0 });
-    await db.upsertUserProfile({ uid: 'u3', screenName: 'User 3', verified: 0 });
+    await db.users.upsertUserProfile({ uid: 'u1', screenName: 'User 1', verified: 0 });
+    await db.users.upsertUserProfile({ uid: 'u2', screenName: 'User 2', verified: 0 });
+    await db.users.upsertUserProfile({ uid: 'u3', screenName: 'User 3', verified: 0 });
 
-    await db.upsertGroupMember('acc1', 'g1', 'u1');
-    await db.upsertGroupMember('acc1', 'g2', 'u1');
-    await db.upsertGroupMember('acc1', 'g1', 'u2');
-    await db.upsertGroupMember('acc2', 'g9', 'u3');
+    await db.users.upsertGroupMember('acc1', 'g1', 'u1');
+    await db.users.upsertGroupMember('acc1', 'g2', 'u1');
+    await db.users.upsertGroupMember('acc1', 'g1', 'u2');
+    await db.users.upsertGroupMember('acc2', 'g9', 'u3');
 
-    const profiles = await db.listUserProfiles({ accountId: 'acc1' });
+    const profiles = await db.users.listUserProfiles({ accountId: 'acc1' });
     assert.deepEqual(profiles.map((row) => row.uid).sort(), ['u1', 'u2']);
-    assert.equal(await db.countUserProfiles({ accountId: 'acc1' }), 2);
+    assert.equal(await db.users.countUserProfiles({ accountId: 'acc1' }), 2);
     await db.close();
   });
 
@@ -700,15 +750,15 @@ describe('user profile filters', () => {
     await seedGroup(db, 'acc1', 'g1', 'A1-G1');
     await seedGroup(db, 'acc1', 'g2', 'A1-G2');
 
-    await db.upsertUserProfile({ uid: 'u1', screenName: 'User 1', verified: 0 });
-    await db.upsertUserProfile({ uid: 'u2', screenName: 'User 2', verified: 0 });
+    await db.users.upsertUserProfile({ uid: 'u1', screenName: 'User 1', verified: 0 });
+    await db.users.upsertUserProfile({ uid: 'u2', screenName: 'User 2', verified: 0 });
 
-    await db.upsertGroupMember('acc1', 'g1', 'u1');
-    await db.upsertGroupMember('acc1', 'g2', 'u2');
+    await db.users.upsertGroupMember('acc1', 'g1', 'u1');
+    await db.users.upsertGroupMember('acc1', 'g2', 'u2');
 
-    const profiles = await db.listUserProfiles({ accountId: 'acc1', groupId: 'g1' });
+    const profiles = await db.users.listUserProfiles({ accountId: 'acc1', groupId: 'g1' });
     assert.deepEqual(profiles.map((row) => row.uid), ['u1']);
-    assert.equal(await db.countUserProfiles({ accountId: 'acc1', groupId: 'g1' }), 1);
+    assert.equal(await db.users.countUserProfiles({ accountId: 'acc1', groupId: 'g1' }), 1);
     await db.close();
   });
 });
@@ -721,11 +771,11 @@ describe('message assets', () => {
   test('assets are attached to the correct message', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'pic', rawJson: {} });
-    await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'text', rawJson: {} });
-    await db.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId: '1', assetType: 'image', assetKey: 'img1.jpg', url: 'https://cdn/img1.jpg' });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'pic', rawJson: {} });
+    await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: '2', messageTime: 2000, content: 'text', rawJson: {} });
+    await db.messages.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId: '1', assetType: 'image', assetKey: 'img1.jpg', url: 'https://cdn/img1.jpg' });
 
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     const msg1 = msgs.find((m) => m.messageId === '1');
     const msg2 = msgs.find((m) => m.messageId === '2');
     assert.ok(msg1);
@@ -739,11 +789,11 @@ describe('message assets', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     for (let i = 1; i <= 160; i++) {
-      await db.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: String(i), messageTime: i * 1000, content: `m${i}`, rawJson: {} });
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: String(i), messageTime: i * 1000, content: `m${i}`, rawJson: {} });
     }
     // Attach asset to message at chunk boundary
-    await db.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId: '151', assetType: 'image', assetKey: 'x.jpg', url: 'https://cdn/x.jpg' });
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 160 });
+    await db.messages.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId: '151', assetType: 'image', assetKey: 'x.jpg', url: 'https://cdn/x.jpg' });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 160 });
     const msg151 = msgs.find((m) => m.messageId === '151');
     assert.ok(msg151);
     assert.equal((msg151.assets as unknown[]).length, 1);

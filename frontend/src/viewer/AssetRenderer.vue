@@ -349,7 +349,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .asset-image:hover {
-  border-color: #b8c8b7;
+  border-color: var(--color-line);
 }
 
 .asset-missing {
@@ -382,12 +382,12 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .file-card:hover {
-  border-color: #b8c8b7;
+  border-color: var(--color-line);
 }
 
 .file-ext {
   background: var(--color-accent);
-  color: #fff;
+  color: var(--color-accent-ink);
   font-size: 10px;
   font-weight: 700;
   padding: 2px 5px;
@@ -398,7 +398,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .file-name {
   font-size: 13px;
-  color: var(--color-text, #1a2218);
+  color: var(--color-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -418,7 +418,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .link-card:hover {
-  border-color: #b8c8b7;
+  border-color: var(--color-line);
 }
 
 .link-thumbnail {
@@ -440,7 +440,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .link-title {
   font-size: 13px;
-  color: var(--color-text, #1a2218);
+  color: var(--color-ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -527,6 +527,6 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .video-hint-error {
-  color: #8d4a28;
+  color: var(--color-danger);
 }
 </style>

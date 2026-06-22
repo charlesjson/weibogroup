@@ -73,7 +73,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       }
 
       // L2: PostgreSQL
-      return db.getCachedAsset(key);
+      return db.messages.getCachedAsset(key);
     },
 
     async set(rawUrl: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void> {
@@ -81,7 +81,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       const expiresAt = Date.now() + DB_TTL_MS;
 
       // L2: PostgreSQL (always)
-      await db.setCachedAsset(key, { ...entry, expiresAt });
+      await db.messages.setCachedAsset(key, { ...entry, expiresAt });
 
       // L1: Redis (best-effort)
       if (redis?.isOpen) {
@@ -95,7 +95,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
     },
 
     evictExpired(): void {
-      void db.evictExpiredCachedAssets().then((evicted) => {
+      void db.messages.evictExpiredCachedAssets().then((evicted) => {
         if (evicted > 0) log.info({ evicted }, 'evicted expired entries from PostgreSQL cache');
       });
     },

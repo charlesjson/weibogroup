@@ -16,7 +16,7 @@ import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../ty
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
 const { groups, loadGroups, setTracked } = useGroups();
-const { messages, historyHint, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
+const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
 
 const activeAccountId = ref<string | null>(null);
@@ -299,6 +299,7 @@ onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
           <MessageList
             ref="messageListRef"
             :messages="messages"
+            :loading="initialLoading"
             :focus-message-id="focusMessageId"
             :history-hint="historyHint"
             @load-older="onLoadOlder"
@@ -342,7 +343,7 @@ onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
   min-height: 0;
   border: 1px solid var(--color-line);
   border-radius: 14px;
-  background: rgb(255 255 255 / 94%);
+  background: color-mix(in srgb, var(--color-panel) 94%, transparent);
   box-shadow: var(--shadow-card);
   overflow: hidden;
 }
@@ -357,6 +358,36 @@ onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   min-height: 0;
+}
+
+/* Tablet / small laptop: tighten the rails so the 3 columns still fit. */
+@media (max-width: 960px) {
+  .app-shell {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+  .main-grid {
+    grid-template-columns: 190px minmax(0, 1fr);
+  }
+}
+
+/* Phone: stack into a single scrolling column. The fixed-height chat layout is
+   relaxed so the page scrolls naturally instead of clipping. */
+@media (max-width: 640px) {
+  .app-shell {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+    min-height: 100dvh;
+  }
+  .main-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .message-column {
+    /* Give the message list a usable viewport-relative height since the shell
+       is no longer a fixed-height grid here. */
+    min-height: 70dvh;
+  }
 }
 
 /* Singleton image lightbox (shared across all AssetRenderer instances) */
@@ -388,6 +419,7 @@ onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
   border: none;
   border-radius: 50%;
   background: rgb(255 255 255 / 15%);
+  /* Always sits on the dark lightbox overlay, so keep it light in both themes. */
   color: #fff;
   font-size: 18px;
   line-height: 1;

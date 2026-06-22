@@ -142,7 +142,7 @@ async function onDownload() {
 .form-input {
   border: 1px solid var(--color-line);
   border-radius: 7px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   padding: 6px 10px;
   font-size: 13px;
@@ -185,14 +185,14 @@ async function onDownload() {
   border: none;
   border-radius: 8px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 8px 20px;
   font-size: 13px;
   font-weight: 600;
   transition: background 140ms;
 }
 
-.download-btn:hover:not(:disabled) { background: #2fa878; }
+.download-btn:hover:not(:disabled) { background: var(--color-accent-h); }
 .download-btn:disabled { opacity: 0.5; }
 
 .feedback {

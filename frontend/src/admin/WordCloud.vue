@@ -111,19 +111,19 @@ async function load() {
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   margin-bottom: 20px;
 }
-.controls select, .controls input { padding: 4px 8px; border: 1px solid #ccc; border-radius: 4px; font-size: 13px; }
-.controls .sep { color: #999; }
+.controls select, .controls input { padding: 4px 8px; border: 1px solid var(--color-line); border-radius: 4px; font-size: 13px; }
+.controls .sep { color: var(--color-muted); }
 .btn-sm {
-  padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px;
-  background: #fff; cursor: pointer; font-size: 12px;
+  padding: 4px 10px; border: 1px solid var(--color-line); border-radius: 4px;
+  background: var(--color-panel); cursor: pointer; font-size: 12px;
 }
 .btn-primary {
   padding: 4px 16px; border: none; border-radius: 4px;
-  background: #ff6200; color: #fff; cursor: pointer; font-size: 13px;
+  background: var(--color-accent); color: var(--color-accent-ink); cursor: pointer; font-size: 13px;
 }
 .btn-primary:disabled { opacity: 0.5; }
-.error { color: #d32f2f; margin-bottom: 12px; }
-.empty { color: #999; padding: 40px 0; text-align: center; }
+.error { color: var(--color-danger); margin-bottom: 12px; }
+.empty { color: var(--color-muted); padding: 40px 0; text-align: center; }
 .wordcloud {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 6px 12px; padding: 24px 8px; line-height: 1.3;
@@ -132,7 +132,7 @@ async function load() {
 .word {
   cursor: default; white-space: nowrap;
   transition: color 0.2s;
-  color: #333;
+  color: var(--color-ink);
 }
-.word:hover { color: #ff6200; }
+.word:hover { color: var(--color-accent); }
 </style>

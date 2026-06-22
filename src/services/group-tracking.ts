@@ -7,11 +7,11 @@ export interface ConfiguredGroupTracking {
 }
 
 export async function syncConfiguredGroupTracking(
-  db: Pick<ChatDatabase, 'upsertGroup' | 'setGroupTracked'>,
+  db: Pick<ChatDatabase, 'groups'>,
   accountId: string,
   group: ConfiguredGroupTracking,
 ): Promise<void> {
   const tracked = group.tracked !== false;
-  await db.upsertGroup(accountId, group.id, group.name, undefined, tracked);
-  await db.setGroupTracked(accountId, group.id, tracked);
+  await db.groups.upsertGroup(accountId, group.id, group.name, undefined, tracked);
+  await db.groups.setGroupTracked(accountId, group.id, tracked);
 }

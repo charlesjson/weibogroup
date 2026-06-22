@@ -17,6 +17,7 @@ const total = ref(0);
 const offset = ref(0);
 const PAGE = 100;
 const loading = ref(false);
+const errorMsg = ref('');
 const selectedProfile = ref<UserProfile | null>(null);
 
 watch(selectedAccountId, async (id) => {
@@ -35,6 +36,7 @@ watch(selectedGroupId, () => {
 
 async function loadUsers(): Promise<void> {
   loading.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
     if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
@@ -45,6 +47,10 @@ async function loadUsers(): Promise<void> {
     const data = await fetchJson<{ users?: UserProfile[]; members?: UserProfile[]; total?: number }>(url);
     users.value = data.members ?? data.users ?? [];
     total.value = data.total ?? users.value.length;
+  } catch (err) {
+    users.value = [];
+    total.value = 0;
+    errorMsg.value = err instanceof Error ? err.message : '加载用户数据失败';
   } finally {
     loading.value = false;
   }
@@ -106,6 +112,7 @@ function fmt(n: number | undefined): string {
     </div>
 
     <div v-if="loading" class="loading-state">加载中…</div>
+    <div v-else-if="errorMsg" class="empty-state error-state">{{ errorMsg }}</div>
     <div v-else-if="!filtered.length" class="empty-state">暂无用户数据</div>
     <div v-else class="users-table-wrap">
       <table class="users-table">
@@ -189,7 +196,7 @@ function fmt(n: number | undefined): string {
   border-radius: 7px;
   padding: 6px 10px;
   font-size: 13px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   min-width: 0;
 }
@@ -213,7 +220,7 @@ function fmt(n: number | undefined): string {
 
 .pager button {
   border: 1px solid var(--color-line);
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   border-radius: 5px;
   padding: 3px 10px;
@@ -230,12 +237,13 @@ function fmt(n: number | undefined): string {
   color: var(--color-muted);
   font-size: 13px;
 }
+.error-state { color: var(--color-warn); }
 
 .users-table-wrap {
   overflow-x: auto;
   border: 1px solid var(--color-line);
   border-radius: 12px;
-  background: white;
+  background: var(--color-panel);
 }
 
 .users-table {
@@ -287,7 +295,7 @@ function fmt(n: number | undefined): string {
 .badge-v {
   display: inline-block;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   font-size: 9px;
   font-weight: 700;
   border-radius: 999px;

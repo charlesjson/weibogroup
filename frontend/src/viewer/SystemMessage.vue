@@ -36,10 +36,10 @@ defineProps<{ message: Message; highlighted?: boolean }>();
   gap: 4px 8px;
   max-width: min(680px, 92%);
   padding: 6px 14px;
-  border: 1px solid #d0d8cc;
+  border: 1px solid var(--color-line);
   border-radius: 999px;
-  background: #eef2ea;
-  color: #566052;
+  background: var(--color-wash);
+  color: var(--color-muted);
   text-align: left;
 }
 

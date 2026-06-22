@@ -96,7 +96,7 @@ function toggle(): void { collapsed.value = !collapsed.value; }
 
 .icon-button:hover {
   background: var(--color-wash);
-  border-color: #c8d4c7;
+  border-color: var(--color-line);
   color: var(--color-ink);
 }
 

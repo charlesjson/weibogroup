@@ -1,38 +1,9 @@
 import { Telegraf } from 'telegraf';
-import { SocksProxyAgent } from 'socks-proxy-agent';
-import { HttpsProxyAgent } from 'https-proxy-agent';
-import type { Agent } from 'node:https';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
-
-function toProxyConfig(
-  proxyType: string,
-  proxyHost: string,
-  proxyPort: number,
-  proxyUsername: string,
-  proxyPassword: string,
-): ProxyConfig | undefined {
-  if ((proxyType !== 'http' && proxyType !== 'socks5') || !proxyHost || !proxyPort) return undefined;
-  return {
-    type: proxyType as ProxyConfig['type'],
-    host: proxyHost,
-    port: proxyPort,
-    username: proxyUsername || undefined,
-    password: proxyPassword || undefined,
-  };
-}
-
-function createAgent(proxy: ProxyConfig): Agent {
-  const auth = proxy.username && proxy.password
-    ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
-    : proxy.username
-      ? `${encodeURIComponent(proxy.username)}@`
-      : '';
-  if (proxy.type === 'socks5') return new SocksProxyAgent(`socks5://${auth}${proxy.host}:${proxy.port}`);
-  return new HttpsProxyAgent(`http://${auth}${proxy.host}:${proxy.port}`);
-}
+import { toProxyConfig, createAgent } from './telegram/proxy.js';
 
 function retryDelaySec(attempts: number, errorCode?: number): number {
   if (errorCode === 429) return Math.min(30 * Math.max(1, attempts + 1), 300);
@@ -67,7 +38,7 @@ export async function startTelegramWorker(): Promise<void> {
     proxyUsername: string;
     proxyPassword: string;
   }>> {
-    const bots = await db.listEnabledTelegramBots();
+    const bots = await db.telegram.listEnabledTelegramBots();
     const next = new Map<number, BotCacheEntry>();
     for (const bot of bots) {
       next.set(bot.id, {
@@ -171,20 +142,24 @@ export async function startTelegramWorker(): Promise<void> {
     }
   }
 
-  async function runSendLoop(): Promise<void> {
-    if (shuttingDown || sendLoopRunning) return;
+  // `final` is set only by the shutdown drain: it lets the loop run (and finish
+  // sending) one last time even though `shuttingDown` is already true. Without
+  // it the drain would no-op, and any jobs it claimed would sit in `sending`
+  // until the 900s stale-claim timeout.
+  async function runSendLoop(final = false): Promise<void> {
+    if (sendLoopRunning || (shuttingDown && !final)) return;
     sendLoopRunning = true;
     try {
       await refreshBotCache();
-      const jobs = await db.claimTelegramJobs(50);
+      const jobs = await db.telegram.claimTelegramJobs(50);
       if (jobs.length === 0) return;
       log.info({ count: jobs.length }, 'telegram worker claimed telegram_jobs');
 
       for (const job of jobs) {
-        if (shuttingDown) break;
+        if (shuttingDown && !final) break;
         const bot = botCache.get(job.botId);
         if (!bot) {
-          await db.markTelegramJobDead(job.id, 'bot not found or disabled');
+          await db.telegram.markTelegramJobDead(job.id, 'bot not found or disabled');
           log.warn({ jobId: job.id, botId: job.botId }, 'telegram worker dropped job for missing bot');
           continue;
         }
@@ -217,7 +192,7 @@ export async function startTelegramWorker(): Promise<void> {
           );
 
           if (result.ok) {
-            await db.markTelegramJobSent(job.id);
+            await db.telegram.markTelegramJobSent(job.id);
             log.info({
               jobId: job.id,
               routeId: job.routeId,
@@ -229,7 +204,7 @@ export async function startTelegramWorker(): Promise<void> {
           }
 
           if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
-            await db.markTelegramJobDead(job.id, result.description || `telegram ${result.errorCode}`);
+            await db.telegram.markTelegramJobDead(job.id, result.description || `telegram ${result.errorCode}`);
             log.warn({
               jobId: job.id,
               routeId: job.routeId,
@@ -241,7 +216,7 @@ export async function startTelegramWorker(): Promise<void> {
           }
 
           const delay = retryDelaySec(job.attempts, result.errorCode);
-          await db.markTelegramJobFailed(job.id, result.description || 'telegram send failed', delay);
+          await db.telegram.markTelegramJobFailed(job.id, result.description || 'telegram send failed', delay);
           log.warn({
             jobId: job.id,
             routeId: job.routeId,
@@ -253,7 +228,7 @@ export async function startTelegramWorker(): Promise<void> {
           }, 'telegram worker scheduled job retry');
         } catch (error) {
           const delay = retryDelaySec(job.attempts);
-          await db.markTelegramJobFailed(
+          await db.telegram.markTelegramJobFailed(
             job.id,
             error instanceof Error ? error.message : String(error),
             delay,
@@ -297,9 +272,9 @@ export async function startTelegramWorker(): Promise<void> {
     while (sendLoopRunning) {
       await new Promise((r) => setTimeout(r, 100));
     }
-    // One final flush to deliver any remaining queued jobs
+    // One final flush to deliver any jobs claimed in this drain pass.
     try {
-      await runSendLoop();
+      await runSendLoop(true);
     } catch {
       // ignore
     }

@@ -5,12 +5,20 @@
   --color-muted: #6b756b;
   --color-line: #dde4dc;
   --color-panel: #ffffff;
+  /* Slightly raised surface (cards/inputs) — distinct from --color-panel so it
+     reads correctly in both light and dark themes. */
+  --color-surface: #ffffff;
   --color-wash: #f3f7f0;
   --color-accent: #0f6b5c;
   --color-accent-h: #0b5a4d;
   --color-accent-soft: #dcefe8;
+  --color-accent-ink: #ffffff;
   --color-danger: #a13e22;
   --color-danger-h: #8a3420;
+  --color-warn: #c0392b;
+  --color-chart-bar: #4dc08a;
+  --color-chart-bar-h: #2fa878;
+  --color-chart-grid: #e2ede9;
   --radius-sm: 7px;
   --radius-md: 14px;
   --font-family-ui: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
@@ -18,6 +26,38 @@
 
 :root {
   --shadow-card: 0 1px 3px rgb(20 32 24 / 6%), 0 10px 36px rgb(20 32 24 / 10%);
+  --scrollbar-thumb-h: #bfcbbf;
+  --body-bg:
+    linear-gradient(135deg, rgb(226 236 221 / 96%), rgb(248 251 244 / 90%)),
+    repeating-linear-gradient(90deg, rgb(15 107 92 / 5%) 0 1px, transparent 1px 42px);
+}
+
+/* Dark theme — overrides the design tokens; components that use var(--color-*)
+   adapt automatically. Honors the OS/browser preference. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-ink: #e7eee9;
+    --color-muted: #93a09a;
+    --color-line: #2b3631;
+    --color-panel: #161c19;
+    --color-surface: #1e2622;
+    --color-wash: #1a211d;
+    --color-accent: #3fae98;
+    --color-accent-h: #58c1ac;
+    --color-accent-soft: #1f3a34;
+    --color-accent-ink: #0a1411;
+    --color-danger: #d9714f;
+    --color-danger-h: #e2876a;
+    --color-warn: #e57865;
+    --color-chart-bar: #3fae98;
+    --color-chart-bar-h: #58c1ac;
+    --color-chart-grid: #2b3631;
+    --shadow-card: 0 1px 3px rgb(0 0 0 / 30%), 0 10px 36px rgb(0 0 0 / 45%);
+    --scrollbar-thumb-h: #3a4641;
+    --body-bg:
+      linear-gradient(135deg, #10201b 0%, #0c1714 100%),
+      repeating-linear-gradient(90deg, rgb(63 174 152 / 6%) 0 1px, transparent 1px 42px);
+  }
 }
 
 * {
@@ -27,20 +67,36 @@
 ::-webkit-scrollbar { width: 4px; height: 4px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--color-line); border-radius: 999px; }
-::-webkit-scrollbar-thumb:hover { background: #bfcbbf; }
+::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-thumb-h); }
 
 body {
   margin: 0;
   height: 100vh;
   overflow: hidden;
   color: var(--color-ink);
-  background:
-    linear-gradient(135deg, rgb(226 236 221 / 96%), rgb(248 251 244 / 90%)),
-    repeating-linear-gradient(90deg, rgb(15 107 92 / 5%) 0 1px, transparent 1px 42px);
+  background: var(--body-bg);
   font-family: var(--font-family-ui);
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Global focus-visible ring — many buttons previously had no visible focus
+   state, leaving keyboard users without a cursor. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* On phones the chat shell stacks into one scrolling column (see ViewerApp),
+   so the body must scroll rather than clip at a fixed viewport height. */
+@media (max-width: 640px) {
+  body {
+    height: auto;
+    min-height: 100dvh;
+    overflow-y: auto;
+  }
 }
 
 button, input, select, textarea {

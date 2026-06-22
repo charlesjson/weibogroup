@@ -28,7 +28,6 @@ import {
   messageIdOrderExpr,
   parseSearchQuery,
   queryMessages,
-  safeParseJson,
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
 
@@ -40,6 +39,22 @@ function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' |
     && (message.recallStatus ?? 0) === 0
     && (message.content ?? '').includes('撤回了一条消息');
 }
+
+// True when the incoming (excluded) row is a Weibo recall placeholder.
+const incomingIsRecallPlaceholder: SQL = sql`
+  excluded.message_type = 344
+  AND excluded.sub_type = 101
+  AND coalesce(excluded.recall_status, 0) = 0
+  AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+`;
+
+// True when the stored row has real user content worth preserving (non-empty, not already
+// a recall placeholder).  Used together with incomingIsRecallPlaceholder to guard fields
+// that should survive a recall event.
+const existingContentIsPreservable: SQL = sql`
+  coalesce(${messages.content}, '') <> ''
+  AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+`;
 
 export class MessagesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -53,7 +68,7 @@ export class MessagesRepo {
         screenName: user.screenName ?? null,
         profileUrl: user.profileUrl ?? null,
         avatarUrl: user.avatarUrl ?? null,
-        rawJson: JSON.stringify(user.rawJson),
+        rawJson: user.rawJson,
         updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
@@ -91,7 +106,7 @@ export class MessagesRepo {
         isRecalled: isRecalled ? 1 : 0,
         isSystem: isSystem ? 1 : 0,
         messageKind,
-        rawJson: JSON.stringify(message.rawJson),
+        rawJson: message.rawJson,
         insertedAt: nowEpochSql,
         updatedAt: nowEpochSql,
       })
@@ -103,37 +118,28 @@ export class MessagesRepo {
           senderName: sql`excluded.sender_name`,
           content: sql`
             CASE
-              WHEN excluded.message_type = 344
-                AND excluded.sub_type = 101
-                AND coalesce(excluded.recall_status, 0) = 0
-                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
-                AND coalesce(${messages.content}, '') <> ''
-                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
               THEN ${messages.content}
               ELSE excluded.content
             END
           `,
           messageType: sql`
             CASE
-              WHEN excluded.message_type = 344
-                AND excluded.sub_type = 101
-                AND coalesce(excluded.recall_status, 0) = 0
-                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
-                AND coalesce(${messages.content}, '') <> ''
-                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
               THEN ${messages.messageType}
               ELSE excluded.message_type
             END
           `,
-          subType: sql`excluded.sub_type`,
+          subType: sql`
+            CASE
+              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+              THEN ${messages.subType}
+              ELSE excluded.sub_type
+            END
+          `,
           mediaType: sql`
             CASE
-              WHEN excluded.message_type = 344
-                AND excluded.sub_type = 101
-                AND coalesce(excluded.recall_status, 0) = 0
-                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
-                AND coalesce(${messages.content}, '') <> ''
-                AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
               THEN ${messages.mediaType}
               ELSE excluded.media_type
             END
@@ -141,12 +147,9 @@ export class MessagesRepo {
           recallStatus: sql`excluded.recall_status`,
           isRecalled: sql`
             CASE
-              WHEN excluded.message_type = 344
-                AND excluded.sub_type = 101
-                AND coalesce(excluded.recall_status, 0) = 0
-                AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
+              WHEN ${incomingIsRecallPlaceholder}
               THEN 1
-              ELSE 0
+              ELSE ${messages.isRecalled}
             END
           `,
           isSystem: sql`excluded.is_system`,
@@ -163,10 +166,10 @@ export class MessagesRepo {
           OR coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
           OR coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
           OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
-          OR coalesce(${messages.isRecalled}::text, '__null__') <> coalesce(excluded.is_recalled::text, '__null__')
           OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
           OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
           OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+          OR (${incomingIsRecallPlaceholder} AND ${messages.isRecalled} = 0)
         `,
       })
       .returning({ inserted: sql<boolean>`xmax = 0` })
@@ -189,7 +192,7 @@ export class MessagesRepo {
         assetKey: asset.assetKey,
         url: asset.url ?? null,
         title: asset.title ?? null,
-        rawJson: asset.rawJson == null ? null : JSON.stringify(asset.rawJson),
+        rawJson: asset.rawJson ?? null,
         updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
@@ -270,7 +273,10 @@ export class MessagesRepo {
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      .orderBy(desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`)
+      // Order by message-id only: this value seeds Weibo's mid-based pagination
+      // cursor and is compared via compareMessageId, so it must be the true
+      // monotonic max — not the max-by-(nullable, second-granularity) time.
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} DESC`)
       .limit(1);
     return rows[0]?.messageId;
   }
@@ -280,7 +286,10 @@ export class MessagesRepo {
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      // Order by message-id only (the monotonic pagination cursor) — see
+      // newestMessageId. Min-by-time can differ from min-by-id when times are
+      // null or non-monotonic, which would corrupt the resume cursor.
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} ASC`)
       .limit(1);
     return rows[0]?.messageId;
   }
@@ -536,7 +545,7 @@ export class MessagesRepo {
 
     const toDelete: Array<{ accountId: string; groupId: string }> = [];
     for (const row of untracked) {
-      const raw = row.rawJson ? safeParseJson(row.rawJson) : undefined;
+      const raw = row.rawJson ?? undefined;
       const type = typeof raw === 'object' && raw !== null && 'type' in raw ? Number((raw as { type?: unknown }).type) : undefined;
       if (type === 2) continue;
       toDelete.push(row);

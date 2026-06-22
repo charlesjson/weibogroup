@@ -13,10 +13,12 @@ const members = ref<UserProfile[]>([]);
 const total = ref(0);
 const offset = ref(0);
 const loading = ref(false);
+const errorMsg = ref('');
 const selectedProfile = ref<UserProfile | null>(null);
 
 async function load(): Promise<void> {
   loading.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
     const data = await fetchJson<{ members: UserProfile[]; total: number }>(
@@ -24,6 +26,10 @@ async function load(): Promise<void> {
     );
     members.value = data.members ?? [];
     total.value = data.total ?? 0;
+  } catch (err) {
+    members.value = [];
+    total.value = 0;
+    errorMsg.value = err instanceof Error ? err.message : '加载群成员失败';
   } finally {
     loading.value = false;
   }
@@ -53,6 +59,7 @@ function genderIcon(g: string | undefined): string {
     </div>
 
     <div v-if="loading" class="panel-loading">加载中…</div>
+    <div v-else-if="errorMsg" class="panel-empty panel-error">{{ errorMsg }}</div>
     <div v-else-if="!members.length" class="panel-empty">暂无成员数据，等待采集器抓取</div>
     <div v-else class="member-table">
       <div
@@ -115,7 +122,7 @@ function genderIcon(g: string | undefined): string {
 
 .panel-pager button {
   border: 1px solid var(--color-line);
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   border-radius: 5px;
   padding: 2px 8px;
@@ -132,6 +139,7 @@ function genderIcon(g: string | undefined): string {
   font-size: 12px;
   padding: 16px 0;
 }
+.panel-error { color: var(--color-warn); }
 
 .member-table { display: grid; gap: 4px; max-height: 380px; overflow-y: auto; }
 
@@ -168,7 +176,7 @@ function genderIcon(g: string | undefined): string {
 
 .badge-v {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   font-size: 9px;
   font-weight: 700;
   border-radius: 999px;

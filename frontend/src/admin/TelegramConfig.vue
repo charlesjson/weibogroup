@@ -313,7 +313,7 @@ onMounted(loadConfig);
           <div><strong>{{ botCount }}</strong><span>Bot</span></div>
           <div><strong>{{ routeCount }}</strong><span>规则</span></div>
         </div>
-        <a class="manage-link" href="http://localhost:8788/">打开 Bot 管理</a>
+        <a class="manage-link" href="/">打开 Bot 管理</a>
       </div>
     </div>
 
@@ -360,7 +360,7 @@ onMounted(loadConfig);
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else-if="!bots.length" class="empty">
       还没有配置 Telegram Bot。先去
-      <a href="http://localhost:8788/">Bot 管理页</a>
+      <a href="/">Bot 管理页</a>
       添加 Bot，再回来配置推送规则。
     </div>
 
@@ -464,9 +464,9 @@ onMounted(loadConfig);
 
 .tg-hero,
 .panel {
-  border: 1px solid #d7e0e8;
+  border: 1px solid var(--color-line);
   border-radius: 14px;
-  background: #fff;
+  background: var(--color-panel);
   padding: 16px;
 }
 
@@ -490,7 +490,7 @@ onMounted(loadConfig);
 
 .hero-copy p {
   margin: 0;
-  color: #556371;
+  color: var(--color-muted);
   line-height: 1.6;
 }
 
@@ -504,7 +504,7 @@ onMounted(loadConfig);
   font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.12em;
-  color: #567;
+  color: var(--color-muted);
 }
 
 .tg-stats {
@@ -521,7 +521,7 @@ onMounted(loadConfig);
 .tg-stats strong { font-size: 24px; }
 
 .manage-link {
-  color: #1f6feb;
+  color: var(--color-accent);
   text-decoration: none;
   font-weight: 600;
 }
@@ -566,10 +566,10 @@ onMounted(loadConfig);
 
 .route-card,
 .job-row {
-  border: 1px solid #e4ebf1;
+  border: 1px solid var(--color-line);
   border-radius: 12px;
   padding: 12px;
-  background: #f9fbfc;
+  background: var(--color-wash);
   display: grid;
   gap: 8px;
 }
@@ -577,15 +577,15 @@ onMounted(loadConfig);
 .route-meta {
   display: grid;
   gap: 4px;
-  color: #46525d;
+  color: var(--color-muted);
 }
 
 .tg-input {
-  border: 1px solid #c9d6e2;
+  border: 1px solid var(--color-line);
   border-radius: 10px;
   padding: 10px 12px;
   min-width: 0;
-  background: #fff;
+  background: var(--color-panel);
 }
 
 .tg-input.wide { flex: 1 1 320px; }
@@ -598,7 +598,7 @@ onMounted(loadConfig);
 .area-select { min-height: 88px; }
 
 .field-label {
-  color: #43515f;
+  color: var(--color-ink);
   font-size: 13px;
   font-weight: 700;
   padding-top: 10px;
@@ -617,21 +617,21 @@ onMounted(loadConfig);
 .tg-btn {
   border: none;
   border-radius: 10px;
-  background: #1f6feb;
-  color: #fff;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
   padding: 10px 14px;
   cursor: pointer;
 }
 
 .tg-btn.ghost {
-  background: #eef4fa;
-  color: #1a3a5a;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
-.tg-btn.danger { background: #c0392b; }
+.tg-btn.danger { background: var(--color-warn); }
 
 .muted {
-  color: #667785;
+  color: var(--color-muted);
   font-size: 13px;
 }
 
@@ -640,33 +640,33 @@ onMounted(loadConfig);
   margin-left: 8px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #edf3f8;
-  color: #355;
+  background: var(--color-wash);
+  color: var(--color-muted);
   font-size: 12px;
 }
 
 .tag-ok {
-  background: #e9f7ef;
-  color: #17663d;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
 }
 
 .tag-off {
-  background: #f5eaea;
-  color: #8c2f2f;
+  background: var(--color-wash);
+  color: var(--color-danger);
 }
 
 .feedback {
-  color: #b42318;
+  color: var(--color-danger);
   font-size: 14px;
 }
 
 .empty {
   padding: 24px;
   text-align: center;
-  color: #667785;
-  border: 1px dashed #c9d6e2;
+  color: var(--color-muted);
+  border: 1px dashed var(--color-line);
   border-radius: 14px;
-  background: #fafcfe;
+  background: var(--color-wash);
 }
 
 .empty-inline {
@@ -677,13 +677,13 @@ onMounted(loadConfig);
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: #334;
+  color: var(--color-ink);
 }
 
 .stack {
   display: grid;
   gap: 6px;
-  color: #334;
+  color: var(--color-ink);
 }
 
 .stack.wide { flex: 1 1 320px; }

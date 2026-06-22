@@ -138,12 +138,12 @@ async function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options)
   const configAccount = config.accounts.find(accountMatch) ?? config.accounts[0];
   if (!configAccount) throw new Error('No accounts configured. Check your config file.');
 
-  const dbAccount = await db.getAccountByConfigId(configAccount.id);
+  const dbAccount = await db.accounts.getAccountByConfigId(configAccount.id);
   const accountId = dbAccount ? String(dbAccount.accountId) : configAccount.id;
 
   // Resolve the group from the DB (id, exact name, or substring), falling back
   // to the account's configured target groups.
-  const dbGroups = await db.listGroups(accountId);
+  const dbGroups = await db.groups.listGroups(accountId);
   const matchGroup = (g: Record<string, unknown>): boolean => {
     if (!opts.group) return false;
     const id = String(g.groupId);
@@ -190,8 +190,8 @@ async function main(): Promise<void> {
 
   // Resume cursor: last persisted oldest mid, else the oldest message we already
   // have, else '0' (newest). '0' means "start from the newest and walk back".
-  const state = await db.getState(target.accountId, target.groupId);
-  let maxMid = state.oldestMid || await db.oldestMessageId(target.accountId, target.groupId) || '0';
+  const state = await db.groups.getState(target.accountId, target.groupId);
+  let maxMid = state.oldestMid || await db.messages.oldestMessageId(target.accountId, target.groupId) || '0';
   log.info({ oldestMid: maxMid, fresh: maxMid === '0' }, 'resuming crawl');
 
   for (const sig of ['SIGINT', 'SIGTERM'] as const) {
@@ -294,13 +294,13 @@ async function main(): Promise<void> {
       // Reached the bottom: no older page available.
       if (!oldest || oldest === maxMid) {
         log.info('reached the earliest available message — history fully crawled');
-        await db.updateState(target.accountId, target.groupId, { oldestMid: oldest ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+        await db.groups.updateState(target.accountId, target.groupId, { oldestMid: oldest ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
         break;
       }
 
       // Persist the resume cursor BEFORE sleeping, so a kill during the pause loses nothing.
       maxMid = oldest;
-      await db.updateState(target.accountId, target.groupId, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
+      await db.groups.updateState(target.accountId, target.groupId, { oldestMid: oldest, lastHistoryAt: Math.floor(Date.now() / 1000) });
 
       if (control.stopping) break;
 

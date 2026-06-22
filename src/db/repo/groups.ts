@@ -38,7 +38,7 @@ export class GroupsRepo {
         groupId,
         name,
         tracked: tracked ? 1 : 0,
-        rawJson: rawJson == null ? null : JSON.stringify(rawJson),
+        rawJson: rawJson ?? null,
         updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({
@@ -250,17 +250,24 @@ export class GroupsRepo {
     }
     const now = Math.floor(Date.now() / 1000);
 
-    const sessionOldest =
-      patch.oldestMid != null && compareMessageId(patch.oldestMid, session.sessionOldest) < 0
-        ? patch.oldestMid
-        : undefined;
+    if (patch.oldestMid == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
 
-    if (sessionOldest == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
+    // `sessionOldest` must only ever move backwards (toward older messages).
+    // Doing the comparison in JS (read-modify-write) races with the other
+    // worker on the same session and can regress the cursor; gate it in SQL so
+    // a concurrent write can never raise it.
+    const oldestGuard = patch.oldestMid != null
+      ? sql`CASE
+          WHEN ${messageIdOrderExpr(patch.oldestMid)} < ${messageIdOrderExpr(crawlSessions.sessionOldest)}
+          THEN ${patch.oldestMid}
+          ELSE ${crawlSessions.sessionOldest}
+        END`
+      : undefined;
 
     await this.db
       .update(crawlSessions)
       .set({
-        ...(sessionOldest != null ? { sessionOldest } : {}),
+        ...(oldestGuard != null ? { sessionOldest: oldestGuard } : {}),
         ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
         ...(patch.lastPollAt != null ? { lastPollAt: patch.lastPollAt } : {}),
         updatedAt: now,

@@ -6,7 +6,7 @@ import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { createAssetCache } from '../viewer/services/asset-cache.js';
-import { refetchMissingFidMeta } from '../viewer/services/weibo-client.js';
+import { refetchMissingFidMeta } from '../viewer/services/weibo/fid-repair.js';
 import { registerApiRoutes } from '../viewer/routes/api.js';
 import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
@@ -69,6 +69,25 @@ export async function startViewer(): Promise<void> {
     await assetCache.close();
     await context.db.close();
   });
+
+  // Drain gracefully on container stop. Without this, SIGTERM kills the process
+  // before the onClose hook runs, leaking the pg pool, WS clients, and the
+  // Redis subscriber. `app.close()` triggers the onClose hook above.
+  let shuttingDown = false;
+  const shutdown = async (signal: string): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    rootLogger.info({ signal }, 'viewer received shutdown signal');
+    try {
+      await app.close();
+    } catch (err) {
+      rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'viewer shutdown error');
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.once('SIGINT', () => void shutdown('SIGINT'));
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
 
   await app.listen({ host: '0.0.0.0', port: config.webPort });
   rootLogger.info({ port: config.webPort }, 'viewer listening');

@@ -63,7 +63,7 @@ input {
   min-width: 0;
   border: 1px solid var(--color-line);
   border-radius: 7px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   padding: 7px 10px;
   outline: none;
@@ -79,7 +79,7 @@ button {
   border: none;
   border-radius: 7px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 10px 14px;
   font-weight: 600;
   font-size: 13px;

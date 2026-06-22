@@ -18,6 +18,7 @@ const filterGroupId = ref('');
 const buckets = ref<Bucket[]>([]);
 const loading = ref(false);
 const searched = ref(false);
+const errorMsg = ref('');
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const filteredGroups = computed(() =>
@@ -30,12 +31,16 @@ async function load() {
   if (!keyword.value.trim()) { buckets.value = []; searched.value = false; return; }
   loading.value = true;
   searched.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({ keyword: keyword.value.trim(), period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     const data = await fetchJson<{ buckets: Bucket[] }>(`/api/admin/stats/keyword?${params}`);
     buckets.value = data.buckets ?? [];
+  } catch (err) {
+    buckets.value = [];
+    errorMsg.value = err instanceof Error ? err.message : '加载关键词趋势失败';
   } finally {
     loading.value = false;
   }
@@ -149,42 +154,43 @@ const hovered = ref<number | null>(null);
     <div class="chart-wrap">
       <div v-if="!keyword.trim()" class="chart-empty">输入关键词后显示趋势图</div>
       <div v-else-if="loading" class="chart-empty">搜索中…</div>
+      <div v-else-if="errorMsg" class="chart-empty chart-error">{{ errorMsg }}</div>
       <div v-else-if="searched && !displayed.length" class="chart-empty">未找到包含「{{ keyword }}」的消息</div>
       <svg v-else-if="displayed.length" :viewBox="`0 0 ${W} ${H}`" class="chart-svg" preserveAspectRatio="xMidYMid meet">
         <g v-for="v in yTicks" :key="v">
-          <line :x1="ML" :y1="yPos(v)" :x2="W - MR" :y2="yPos(v)" stroke="#e2ede9" stroke-width="1" />
-          <text :x="ML - 6" :y="yPos(v)" text-anchor="end" dominant-baseline="middle" font-size="10" fill="#9aada6">
+          <line :x1="ML" :y1="yPos(v)" :x2="W - MR" :y2="yPos(v)" stroke="var(--color-chart-grid)" stroke-width="1" />
+          <text :x="ML - 6" :y="yPos(v)" text-anchor="end" dominant-baseline="middle" font-size="10" fill="var(--color-muted)">
             {{ v.toLocaleString() }}
           </text>
         </g>
         <g v-for="(b, i) in displayed" :key="b.label">
           <rect
             :x="barX(i)" :y="barY(b.count)" :width="barWidth" :height="barH(b.count)"
-            :fill="hovered === i ? '#d07020' : '#e8923c'"
+            :fill="hovered === i ? 'var(--color-chart-bar-h)' : 'var(--color-chart-bar)'"
             rx="2" style="cursor:pointer; transition: fill 100ms"
             @mouseenter="hovered = i" @mouseleave="hovered = null"
           />
           <text
             v-if="i % labelStep === 0"
             :x="barX(i) + barWidth / 2" :y="MT + chartH + 10"
-            text-anchor="end" dominant-baseline="auto" font-size="9" fill="#9aada6"
+            text-anchor="end" dominant-baseline="auto" font-size="9" fill="var(--color-muted)"
             :transform="`rotate(-40, ${barX(i) + barWidth / 2}, ${MT + chartH + 10})`"
           >{{ formatLabel(b.label) }}</text>
         </g>
-        <line :x1="ML" :y1="MT" :x2="ML" :y2="MT + chartH" stroke="#c8d4c7" stroke-width="1" />
-        <line :x1="ML" :y1="MT + chartH" :x2="W - MR" :y2="MT + chartH" stroke="#c8d4c7" stroke-width="1" />
+        <line :x1="ML" :y1="MT" :x2="ML" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
+        <line :x1="ML" :y1="MT + chartH" :x2="W - MR" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
         <g v-if="hovered !== null">
           <rect
             :x="Math.min(barX(hovered) + barWidth / 2 - 30, W - MR - 64)"
             :y="barY(displayed[hovered].count) - 30"
             width="64" height="22" rx="4"
-            fill="white" stroke="#c8d4c7" stroke-width="1"
+            fill="var(--color-panel)" stroke="var(--color-chart-grid)" stroke-width="1"
           />
           <text
             :x="Math.min(barX(hovered) + barWidth / 2 - 30, W - MR - 64) + 32"
             :y="barY(displayed[hovered].count) - 19 + 5"
             text-anchor="middle" dominant-baseline="middle"
-            font-size="11" fill="#2a3a2e" font-weight="600"
+            font-size="11" fill="var(--color-ink)" font-weight="600"
           >{{ displayed[hovered].count.toLocaleString() }}</text>
         </g>
       </svg>
@@ -215,7 +221,7 @@ const hovered = ref<number | null>(null);
   border-radius: 8px;
   padding: 6px 12px;
   font-size: 13px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
 }
 
@@ -243,7 +249,7 @@ const hovered = ref<number | null>(null);
 
 .filter-row select {
   border: 1px solid var(--color-line);
-  border-radius: 7px; background: white;
+  border-radius: 7px; background: var(--color-panel);
   color: var(--color-ink); padding: 5px 10px; font-size: 13px;
 }
 
@@ -251,11 +257,12 @@ const hovered = ref<number | null>(null);
 
 .chart-wrap {
   border: 1px solid var(--color-line);
-  border-radius: 10px; background: white; padding: 4px;
+  border-radius: 10px; background: var(--color-panel); padding: 4px;
   min-height: 180px; display: flex; align-items: center; justify-content: center;
 }
 
 .chart-svg { width: 100%; height: auto; display: block; }
 .chart-empty { color: var(--color-muted); font-size: 13px; }
+.chart-error { color: var(--color-warn); }
 .chart-footer { font-size: 12px; color: var(--color-muted); text-align: right; }
 </style>

@@ -150,9 +150,9 @@ function accountConfigsById(config: AppConfig): Map<string, AccountConfig> {
 
 async function seedConfigAccounts(db: ChatDatabase, config: AppConfig): Promise<void> {
   for (const account of config.accounts) {
-    const existing = await db.getAccountByConfigId(account.id);
+    const existing = await db.accounts.getAccountByConfigId(account.id);
     const effectiveId = existing ? String(existing.accountId) : account.id;
-    await db.upsertAccount({
+    await db.accounts.upsertAccount({
       accountId: effectiveId,
       configId: account.id,
       label: account.label || account.id,
@@ -175,7 +175,7 @@ async function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): Promise
   await seedConfigAccounts(db, config);
   const configs = accountConfigsById(config);
 
-  const accounts = (await db.listAccounts())
+  const accounts = (await db.accounts.listAccounts())
     .filter((row) => Number(row.enabled) !== 0)
     .map((row) => {
       const id = String(row.accountId);
@@ -200,7 +200,7 @@ async function syncAccountProfile(db: ChatDatabase, page: Page, account: Runtime
   const profile = primary.profile;
   const uid = profile?.id == null ? undefined : String(profile.id);
 
-  await db.upsertAccount({
+  await db.accounts.upsertAccount({
     accountId: account.id,
     configId: account.configId,
     label: account.label,
@@ -229,12 +229,12 @@ async function syncAccountCookies(db: ChatDatabase, context: BrowserContext, acc
   const currentJson = JSON.stringify(cookies);
 
   // Compare with stored cookies — skip DB write if nothing changed.
-  const account = await db.getAccount(accountId);
+  const account = await db.accounts.getAccount(accountId);
   const storedJson = typeof account?.cookiesJson === 'string' ? account.cookiesJson : '';
 
   if (currentJson === storedJson) return;
 
-  await db.updateAccountCookies(accountId, cookies);
+  await db.accounts.updateAccountCookies(accountId, cookies);
 
   // Build a human-readable diff so we can see what the main-site refresh actually did.
   const storedList: CookieEntry[] = storedJson ? JSON.parse(storedJson) : [];
@@ -272,7 +272,7 @@ async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeA
     const name = user.name ?? user.screen_name;
     const isGroupConversation = Number(user.type) === 2;
     if (id == null || name == null || !isGroupConversation) continue;
-    await db.upsertGroup(account.id, String(id), String(name), user, false);
+    await db.groups.upsertGroup(account.id, String(id), String(name), user, false);
     groupCount += 1;
   }
 
@@ -285,7 +285,7 @@ async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeA
     });
   }
 
-  const pruned = await db.pruneNonGroupConversations(account.id);
+  const pruned = await db.messages.pruneNonGroupConversations(account.id);
   log.info({ groupCount, pruned }, 'contact groups synced');
 }
 
@@ -317,7 +317,7 @@ async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccou
     });
   }
 
-  const groups = (await db.trackedGroups(account.id)).map((group) => ({
+  const groups = (await db.groups.trackedGroups(account.id)).map((group) => ({
     accountId: account.id,
     id: group.groupId,
     name: group.name,
@@ -363,7 +363,7 @@ function createFidWorkQueue(
       // endpoint caps at 600px regardless of imageType=origin.
       const thumbUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(fid)}&source=209678993`;
       for (const messageId of messageIds) {
-        await db.upsertAsset({
+        await db.messages.upsertAsset({
           accountId,
           groupId,
           messageId,
@@ -421,7 +421,7 @@ async function persistMessages(
     }
   }
 
-  await db.updateState(group.accountId, group.id, {
+  await db.groups.updateState(group.accountId, group.id, {
     lastPollAt: Math.floor(Date.now() / 1000),
   });
 
@@ -445,7 +445,7 @@ async function persistMessages(
       });
     if (alertMessages.length > 0) {
       await Promise.all(alertMessages.map((msg) => (
-        db.insertAlertEvent({
+        db.alerts.insertAlertEvent({
           accountId: group.accountId,
           groupId: group.id,
           messageId: msg.messageId,
@@ -469,7 +469,7 @@ async function persistMessages(
 async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, group: ResolvedGroup, fidQueue: ReturnType<typeof createFidWorkQueue>, log: Logger): Promise<void> {
   // Always start from the actual oldest message in the DB (not a cached value), so
   // every restart continues exactly where the previous history crawl left off.
-  let max = await db.oldestMessageId(group.accountId, group.id) || '0';
+  let max = await db.messages.oldestMessageId(group.accountId, group.id) || '0';
 
   for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
     const apiResult = await queryGroupMessages(page, group.id, max, config.queryCount);
@@ -481,7 +481,7 @@ async function crawlHistory(db: ChatDatabase, page: Page, config: AppConfig, gro
 
     if (!p.oldestMid || p.oldestMid === max) break;
     max = p.oldestMid;
-    await db.updateState(group.accountId, group.id, { oldestMid: p.oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+    await db.groups.updateState(group.accountId, group.id, { oldestMid: p.oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
     await page.waitForTimeout(1000);
   }
 }
@@ -526,18 +526,18 @@ async function initSessionAndQueueGapFills(db: ChatDatabase, page: Page, config:
 
   // Record this startup as a new session row: A = newest now, B = oldest in first page.
   // B will decrease toward A of the previous session as the catch-up job runs.
-  const session = await db.createSession(group.accountId, group.id, p.newestMid, p.oldestMid);
+  const session = await db.groups.createSession(group.accountId, group.id, p.newestMid, p.oldestMid);
   log.info({ sessionId: session.id, newest: p.newestMid, oldest: p.oldestMid }, 'session created');
 
   // Detect gaps between every pair of adjacent sessions and queue fill jobs.
-  const gaps = await db.findGaps(group.accountId, group.id);
+  const gaps = await db.groups.findGaps(group.accountId, group.id);
   for (const gap of gaps) {
-    const existing = await db.getActiveCatchupJobForSession(gap.sessionId);
+    const existing = await db.groups.getActiveCatchupJobForSession(gap.sessionId);
     if (existing) {
       log.info({ sessionId: gap.sessionId, jobId: existing.id }, 'catch-up already active');
       continue;
     }
-    const job = await db.enqueueCatchupJob({
+    const job = await db.groups.enqueueCatchupJob({
       accountId: group.accountId,
       groupId: group.id,
       cursorMid: gap.cursorMid,
@@ -589,17 +589,17 @@ async function processHistoryJobs(
 ): Promise<void> {
   for (;;) {
     if (shouldStop()) return;
-    const job = await db.claimNextHistoryJob(account.id);
+    const job = await db.groups.claimNextHistoryJob(account.id);
     if (!job) return;
 
-    const groupRow = (await db.listGroups(account.id)).find((row) => String(row.groupId) === job.groupId);
+    const groupRow = (await db.groups.listGroups(account.id)).find((row) => String(row.groupId) === job.groupId);
     const group: ResolvedGroup = {
       accountId: account.id,
       id: job.groupId,
       name: String(groupRow?.name ?? job.groupId),
     };
-    const state = await db.getState(account.id, group.id);
-    let cursor = job.cursorMid || state.oldestMid || await db.oldestMessageId(account.id, group.id) || '0';
+    const state = await db.groups.getState(account.id, group.id);
+    let cursor = job.cursorMid || state.oldestMid || await db.messages.oldestMessageId(account.id, group.id) || '0';
     let fetchedCount = 0;
     let savedCount = 0;
     let exhausted = false;
@@ -657,10 +657,10 @@ async function processHistoryJobs(
 
         if (job.jobKind === 'catchup') {
           // Track cursor in the job row itself (crash-safe) and update session_oldest.
-          await db.updateHistoryJobCursor(job.id, cursor);
-          if (job.sessionId != null) await db.updateSessionOldest(job.sessionId, cursor);
+          await db.groups.updateHistoryJobCursor(job.id, cursor);
+          if (job.sessionId != null) await db.groups.updateSessionOldest(job.sessionId, cursor);
         } else {
-          await db.updateState(group.accountId, group.id, {
+          await db.groups.updateState(group.accountId, group.id, {
             oldestMid: cursor,
             lastHistoryAt: Math.floor(Date.now() / 1000),
           });
@@ -669,7 +669,7 @@ async function processHistoryJobs(
         if (pageNo + 1 < job.requestedPages) await page.waitForTimeout(1200);
       }
 
-      const completed = await db.completeHistoryJob(job.id, {
+      const completed = await db.groups.completeHistoryJob(job.id, {
         fetchedCount,
         savedCount,
         exhausted,
@@ -678,7 +678,7 @@ async function processHistoryJobs(
 
       // For catch-up jobs: seal gap_filled_at so findGaps() stops treating this pair as a gap.
       if (job.jobKind === 'catchup' && exhausted && job.sessionId != null) {
-        await db.sealGap(job.sessionId);
+        await db.groups.sealGap(job.sessionId);
         jobLog.info({ sessionId: job.sessionId, target: job.targetMid, cursor: job.cursorMid, fetchedCount, savedCount }, 'gap sealed');
       }
 
@@ -687,7 +687,7 @@ async function processHistoryJobs(
           type: 'group-updated',
           accountId: group.accountId,
           groupId: group.id,
-          newestMessageId: await db.newestMessageId(group.accountId, group.id),
+          newestMessageId: await db.messages.newestMessageId(group.accountId, group.id),
           lastMessageTime: lastLastMessageTime,
           source: job.jobKind === 'catchup' ? 'catchup-job' : 'history-job',
         });
@@ -702,7 +702,7 @@ async function processHistoryJobs(
       const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
       const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
       jobLog.warn({ err: message, cause: causeMsg }, 'history job failed');
-      const failed = await db.failHistoryJob(job.id, causeMsg ? `${message} | cause: ${causeMsg}` : message);
+      const failed = await db.groups.failHistoryJob(job.id, causeMsg ? `${message} | cause: ${causeMsg}` : message);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
       await page.waitForTimeout(3000);
     }
@@ -825,7 +825,7 @@ async function runAccountWorker(
     const userId = await syncAccountProfile(db, page, account, log);
     if (userId && userId !== account.id) {
       log.info({ oldId: account.id, newId: userId }, 'account id updated from profile');
-      await db.renameAccount(account.id, userId);
+      await db.accounts.renameAccount(account.id, userId);
       account.id = userId;
     }
     await syncContactGroups(db, page, account, log);
@@ -841,7 +841,7 @@ async function runAccountWorker(
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
 
-    await db.resetRunningJobs(account.id);
+    await db.groups.resetRunningJobs(account.id);
     // initSession first: creates session row and queues gap-fill jobs before crawlHistory
     // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
     for (const group of groups) {

@@ -8,7 +8,7 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedBot(db: ChatDatabase, label = 'bot'): Promise<number> {
-  const bot = await db.upsertTelegramBot({
+  const bot = await db.telegram.upsertTelegramBot({
     label,
     botToken: `token-${label}`,
     chatId: '',
@@ -19,10 +19,10 @@ async function seedBot(db: ChatDatabase, label = 'bot'): Promise<number> {
 describe('telegram pipeline db helpers', () => {
   test('backfills missing alert_events from saved messages', async () => {
     const db = await makeDb();
-    await db.upsertAccount({ accountId: 'acc1', profileDir: '/tmp/test' });
-    await db.upsertGroup('acc1', 'g1', 'Group One');
-    await db.upsertUser({ accountId: 'acc1', uid: 'u1', screenName: 'Alice', rawJson: {} });
-    await db.upsertMessage({
+    await db.accounts.upsertAccount({ accountId: 'acc1', profileDir: '/tmp/test' });
+    await db.groups.upsertGroup('acc1', 'g1', 'Group One');
+    await db.messages.upsertUser({ accountId: 'acc1', uid: 'u1', screenName: 'Alice', rawJson: {} });
+    await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: 'm1',
@@ -33,10 +33,10 @@ describe('telegram pipeline db helpers', () => {
       rawJson: {},
     });
 
-    assert.equal(await db.backfillAlertEventsFromMessages(10), 1);
-    assert.equal(await db.backfillAlertEventsFromMessages(10), 0);
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 1);
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 0);
 
-    const events = await db.claimPendingAlertEvents(10);
+    const events = await db.alerts.claimPendingAlertEvents(10);
     assert.equal(events.length, 1);
     const payload = JSON.parse(events[0].payloadJson) as Record<string, string>;
     assert.equal(payload.groupName, 'Group One');
@@ -48,7 +48,7 @@ describe('telegram pipeline db helpers', () => {
     const db = await makeDb();
     const botId = await seedBot(db, 'route-bot');
 
-    const route = await db.createTelegramRoute({
+    const route = await db.telegram.createTelegramRoute({
       botId,
       label: '指定人监控',
       targetChats: '@target_channel',
@@ -57,7 +57,7 @@ describe('telegram pipeline db helpers', () => {
       keywords: '',
     });
 
-    const routes = await db.listTelegramRoutes();
+    const routes = await db.telegram.listTelegramRoutes();
     const stored = routes.find((item) => item.id === route.id);
     assert.ok(stored);
     assert.equal(stored?.filterSenderUids, '123,456');
@@ -67,9 +67,9 @@ describe('telegram pipeline db helpers', () => {
 
   test('keyword alert stats include trigger counts and last hit time', async () => {
     const db = await makeDb();
-    await db.upsertAccount({ accountId: 'acc1', profileDir: '/tmp/test' });
-    await db.upsertGroup('acc1', 'g1', 'Group One');
-    await db.upsertMessage({
+    await db.accounts.upsertAccount({ accountId: 'acc1', profileDir: '/tmp/test' });
+    await db.groups.upsertGroup('acc1', 'g1', 'Group One');
+    await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: 'm1',
@@ -77,7 +77,7 @@ describe('telegram pipeline db helpers', () => {
       content: 'apple one',
       rawJson: {},
     });
-    await db.upsertMessage({
+    await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: 'm2',
@@ -85,8 +85,8 @@ describe('telegram pipeline db helpers', () => {
       content: 'apple two',
       rawJson: {},
     });
-    await db.addKeywordAlert('apple');
-    await db.recordKeywordHits([
+    await db.keywords.addKeywordAlert('apple');
+    await db.keywords.recordKeywordHits([
       {
         accountId: 'acc1',
         groupId: 'g1',
@@ -103,7 +103,7 @@ describe('telegram pipeline db helpers', () => {
       },
     ]);
 
-    const [keyword] = await db.listKeywordAlerts();
+    const [keyword] = await db.keywords.listKeywordAlerts();
     assert.ok(keyword);
     assert.equal(keyword.keyword, 'apple');
     assert.equal(keyword.hitCount, 2);
@@ -114,13 +114,13 @@ describe('telegram pipeline db helpers', () => {
   test('deduplicates telegram jobs by alert_event + route + target', async () => {
     const db = await makeDb();
     const botId = await seedBot(db, 'job-bot');
-    const route = await db.createTelegramRoute({
+    const route = await db.telegram.createTelegramRoute({
       botId,
       label: '关键词路由',
       targetChats: '@chan',
       keywords: 'apple',
     });
-    await db.insertAlertEvent({
+    await db.alerts.insertAlertEvent({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: 'm1',
@@ -132,9 +132,9 @@ describe('telegram pipeline db helpers', () => {
         messageTime: 100,
       }),
     });
-    const [event] = await db.claimPendingAlertEvents(1);
+    const [event] = await db.alerts.claimPendingAlertEvents(1);
 
-    await db.insertTelegramJobs([
+    await db.telegram.insertTelegramJobs([
       {
         alertEventId: event.id,
         routeId: route.id,
@@ -145,7 +145,7 @@ describe('telegram pipeline db helpers', () => {
         alertJson: JSON.stringify({ content: 'apple' }),
       },
     ]);
-    await db.insertTelegramJobs([
+    await db.telegram.insertTelegramJobs([
       {
         alertEventId: event.id,
         routeId: route.id,
@@ -157,7 +157,7 @@ describe('telegram pipeline db helpers', () => {
       },
     ]);
 
-    const jobs = await db.claimTelegramJobs(10);
+    const jobs = await db.telegram.claimTelegramJobs(10);
     assert.equal(jobs.length, 1);
     await db.close();
   });

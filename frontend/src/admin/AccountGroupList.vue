@@ -91,7 +91,7 @@ function toggleMembers(groupId: string): void {
   border-radius: 999px;
   padding: 1px 8px;
   color: var(--color-muted);
-  background: white;
+  background: var(--color-panel);
   border: 1px solid var(--color-line);
 }
 
@@ -106,7 +106,7 @@ button {
   border: none;
   border-radius: 7px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 8px 14px;
   font-weight: 600;
   font-size: 13px;
@@ -115,7 +115,7 @@ button {
 
 button:hover { background: var(--color-accent-h); }
 
-.ghost-button { background: white; color: var(--color-accent); border: 1px solid var(--color-accent); }
+.ghost-button { background: var(--color-panel); color: var(--color-accent); border: 1px solid var(--color-accent); }
 .ghost-button:hover { background: var(--color-accent-soft); }
 
 .danger-button { background: var(--color-danger); }

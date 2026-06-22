@@ -49,7 +49,7 @@ export class UsersRepo {
         verified: (profile.verified ?? null) as unknown as number,
         verifiedType: profile.verifiedType ?? null,
         verifiedReason: profile.verifiedReason ?? null,
-        rawJson: profile.rawJson == null ? null : JSON.stringify(profile.rawJson),
+        rawJson: profile.rawJson ?? null,
         scrapedAt: nowEpochSql,
         updatedAt: nowEpochSql,
       })
@@ -174,7 +174,7 @@ export class UsersRepo {
           or(
             isNull(userProfiles.uid),
             isNull(userProfiles.rawJson),
-            sql`${userProfiles.rawJson}::text LIKE '{"user":{}%'`,
+            sql`(${userProfiles.rawJson} -> 'user') = '{}'::jsonb`,
             lt(userProfiles.scrapedAt, staleTs),
           ),
         ),

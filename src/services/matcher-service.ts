@@ -11,7 +11,7 @@ export async function startMatcher(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   log.info({ db: config.databaseUrl }, 'matcher starting');
 
-  let routeCache = await db.listEnabledTelegramRoutes();
+  let routeCache = await db.telegram.listEnabledTelegramRoutes();
   let routeCacheRefreshedAt = 0;
   let keywordCache = new Set<string>();
   let keywordCacheRefreshedAt = 0;
@@ -20,7 +20,7 @@ export async function startMatcher(): Promise<void> {
   async function refreshRouteCache(force = false): Promise<void> {
     const now = Date.now();
     if (!force && now - routeCacheRefreshedAt < CACHE_TTL_MS) return;
-    routeCache = await db.listEnabledTelegramRoutes();
+    routeCache = await db.telegram.listEnabledTelegramRoutes();
     routeCacheRefreshedAt = now;
     log.info({ count: routeCache.length }, 'matcher route cache refreshed');
   }
@@ -28,13 +28,13 @@ export async function startMatcher(): Promise<void> {
   async function refreshKeywordCache(force = false): Promise<void> {
     const now = Date.now();
     if (!force && now - keywordCacheRefreshedAt < CACHE_TTL_MS) return;
-    keywordCache = new Set(await db.getEnabledKeywords());
+    keywordCache = new Set(await db.keywords.getEnabledKeywords());
     keywordCacheRefreshedAt = now;
     log.info({ count: keywordCache.size }, 'matcher keyword cache refreshed');
   }
 
   async function backfillOutbox(): Promise<void> {
-    const inserted = await db.backfillAlertEventsFromMessages(200);
+    const inserted = await db.alerts.backfillAlertEventsFromMessages(200);
     if (inserted > 0) {
       log.warn({ inserted }, 'matcher backfilled missing alert_events');
     }
@@ -42,7 +42,7 @@ export async function startMatcher(): Promise<void> {
 
   async function runOnce(): Promise<void> {
     await Promise.all([refreshRouteCache(), refreshKeywordCache(), backfillOutbox()]);
-    const events = await db.claimPendingAlertEvents(100);
+    const events = await db.alerts.claimPendingAlertEvents(100);
     if (events.length === 0) return;
 
     log.info({ count: events.length }, 'matcher claimed alert_events');
@@ -51,7 +51,7 @@ export async function startMatcher(): Promise<void> {
       try {
         const payload = JSON.parse(event.payloadJson) as TelegramAlertPayloadInput;
         if (!payload || typeof payload !== 'object' || !String(payload.content || '').trim()) {
-          await db.markAlertEventDead(event.id, 'invalid alert payload');
+          await db.alerts.markAlertEventDead(event.id, 'invalid alert payload');
           log.warn({ eventId: event.id, messageId: event.messageId }, 'matcher dropped invalid alert event');
           continue;
         }
@@ -73,7 +73,7 @@ export async function startMatcher(): Promise<void> {
 
           let keywordHitIds: number[] = [];
           if (match.keywords.length > 0) {
-            const hitIds = await db.recordKeywordHits(match.keywords.map((keyword) => ({
+            const hitIds = await db.keywords.recordKeywordHits(match.keywords.map((keyword) => ({
               accountId: event.accountId,
               groupId: event.groupId,
               messageId: event.messageId,
@@ -121,13 +121,13 @@ export async function startMatcher(): Promise<void> {
         }
 
         if (allJobs.length > 0) {
-          await db.insertTelegramJobs(allJobs);
+          await db.telegram.insertTelegramJobs(allJobs);
           log.info({ eventId: event.id, jobs: allJobs.length }, 'matcher inserted telegram_jobs');
         } else {
           log.info({ eventId: event.id, messageId: event.messageId }, 'matcher found no matching route');
         }
 
-        await db.markAlertEventDone(event.id);
+        await db.alerts.markAlertEventDone(event.id);
       } catch (error) {
         log.error({
           err: error instanceof Error ? error.message : String(error),

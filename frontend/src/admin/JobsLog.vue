@@ -27,6 +27,7 @@ const filterStatus = ref('all');
 const jobs = ref<JobRow[]>([]);
 const total = ref(0);
 const loading = ref(false);
+const errorMsg = ref('');
 const page = ref(0);
 const PAGE_SIZE = 50;
 
@@ -46,6 +47,7 @@ const KIND_LABEL: Record<string, string> = {
 
 async function load() {
   loading.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({
       limit: String(PAGE_SIZE),
@@ -56,6 +58,10 @@ async function load() {
     const data = await fetchJson<{ jobs: JobRow[]; total: number }>(`/api/admin/history-jobs?${params}`);
     jobs.value = data.jobs ?? [];
     total.value = data.total ?? 0;
+  } catch (err) {
+    jobs.value = [];
+    total.value = 0;
+    errorMsg.value = err instanceof Error ? err.message : '加载任务记录失败';
   } finally {
     loading.value = false;
   }
@@ -104,6 +110,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
     <div class="table-wrap">
       <div v-if="loading && !jobs.length" class="table-empty">加载中…</div>
+      <div v-else-if="errorMsg" class="table-empty table-error">{{ errorMsg }}</div>
       <div v-else-if="!jobs.length" class="table-empty">暂无任务记录</div>
       <table v-else class="jobs-table">
         <thead>
@@ -159,7 +166,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
 .filter-select {
   border: 1px solid var(--color-line);
-  border-radius: 7px; background: white;
+  border-radius: 7px; background: var(--color-panel);
   color: var(--color-ink); padding: 5px 10px; font-size: 13px;
 }
 
@@ -182,7 +189,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
 .refresh-btn {
   border: 1px solid var(--color-line); border-radius: 7px;
-  background: white; color: var(--color-muted);
+  background: var(--color-panel); color: var(--color-muted);
   padding: 5px 12px; font-size: 12px; transition: background 120ms;
 }
 
@@ -203,6 +210,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
   color: var(--color-muted);
   font-size: 13px;
 }
+.table-error { color: var(--color-warn); }
 
 .jobs-table {
   width: 100%;
@@ -228,9 +236,9 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 }
 
 .jobs-table tr:last-child td { border-bottom: none; }
-.jobs-table tr.row-failed td { background: #fdf2f2; }
-.jobs-table tr.row-running td { background: #f0f8ff; }
-.jobs-table tr.row-succeeded td { background: #f0faf5; }
+.jobs-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
+.jobs-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
+.jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel)); }
 
 .col-id { color: var(--color-muted); font-size: 11px; }
 .col-time { color: var(--color-muted); white-space: nowrap; }
@@ -246,10 +254,10 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
   font-weight: 600;
 }
 
-.badge-queued { background: #f0f0f0; color: #888; }
-.badge-running { background: #dbeafe; color: #2563eb; }
+.badge-queued { background: var(--color-wash); color: var(--color-muted); }
+.badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
 .badge-succeeded { background: var(--color-accent-soft); color: var(--color-accent); }
-.badge-failed { background: #fee2e2; color: #dc2626; }
+.badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
 
 .pagination {
   display: flex;
@@ -262,7 +270,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
 .pagination button {
   border: 1px solid var(--color-line);
-  border-radius: 6px; background: white;
+  border-radius: 6px; background: var(--color-panel);
   padding: 4px 12px; font-size: 12px;
   transition: background 120ms;
 }

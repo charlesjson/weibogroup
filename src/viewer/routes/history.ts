@@ -22,7 +22,7 @@ export function registerHistoryRoutes(
     },
   }, async (request) => {
     const { accountId, groupId } = (request.query || {}) as Record<string, string>;
-    return { job: await context.db.getActiveHistoryJob(accountId, groupId) ?? null };
+    return { job: await context.db.groups.getActiveHistoryJob(accountId, groupId) ?? null };
   });
 
   app.get('/api/history/jobs/:id', {
@@ -31,7 +31,7 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number((request.params as Record<string, string>).id);
-    const job = await context.db.getHistoryJob(id);
+    const job = await context.db.groups.getHistoryJob(id);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     return { job };
   });
@@ -53,7 +53,7 @@ export function registerHistoryRoutes(
     const pageCount = parseLimit(count, 20, 100);
     const pageNum = parseLimit(pages, 1, 5);
     rootLogger.info({ accountId, groupId, count: pageCount, pages: pageNum }, 'history job enqueued');
-    const job = await context.db.enqueueHistoryJob(String(accountId), String(groupId), pageCount, pageNum);
+    const job = await context.db.groups.enqueueHistoryJob(String(accountId), String(groupId), pageCount, pageNum);
     broadcast({
       type: 'history-job-updated',
       id: job.id, accountId: job.accountId, groupId: job.groupId,

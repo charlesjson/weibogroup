@@ -81,7 +81,7 @@ async function main(): Promise<void> {
   const db = await ChatDatabase.open(databaseUrl);
 
   // ── Resolve account ─────────────────────────────────────────────────────────
-  const accounts = await db.listAccounts();
+  const accounts = await db.accounts.listAccounts();
   let accountId: string;
   if (cliAccount) {
     const match = accounts.find((r) =>
@@ -97,7 +97,7 @@ async function main(): Promise<void> {
   if (!accountId) throw new Error('No accounts in database. Run collector first.');
 
   // ── Resolve group ───────────────────────────────────────────────────────────
-  const tracked = await db.trackedGroups(accountId);
+  const tracked = await db.groups.trackedGroups(accountId);
   if (!tracked.length) throw new Error(`No tracked groups for account ${accountId}.`);
 
   let group = tracked[0];
@@ -114,8 +114,8 @@ async function main(): Promise<void> {
   const groupName = group.name;
 
   // ── Show status ────────────────────────────────────────────────────────────
-  const oldest = await db.oldestMessageId(accountId, groupId) || '0';
-  const total = (await db.listGroups(accountId))
+  const oldest = await db.messages.oldestMessageId(accountId, groupId) || '0';
+  const total = (await db.groups.listGroups(accountId))
     .filter((r) => String(r.groupId) === groupId)
     .map((r) => Number(r.messageCount ?? 0))[0] ?? 0;
 
@@ -151,7 +151,7 @@ async function main(): Promise<void> {
   // Docker with a separate profile), but the collector syncs live cookies to
   // the DB on every poll cycle. Injecting them into the browser context lets
   // us make authenticated API calls immediately.
-  const accountRow = await db.getAccount(accountId);
+  const accountRow = await db.accounts.getAccount(accountId);
   if (accountRow?.cookiesJson) {
     try {
       const cookies = JSON.parse(String(accountRow.cookiesJson)) as Array<Record<string, unknown>>;
@@ -273,11 +273,11 @@ async function main(): Promise<void> {
       // ── Save cursor ──────────────────────────────────────────────────────
       if (!oldestMid || oldestMid === maxMid) {
         log.info('reached the earliest available message — history fully crawled');
-        await db.updateState(accountId, groupId, { oldestMid: oldestMid ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+        await db.groups.updateState(accountId, groupId, { oldestMid: oldestMid ?? maxMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
         break;
       }
       maxMid = oldestMid;
-      await db.updateState(accountId, groupId, { oldestMid: oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+      await db.groups.updateState(accountId, groupId, { oldestMid: oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
 
       if (stopping) break;
 

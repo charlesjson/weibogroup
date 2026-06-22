@@ -17,7 +17,8 @@ function createSchemaName(): string {
 
 function withSearchPath(connectionString: string, schema: string): string {
   const url = new URL(connectionString);
-  url.searchParams.set('options', `-c search_path=${schema}`);
+  // Include public so extensions installed there (e.g. pg_trgm) remain reachable.
+  url.searchParams.set('options', `-c search_path=${schema},public`);
   return url.toString();
 }
 
@@ -42,7 +43,7 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
   const pool = new Pool({ connectionString: scopedUrl, min: 1, max: 1 });
 
   try {
-    await pool.query(`set search_path to "${schema}"`);
+    await pool.query(`set search_path to "${schema}", public`);
     // Keep the migration journal inside the same schema as the test tables so
     // each isolated test database is migrated independently.
     await migrate(drizzle(pool), {

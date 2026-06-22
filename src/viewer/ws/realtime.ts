@@ -39,7 +39,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
 
   async function refreshRealtimeStates(): Promise<void> {
     const nextSeen = new Set<string>();
-    for (const row of await context.db.listGroupRealtimeStates()) {
+    for (const row of await context.db.groups.listGroupRealtimeStates()) {
       const key = `${row.accountId}:${row.groupId}`;
       const signature = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}`;
       nextSeen.add(key);
@@ -63,7 +63,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   }
 
   async function refreshHistoryJobs(): Promise<void> {
-    const jobs = await context.db.listRecentHistoryJobs(lastHistoryJobUpdatedAt);
+    const jobs = await context.db.groups.listRecentHistoryJobs(lastHistoryJobUpdatedAt);
     for (const job of jobs) {
       lastHistoryJobUpdatedAt = Math.max(lastHistoryJobUpdatedAt, job.updatedAt);
       broadcast({

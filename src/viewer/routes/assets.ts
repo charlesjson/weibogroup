@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { proxyAsset } from '../services/weibo-client.js';
+import { proxyAsset } from '../services/weibo/asset-proxy.js';
 import type { ViewerContext } from '../context.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {

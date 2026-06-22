@@ -17,11 +17,11 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
-  await db.upsertAccount({ accountId, profileDir: '/tmp/test' });
+  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test' });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {
-  await db.upsertGroup(accountId, groupId, name);
+  await db.groups.upsertGroup(accountId, groupId, name);
 }
 
 /** Minimal WeiboMessage stub sufficient for normalizeMessage to work. */
@@ -76,7 +76,7 @@ describe('persistBatch', () => {
     const second = await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'a')]);
 
     // Only one row should exist (upsert, not duplicate insert)
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '1');
     assert.equal(second.saved, 0);
@@ -93,7 +93,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'revised')]);
 
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, 'revised');
 
@@ -123,7 +123,7 @@ describe('persistBatch', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('5', 5000, 'u99', 'Charlie', 'hi')]);
 
     // User data lands in the `users` table — verify via message senderName resolution
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].senderUid, 'u99');
     assert.equal(msgs[0].senderName, 'Charlie');
@@ -276,7 +276,7 @@ describe('persistBatch edge cases', () => {
     assert.equal(result.oldestMid, '77');
 
     // Verify the message actually landed in the DB
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '77');
     assert.equal(msgs[0].content, 'no sender');
@@ -301,7 +301,7 @@ describe('persistBatch edge cases', () => {
     const result = await persistBatch(db, 'acc1', 'g1', [sysMsg]);
     assert.equal(result.saved, 1);
 
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageKind, 'system_notice');
     assert.equal(Number(msgs[0].isSystem), 1);
@@ -319,7 +319,7 @@ describe('persistBatch edge cases', () => {
     ]);
 
     assert.equal(result.saved, 1);
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs[0].messageKind, 'user_message');
     assert.equal(Number(msgs[0].isSystem), 0);
 
@@ -364,7 +364,7 @@ describe('persistBatch DB integrity', () => {
       rawMsg('30', 30000, 'u1', 'Alice', 'third'),
     ]);
 
-    const msgs = await db.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     assert.equal(msgs.length, 3);
     assert.equal(msgs[0].messageId, '10'); // ASC order
     assert.equal(msgs[2].messageId, '30');

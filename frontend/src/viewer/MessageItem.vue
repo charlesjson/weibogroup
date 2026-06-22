@@ -158,12 +158,12 @@ const contentSegments = computed<ContentSegment[]>(() => {
 }
 
 .message-content a:hover {
-  color: #265e2b;
+  color: var(--color-accent);
 }
 
 .message-status {
   margin-top: 6px;
-  color: #8d4a28;
+  color: var(--color-danger);
   font-size: 11px;
   font-weight: 500;
   text-align: right;

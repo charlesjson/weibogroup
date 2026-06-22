@@ -19,10 +19,10 @@ export function registerUserRoutes(app: FastifyInstance, context: ViewerContext)
   }, async (request) => {
     const { accountId, groupId, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const opts = { accountId: accountId || undefined, groupId: groupId || undefined };
-    const profiles = await context.db.listUserProfiles({
+    const profiles = await context.db.users.listUserProfiles({
       ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0),
     });
-    const total = await context.db.countUserProfiles(opts);
+    const total = await context.db.users.countUserProfiles(opts);
     return { users: profiles, total };
   });
 
@@ -32,7 +32,7 @@ export function registerUserRoutes(app: FastifyInstance, context: ViewerContext)
     },
   }, async (request, reply) => {
     const { uid } = request.params as Record<string, string>;
-    const profile = await context.db.getUserProfile(decodeURIComponent(uid));
+    const profile = await context.db.users.getUserProfile(decodeURIComponent(uid));
     if (!profile) return reply.code(404).send({ error: 'User not found' });
     return { user: profile };
   });

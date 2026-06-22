@@ -102,7 +102,7 @@ input {
   min-width: 0;
   border: 1px solid var(--color-line);
   border-radius: 7px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   padding: 7px 10px;
   outline: none;
@@ -127,7 +127,7 @@ input:focus {
   overflow-y: auto;
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  background: white;
+  background: var(--color-panel);
   box-shadow: var(--shadow-card);
 }
 

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { compactMessages, parseLimit, parseSafeInt } from '../services/common.js';
-import { sendGroupTextMessage } from '../services/weibo-client.js';
+import { sendGroupTextMessage } from '../services/weibo/client.js';
 import type { ViewerContext } from '../context.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
@@ -31,7 +31,7 @@ export function registerMessageRoutes(
   }, async (request) => {
     const { accountId, groupId, senderUid, q, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(await context.db.listMessages({
+      messages: compactMessages(await context.db.messages.listMessages({
         accountId: accountId || undefined,
         groupId: groupId || undefined,
         senderUid: senderUid || undefined,
@@ -56,7 +56,7 @@ export function registerMessageRoutes(
   }, async (request) => {
     const { accountId, groupId, limit, beforeMessageId, afterMessageId, senderUid } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(await context.db.messageWindow({
+      messages: compactMessages(await context.db.messages.messageWindow({
         accountId: accountId!, groupId: groupId!,
         limit: parseLimit(limit, 80, 200),
         beforeMessageId: beforeMessageId || undefined,
@@ -81,7 +81,7 @@ export function registerMessageRoutes(
   }, async (request) => {
     const { accountId, groupId, senderUid, q, limit } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: (await context.db.listMessages({
+      messages: (await context.db.messages.listMessages({
         accountId: accountId || undefined, groupId: groupId || undefined,
         senderUid: senderUid || undefined,
         search: q || undefined,
@@ -112,7 +112,7 @@ export function registerMessageRoutes(
   }, async (request) => {
     const { accountId, groupId, messageId, before, after, raw } = (request.query || {}) as Record<string, string | undefined>;
     return {
-      messages: compactMessages(await context.db.messageContext({
+      messages: compactMessages(await context.db.messages.messageContext({
         accountId: accountId!, groupId: groupId!, messageId: messageId!,
         before: parseSafeInt(before, 30), after: parseSafeInt(after, 30),
       }), raw === '1'),
@@ -137,7 +137,7 @@ export function registerMessageRoutes(
     if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
       return { messageId: null };
     }
-    const messageId = await context.db.findFirstMessageInRange(accountId, groupId, from, to);
+    const messageId = await context.db.messages.findFirstMessageInRange(accountId, groupId, from, to);
     return { messageId: messageId ?? null };
   });
 

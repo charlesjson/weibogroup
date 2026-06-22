@@ -146,7 +146,7 @@ onMounted(load);
   border-radius: 7px;
   padding: 7px 12px;
   font-size: 13px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   outline: none;
 }
@@ -160,7 +160,7 @@ onMounted(load);
   border: none;
   border-radius: 7px;
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 7px 16px;
   font-weight: 600;
   font-size: 13px;
@@ -192,7 +192,7 @@ onMounted(load);
   padding: 10px 14px;
   border: 1px solid var(--color-line);
   border-radius: 8px;
-  background: white;
+  background: var(--color-panel);
   transition: opacity 140ms;
 }
 
@@ -238,13 +238,13 @@ onMounted(load);
   white-space: nowrap;
 }
 
-.kw-pause { background: white; color: var(--color-muted); }
+.kw-pause { background: var(--color-panel); color: var(--color-muted); }
 .kw-pause:hover { background: var(--color-wash); }
 
 .kw-resume { background: var(--color-accent-soft); color: var(--color-accent); border-color: var(--color-accent); }
 
-.kw-del { background: white; color: var(--color-danger); border-color: var(--color-danger); }
-.kw-del:hover { background: #fef2f2; }
+.kw-del { background: var(--color-panel); color: var(--color-danger); border-color: var(--color-danger); }
+.kw-del:hover { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
 
 @media (max-width: 720px) {
   .kw-row {

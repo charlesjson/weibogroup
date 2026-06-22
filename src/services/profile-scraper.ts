@@ -11,6 +11,7 @@ import type { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { queryGroupMembers } from '../weibo/api.js';
 import { asInt, asStr } from '../utils/helpers.js';
+import { sleep } from '../utils/navigation.js';
 
 const log: Logger = rootLogger.child({ module: 'profile-scraper' });
 
@@ -18,10 +19,6 @@ const log: Logger = rootLogger.child({ module: 'profile-scraper' });
 const STALE_PROFILE_MS = 7 * 24 * 60 * 60 * 1000;
 // Delay between per-user AJAX calls to avoid rate-limiting
 const SCRAPE_DELAY_MS = 350;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 // ── Weibo.com AJAX profile fetchers ────────────────────────────────────────────
 
@@ -156,11 +153,11 @@ export async function syncGroupMemberList(
   const seeded = new Set<string>();
   for (const member of result.members) {
     if (!member.uid) continue;
-    await db.upsertGroupMember(accountId, groupId, member.uid);
+    await db.users.upsertGroupMember(accountId, groupId, member.uid);
     // Seed basic profile data from member_infos (partial; the full scrape below fills the rest).
     // Do NOT set rawJson here — only the full profile scrape sets it, so listUidsNeedingProfileScrape
     // can distinguish seed-only profiles from fully scraped ones.
-    await db.upsertUserProfile({
+    await db.users.upsertUserProfile({
       uid: member.uid,
       screenName: member.screenName,
       weiboLevel: member.level,
@@ -171,11 +168,11 @@ export async function syncGroupMemberList(
   }
   // Enroll roster uids that carried no member_info so they still get a full profile scrape.
   for (const uid of result.allUids) {
-    if (uid && !seeded.has(uid)) await db.upsertGroupMember(accountId, groupId, uid);
+    if (uid && !seeded.has(uid)) await db.users.upsertGroupMember(accountId, groupId, uid);
   }
 
-  const dbMemberCount = await db.getGroupMemberCount(accountId, groupId);
-  const uidsNeedingScrape = await db.listUidsNeedingProfileScrape(
+  const dbMemberCount = await db.users.getGroupMemberCount(accountId, groupId);
+  const uidsNeedingScrape = await db.users.listUidsNeedingProfileScrape(
     accountId,
     groupId,
     Date.now() - STALE_PROFILE_MS,
@@ -222,17 +219,17 @@ export async function scrapeUserProfiles(
       if (Object.keys(profile).length <= 1) {
         // No meaningful profile data — the account is likely banned or deleted.
         // Write a sentinel so listUidsNeedingProfileScrape doesn't keep retrying.
-        await db.upsertUserProfile({
+        await db.users.upsertUserProfile({
           uid,
           verified: 0,
           rawJson: { _weibo_error: 'banned_or_deleted' },
         });
         skipped++;
       } else {
-        await db.upsertUserProfile({
+        await db.users.upsertUserProfile({
           ...profile,
           rawJson: { user, career },
-        } as Parameters<ChatDatabase['upsertUserProfile']>[0]);
+        } as Parameters<ChatDatabase['users']['upsertUserProfile']>[0]);
         updated++;
       }
     } catch (err) {

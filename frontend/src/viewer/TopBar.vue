@@ -129,7 +129,7 @@ defineExpose({ focusSearch });
   border: 1px solid var(--color-line);
   border-radius: 8px;
   overflow: hidden;
-  background: white;
+  background: var(--color-panel);
   flex-shrink: 0;
 }
 

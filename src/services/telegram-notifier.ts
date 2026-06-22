@@ -1,8 +1,8 @@
-import { SocksProxyAgent } from 'socks-proxy-agent';
-import { HttpsProxyAgent } from 'https-proxy-agent';
 import { Telegram } from 'telegraf';
-import type { Agent } from 'node:https';
 import { rootLogger } from '../logger.js';
+import { createAgent, type ProxyConfig } from './telegram/proxy.js';
+
+export type { ProxyConfig } from './telegram/proxy.js';
 
 export interface TelegramAlert {
   matchedKeywords: string[];
@@ -30,14 +30,6 @@ export interface TelegramSendResult {
   ok: boolean;
   errorCode?: number;
   description?: string;
-}
-
-export interface ProxyConfig {
-  type: 'http' | 'socks5';
-  host: string;
-  port: number;
-  username?: string;
-  password?: string;
 }
 
 function escapeHtml(text: string): string {
@@ -85,19 +77,6 @@ export function renderTelegramAlert(template: string | undefined, alert: Telegra
     content: escapeHtml(truncate(alert.content, 200)),
   };
   return raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? '');
-}
-
-function createAgent(proxy: ProxyConfig): Agent {
-  const auth = proxy.username && proxy.password
-    ? `${encodeURIComponent(proxy.username)}:${encodeURIComponent(proxy.password)}@`
-    : proxy.username
-      ? `${encodeURIComponent(proxy.username)}@`
-      : '';
-
-  if (proxy.type === 'socks5') {
-    return new SocksProxyAgent(`socks5://${auth}${proxy.host}:${proxy.port}`);
-  }
-  return new HttpsProxyAgent(`http://${auth}${proxy.host}:${proxy.port}`);
 }
 
 // Cache Telegram instances keyed by botToken to avoid creating new

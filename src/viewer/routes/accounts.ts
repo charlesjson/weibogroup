@@ -9,7 +9,7 @@ const groupIdQS = { type: 'string' as const, minLength: 1 };
 
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Accounts
-  app.get('/api/accounts', async () => ({ accounts: await context.db.listAccounts() }));
+  app.get('/api/accounts', async () => ({ accounts: await context.db.accounts.listAccounts() }));
 
   app.post('/api/admin/accounts', {
     schema: {
@@ -25,13 +25,13 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     },
   }, async (request) => {
     const { accountId, profileDir, label, enabled } = request.body as Record<string, unknown>;
-    await context.db.upsertAccount({
+    await context.db.accounts.upsertAccount({
       accountId: String(accountId),
       label: String(label || accountId),
       profileDir: String(profileDir),
       enabled: enabled !== false,
     });
-    return { ok: true, account: await context.db.getAccount(String(accountId)) };
+    return { ok: true, account: await context.db.accounts.getAccount(String(accountId)) };
   });
 
   // Groups
@@ -39,7 +39,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     schema: { params: { type: 'object', required: ['accountId'], properties: { accountId: accountIdParam } } },
   }, async (request) => {
     const { accountId } = request.params as Record<string, string>;
-    return { groups: withActiveFlag(context, await context.db.listGroups(decodeURIComponent(accountId))) };
+    return { groups: withActiveFlag(context, await context.db.groups.listGroups(decodeURIComponent(accountId))) };
   });
 
   app.patch('/api/admin/accounts/:accountId/groups/:groupId', {
@@ -53,7 +53,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
   }, async (request) => {
     const { accountId, groupId } = request.params as Record<string, string>;
     const { tracked } = request.body as Record<string, unknown>;
-    await context.db.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
+    await context.db.groups.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
     return { ok: true };
   });
 
@@ -65,7 +65,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     },
   }, async (request) => {
     const { accountId } = (request.query || {}) as Record<string, string | undefined>;
-    return { groups: withActiveFlag(context, await context.db.listGroups(accountId || undefined)) };
+    return { groups: withActiveFlag(context, await context.db.groups.listGroups(accountId || undefined)) };
   });
 
   // Members
@@ -88,12 +88,12 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     const { limit, offset } = (request.query || {}) as Record<string, string | undefined>;
     const aid = decodeURIComponent(accountId);
     const gid = decodeURIComponent(groupId);
-    const profiles = await context.db.listUserProfiles({
+    const profiles = await context.db.users.listUserProfiles({
       accountId: aid, groupId: gid,
       limit: parseLimit(limit, 200, 2000),
       offset: parseSafeInt(offset, 0),
     });
-    const total = await context.db.getGroupMemberCount(aid, gid);
+    const total = await context.db.users.getGroupMemberCount(aid, gid);
     return { members: profiles, total };
   });
 }

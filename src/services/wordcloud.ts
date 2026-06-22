@@ -68,17 +68,17 @@ export async function buildWordCloud(
   // Auto-resolve account / group when not specified (use first available).
   let { accountId, groupId } = opts;
   if (!accountId || !groupId) {
-    const accounts = await db.listAccounts();
+    const accounts = await db.accounts.listAccounts();
     accountId = accountId || String(accounts[0]?.accountId ?? '');
     if (!accountId) return [];
     if (!groupId) {
-      const tracked = await db.trackedGroups(accountId);
+      const tracked = await db.groups.trackedGroups(accountId);
       groupId = tracked[0]?.groupId ?? '';
     }
     if (!groupId) return [];
   }
 
-  const rows = await db.exportMessages({
+  const rows = await db.messages.exportMessages({
     accountId,
     groupId,
     from: opts.fromTs,

@@ -1,11 +1,32 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { UserProfile } from '../types';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ profile: UserProfile; accountId: string }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
+
+const boxRef = ref<HTMLElement | null>(null);
+let previouslyFocused: HTMLElement | null = null;
+
+function onKeydown(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    emit('close');
+  }
+}
+
+onMounted(() => {
+  previouslyFocused = document.activeElement as HTMLElement | null;
+  document.addEventListener('keydown', onKeydown);
+  boxRef.value?.focus();
+});
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onKeydown);
+  previouslyFocused?.focus?.();
+});
 
 const avatar = computed(() => proxiedAvatarUrl(props.accountId, props.profile.avatarHdUrl ?? props.profile.avatarUrl) || fallbackAvatar(props.profile.screenName));
 
@@ -46,7 +67,14 @@ function fmt(n: number | undefined): string {
 
 <template>
   <div class="modal-backdrop" @click.self="emit('close')">
-    <div class="modal-box">
+    <div
+      ref="boxRef"
+      class="modal-box"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`${profile.screenName ?? profile.uid} 资料`"
+      tabindex="-1"
+    >
       <button class="modal-close" @click="emit('close')" aria-label="关闭">×</button>
 
       <div class="profile-header">
@@ -148,7 +176,7 @@ function fmt(n: number | undefined): string {
 }
 
 .modal-box {
-  background: white;
+  background: var(--color-panel);
   border-radius: 18px;
   box-shadow: 0 24px 80px rgb(0 0 0 / 30%);
   width: 100%;
@@ -210,7 +238,7 @@ function fmt(n: number | undefined): string {
 
 .badge.verified {
   background: var(--color-accent);
-  color: white;
+  color: var(--color-accent-ink);
   font-size: 10px;
   font-weight: 700;
   border-radius: 999px;

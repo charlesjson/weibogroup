@@ -1,21 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import { validateTelegramBotToken, type ProxyConfig } from '../../services/telegram-notifier.js';
+import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
+import { toProxyConfig } from '../../services/telegram/proxy.js';
 import type { ViewerContext } from '../context.js';
 
 const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
 
-function toProxyConfig(
-  proxyType: string, proxyHost: string, proxyPort: number,
-  proxyUsername: string, proxyPassword: string,
-): ProxyConfig | undefined {
-  if ((proxyType !== 'http' && proxyType !== 'socks5') || !proxyHost || !proxyPort) return undefined;
-  return { type: proxyType as ProxyConfig['type'], host: proxyHost, port: proxyPort, username: proxyUsername || undefined, password: proxyPassword || undefined };
-}
-
 export function registerTelegramRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Bots
   app.get('/api/admin/telegram-bots', async () => {
-    const bots = await context.db.listTelegramBots();
+    const bots = await context.db.telegram.listTelegramBots();
     return {
       bots: bots.map((b) => ({
         id: b.id, label: b.label,
@@ -44,7 +37,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     },
   }, async (request) => {
     const body = request.body as Record<string, string>;
-    const result = await context.db.upsertTelegramBot({
+    const result = await context.db.telegram.upsertTelegramBot({
       label: body.label, botToken: body.botToken, chatId: body.chatId || '',
       proxyType: body.proxyType, proxyHost: body.proxyHost,
       proxyPort: body.proxyPort ? Number(body.proxyPort) : undefined,
@@ -70,7 +63,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
   }, async (request) => {
     const id = Number((request.params as Record<string, string>).id);
     const body = request.body as Record<string, unknown>;
-    await context.db.upsertTelegramBot({
+    await context.db.telegram.upsertTelegramBot({
       id, label: String(body.label || 'Bot'), botToken: String(body.botToken || ''),
       chatId: String(body.chatId || ''),
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
@@ -80,7 +73,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
       proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
       proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
     });
-    if (body.enabled === false) await context.db.cancelBotTelegramJobs(id);
+    if (body.enabled === false) await context.db.telegram.cancelBotTelegramJobs(id);
     return { ok: true };
   });
 
@@ -88,7 +81,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } },
   }, async (request) => {
     const id = Number((request.params as Record<string, string>).id);
-    await context.db.deleteTelegramBot(id);
+    await context.db.telegram.deleteTelegramBot(id);
     return { ok: true };
   });
 
@@ -96,7 +89,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } },
   }, async (request, reply) => {
     const id = Number((request.params as Record<string, string>).id);
-    const bot = await context.db.getTelegramBotById(id);
+    const bot = await context.db.telegram.getTelegramBotById(id);
     if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
     const proxy = toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword);
     const result = await validateTelegramBotToken(bot.botToken, proxy);
@@ -106,7 +99,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
 
   // Routes
   app.get('/api/admin/telegram-routes', async () => {
-    return { routes: await context.db.listTelegramRoutes() };
+    return { routes: await context.db.telegram.listTelegramRoutes() };
   });
 
   app.post('/api/admin/telegram-routes', {
@@ -130,7 +123,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     if (!targetChats) {
       return reply.code(400).send({ error: '请至少配置一个推送目标群组或频道' });
     }
-    const result = await context.db.createTelegramRoute({
+    const result = await context.db.telegram.createTelegramRoute({
       botId: Number(body.botId), label: String(body.label || ''), targetChats,
       keywords: body.keywords !== undefined ? String(body.keywords) : '',
       messageTemplate: body.messageTemplate !== undefined ? String(body.messageTemplate) : '',
@@ -164,7 +157,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     if (body.targetChats !== undefined && !String(body.targetChats).trim()) {
       return reply.code(400).send({ error: '请至少配置一个推送目标群组或频道' });
     }
-    await context.db.updateTelegramRoute({
+    await context.db.telegram.updateTelegramRoute({
       id,
       botId: body.botId !== undefined ? Number(body.botId) : undefined,
       label: body.label !== undefined ? String(body.label) : undefined,
@@ -184,7 +177,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } },
   }, async (request) => {
     const id = Number((request.params as Record<string, string>).id);
-    await context.db.deleteTelegramRoute(id);
+    await context.db.telegram.deleteTelegramRoute(id);
     return { ok: true };
   });
 
@@ -198,6 +191,6 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     },
   }, async (request) => {
     const limit = Math.min(100, Math.max(1, Number((request.query as Record<string, string> | undefined)?.limit || '30')));
-    return { jobs: await context.db.listRecentTelegramJobs(limit) };
+    return { jobs: await context.db.telegram.listRecentTelegramJobs(limit) };
   });
 }

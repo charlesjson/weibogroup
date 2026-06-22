@@ -1,4 +1,4 @@
-import { ref } from 'vue';
+import { ref, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { HistoryJob, HistoryJobUpdateEvent, Message } from '../types';
 
@@ -20,11 +20,19 @@ export function useMessages() {
   const newestId = ref<string | null>(null);
   const loadingOlder = ref(false);
   const loadingNewer = ref(false);
+  const initialLoading = ref(false);
   const hasMoreHistory = ref(true);
   const historyHint = ref('');
   const pendingHistoryJobId = ref<number | null>(null);
 
+  // Bumped on every reset (i.e. account/group switch). Each async load captures
+  // the generation at its start and discards its result if a switch happened
+  // mid-flight — otherwise a slow loadOlder could merge a previous group's
+  // messages into the newly-selected group's list.
+  let generation = 0;
+
   function reset(): void {
+    generation += 1;
     messages.value = [];
     oldestId.value = null;
     newestId.value = null;
@@ -39,6 +47,10 @@ export function useMessages() {
     historyHint.value = msg;
     if (ttlMs > 0) hintTimer = setTimeout(() => { historyHint.value = ''; hintTimer = null; }, ttlMs);
   }
+
+  onUnmounted(() => {
+    if (hintTimer !== null) clearTimeout(hintTimer);
+  });
 
   function setMessages(incoming: Message[], mode: 'replace' | 'merge'): void {
     if (mode === 'replace') {
@@ -57,30 +69,42 @@ export function useMessages() {
     groupId: string,
     opts: { focusMessageId?: string | null; searchQuery?: string } = {},
   ): Promise<void> {
-    if (opts.searchQuery) {
-      const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/messages?${params.toString()}`);
+    const gen = generation;
+    initialLoading.value = true;
+    try {
+      if (opts.searchQuery) {
+        const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
+        const data = await fetchJson<{ messages: Message[] }>(`/api/messages?${params.toString()}`);
+        if (gen !== generation) return;
+        setMessages(data.messages ?? [], 'replace');
+        return;
+      }
+      if (opts.focusMessageId) {
+        const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
+        const data = await fetchJson<{ messages: Message[] }>(`/api/messages/context?${params.toString()}`);
+        if (gen !== generation) return;
+        setMessages(data.messages ?? [], 'replace');
+        return;
+      }
+      const params = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
+      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      if (gen !== generation) return;
       setMessages(data.messages ?? [], 'replace');
-      return;
+    } finally {
+      // Only clear if no newer load superseded this one (which owns the flag).
+      if (gen === generation) initialLoading.value = false;
     }
-    if (opts.focusMessageId) {
-      const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/context?${params.toString()}`);
-      setMessages(data.messages ?? [], 'replace');
-      return;
-    }
-    const params = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
-    const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
-    setMessages(data.messages ?? [], 'replace');
   }
 
   async function loadOlder(accountId: string, groupId: string): Promise<{ snapshot: { previousHeight: number; previousTop: number } | null }> {
     if (loadingOlder.value || !hasMoreHistory.value || !oldestId.value) return { snapshot: null };
 
+    const gen = generation;
     loadingOlder.value = true;
     try {
       const params = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
       let data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
       let older = data.messages ?? [];
 
       if (!older.length) {
@@ -149,10 +173,12 @@ export function useMessages() {
 
   async function loadNewer(accountId: string, groupId: string): Promise<boolean> {
     if (loadingNewer.value || !newestId.value) return false;
+    const gen = generation;
     loadingNewer.value = true;
     try {
       const params = new URLSearchParams({ accountId, groupId, afterMessageId: newestId.value, limit: String(PAGE_SIZE) });
       const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      if (gen !== generation) return false; // group switched mid-fetch
       const newer = data.messages ?? [];
       if (newer.length) {
         setMessages(newer, 'merge');
@@ -172,6 +198,7 @@ export function useMessages() {
     newestId,
     loadingOlder,
     loadingNewer,
+    initialLoading,
     hasMoreHistory,
     historyHint,
     pendingHistoryJobId,

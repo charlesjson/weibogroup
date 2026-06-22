@@ -16,6 +16,7 @@ const filterAccountId = ref('');
 const filterGroupId = ref('');
 const buckets = ref<Bucket[]>([]);
 const loading = ref(false);
+const errorMsg = ref('');
 
 const filteredGroups = computed(() =>
   filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
@@ -23,12 +24,16 @@ const filteredGroups = computed(() =>
 
 async function load() {
   loading.value = true;
+  errorMsg.value = '';
   try {
     const params = new URLSearchParams({ period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
     const data = await fetchJson<{ buckets: Bucket[] }>(`/api/admin/stats/timeseries?${params}`);
     buckets.value = data.buckets ?? [];
+  } catch (err) {
+    buckets.value = [];
+    errorMsg.value = err instanceof Error ? err.message : '加载统计失败';
   } finally {
     loading.value = false;
   }
@@ -103,14 +108,6 @@ const labelStep = computed(() => {
 });
 
 const hovered = ref<number | null>(null);
-const tooltipX = ref(0);
-const tooltipY = ref(0);
-
-function onBarEnter(i: number, e: MouseEvent) {
-  hovered.value = i;
-  tooltipX.value = (e.target as SVGElement).getBoundingClientRect().left;
-  tooltipY.value = (e.target as SVGElement).getBoundingClientRect().top;
-}
 </script>
 
 <template>
@@ -139,6 +136,7 @@ function onBarEnter(i: number, e: MouseEvent) {
 
     <div class="chart-wrap">
       <div v-if="loading" class="chart-loading">加载中…</div>
+      <div v-else-if="errorMsg" class="chart-empty chart-error">{{ errorMsg }}</div>
       <div v-else-if="!displayed.length" class="chart-empty">暂无数据</div>
       <svg v-else :viewBox="`0 0 ${W} ${H}`" class="chart-svg" preserveAspectRatio="xMidYMid meet">
         <!-- Y-axis grid lines + labels -->
@@ -146,10 +144,10 @@ function onBarEnter(i: number, e: MouseEvent) {
           <line
             :x1="ML" :y1="yPos(v)"
             :x2="W - MR" :y2="yPos(v)"
-            stroke="#e2ede9" stroke-width="1"
+            stroke="var(--color-chart-grid)" stroke-width="1"
           />
           <text :x="ML - 6" :y="yPos(v)" text-anchor="end" dominant-baseline="middle"
-            font-size="10" fill="#9aada6">{{ v.toLocaleString() }}</text>
+            font-size="10" fill="var(--color-muted)">{{ v.toLocaleString() }}</text>
         </g>
 
         <!-- Bars -->
@@ -157,7 +155,7 @@ function onBarEnter(i: number, e: MouseEvent) {
           <rect
             :x="barX(i)" :y="barY(b.count)"
             :width="barWidth" :height="barH(b.count)"
-            :fill="hovered === i ? '#2fa878' : '#4dc08a'"
+            :fill="hovered === i ? 'var(--color-chart-bar-h)' : 'var(--color-chart-bar)'"
             rx="2"
             style="cursor:pointer; transition: fill 100ms"
             @mouseenter="hovered = i"
@@ -168,14 +166,14 @@ function onBarEnter(i: number, e: MouseEvent) {
             v-if="i % labelStep === 0"
             :x="barX(i) + barWidth / 2" :y="MT + chartH + 10"
             text-anchor="end" dominant-baseline="auto"
-            font-size="9" fill="#9aada6"
+            font-size="9" fill="var(--color-muted)"
             :transform="`rotate(-40, ${barX(i) + barWidth / 2}, ${MT + chartH + 10})`"
           >{{ formatLabel(b.label) }}</text>
         </g>
 
         <!-- Axes -->
-        <line :x1="ML" :y1="MT" :x2="ML" :y2="MT + chartH" stroke="#c8d4c7" stroke-width="1" />
-        <line :x1="ML" :y1="MT + chartH" :x2="W - MR" :y2="MT + chartH" stroke="#c8d4c7" stroke-width="1" />
+        <line :x1="ML" :y1="MT" :x2="ML" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
+        <line :x1="ML" :y1="MT + chartH" :x2="W - MR" :y2="MT + chartH" stroke="var(--color-chart-grid)" stroke-width="1" />
 
         <!-- Hover tooltip -->
         <g v-if="hovered !== null">
@@ -183,13 +181,13 @@ function onBarEnter(i: number, e: MouseEvent) {
             :x="Math.min(barX(hovered) + barWidth / 2 - 30, W - MR - 64)"
             :y="barY(displayed[hovered].count) - 30"
             width="64" height="22" rx="4"
-            fill="white" stroke="#c8d4c7" stroke-width="1"
+            fill="var(--color-panel)" stroke="var(--color-chart-grid)" stroke-width="1"
           />
           <text
             :x="Math.min(barX(hovered) + barWidth / 2 - 30, W - MR - 64) + 32"
             :y="barY(displayed[hovered].count) - 19 + 5"
             text-anchor="middle" dominant-baseline="middle"
-            font-size="11" fill="#2a3a2e" font-weight="600"
+            font-size="11" fill="var(--color-ink)" font-weight="600"
           >{{ displayed[hovered].count.toLocaleString() }}</text>
         </g>
       </svg>
@@ -245,7 +243,7 @@ function onBarEnter(i: number, e: MouseEvent) {
 .filter-row select {
   border: 1px solid var(--color-line);
   border-radius: 7px;
-  background: white;
+  background: var(--color-panel);
   color: var(--color-ink);
   padding: 5px 10px;
   font-size: 13px;
@@ -256,7 +254,7 @@ function onBarEnter(i: number, e: MouseEvent) {
 .chart-wrap {
   border: 1px solid var(--color-line);
   border-radius: 10px;
-  background: white;
+  background: var(--color-panel);
   padding: 4px;
   min-height: 180px;
   display: flex;
@@ -271,6 +269,7 @@ function onBarEnter(i: number, e: MouseEvent) {
   color: var(--color-muted);
   font-size: 13px;
 }
+.chart-error { color: var(--color-warn); }
 
 .chart-footer {
   font-size: 12px;

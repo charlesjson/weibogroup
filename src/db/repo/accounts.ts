@@ -29,7 +29,7 @@ export class AccountsRepo {
         screenName: account.screenName ?? null,
         avatarUrl: account.avatarUrl ?? null,
         enabled: account.enabled === false ? 0 : 1,
-        rawJson: account.rawJson == null ? null : JSON.stringify(account.rawJson),
+        rawJson: account.rawJson ?? null,
         updatedAt: nowEpochSql,
       })
       .onConflictDoUpdate({

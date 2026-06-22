@@ -19,8 +19,35 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
-const activeTab = ref<'accounts' | 'users' | 'stats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram' | 'userstats'>('accounts');
+type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram';
+const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
+  { id: 'accounts', label: '账号管理' },
+  { id: 'users', label: '用户数据库' },
+  { id: 'stats', label: '消息统计' },
+  { id: 'userstats', label: '用户发言' },
+  { id: 'keywords', label: '关键词统计' },
+  { id: 'wordcloud', label: '词云' },
+  { id: 'export', label: '导出数据' },
+  { id: 'jobs', label: '抓取日志' },
+  { id: 'alerts', label: '关键词提醒' },
+  { id: 'telegram', label: 'Telegram 配置' },
+];
+const activeTab = ref<TabId>('accounts');
 const selectedAccountId = ref('');
+
+function onTabKeydown(e: KeyboardEvent, index: number): void {
+  const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+  if (!keys.includes(e.key)) return;
+  e.preventDefault();
+  let next = index;
+  if (e.key === 'ArrowDown') next = (index + 1) % TABS.length;
+  else if (e.key === 'ArrowUp') next = (index - 1 + TABS.length) % TABS.length;
+  else if (e.key === 'Home') next = 0;
+  else if (e.key === 'End') next = TABS.length - 1;
+  activeTab.value = TABS[next].id;
+  const el = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
+  el?.focus();
+}
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
 const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
@@ -127,57 +154,18 @@ onMounted(async () => {
       <aside class="admin-sidebar">
         <div class="sidebar-card">
           <div class="sidebar-title">导航</div>
-          <div class="tab-bar">
+          <div class="tab-bar" role="tablist" aria-orientation="vertical" aria-label="管理导航">
             <button
+              v-for="(tab, i) in TABS"
+              :key="tab.id"
               class="tab-btn"
-              :class="{ active: activeTab === 'accounts' }"
-              @click="activeTab = 'accounts'"
-            >账号管理</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'users' }"
-              @click="activeTab = 'users'"
-            >用户数据库</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'stats' }"
-              @click="activeTab = 'stats'"
-            >消息统计</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'userstats' }"
-              @click="activeTab = 'userstats'"
-            >用户发言</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'keywords' }"
-              @click="activeTab = 'keywords'"
-            >关键词统计</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'wordcloud' }"
-              @click="activeTab = 'wordcloud'"
-            >词云</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'export' }"
-              @click="activeTab = 'export'"
-            >导出数据</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'jobs' }"
-              @click="activeTab = 'jobs'"
-            >抓取日志</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'alerts' }"
-              @click="activeTab = 'alerts'"
-            >关键词提醒</button>
-            <button
-              class="tab-btn"
-              :class="{ active: activeTab === 'telegram' }"
-              @click="activeTab = 'telegram'"
-            >Telegram 配置</button>
+              :class="{ active: activeTab === tab.id }"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              :tabindex="activeTab === tab.id ? 0 : -1"
+              @click="activeTab = tab.id"
+              @keydown="onTabKeydown($event, i)"
+            >{{ tab.label }}</button>
           </div>
         </div>
 
@@ -509,7 +497,7 @@ onMounted(async () => {
   border: none;
   border-radius: 7px;
   background: var(--color-danger);
-  color: white;
+  color: var(--color-accent-ink);
   padding: 8px 14px;
   font-weight: 600;
   font-size: 13px;

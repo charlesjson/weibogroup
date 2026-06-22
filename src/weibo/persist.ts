@@ -11,7 +11,10 @@
 import type { ChatDatabase } from '../db/index.js';
 import { normalizeMessage } from './normalizer.js';
 import { compareMessageId } from '../utils/message-id.js';
+import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
+
+const log = rootLogger.child({ module: 'persist' });
 
 export interface PersistBatchResult {
   /** Number of messages inserted or updated (0 for unchanged rows). */
@@ -49,12 +52,24 @@ export async function persistBatch(
   let lastMessageTime: number | undefined;
 
   for (const raw of rawMessages) {
-    const normalized = normalizeMessage(accountId, groupId, raw);
+    // A single malformed message (missing id, unexpected shape) must not abort
+    // the whole page — that would stall the cursor and wedge the crawler into
+    // re-fetching the same page forever. Skip and log instead.
+    let normalized;
+    try {
+      normalized = normalizeMessage(accountId, groupId, raw);
+    } catch (error) {
+      log.warn(
+        { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
+        'skipping un-normalizable message',
+      );
+      continue;
+    }
 
-    if (normalized.user) await db.upsertUser(normalized.user);
+    if (normalized.user) await db.messages.upsertUser(normalized.user);
     let write: { changed: boolean; inserted: boolean };
     try {
-      write = await db.upsertMessage(normalized.message);
+      write = await db.messages.upsertMessage(normalized.message);
     } catch (error) {
       throw new Error(
         `persistBatch: upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -66,7 +81,7 @@ export async function persistBatch(
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);
     }
 
-    for (const asset of normalized.assets) await db.upsertAsset(asset);
+    for (const asset of normalized.assets) await db.messages.upsertAsset(asset);
 
     const mid = normalized.message.messageId;
     if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;

@@ -16,11 +16,11 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1', screenName = 'TestUser'): Promise<void> {
-  await db.upsertAccount({ accountId, profileDir: '/tmp/test', screenName });
+  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test', screenName });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {
-  await db.upsertGroup(accountId, groupId, name);
+  await db.groups.upsertGroup(accountId, groupId, name);
 }
 
 async function seedMessage(
@@ -35,7 +35,7 @@ async function seedMessage(
     senderName?: string;
   },
 ): Promise<void> {
-  await db.upsertMessage({
+  await db.messages.upsertMessage({
     accountId: opts.accountId ?? 'acc1',
     groupId: opts.groupId ?? 'g1',
     messageId: opts.messageId,
@@ -69,7 +69,7 @@ describe('exportMessages', () => {
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'a' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, content: 'b' });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 3);
     assert.equal(rows[0].messageId, '1');
     assert.equal(rows[1].messageId, '2');
@@ -83,7 +83,7 @@ describe('exportMessages', () => {
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1', from: DAY2 });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', from: DAY2 });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].messageId, '2');
     await db.close();
@@ -95,7 +95,7 @@ describe('exportMessages', () => {
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1', to: DAY1 });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', to: DAY1 });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].messageId, '1');
     await db.close();
@@ -108,7 +108,7 @@ describe('exportMessages', () => {
     await seedMessage(db, { messageId: '2', messageTime: DAY2 });
     await seedMessage(db, { messageId: '3', messageTime: DAY8 });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1', from: DAY2, to: DAY2 });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', from: DAY2, to: DAY2 });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].messageId, '2');
     await db.close();
@@ -118,9 +118,9 @@ describe('exportMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1 });
-    await db.deleteMessages('acc1', 'g1');
+    await db.messages.deleteMessages('acc1', 'g1');
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 0);
     await db.close();
   });
@@ -128,15 +128,15 @@ describe('exportMessages', () => {
   test('resolves senderName from users table when message has no senderName', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    await db.upsertUser({ accountId: 'acc1', uid: 'u99', screenName: 'UserFromTable', rawJson: {} });
-    await db.upsertMessage({
+    await db.messages.upsertUser({ accountId: 'acc1', uid: 'u99', screenName: 'UserFromTable', rawJson: {} });
+    await db.messages.upsertMessage({
       accountId: 'acc1', groupId: 'g1',
       messageId: '1', messageTime: DAY1,
       senderUid: 'u99', senderName: undefined, // no name on message
       content: 'hi', rawJson: {},
     });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].senderName, 'UserFromTable');
     await db.close();
@@ -146,7 +146,7 @@ describe('exportMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 0);
     await db.close();
   });
@@ -159,7 +159,7 @@ describe('exportMessages', () => {
     await seedMessage(db, { messageId: '1', groupId: 'g1', messageTime: DAY1 });
     await seedMessage(db, { messageId: '2', groupId: 'g2', messageTime: DAY1 });
 
-    const rows = await db.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].messageId, '1');
     await db.close();
@@ -176,7 +176,7 @@ describe('getKeywordTimeSeries', () => {
     await seedAccount(db); await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'hello world' });
 
-    const rows = await db.getKeywordTimeSeries('xyz', 'daily');
+    const rows = await db.keywords.getKeywordTimeSeries('xyz', 'daily');
     assert.equal(rows.length, 0);
     await db.close();
   });
@@ -188,7 +188,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 3600, content: 'foo baz' });
     await seedMessage(db, { messageId: '3', messageTime: DAY2, content: 'foo qux' });
 
-    const rows = await db.getKeywordTimeSeries('foo', 'daily');
+    const rows = await db.keywords.getKeywordTimeSeries('foo', 'daily');
     assert.equal(rows.length, 2);
     assert.equal(rows[0].count, 2); // two messages on DAY1
     assert.equal(rows[1].count, 1); // one message on DAY2
@@ -202,7 +202,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { messageId: '2', messageTime: DAY2, content: 'keyword' });
     await seedMessage(db, { messageId: '3', messageTime: FEB1, content: 'keyword' });
 
-    const rows = await db.getKeywordTimeSeries('keyword', 'monthly');
+    const rows = await db.keywords.getKeywordTimeSeries('keyword', 'monthly');
     assert.equal(rows.length, 2);
     assert.equal(rows[0].count, 2); // January: DAY1 + DAY2
     assert.equal(rows[1].count, 1); // February: FEB1
@@ -216,7 +216,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { accountId: 'acc1', groupId: 'g1', messageId: '1', messageTime: DAY1, content: 'test' });
     await seedMessage(db, { accountId: 'acc2', groupId: 'g2', messageId: '2', messageTime: DAY1, content: 'test' });
 
-    const rows = await db.getKeywordTimeSeries('test', 'daily', 'acc1');
+    const rows = await db.keywords.getKeywordTimeSeries('test', 'daily', 'acc1');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].count, 1);
     await db.close();
@@ -230,7 +230,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { groupId: 'g1', messageId: '1', messageTime: DAY1, content: 'test' });
     await seedMessage(db, { groupId: 'g2', messageId: '2', messageTime: DAY1, content: 'test' });
 
-    const rows = await db.getKeywordTimeSeries('test', 'daily', 'acc1', 'g1');
+    const rows = await db.keywords.getKeywordTimeSeries('test', 'daily', 'acc1', 'g1');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].count, 1);
     await db.close();
@@ -242,7 +242,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: '50% off' });
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, content: '50x off' }); // should NOT match
 
-    const rows = await db.getKeywordTimeSeries('50%', 'daily');
+    const rows = await db.keywords.getKeywordTimeSeries('50%', 'daily');
     assert.equal(rows.length, 1);
     assert.equal(rows[0].count, 1);
     await db.close();
@@ -252,9 +252,9 @@ describe('getKeywordTimeSeries', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'findme' });
-    await db.deleteMessages('acc1', 'g1');
+    await db.messages.deleteMessages('acc1', 'g1');
 
-    const rows = await db.getKeywordTimeSeries('findme', 'daily');
+    const rows = await db.keywords.getKeywordTimeSeries('findme', 'daily');
     assert.equal(rows.length, 0);
     await db.close();
   });
@@ -266,7 +266,7 @@ describe('getKeywordTimeSeries', () => {
     await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'word' });
     await seedMessage(db, { messageId: '2', messageTime: DAY2, content: 'word' });
 
-    const rows = await db.getKeywordTimeSeries('word', 'daily');
+    const rows = await db.keywords.getKeywordTimeSeries('word', 'daily');
     assert.equal(rows.length, 3);
     assert.ok(rows[0].label < rows[1].label);
     assert.ok(rows[1].label < rows[2].label);
@@ -281,7 +281,7 @@ describe('getKeywordTimeSeries', () => {
 describe('listHistoryJobsAdmin', () => {
   test('returns empty result when no jobs exist', async () => {
     const db = await makeDb();
-    const { jobs, total } = await db.listHistoryJobsAdmin({});
+    const { jobs, total } = await db.groups.listHistoryJobsAdmin({});
     assert.equal(jobs.length, 0);
     assert.equal(total, 0);
     await db.close();
@@ -291,11 +291,11 @@ describe('listHistoryJobsAdmin', () => {
     const db = await makeDb();
     await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
     await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
-    const j1 = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.failHistoryJob(j1.id, 'error!');
-    await db.enqueueHistoryJob('acc2', 'g2', 20);
+    const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.failHistoryJob(j1.id, 'error!');
+    await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
 
-    const { jobs, total } = await db.listHistoryJobsAdmin({});
+    const { jobs, total } = await db.groups.listHistoryJobsAdmin({});
     assert.equal(total, 2);
     assert.equal(jobs.length, 2);
     await db.close();
@@ -305,11 +305,11 @@ describe('listHistoryJobsAdmin', () => {
     const db = await makeDb();
     await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
     await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
-    await db.enqueueHistoryJob('acc1', 'g1', 20);
-    const j2 = await db.enqueueHistoryJob('acc2', 'g2', 20);
-    await db.failHistoryJob(j2.id, 'err');
+    await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    const j2 = await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
+    await db.groups.failHistoryJob(j2.id, 'err');
 
-    const { jobs, total } = await db.listHistoryJobsAdmin({ accountId: 'acc1' });
+    const { jobs, total } = await db.groups.listHistoryJobsAdmin({ accountId: 'acc1' });
     assert.equal(total, 1);
     assert.equal(jobs[0].accountId, 'acc1');
     await db.close();
@@ -318,18 +318,18 @@ describe('listHistoryJobsAdmin', () => {
   test('filters by status', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    const j1 = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.failHistoryJob(j1.id, 'bad');
+    const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.failHistoryJob(j1.id, 'bad');
 
     // now enqueue another (g1 is free again)
     await seedGroup(db, 'acc1', 'g2', 'Group2');
-    await db.enqueueHistoryJob('acc1', 'g2', 20);
+    await db.groups.enqueueHistoryJob('acc1', 'g2', 20);
 
-    const failed = await db.listHistoryJobsAdmin({ status: 'failed' });
+    const failed = await db.groups.listHistoryJobsAdmin({ status: 'failed' });
     assert.equal(failed.total, 1);
     assert.equal(failed.jobs[0].status, 'failed');
 
-    const queued = await db.listHistoryJobsAdmin({ status: 'queued' });
+    const queued = await db.groups.listHistoryJobsAdmin({ status: 'queued' });
     assert.equal(queued.total, 1);
     assert.equal(queued.jobs[0].status, 'queued');
     await db.close();
@@ -340,18 +340,18 @@ describe('listHistoryJobsAdmin', () => {
     await seedAccount(db);
     for (let i = 1; i <= 5; i++) {
       await seedGroup(db, 'acc1', `g${i}`, `Group${i}`);
-      const j = await db.enqueueHistoryJob('acc1', `g${i}`, 20);
-      await db.failHistoryJob(j.id, 'done'); // complete so next enqueue works
+      const j = await db.groups.enqueueHistoryJob('acc1', `g${i}`, 20);
+      await db.groups.failHistoryJob(j.id, 'done'); // complete so next enqueue works
     }
 
-    const page1 = await db.listHistoryJobsAdmin({ limit: 2, offset: 0 });
+    const page1 = await db.groups.listHistoryJobsAdmin({ limit: 2, offset: 0 });
     assert.equal(page1.total, 5);
     assert.equal(page1.jobs.length, 2);
 
-    const page2 = await db.listHistoryJobsAdmin({ limit: 2, offset: 2 });
+    const page2 = await db.groups.listHistoryJobsAdmin({ limit: 2, offset: 2 });
     assert.equal(page2.jobs.length, 2);
 
-    const page3 = await db.listHistoryJobsAdmin({ limit: 2, offset: 4 });
+    const page3 = await db.groups.listHistoryJobsAdmin({ limit: 2, offset: 4 });
     assert.equal(page3.jobs.length, 1);
 
     // no duplicates across pages
@@ -364,9 +364,9 @@ describe('listHistoryJobsAdmin', () => {
     const db = await makeDb();
     await seedAccount(db, 'acc1', 'MyAccount');
     await seedGroup(db, 'acc1', 'g1', 'MyGroup');
-    await db.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
 
-    const { jobs } = await db.listHistoryJobsAdmin({});
+    const { jobs } = await db.groups.listHistoryJobsAdmin({});
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].groupName, 'MyGroup');
     assert.equal(jobs[0].accountLabel, 'MyAccount');
@@ -377,11 +377,11 @@ describe('listHistoryJobsAdmin', () => {
     const db = await makeDb();
     await seedAccount(db);
     await seedGroup(db, 'acc1', 'g1'); await seedGroup(db, 'acc1', 'g2', 'G2');
-    const j1 = await db.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.failHistoryJob(j1.id, 'done');
-    const j2 = await db.enqueueHistoryJob('acc1', 'g2', 20);
+    const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.failHistoryJob(j1.id, 'done');
+    const j2 = await db.groups.enqueueHistoryJob('acc1', 'g2', 20);
 
-    const { jobs } = await db.listHistoryJobsAdmin({});
+    const { jobs } = await db.groups.listHistoryJobsAdmin({});
     assert.equal(jobs[0].id, j2.id); // most recent first
     assert.equal(jobs[1].id, j1.id);
     await db.close();
