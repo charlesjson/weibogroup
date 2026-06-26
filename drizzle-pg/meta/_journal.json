@@ -85,6 +85,13 @@
       "when": 1790200000000,
       "tag": "0011_jsonb_raw_json",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1790300000000,
+      "tag": "0012_repair_message_search_index",
+      "breakpoints": true
     }
   ]
 }
