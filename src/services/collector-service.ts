@@ -111,13 +111,46 @@ async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> 
   return visited;
 }
 
+async function refreshLoginSession(page: Page, config: AppConfig): Promise<void> {
+  collectorLog.info('chat UI visible but API auth failed — refreshing Weibo session');
+  await page.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
+  await page.waitForTimeout(randomInt(4000, 8000));
+  await gotoWithRetry(page, config.chatUrl, 3, 'collector-login-refresh');
+  await page.waitForTimeout(randomInt(3000, 6000));
+}
+
+async function tryRefreshLoginSession(page: Page, config: AppConfig): Promise<void> {
+  try {
+    await refreshLoginSession(page, config);
+  } catch (err) {
+    collectorLog.warn({ err: err instanceof Error ? err.message : String(err) }, 'Weibo session refresh during login failed');
+    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch((recoverErr) => {
+      collectorLog.warn({ err: recoverErr instanceof Error ? recoverErr.message : String(recoverErr) }, 'Weibo chat recovery after login refresh failed');
+    });
+  }
+}
+
+function summarizePrimaryInfo(primary: unknown): Record<string, unknown> {
+  if (!isRecord(primary)) return { shape: typeof primary };
+  const profile = isRecord(primary.profile) ? primary.profile : undefined;
+  return {
+    keys: Object.keys(primary).slice(0, 12),
+    hasProfile: Boolean(profile),
+    profileIdPresent: profile?.id != null,
+    result: primary.result,
+    errorCode: primary.error_code ?? primary.errno ?? primary.code,
+    error: primary.error ?? primary.errmsg ?? primary.message,
+  };
+}
+
 async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
   await gotoWithRetry(page, config.chatUrl, 6, 'collector');
 
   // Headless: SPA may take a few seconds to render after navigation, so we retry
   // a handful of times before giving up.  Headed: wait up to ~9 min for the user
   // to log in manually (scan QR code, enter phone number, etc.).
-  const maxRetries = config.headless ? 10 : 180;
+  const maxRetries = config.headless ? 16 : 180;
+  let silentRefreshAttempted = false;
 
   for (let i = 0; i < maxRetries; i += 1) {
     const bodyText = await page.locator('body').innerText({ timeout: 3000 }).catch(() => '');
@@ -129,9 +162,19 @@ async function waitForLogin(page: Page, config: AppConfig): Promise<void> {
       try {
         const primary = await queryPrimaryInfo(page);
         if (primary?.profile?.id != null) return;
-        collectorLog.info('chat UI visible but API auth failed — waiting for fresh login');
-      } catch {
-        collectorLog.info('chat UI visible but API call failed — waiting for fresh login');
+        collectorLog.info({ primary: summarizePrimaryInfo(primary) }, 'chat UI visible but API auth failed');
+        if (config.headless && !silentRefreshAttempted) {
+          silentRefreshAttempted = true;
+          await tryRefreshLoginSession(page, config);
+          continue;
+        }
+      } catch (err) {
+        collectorLog.info({ err: err instanceof Error ? err.message : String(err) }, 'chat UI visible but API call failed');
+        if (config.headless && !silentRefreshAttempted) {
+          silentRefreshAttempted = true;
+          await tryRefreshLoginSession(page, config);
+          continue;
+        }
       }
     }
     if (config.headless && i === maxRetries - 1) {
