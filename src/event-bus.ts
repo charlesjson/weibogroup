@@ -58,13 +58,17 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
     };
   }
 
-  const client = createRedis(config.redisUrl, (msg) => onStatus?.(`event publisher ${msg}`));
+  let closing = false;
+  const client = createRedis(config.redisUrl, (msg) => {
+    if (!closing) onStatus?.(`event publisher ${msg}`);
+  });
 
   try {
     await connectWithTimeout(client, config.redisConnectTimeoutMs);
     onStatus?.(`event publisher connected to ${config.redisUrl}`);
   } catch (error) {
     onStatus?.(`event publisher disabled: ${error instanceof Error ? error.message : String(error)}`);
+    closing = true;
     client.destroy();
     return {
       async publishGroupUpdated() {},
@@ -94,6 +98,7 @@ export async function createEventPublisher(config: AppConfig, onStatus?: (messag
       await publishSafe('account-status', event);
     },
     async close(): Promise<void> {
+      closing = true;
       if (client.isOpen) await client.quit().catch(() => undefined);
     },
   };
@@ -109,7 +114,10 @@ export async function createEventSubscriber(
     return { available: false, async close() {} };
   }
 
-  const client = createRedis(config.redisUrl, (msg) => onStatus?.(`event subscriber ${msg}`));
+  let closing = false;
+  const client = createRedis(config.redisUrl, (msg) => {
+    if (!closing) onStatus?.(`event subscriber ${msg}`);
+  });
 
   try {
     await connectWithTimeout(client, config.redisConnectTimeoutMs);
@@ -139,11 +147,13 @@ export async function createEventSubscriber(
     return {
       available: true,
       async close(): Promise<void> {
+        closing = true;
         if (client.isOpen) await client.quit().catch(() => undefined);
       },
     };
   } catch (error) {
     onStatus?.(`event subscriber disabled: ${error instanceof Error ? error.message : String(error)}`);
+    closing = true;
     client.destroy();
     return { available: false, async close() {} };
   }

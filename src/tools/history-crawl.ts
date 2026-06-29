@@ -5,6 +5,10 @@
  *   npm run history              # auto-picks first account + group
  *   npm run history -- --dry-run # show what would happen without crawling
  *
+ * Pacing options (values in seconds; --rest-every in pages):
+ *   --min-delay 2   --max-delay 5   # 2-5s between pages (default: 6-18s)
+ *   --rest-every 8  --rest-min 20  --rest-max 40  # break every ~8 pages
+ *
  * Ctrl+C stops cleanly — the cursor is persisted after every page, so the next
  * run resumes exactly where it left off.
  */
@@ -23,11 +27,14 @@ const log: Logger = rootLogger.child({ module: 'history-crawl' });
 // ── Config ─────────────────────────────────────────────────────────────────────
 
 const PAGE_SIZE = 20;         // messages per request
-const MIN_DELAY_MS = 6_000;  // min wait between pages
-const MAX_DELAY_MS = 18_000; // max wait between pages
-const REST_EVERY = 12;       // pages between longer breaks
-const REST_MIN_MS = 45_000;
-const REST_MAX_MS = 120_000;
+
+const DEFAULTS = {
+  MIN_DELAY_MS: 6_000,       // min wait between pages
+  MAX_DELAY_MS: 18_000,      // max wait between pages
+  REST_EVERY: 12,            // pages between longer breaks
+  REST_MIN_MS: 45_000,
+  REST_MAX_MS: 120_000,
+};
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -57,6 +64,13 @@ async function main(): Promise<void> {
   const noHeadless = process.argv.includes('--no-headless') || process.argv.includes('--headed');
   const cliAccount = getArg('account');
   const cliGroup = getArg('group');
+
+  // ── Pacing overrides ─────────────────────────────────────────────────────────
+  const minDelay  = Number(getArg('min-delay'))  * 1000 || DEFAULTS.MIN_DELAY_MS;
+  const maxDelay  = Number(getArg('max-delay'))  * 1000 || DEFAULTS.MAX_DELAY_MS;
+  const restEvery = Number(getArg('rest-every'))         || DEFAULTS.REST_EVERY;
+  const restMin   = Number(getArg('rest-min'))   * 1000 || DEFAULTS.REST_MIN_MS;
+  const restMax   = Number(getArg('rest-max'))   * 1000 || DEFAULTS.REST_MAX_MS;
 
   const config = loadConfig();
   if (noHeadless) config.headless = false;
@@ -130,7 +144,7 @@ async function main(): Promise<void> {
   console.log(`  Group   : ${groupName} (${groupId})`);
   console.log(`  Total   : ${total} messages in DB`);
   console.log(`  Cursor  : ${oldest === '0' ? '(fresh)' : oldest}`);
-  console.log(`  Pacing  : ${MIN_DELAY_MS / 1000}–${MAX_DELAY_MS / 1000}s / page`);
+  console.log(`  Pacing  : ${minDelay / 1000}–${maxDelay / 1000}s / page, rest ${restMin / 1000}–${restMax / 1000}s every ~${restEvery} pages`);
   console.log(`  Page    : ${PAGE_SIZE} messages / request`);
   console.log('  Stop    : Ctrl+C (finishes current page, then exits)');
   console.log('════════════════════════════════════════════');
@@ -190,7 +204,7 @@ async function main(): Promise<void> {
   let pageNo = 0;
   let consecutiveErrors = 0;
   let pagesSinceRest = 0;
-  let nextRestAt = randInt(Math.max(3, REST_EVERY - 4), REST_EVERY + 4);
+  let nextRestAt = randInt(Math.max(3, restEvery - 4), restEvery + 4);
 
   // ── Ctrl+C handler ─────────────────────────────────────────────────────────
   let stopping = false;
@@ -283,13 +297,13 @@ async function main(): Promise<void> {
 
       // ── Pace ─────────────────────────────────────────────────────────────
       if (pagesSinceRest >= nextRestAt) {
-        const rest = randInt(REST_MIN_MS, REST_MAX_MS);
+        const rest = randInt(restMin, restMax);
         log.info({ restSeconds: Math.round(rest / 1000) }, 'taking a pacing break');
         await sleepUntil(Date.now() + rest);
         pagesSinceRest = 0;
-        nextRestAt = randInt(Math.max(3, REST_EVERY - 4), REST_EVERY + 4);
+        nextRestAt = randInt(Math.max(3, restEvery - 4), restEvery + 4);
       } else {
-        await sleepUntil(Date.now() + randInt(MIN_DELAY_MS, MAX_DELAY_MS));
+        await sleepUntil(Date.now() + randInt(minDelay, maxDelay));
       }
     }
   } finally {

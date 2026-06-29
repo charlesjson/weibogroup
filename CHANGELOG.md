@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented here.
 
+## [2026-06-29]
+
+### Changed
+
+- **Docker service entrypoints.** Compose services and Dockerfile defaults now
+  launch TypeScript entry points directly with `node --import tsx` instead of
+  going through `npm run` wrappers.
+- **Realtime long-poll timeout handling.** Bayeux connect requests now wait at
+  least the server-provided advice timeout plus a 5-second grace period, while
+  still respecting larger configured `realtimeConnectTimeoutMs` values.
+
+### Added
+
+- **History crawl pacing flags.** `npm run history` now accepts
+  `--min-delay`, `--max-delay`, `--rest-every`, `--rest-min`, and `--rest-max`
+  to tune page-to-page delay and longer rest periods without editing source.
+- **Realtime timeout tests.** Added coverage for Bayeux timeout detection and
+  connect request timeout computation.
+
+### Fixed
+
+- **Realtime timeout classification.** Client-side Bayeux request aborts now
+  throw a clear timeout error and are treated as transient realtime failures.
+- **Redis shutdown noise.** Event publisher/subscriber error callbacks are
+  suppressed after shutdown starts, avoiding misleading status messages during
+  normal close or disabled Redis fallback.
+
 ## [2026-06-11]
 
 ### Changed

@@ -40,7 +40,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: collector
       LOG_DIR: /app/logs
-    command: ["npm", "run", "collector", "--", "--no-history"]
+    command: ["node", "--import", "tsx", "src/app/collector.ts", "--no-history"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
@@ -61,7 +61,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
-    command: ["npm", "run", "viewer"]
+    command: ["node", "--import", "tsx", "src/app/viewer.ts"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
@@ -81,7 +81,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: matcher
       LOG_DIR: /app/logs
-    command: ["npm", "run", "matcher"]
+    command: ["node", "--import", "tsx", "src/app/matcher.ts"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/matcher:/app/logs
@@ -98,7 +98,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: telegram-worker
       LOG_DIR: /app/logs
-    command: ["npm", "run", "telegram-worker"]
+    command: ["node", "--import", "tsx", "src/app/telegram-worker.ts"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/telegram-worker:/app/logs

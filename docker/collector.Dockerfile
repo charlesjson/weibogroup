@@ -16,4 +16,4 @@ RUN mkdir -p /app/config /app/data /app/profiles /app/logs && \
 # ubuntu 用户 uid=1000，与宿主机 chnut 一致，文件权限自然对齐
 USER ubuntu
 
-CMD ["npm", "run", "collector", "--", "--no-history"]
+CMD ["node", "--import", "tsx", "src/app/collector.ts", "--no-history"]

@@ -141,7 +141,7 @@ captureDir: captures
 
 pollIntervalMs: 15000              # fallback poll interval
 realtimeEnabled: true               # Bayeux long-poll push
-realtimeConnectTimeoutMs: 30000     # long-poll timeout
+realtimeConnectTimeoutMs: 30000     # minimum Bayeux request timeout
 historyScrollPages: 300             # startup history pages per group
 queryCount: 20                      # messages per API request
 
@@ -165,6 +165,7 @@ redisConnectTimeoutMs: 2000
 | `queryCount` | 20 | Messages per page |
 | `pollIntervalMs` | 15000 | Fallback poll when realtime is unavailable |
 | `realtimeEnabled` | true | Bayeux long-poll push |
+| `realtimeConnectTimeoutMs` | 30000 | Minimum Bayeux request timeout. Runtime waits at least the server advice timeout plus a 5s grace period. |
 | `redisUrl` | — | If unset, viewer polls DB for changes |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 
@@ -205,9 +206,12 @@ Crawls backwards from the oldest known message, with randomized pacing:
 npm run history                # auto-picks first account + group
 npm run history -- --dry-run   # show status without crawling
 npm run history -- --headed    # visible browser (for debugging)
+npm run history -- --min-delay 2 --max-delay 5 --rest-every 8 --rest-min 20 --rest-max 40
 ```
 
 Ctrl+C stops cleanly — the cursor is saved after every page, so the next run resumes where it left off.
+
+History pacing flags use seconds, except `--rest-every`, which is a page count. Defaults are 6-18s between pages, with a 45-120s break roughly every 12 pages.
 
 The full-featured crawler (with custom account/group/pacing options) is still available:
 
@@ -237,6 +241,8 @@ docker compose up -d --build
 | `redis` | Internal only |
 
 Mounted volumes: `./config → /app/config`, `./data → /app/data`, `./profiles → /app/profiles`.
+
+Docker services start TypeScript entry points directly with `node --import tsx`, so they do not rely on `npm run` script wrappers inside the containers.
 
 ## Database
 
@@ -268,4 +274,4 @@ Tests connect to the database specified by `WEIBO_CHAT_TEST_DATABASE_URL` (defau
 - Production servers: `headless: true`.
 - Login on a GUI machine first, then copy the profile directory.
 - `chromiumArgs: ["--no-sandbox"]` is required when running as root.
-- Transient `AbortError` / `Failed to fetch` are reconnect events, not message loss.
+- Transient `AbortError`, `Failed to fetch`, and Bayeux request timeouts are reconnect events, not message loss.

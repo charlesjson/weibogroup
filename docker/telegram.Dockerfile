@@ -21,4 +21,4 @@ RUN mkdir -p /app/config /app/data /app/logs && \
 # node 用户 uid=1000，与宿主机 chnut 一致
 USER node
 
-CMD ["npm", "run", "telegram-worker"]
+CMD ["node", "--import", "tsx", "src/app/telegram-worker.ts"]

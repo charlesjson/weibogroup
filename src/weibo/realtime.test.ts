@@ -1,6 +1,13 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeRealtimeBackoffMs, isDnsResolutionError, isNavigationTimeoutError, shouldRecoverRealtimePage } from './realtime.js';
+import {
+  computeRealtimeBackoffMs,
+  computeRealtimeConnectRequestTimeoutMs,
+  isBayeuxRequestTimeoutError,
+  isDnsResolutionError,
+  isNavigationTimeoutError,
+  shouldRecoverRealtimePage,
+} from './realtime.js';
 
 describe('realtime error helpers', () => {
   test('detects DNS resolution failures', () => {
@@ -11,6 +18,11 @@ describe('realtime error helpers', () => {
   test('detects domcontentloaded navigation timeouts', () => {
     assert.equal(isNavigationTimeoutError(new Error('Timeout 30000ms exceeded\nwaiting for navigation until "domcontentloaded"')), true);
     assert.equal(isNavigationTimeoutError(new Error('Timeout 30000ms exceeded')), false);
+  });
+
+  test('detects Bayeux request timeouts', () => {
+    assert.equal(isBayeuxRequestTimeoutError(new Error('Bayeux request timed out after 65000ms for https://web.im.weibo.com/im/connect')), true);
+    assert.equal(isBayeuxRequestTimeoutError(new Error('Failed to fetch')), false);
   });
 });
 
@@ -25,6 +37,24 @@ describe('computeRealtimeBackoffMs', () => {
   test('enforces a longer floor for DNS failures', () => {
     assert.equal(computeRealtimeBackoffMs(1, new Error('net::ERR_NAME_NOT_RESOLVED')), 30000);
     assert.equal(computeRealtimeBackoffMs(5, new Error('net::ERR_NAME_NOT_RESOLVED')), 48000);
+  });
+});
+
+describe('computeRealtimeConnectRequestTimeoutMs', () => {
+  test('waits longer than the default Bayeux long-poll advice', () => {
+    assert.equal(computeRealtimeConnectRequestTimeoutMs(30_000), 65_000);
+  });
+
+  test('keeps larger configured timeouts', () => {
+    assert.equal(computeRealtimeConnectRequestTimeoutMs(90_000), 90_000);
+  });
+
+  test('uses server advice when provided', () => {
+    assert.equal(computeRealtimeConnectRequestTimeoutMs(30_000, 120_000), 125_000);
+  });
+
+  test('falls back to the default advice for invalid values', () => {
+    assert.equal(computeRealtimeConnectRequestTimeoutMs(30_000, 0), 65_000);
   });
 });
 
