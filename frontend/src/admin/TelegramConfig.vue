@@ -76,6 +76,7 @@ const routeTemplate = ref(DEFAULT_TEMPLATE);
 const routeEnabled = ref(true);
 const routeFilterAccounts = ref<string[]>([]);
 const routeFilterGroups = ref('');
+const routeAdvancedOpen = ref(false);
 
 const routesByBot = computed(() => {
   const grouped = new Map<number, RouteEntry[]>();
@@ -238,6 +239,7 @@ function openCreateRoute(botId: number): void {
   routeEnabled.value = true;
   routeFilterAccounts.value = [];
   routeFilterGroups.value = '';
+  routeAdvancedOpen.value = false;
 }
 
 function openEditRoute(route: RouteEntry): void {
@@ -250,6 +252,12 @@ function openEditRoute(route: RouteEntry): void {
   routeEnabled.value = route.enabled === 1;
   routeFilterAccounts.value = splitMultiValue(route.filterAccounts);
   routeFilterGroups.value = route.filterGroups || '';
+  // Auto-expand advanced options only when this route actually uses them.
+  routeAdvancedOpen.value = Boolean(
+    (route.messageTemplate && route.messageTemplate !== DEFAULT_TEMPLATE)
+    || route.filterAccounts
+    || route.filterGroups,
+  );
 }
 
 function cancelRouteForm(): void {
@@ -658,10 +666,7 @@ onMounted(loadConfig);
                   ⚠️ 「{{ t.raw }}」{{ t.warning }}
                 </div>
               </div>
-              <div class="muted">
-                支持 t.me 链接、@频道、数字 chat id，可加备注（如 `客服群 (from t.me/xxxx)`）。
-                Bot 需已加入目标群/频道；推送给用户需填数字 id 且对方先 /start 本 Bot；邀请链接（t.me/+…）不可用。
-              </div>
+              <div class="muted">t.me 链接 / @频道 / 数字 chat id，可加备注。Bot 需已在目标群/频道内；给用户推送需数字 id 且对方先 /start。</div>
             </div>
 
             <label class="field-label" for="route-conditions">命中条件</label>
@@ -670,29 +675,37 @@ onMounted(loadConfig);
                 id="route-conditions"
                 v-model="routeConditions"
                 class="tg-input area"
-                placeholder="每行一个条件：普通行表示关键词；使用 from:8014516591 或 from:昵称 表示监控指定发言人"
+                placeholder="每行一个：关键词，或 from:8014516591 / from:昵称 监控指定发言人。留空只响应全局关键词。"
               ></textarea>
-              <div class="muted">示例：`苹果`、`iPhone`、`from:8014516591`、`from:陈陈想吃西瓜`。留空表示只响应全局关键词。</div>
             </div>
 
-            <label class="field-label" for="route-template">消息模板</label>
+            <div class="field-label"></div>
             <div class="field-body">
-              <textarea id="route-template" v-model="routeTemplate" class="tg-input area" placeholder="消息模板"></textarea>
+              <button type="button" class="link-toggle" @click="routeAdvancedOpen = !routeAdvancedOpen">
+                {{ routeAdvancedOpen ? '▾' : '▸' }} 高级选项（消息模板、限定账号/群组）
+              </button>
             </div>
 
-            <label class="field-label" for="route-accounts">限定账号</label>
-            <div class="field-body">
-              <select id="route-accounts" v-model="routeFilterAccounts" class="tg-input area-select" multiple>
-                <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
-                  {{ account.screenName ?? account.label ?? account.accountId }}
-                </option>
-              </select>
-            </div>
+            <template v-if="routeAdvancedOpen">
+              <label class="field-label" for="route-template">消息模板</label>
+              <div class="field-body">
+                <textarea id="route-template" v-model="routeTemplate" class="tg-input area" placeholder="消息模板"></textarea>
+              </div>
 
-            <label class="field-label" for="route-groups">限定群组</label>
-            <div class="field-body">
-              <input id="route-groups" v-model="routeFilterGroups" class="tg-input" placeholder="群名，逗号或换行分隔" />
-            </div>
+              <label class="field-label" for="route-accounts">限定账号</label>
+              <div class="field-body">
+                <select id="route-accounts" v-model="routeFilterAccounts" class="tg-input area-select" multiple>
+                  <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
+                    {{ account.screenName ?? account.label ?? account.accountId }}
+                  </option>
+                </select>
+              </div>
+
+              <label class="field-label" for="route-groups">限定群组</label>
+              <div class="field-body">
+                <input id="route-groups" v-model="routeFilterGroups" class="tg-input" placeholder="群名，逗号或换行分隔" />
+              </div>
+            </template>
           </div>
           <div class="row actions">
             <button class="tg-btn" :disabled="saving" @click="saveRoute">{{ saving ? '保存中…' : '保存规则' }}</button>
@@ -935,6 +948,17 @@ onMounted(loadConfig);
 }
 
 .bot-editor { display: grid; gap: 12px; }
+
+.link-toggle {
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 0;
+  text-align: left;
+}
 
 .target-preview {
   display: grid;
