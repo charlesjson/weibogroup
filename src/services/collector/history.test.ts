@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { shouldStopCatchupAt } from './history.js';
+import { historyJobDeadlineMs, shouldStopCatchupAt } from './history.js';
 
 describe('collector history helpers', () => {
   test('shouldStopCatchupAt stops when oldest reaches the target', () => {
@@ -22,5 +22,11 @@ describe('collector history helpers', () => {
   test('shouldStopCatchupAt handles IDs beyond Number.MAX_SAFE_INTEGER', () => {
     assert.equal(shouldStopCatchupAt('9007199254740992', '9007199254740993'), true);
     assert.equal(shouldStopCatchupAt('9007199254740994', '9007199254740993'), false);
+  });
+
+  test('historyJobDeadlineMs applies a configured duration to the original start time', () => {
+    assert.equal(historyJobDeadlineMs(1_000, 90), 1_090_000);
+    assert.equal(historyJobDeadlineMs(1_000, 0), undefined);
+    assert.equal(historyJobDeadlineMs(undefined, 90), undefined);
   });
 });

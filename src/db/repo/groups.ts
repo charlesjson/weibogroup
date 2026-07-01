@@ -285,7 +285,7 @@ export class GroupsRepo {
       .where(and(
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
-        inArray(historyJobs.status, ['queued', 'running']),
+        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
       ))
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
       .limit(1);
@@ -302,6 +302,40 @@ export class GroupsRepo {
       .insert(historyJobs)
       .values({
         accountId, groupId, status: 'queued', requestCount, requestedPages,
+        fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
+        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+      })
+      .returning({ id: historyJobs.id });
+
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  }
+
+  /**
+   * Enqueue a deep backfill: walk backwards to the very beginning of a group's
+   * history (like `npm run history --group …`). Unlike a manual job it has no page
+   * cap — the collector runs it until the group is exhausted or the operator stops
+   * it. Returns any already-active job to avoid stacking duplicate crawls.
+   */
+  async enqueueBackfillJob(
+    accountId: string,
+    groupId: string,
+    options: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number } = {},
+  ): Promise<HistoryJobRecord> {
+    const now = Math.floor(Date.now() / 1000);
+    const existing = await this.getActiveHistoryJob(accountId, groupId);
+    if (existing) return existing;
+
+    const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
+    const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 6), 3600));
+    const durationSeconds = Math.max(0, Math.min(Math.floor(options.durationSeconds ?? 0), 604800));
+
+    const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId, groupId, status: 'queued', jobKind: 'backfill',
+        requestCount, requestedPages: 0,
+        intervalSeconds, durationSeconds,
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
         error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
       })
@@ -391,6 +425,60 @@ export class GroupsRepo {
     return this.getHistoryJob(id);
   }
 
+  /**
+   * Request cancellation of a job — the UI's "stop" button (a graceful Ctrl+C).
+   * A queued job is canceled immediately; a running job is flipped to `canceling`
+   * so the collector notices between pages, finishes the current page, and seals
+   * it as `canceled` (via markHistoryJobCanceled). Already-finished jobs are left
+   * untouched. Returns the (possibly unchanged) job, or undefined if not found.
+   */
+  async requestCancelHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    const job = await this.getHistoryJob(id);
+    if (!job) return undefined;
+    if (job.status === 'queued') {
+      await this.db
+        .update(historyJobs)
+        .set({ status: 'canceled', finishedAt: now, updatedAt: now })
+        .where(and(eq(historyJobs.id, id), eq(historyJobs.status, 'queued')))
+        .execute();
+    } else if (job.status === 'running') {
+      await this.db
+        .update(historyJobs)
+        .set({ status: 'canceling', updatedAt: now })
+        .where(and(eq(historyJobs.id, id), eq(historyJobs.status, 'running')))
+        .execute();
+    }
+    return this.getHistoryJob(id);
+  }
+
+  /** Lightweight status read the collector polls between pages to detect a stop. */
+  async getHistoryJobStatus(id: number): Promise<HistoryJobStatus | undefined> {
+    const rows = await this.db
+      .select({ status: historyJobs.status })
+      .from(historyJobs)
+      .where(eq(historyJobs.id, id))
+      .limit(1);
+    return rows[0]?.status as HistoryJobStatus | undefined;
+  }
+
+  /** Seal a canceled job with its partial progress, preserving the `canceled` status. */
+  async markHistoryJobCanceled(
+    id: number,
+    patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
+  ): Promise<HistoryJobRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(historyJobs)
+      .set({
+        status: 'canceled', fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
+        cursorMid: patch.cursorMid ?? null, finishedAt: now, updatedAt: now,
+      })
+      .where(eq(historyJobs.id, id))
+      .execute();
+    return this.getHistoryJob(id);
+  }
+
   async getHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
     const rows = await this.db.select().from(historyJobs).where(eq(historyJobs.id, id)).limit(1);
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
@@ -408,21 +496,36 @@ export class GroupsRepo {
       .filter((row): row is HistoryJobRecord => Boolean(row));
   }
 
-  async updateHistoryJobCursor(id: number, cursorMid: string): Promise<void> {
+  async updateHistoryJobProgress(
+    id: number,
+    patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
+  ): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(historyJobs)
-      .set({ cursorMid, updatedAt: now })
-      .where(eq(historyJobs.id, id))
+      .set({
+        fetchedCount: patch.fetchedCount,
+        savedCount: patch.savedCount,
+        ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
+        updatedAt: now,
+      })
+      .where(and(eq(historyJobs.id, id), inArray(historyJobs.status, ['running', 'canceling'])))
       .execute();
   }
 
   async resetRunningJobs(accountId: string): Promise<void> {
     const now = Math.floor(Date.now() / 1000);
+    // Jobs interrupted by a collector crash: re-queue running ones so they resume
+    // from their persisted cursor, and honor a pending stop by sealing canceling ones.
     await this.db
       .update(historyJobs)
-      .set({ status: 'queued', startedAt: null, updatedAt: now })
+      .set({ status: 'queued', updatedAt: now })
       .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'running')))
+      .execute();
+    await this.db
+      .update(historyJobs)
+      .set({ status: 'canceled', finishedAt: now, updatedAt: now })
+      .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'canceling')))
       .execute();
   }
 
@@ -445,6 +548,7 @@ export class GroupsRepo {
         id: historyJobs.id, accountId: historyJobs.accountId, groupId: historyJobs.groupId,
         status: historyJobs.status, jobKind: historyJobs.jobKind,
         requestCount: historyJobs.requestCount, requestedPages: historyJobs.requestedPages,
+        intervalSeconds: historyJobs.intervalSeconds, durationSeconds: historyJobs.durationSeconds,
         fetchedCount: historyJobs.fetchedCount, savedCount: historyJobs.savedCount,
         exhausted: historyJobs.exhausted, cursorMid: historyJobs.cursorMid,
         targetMid: historyJobs.targetMid, sessionId: historyJobs.sessionId,

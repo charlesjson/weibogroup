@@ -420,6 +420,27 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('updateHistoryJobProgress persists live counts without completing the job', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    await db.groups.claimNextHistoryJob('acc1');
+
+    await db.groups.updateHistoryJobProgress(job.id, {
+      fetchedCount: 40,
+      savedCount: 25,
+      cursorMid: '300',
+    });
+
+    const updated = await db.groups.getHistoryJob(job.id);
+    assert.equal(updated?.status, 'running');
+    assert.equal(updated?.fetchedCount, 40);
+    assert.equal(updated?.savedCount, 25);
+    assert.equal(updated?.cursorMid, '300');
+    assert.equal(updated?.finishedAt, undefined);
+    await db.close();
+  });
+
   test('completeHistoryJob with error → status becomes failed', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
@@ -498,6 +519,73 @@ describe('history jobs', () => {
     const none = await db.groups.listRecentHistoryJobs(Math.floor(Date.now() / 1000) + 9999);
     assert.equal(none.length, 0);
     void j1; void j2;
+    await db.close();
+  });
+
+  test('enqueueBackfillJob creates an unbounded backfill job', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1', {
+      requestCount: 30,
+      intervalSeconds: 12,
+      durationSeconds: 3600,
+    });
+    assert.equal(job.status, 'queued');
+    assert.equal(job.jobKind, 'backfill');
+    assert.equal(job.requestCount, 30);
+    assert.equal(job.intervalSeconds, 12);
+    assert.equal(job.durationSeconds, 3600);
+    // A second request while active returns the same job (no duplicate crawl).
+    const again = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    assert.equal(again.id, job.id);
+    await db.close();
+  });
+
+  test('requestCancelHistoryJob cancels a queued job immediately', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    const canceled = await db.groups.requestCancelHistoryJob(job.id);
+    assert.equal(canceled?.status, 'canceled');
+    // A canceled queued job is not claimable.
+    assert.equal(await db.groups.claimNextHistoryJob('acc1'), undefined);
+    await db.close();
+  });
+
+  test('requestCancelHistoryJob flips a running job to canceling, then markHistoryJobCanceled seals it', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimNextHistoryJob('acc1');
+    const asking = await db.groups.requestCancelHistoryJob(job.id);
+    assert.equal(asking?.status, 'canceling');
+    assert.equal(await db.groups.getHistoryJobStatus(job.id), 'canceling');
+
+    const sealed = await db.groups.markHistoryJobCanceled(job.id, { fetchedCount: 40, savedCount: 25, cursorMid: '123' });
+    assert.equal(sealed?.status, 'canceled');
+    assert.equal(sealed?.fetchedCount, 40);
+    assert.equal(sealed?.savedCount, 25);
+    await db.close();
+  });
+
+  test('resetRunningJobs re-queues running jobs and seals canceling ones', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.groups.upsertGroup('acc1', 'g2', 'G2');
+    const running = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    const firstClaim = await db.groups.claimNextHistoryJob('acc1'); // g1 → running
+    const originalStartedAt = firstClaim?.startedAt;
+    const canceling = await db.groups.enqueueBackfillJob('acc1', 'g2');
+    await db.groups.claimNextHistoryJob('acc1'); // g2 → running
+    await db.groups.requestCancelHistoryJob(canceling.id); // g2 → canceling
+
+    await db.groups.resetRunningJobs('acc1');
+    assert.equal(await db.groups.getHistoryJobStatus(running.id), 'queued');
+    assert.equal(await db.groups.getHistoryJobStatus(canceling.id), 'canceled');
+    assert.equal((await db.groups.getHistoryJob(running.id))?.startedAt, originalStartedAt);
+    const resumed = await db.groups.claimNextHistoryJob('acc1');
+    assert.equal(resumed?.id, running.id);
+    assert.equal(resumed?.startedAt, originalStartedAt);
     await db.close();
   });
 });

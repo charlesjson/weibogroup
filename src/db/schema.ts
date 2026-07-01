@@ -143,6 +143,8 @@ export const historyJobs = pgTable(
     jobKind: text('job_kind').notNull().default('manual'),
     requestCount: integer('request_count').notNull().default(20),
     requestedPages: integer('requested_pages').notNull().default(1),
+    intervalSeconds: integer('interval_seconds').notNull().default(6),
+    durationSeconds: integer('duration_seconds').notNull().default(0),
     fetchedCount: integer('fetched_count').notNull().default(0),
     savedCount: integer('saved_count').notNull().default(0),
     exhausted: integer('exhausted').notNull().default(0),

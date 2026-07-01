@@ -4,6 +4,7 @@ import { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import { queryGroupMessages } from '../../weibo/api.js';
 import { compareMessageId } from '../../utils/message-id.js';
+import { sleep } from '../../utils/navigation.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import { persistMessages, publishLatestUpdate } from './messages.js';
@@ -11,6 +12,34 @@ import type { ResolvedGroup, RuntimeAccount } from './types.js';
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
   return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);
+}
+
+export function historyJobDeadlineMs(startedAt: number | undefined, durationSeconds: number): number | undefined {
+  if (!startedAt || durationSeconds <= 0) return undefined;
+  return (startedAt + durationSeconds) * 1000;
+}
+
+type HistoryJobWaitResult = 'elapsed' | 'canceled' | 'duration' | 'shutdown';
+
+async function waitForHistoryJobInterval(
+  db: ChatDatabase,
+  jobId: number,
+  delayMs: number,
+  deadlineMs: number | undefined,
+  shouldStop: () => boolean,
+): Promise<HistoryJobWaitResult> {
+  const intervalDeadline = Date.now() + delayMs;
+  while (Date.now() < intervalDeadline) {
+    if (shouldStop()) return 'shutdown';
+    if (deadlineMs !== undefined && Date.now() >= deadlineMs) return 'duration';
+    if (await db.groups.getHistoryJobStatus(jobId) === 'canceling') return 'canceled';
+    const nextCheckAt = Math.min(intervalDeadline, deadlineMs ?? Number.MAX_SAFE_INTEGER);
+    await sleep(Math.min(500, Math.max(0, nextCheckAt - Date.now())));
+  }
+  if (shouldStop()) return 'shutdown';
+  if (deadlineMs !== undefined && Date.now() >= deadlineMs) return 'duration';
+  if (await db.groups.getHistoryJobStatus(jobId) === 'canceling') return 'canceled';
+  return 'elapsed';
 }
 
 export async function crawlHistory(
@@ -90,7 +119,7 @@ async function publishHistoryJobUpdate(
     id: number;
     accountId: string;
     groupId: string;
-    status: 'queued' | 'running' | 'succeeded' | 'failed';
+    status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
     fetchedCount: number;
     savedCount: number;
     exhausted: boolean;
@@ -134,11 +163,22 @@ export async function processHistoryJobs(
       name: String(groupRow?.name ?? job.groupId),
     };
     const state = await db.groups.getState(account.id, group.id);
-    let cursor = job.cursorMid || state.oldestMid || await db.messages.oldestMessageId(account.id, group.id) || '0';
-    let fetchedCount = 0;
-    let savedCount = 0;
+    const oldestStoredMid = await db.messages.oldestMessageId(account.id, group.id);
+    const backfillCursor = job.cursorMid && state.oldestMid
+      ? (compareMessageId(job.cursorMid, state.oldestMid) <= 0 ? job.cursorMid : state.oldestMid)
+      : state.oldestMid || job.cursorMid;
+    let cursor = (
+      job.jobKind === 'backfill'
+        ? backfillCursor
+        : job.cursorMid || state.oldestMid
+    ) || oldestStoredMid || '0';
+    let fetchedCount = job.fetchedCount;
+    let savedCount = job.savedCount;
     let exhausted = false;
+    let canceled = false;
+    let durationReached = false;
     let lastLastMessageTime: number | undefined;
+    const deadlineMs = historyJobDeadlineMs(job.startedAt, job.durationSeconds);
 
     const jobLog = log.child({ jobId: job.id, jobKind: job.jobKind });
     try {
@@ -148,16 +188,28 @@ export async function processHistoryJobs(
         accountId: account.id,
         groupId: group.id,
         status: 'running',
-        fetchedCount: 0,
-        savedCount: 0,
+        fetchedCount,
+        savedCount,
         exhausted: false,
         cursorMid: cursor,
       });
 
-      // catchup jobs run until targetMid is reached, ignoring requestedPages.
-      const maxPages = job.jobKind === 'catchup' ? Number.MAX_SAFE_INTEGER : job.requestedPages;
+      // catchup + backfill run until the target/beginning is reached, ignoring requestedPages.
+      const unbounded = job.jobKind === 'catchup' || job.jobKind === 'backfill';
+      const maxPages = unbounded ? Number.MAX_SAFE_INTEGER : job.requestedPages;
       for (let pageNo = 0; pageNo < maxPages; pageNo += 1) {
-        if (shouldStop()) break;
+        // A collector shutdown must leave the job resumable, not mark it complete.
+        if (shouldStop()) return;
+        if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+          durationReached = true;
+          break;
+        }
+        // The operator's "stop" button flips a running job to `canceling`. Notice it
+        // between pages and bail gracefully — the current page's data is already saved.
+        if (await db.groups.getHistoryJobStatus(job.id) === 'canceling') {
+          canceled = true;
+          break;
+        }
         let result = await queryGroupMessages(page, group.id, cursor, job.requestCount);
         let messages = result.messages || [];
         if (!messages.length && job.requestCount !== 30) {
@@ -175,6 +227,14 @@ export async function processHistoryJobs(
         lastLastMessageTime = p.lastMessageTime;
         jobLog.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history job page');
 
+        // Store every completed page so polling/WebSocket clients can display
+        // live counts and interrupted jobs can resume from the latest cursor.
+        await db.groups.updateHistoryJobProgress(job.id, {
+          fetchedCount,
+          savedCount,
+          cursorMid: p.oldestMid || cursor,
+        });
+
         if (!p.oldestMid || p.oldestMid === cursor) {
           exhausted = true;
           cursor = p.oldestMid || cursor;
@@ -191,8 +251,6 @@ export async function processHistoryJobs(
         cursor = p.oldestMid;
 
         if (job.jobKind === 'catchup') {
-          // Track cursor in the job row itself (crash-safe) and update session_oldest.
-          await db.groups.updateHistoryJobCursor(job.id, cursor);
           if (job.sessionId != null) await db.groups.updateSessionOldest(job.sessionId, cursor);
         } else {
           await db.groups.updateState(group.accountId, group.id, {
@@ -201,7 +259,39 @@ export async function processHistoryJobs(
           });
         }
 
-        if (pageNo + 1 < job.requestedPages) await page.waitForTimeout(1200);
+        const delayMs = job.jobKind === 'backfill'
+          ? Math.max(1, job.intervalSeconds) * 1000
+          : (pageNo + 1 < job.requestedPages ? 1200 : 0);
+        if (delayMs > 0) {
+          const waitResult = await waitForHistoryJobInterval(db, job.id, delayMs, deadlineMs, shouldStop);
+          if (waitResult === 'shutdown') return;
+          if (waitResult === 'canceled') {
+            canceled = true;
+            break;
+          }
+          if (waitResult === 'duration') {
+            durationReached = true;
+            break;
+          }
+        }
+      }
+
+      // Cancellation can arrive while the last API request/database write is in
+      // flight, including on the page that exhausts history. Let the operator's
+      // explicit stop win instead of overwriting `canceling` with `succeeded`.
+      if (shouldStop()) return;
+      if (!canceled && await db.groups.getHistoryJobStatus(job.id) === 'canceling') {
+        canceled = true;
+      }
+
+      if (canceled) {
+        const stopped = await db.groups.markHistoryJobCanceled(job.id, { fetchedCount, savedCount, cursorMid: cursor });
+        if (stopped) {
+          await publishHistoryJobUpdate(publisher, stopped);
+          jobLog.info({ fetched: fetchedCount, saved: savedCount, cursor }, 'history job canceled by operator');
+        }
+        await page.waitForTimeout(800);
+        continue;
       }
 
       const completed = await db.groups.completeHistoryJob(job.id, {
@@ -210,6 +300,9 @@ export async function processHistoryJobs(
         exhausted,
         cursorMid: cursor,
       });
+      if (durationReached) {
+        jobLog.info({ fetched: fetchedCount, saved: savedCount, durationSeconds: job.durationSeconds }, 'history job duration reached');
+      }
 
       // For catch-up jobs: seal gap_filled_at so findGaps() stops treating this pair as a gap.
       if (job.jobKind === 'catchup' && exhausted && job.sessionId != null) {

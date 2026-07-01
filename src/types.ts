@@ -20,7 +20,7 @@ export interface HistoryJobUpdateEvent {
   id: number;
   accountId: string;
   groupId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
   fetchedCount?: number;
   savedCount?: number;
   exhausted?: boolean;
@@ -86,9 +86,12 @@ export interface ApiHistoryJob {
   id: number;
   accountId: string;
   groupId: string;
-  status: 'queued' | 'running' | 'succeeded' | 'failed';
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
+  jobKind: string;
   requestCount: number;
   requestedPages: number;
+  intervalSeconds: number;
+  durationSeconds: number;
   fetchedCount: number;
   savedCount: number;
   exhausted: boolean;

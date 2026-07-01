@@ -6,6 +6,18 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **History backfill from the UI, with a stop button.** The "任务记录" (Jobs) tab now
+  has a start bar to pick an account + group and launch a deep history backfill —
+  the same walk-back-to-the-beginning crawl as `npm run history --group …`, but run
+  by the collector on the live session. Each active job has a **停止** button that
+  gracefully stops it (finishes the current page — no data lost — then seals the job
+  as `canceled`), the equivalent of Ctrl+C. Backfill is a new `history_jobs` kind that
+  runs unbounded with patient pacing; cancellation is a new `canceling`/`canceled`
+  job state the collector checks between pages. Progress is persisted per page, so a
+  stopped or crashed backfill resumes exactly where it left off. New routes:
+  `POST /api/history/jobs/backfill` and `POST /api/history/jobs/:id/cancel`.
+  The launch form also supports per-job batch size, page interval, and maximum
+  duration; interval waits remain interruptible from the web stop button.
 - **One-click account onboarding.** A new "添加账号" button in the admin UI opens
   a modal that logs into Weibo by **QR scan** or **phone + SMS code** — no more
   hand-run login scripts or pre-baked profile directories. The collector drives a

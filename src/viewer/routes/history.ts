@@ -63,4 +63,61 @@ export function registerHistoryRoutes(
     });
     return { ok: true, job };
   });
+
+  // Deep backfill: walk a designated group's history back to the beginning, like
+  // `npm run history --group …`. Runs in the collector until exhausted or stopped.
+  app.post('/api/history/jobs/backfill', {
+    schema: {
+      body: {
+        type: 'object', required: ['accountId', 'groupId'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 },
+          groupId: { type: 'string', minLength: 1 },
+          count: { type: 'number', minimum: 1, maximum: 100 },
+          intervalSeconds: { type: 'integer', minimum: 1, maximum: 3600 },
+          durationMinutes: { type: 'integer', minimum: 0, maximum: 10080 },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId, groupId, count, intervalSeconds, durationMinutes } = request.body as Record<string, unknown>;
+    const requestCount = parseLimit(count, 20, 100);
+    const interval = parseLimit(intervalSeconds, 6, 3600);
+    const duration = Math.max(0, Math.min(Math.floor(Number(durationMinutes ?? 0)), 10080)) * 60;
+    rootLogger.info({ accountId, groupId, count: requestCount, intervalSeconds: interval, durationSeconds: duration }, 'history backfill enqueued');
+    const job = await context.db.groups.enqueueBackfillJob(String(accountId), String(groupId), {
+      requestCount,
+      intervalSeconds: interval,
+      durationSeconds: duration,
+    });
+    broadcast({
+      type: 'history-job-updated',
+      id: job.id, accountId: job.accountId, groupId: job.groupId,
+      status: job.status, fetchedCount: job.fetchedCount,
+      savedCount: job.savedCount, exhausted: job.exhausted,
+      cursorMid: job.cursorMid, error: job.error,
+    });
+    return { ok: true, job };
+  });
+
+  // Stop a running/queued job — the "Ctrl+C" equivalent. The collector finishes the
+  // current page (no data loss) and seals the job as canceled.
+  app.post('/api/history/jobs/:id/cancel', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+    },
+  }, async (request, reply) => {
+    const id = Number((request.params as Record<string, string>).id);
+    const job = await context.db.groups.requestCancelHistoryJob(id);
+    if (!job) return reply.code(404).send({ error: 'job not found' });
+    rootLogger.info({ id, status: job.status }, 'history job cancel requested');
+    broadcast({
+      type: 'history-job-updated',
+      id: job.id, accountId: job.accountId, groupId: job.groupId,
+      status: job.status, fetchedCount: job.fetchedCount,
+      savedCount: job.savedCount, exhausted: job.exhausted,
+      cursorMid: job.cursorMid, error: job.error,
+    });
+    return { ok: true, job };
+  });
 }

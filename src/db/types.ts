@@ -149,7 +149,7 @@ export interface GroupRealtimeState {
   messageCount: number;
 }
 
-export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
 
 export interface HistoryJobRecord {
   id: number;
@@ -159,6 +159,8 @@ export interface HistoryJobRecord {
   jobKind: string;
   requestCount: number;
   requestedPages: number;
+  intervalSeconds: number;
+  durationSeconds: number;
   fetchedCount: number;
   savedCount: number;
   exhausted: boolean;
@@ -222,6 +224,8 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     jobKind: row.jobKind == null ? 'manual' : String(row.jobKind),
     requestCount: Number(row.requestCount || 0),
     requestedPages: Number(row.requestedPages || 0),
+    intervalSeconds: Number(row.intervalSeconds ?? 6),
+    durationSeconds: Number(row.durationSeconds ?? 0),
     fetchedCount: Number(row.fetchedCount || 0),
     savedCount: Number(row.savedCount || 0),
     exhausted: Number(row.exhausted || 0) !== 0,
