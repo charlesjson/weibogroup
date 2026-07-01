@@ -92,6 +92,20 @@
       "when": 1790300000000,
       "tag": "0012_repair_message_search_index",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1790300100000,
+      "tag": "0013_account_onboarding_sessions",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1790300200000,
+      "tag": "0014_telegram_admin_chat_ids",
+      "breakpoints": true
     }
   ]
 }

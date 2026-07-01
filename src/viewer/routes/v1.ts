@@ -1,0 +1,282 @@
+import type { FastifyInstance } from 'fastify';
+import type { RealtimeEvent } from '../../types.js';
+import { rootLogger } from '../../logger.js';
+import { buildWordCloud } from '../../services/wordcloud.js';
+import type { ViewerContext } from '../context.js';
+import {
+  compactMessages, parseLimit, parseSafeInt, withActiveFlag, dayStartEpoch, dayEndEpoch,
+} from '../services/common.js';
+import { buildMessageExport, exportFilenameBase, type ExportFormat } from '../services/export.js';
+import { sendGroupTextMessage } from '../services/weibo/client.js';
+
+// Response items are documented as open objects so fast-json-stringify never
+// strips the rich message/user fields the query endpoints return.
+const openObject = { type: 'object' as const, additionalProperties: true };
+const errorObject = { type: 'object' as const, properties: { error: { type: 'string' as const } } };
+const arrayOf = (key: string) => ({
+  type: 'object' as const,
+  properties: { [key]: { type: 'array' as const, items: openObject } },
+});
+
+const MAX_CONTENT_LENGTH = 5000;
+
+/**
+ * Versioned, resource-oriented REST surface for external data queries. Reuses
+ * the same repositories as the legacy `/api/*` routes (which remain as the UI's
+ * backing API) but adds OpenAPI tags + response schemas for the docs at /api/docs.
+ */
+export function registerV1Routes(
+  app: FastifyInstance,
+  context: ViewerContext,
+  broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
+): void {
+  const db = context.db;
+
+  // ── Accounts & groups ──────────────────────────────────────────────────────
+  app.get('/api/v1/accounts', {
+    schema: { tags: ['accounts'], summary: 'List monitored accounts', response: { 200: arrayOf('accounts') } },
+  }, async () => ({ accounts: await db.accounts.listAccounts() }));
+
+  app.get('/api/v1/accounts/:accountId/groups', {
+    schema: {
+      tags: ['accounts'], summary: 'List an account\'s groups',
+      params: { type: 'object', required: ['accountId'], properties: { accountId: { type: 'string' } } },
+      response: { 200: arrayOf('groups') },
+    },
+  }, async (request) => {
+    const { accountId } = request.params as Record<string, string>;
+    return { groups: withActiveFlag(context, await db.groups.listGroups(decodeURIComponent(accountId))) };
+  });
+
+  app.get('/api/v1/groups', {
+    schema: {
+      tags: ['accounts'], summary: 'List groups (optionally filtered by account)',
+      querystring: { type: 'object', properties: { accountId: { type: 'string' } } },
+      response: { 200: arrayOf('groups') },
+    },
+  }, async (request) => {
+    const { accountId } = (request.query || {}) as Record<string, string | undefined>;
+    return { groups: withActiveFlag(context, await db.groups.listGroups(accountId || undefined)) };
+  });
+
+  app.get('/api/v1/accounts/:accountId/groups/:groupId/members', {
+    schema: {
+      tags: ['users'], summary: 'List a group\'s members',
+      params: {
+        type: 'object', required: ['accountId', 'groupId'],
+        properties: { accountId: { type: 'string' }, groupId: { type: 'string' } },
+      },
+      querystring: {
+        type: 'object',
+        properties: { limit: { type: 'string', pattern: '^\\d+$' }, offset: { type: 'string', pattern: '^\\d+$' } },
+      },
+      response: { 200: { type: 'object', properties: { members: { type: 'array', items: openObject }, total: { type: 'integer' } } } },
+    },
+  }, async (request) => {
+    const { accountId, groupId } = request.params as Record<string, string>;
+    const { limit, offset } = (request.query || {}) as Record<string, string | undefined>;
+    const aid = decodeURIComponent(accountId);
+    const gid = decodeURIComponent(groupId);
+    const members = await db.users.listUserProfiles({ accountId: aid, groupId: gid, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0) });
+    const total = await db.users.getGroupMemberCount(aid, gid);
+    return { members, total };
+  });
+
+  // ── Messages ───────────────────────────────────────────────────────────────
+  app.get('/api/v1/messages', {
+    schema: {
+      tags: ['messages'], summary: 'List / search messages',
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
+          q: { type: 'string', description: 'Full-text search over content and sender' },
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive start day (UTC)' },
+          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive end day (UTC)' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+          raw: { type: 'string', enum: ['0', '1'], description: 'Include raw_json when 1' },
+        },
+      },
+      response: { 200: arrayOf('messages') },
+    },
+  }, async (request) => {
+    const { accountId, groupId, senderUid, q, from, to, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
+    return {
+      messages: compactMessages(await db.messages.listMessages({
+        accountId: accountId || undefined, groupId: groupId || undefined,
+        senderUid: senderUid || undefined, search: q || undefined,
+        fromTs: dayStartEpoch(from), toTs: dayEndEpoch(to),
+        limit: parseLimit(limit),
+      }), raw === '1'),
+    };
+  });
+
+  app.get('/api/v1/messages/context', {
+    schema: {
+      tags: ['messages'], summary: 'Fetch messages around a target message',
+      querystring: {
+        type: 'object', required: ['accountId', 'groupId', 'messageId'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string', minLength: 1 },
+          messageId: { type: 'string', minLength: 1 },
+          before: { type: 'string', pattern: '^\\d+$' }, after: { type: 'string', pattern: '^\\d+$' },
+          raw: { type: 'string', enum: ['0', '1'] },
+        },
+      },
+      response: { 200: { type: 'object', properties: { messages: { type: 'array', items: openObject }, targetMessageId: { type: 'string' } } } },
+    },
+  }, async (request) => {
+    const { accountId, groupId, messageId, before, after, raw } = (request.query || {}) as Record<string, string | undefined>;
+    return {
+      messages: compactMessages(await db.messages.messageContext({
+        accountId: accountId!, groupId: groupId!, messageId: messageId!,
+        before: parseSafeInt(before, 30), after: parseSafeInt(after, 30),
+      }), raw === '1'),
+      targetMessageId: messageId,
+    };
+  });
+
+  app.post('/api/v1/accounts/:accountId/groups/:groupId/messages', {
+    schema: {
+      tags: ['messages'], summary: 'Send a text message to a group',
+      params: {
+        type: 'object', required: ['accountId', 'groupId'],
+        properties: { accountId: { type: 'string' }, groupId: { type: 'string' } },
+      },
+      body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_CONTENT_LENGTH } } },
+      response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
+    },
+  }, async (request) => {
+    const { accountId, groupId } = request.params as Record<string, string>;
+    const { content } = request.body as Record<string, string>;
+    const aid = decodeURIComponent(accountId);
+    const gid = decodeURIComponent(groupId);
+    rootLogger.info({ accountId: aid, groupId: gid, len: content.length }, 'v1 message send');
+    const event = await sendGroupTextMessage(context, aid, gid, content);
+    broadcast(event);
+    return { ok: true, event };
+  });
+
+  // ── Analytics ──────────────────────────────────────────────────────────────
+  app.get('/api/v1/analytics/stats', {
+    schema: { tags: ['analytics'], summary: 'Aggregate platform stats', response: { 200: openObject } },
+  }, async () => db.messages.getAdminStats());
+
+  app.get('/api/v1/analytics/user-messages', {
+    schema: {
+      tags: ['analytics'], summary: 'Per-user message counts',
+      querystring: { type: 'object', required: ['accountId'], properties: { accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string' } } },
+      response: { 200: arrayOf('users') },
+    },
+  }, async (request) => {
+    const { accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+    return { users: await db.messages.getUserMessageStats(accountId!, groupId || undefined) };
+  });
+
+  app.get('/api/v1/analytics/timeseries', {
+    schema: {
+      tags: ['analytics'], summary: 'Message volume over time',
+      querystring: {
+        type: 'object',
+        properties: { period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] }, accountId: { type: 'string' }, groupId: { type: 'string' } },
+      },
+      response: { 200: arrayOf('buckets') },
+    },
+  }, async (request) => {
+    const { period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as never) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    return { buckets: await db.messages.getMessageTimeSeries(p, accountId, groupId) };
+  });
+
+  app.get('/api/v1/analytics/keyword-stats', {
+    schema: {
+      tags: ['keywords'], summary: 'Keyword hit counts over time',
+      querystring: {
+        type: 'object', required: ['keyword'],
+        properties: {
+          keyword: { type: 'string', minLength: 1 }, period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+          accountId: { type: 'string' }, groupId: { type: 'string' },
+        },
+      },
+      response: { 200: arrayOf('buckets') },
+    },
+  }, async (request) => {
+    const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as never) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    return { buckets: await db.keywords.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
+  });
+
+  app.get('/api/v1/analytics/wordcloud', {
+    schema: {
+      tags: ['analytics'], summary: 'Top words in a group',
+      querystring: {
+        type: 'object',
+        properties: {
+          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          limit: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+      response: { 200: arrayOf('words') },
+    },
+  }, async (request) => {
+    const { accountId, groupId, senderUid, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
+    return {
+      words: await buildWordCloud(db, {
+        accountId, groupId, senderUid: senderUid || undefined,
+        fromTs: dayStartEpoch(from), toTs: dayEndEpoch(to),
+        limit: limit ? Number(limit) : 100,
+      }),
+    };
+  });
+
+  app.get('/api/v1/analytics/export', {
+    schema: {
+      tags: ['analytics'], summary: 'Export messages as CSV or XLSX',
+      querystring: {
+        type: 'object', required: ['accountId', 'groupId'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string', minLength: 1 },
+          senderUid: { type: 'string' },
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' }, to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const { accountId, groupId, senderUid, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
+    const rows = await db.messages.exportMessages({ accountId: accountId!, groupId: groupId!, senderUid: senderUid || undefined, from: dayStartEpoch(from), to: dayEndEpoch(to) });
+    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to));
+    reply.header('content-type', artifact.contentType);
+    reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
+    return reply.send(artifact.body);
+  });
+
+  // ── Onboarding (documented mirror of /api/admin/onboarding) ─────────────────
+  app.post('/api/v1/onboarding', {
+    schema: {
+      tags: ['onboarding'], summary: 'Start a browser-login onboarding session',
+      body: {
+        type: 'object', required: ['mode'],
+        properties: { mode: { type: 'string', enum: ['qr', 'sms'] }, label: { type: 'string' }, phone: { type: 'string', pattern: '^\\d{6,20}$' } },
+      },
+      response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject },
+    },
+  }, async (request, reply) => {
+    const { mode, label, phone } = request.body as { mode: 'qr' | 'sms'; label?: string; phone?: string };
+    if (mode === 'sms' && !phone) { reply.code(400); return { error: 'phone is required for SMS onboarding' }; }
+    return { session: await db.onboarding.createSession({ mode, label, phone }) };
+  });
+
+  app.get('/api/v1/onboarding/:id', {
+    schema: {
+      tags: ['onboarding'], summary: 'Poll an onboarding session',
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      response: { 200: { type: 'object', properties: { session: openObject } }, 404: errorObject },
+    },
+  }, async (request, reply) => {
+    const session = await db.onboarding.getSession(Number((request.params as { id: string }).id));
+    if (!session) { reply.code(404); return { error: 'session not found' }; }
+    return { session };
+  });
+}

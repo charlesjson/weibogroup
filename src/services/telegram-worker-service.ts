@@ -4,6 +4,7 @@ import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
 import { toProxyConfig, createAgent } from './telegram/proxy.js';
+import { COMMAND_DEFS, parseAdminChatIds, registerAdminCommands } from './telegram/commands.js';
 
 function retryDelaySec(attempts: number, errorCode?: number): number {
   if (errorCode === 429) return Math.min(30 * Math.max(1, attempts + 1), 300);
@@ -32,6 +33,8 @@ export async function startTelegramWorker(): Promise<void> {
     id: number;
     label: string;
     botToken: string;
+    chatId: string;
+    adminChatIds: string;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
@@ -56,6 +59,8 @@ export async function startTelegramWorker(): Promise<void> {
     id: number;
     label: string;
     botToken: string;
+    chatId: string;
+    adminChatIds: string;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
@@ -83,23 +88,20 @@ export async function startTelegramWorker(): Promise<void> {
 
     const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
 
-    bot.telegram.setMyCommands([
-      { command: 'help', description: '查看帮助' },
-    ]).catch((error) => {
+    const adminChatIds = parseAdminChatIds(botRow.adminChatIds);
+
+    bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
     });
 
     bot.start(async (ctx) => {
       await ctx.reply(
-        '这个 Bot 由系统托管。\nBot Token、代理和启停在 Telegram 管理页维护；推送规则、发言人监控和告警目标在 viewer 管理后台配置。\n\n发送 /help 查看说明。',
+        '这个 Bot 由系统托管。\n发送 /help 查看可用命令。关键词与推送规则可在此处（白名单会话内）或 viewer 管理后台配置。',
       );
     });
 
-    bot.help(async (ctx) => {
-      await ctx.reply(
-        '这个 Bot 不负责管理关键词或告警规则。\n这里只负责消息投递；Bot Token、代理和启停在 Telegram 管理页维护，推送规则在 viewer 管理后台配置。',
-      );
-    });
+    // Config commands (/keywords, /addkeyword, /mute, …) gated by the admin allowlist.
+    registerAdminCommands(bot, { db, botId: botRow.id, adminChatIds, log });
 
     bot.catch((error, ctx) => {
       log.error({ err: error, botId: botRow.id, updateType: ctx.updateType }, 'telegraf command error');

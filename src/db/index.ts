@@ -8,6 +8,7 @@ import { AlertRepo } from './repo/alerts.js';
 import { GroupsRepo } from './repo/groups.js';
 import { KeywordRepo } from './repo/keywords.js';
 import { MessagesRepo } from './repo/messages.js';
+import { OnboardingRepo } from './repo/onboarding.js';
 import { TelegramRepo } from './repo/telegram.js';
 import { UsersRepo } from './repo/users.js';
 
@@ -48,6 +49,7 @@ export class ChatDatabase {
   readonly groups: GroupsRepo;
   readonly keywords: KeywordRepo;
   readonly messages: MessagesRepo;
+  readonly onboarding: OnboardingRepo;
   readonly telegram: TelegramRepo;
   readonly users: UsersRepo;
 
@@ -64,6 +66,7 @@ export class ChatDatabase {
     this.users = new UsersRepo(db);
     this.keywords = new KeywordRepo(db);
     this.telegram = new TelegramRepo(db);
+    this.onboarding = new OnboardingRepo(db);
     this.alerts = new AlertRepo(db, this.pool);
   }
 

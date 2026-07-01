@@ -39,6 +39,10 @@ const STOP_WORDS = new Set([
 
 const MIN_WORD_LEN = 2;
 
+// Upper bound on messages segmented per word-cloud request. Segmentation is CPU-heavy, so we
+// cap the sample rather than process an entire group's history for a single API call.
+const WORDCLOUD_SAMPLE_LIMIT = 20_000;
+
 // ── Public API ─────────────────────────────────────────────────────────────────
 
 export interface WordEntry {
@@ -53,6 +57,8 @@ export interface WordCloudQuery {
   fromTs?: number;
   /** Epoch seconds for range end (inclusive). */
   toTs?: number;
+  /** Restrict the sample to a single sender. */
+  senderUid?: string;
   /** Max words to return (default 100). */
   limit?: number;
 }
@@ -78,11 +84,16 @@ export async function buildWordCloud(
     if (!groupId) return [];
   }
 
+  // Frequency counting is order-independent, so sample the most recent messages within the
+  // range. This bounds memory/segmentation work regardless of how busy the group is.
   const rows = await db.messages.exportMessages({
     accountId,
     groupId,
     from: opts.fromTs,
     to: opts.toTs,
+    senderUid: opts.senderUid,
+    limit: WORDCLOUD_SAMPLE_LIMIT,
+    order: 'desc',
   });
 
   const seg = segmenter();

@@ -25,6 +25,38 @@ export const accounts = pgTable('accounts', {
   updatedAt: integer('updated_at').notNull(),
 });
 
+// Onboarding hand-off between the viewer (creates a request) and the collector
+// (drives the browser login). The collector owns Playwright + the profiles
+// volume, so it claims pending rows, streams the QR back, and on success writes
+// the resulting account_id + profile_dir here for the viewer to surface.
+export const accountOnboardingSessions = pgTable(
+  'account_onboarding_sessions',
+  {
+    id: serial('id').primaryKey(),
+    label: text('label').notNull().default(''),
+    // 'qr' (scan) or 'sms' (phone + relayed verification code).
+    mode: text('mode').notNull().default('qr'),
+    // pending → launching → awaiting_scan|awaiting_code → success|failed|expired|canceled
+    status: text('status').notNull().default('pending'),
+    phone: text('phone'),
+    // SMS code relayed from the operator's phone into the modal.
+    codeInput: text('code_input'),
+    codeRequestedAt: integer('code_requested_at'),
+    // Base64 PNG data URL of the QR image, refreshed by the collector.
+    qrImage: text('qr_image'),
+    qrExpiresAt: integer('qr_expires_at'),
+    // The discovered Weibo UID + profile directory, populated on success.
+    accountId: text('account_id'),
+    profileDir: text('profile_dir'),
+    error: text('error'),
+    // Set when the collector claims the row so only one worker drives it.
+    claimedAt: integer('claimed_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('idx_onboarding_status_created').on(t.status, t.createdAt)],
+);
+
 export const groups = pgTable(
   'groups',
   {
@@ -264,6 +296,9 @@ export const telegramBots = pgTable(
     proxyPassword: text('proxy_password').notNull().default(''),
     filterAccounts: text('filter_accounts').notNull().default(''),
     filterGroups: text('filter_groups').notNull().default(''),
+    // Comma/space separated Telegram chat IDs allowed to run config commands
+    // (/addkeyword, /mute, …). Empty = no one may change config (read-only /status).
+    adminChatIds: text('admin_chat_ids').notNull().default(''),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },

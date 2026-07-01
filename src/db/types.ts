@@ -14,6 +14,35 @@ export interface StoredAccount {
   cookiesJson?: unknown;
 }
 
+export type OnboardingMode = 'qr' | 'sms';
+export type OnboardingStatus =
+  | 'pending'
+  | 'launching'
+  | 'awaiting_scan'
+  | 'awaiting_code'
+  | 'success'
+  | 'failed'
+  | 'expired'
+  | 'canceled';
+
+export interface OnboardingSession {
+  id: number;
+  label: string;
+  mode: OnboardingMode;
+  status: OnboardingStatus;
+  phone?: string;
+  codeInput?: string;
+  codeRequestedAt?: number;
+  qrImage?: string;
+  qrExpiresAt?: number;
+  accountId?: string;
+  profileDir?: string;
+  error?: string;
+  claimedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StoredUser {
   accountId: string;
   uid: string;
@@ -88,6 +117,10 @@ export interface MessageQuery {
   groupId?: string;
   search?: string;
   senderUid?: string;
+  /** Inclusive lower bound on message_time (epoch seconds). */
+  fromTs?: number;
+  /** Inclusive upper bound on message_time (epoch seconds). */
+  toTs?: number;
   limit: number;
 }
 

@@ -171,13 +171,24 @@ redisConnectTimeoutMs: 2000
 
 ## Run
 
-### First login
+### First login (recommended: admin UI)
+
+Start the viewer + collector, open `http://localhost:8787/admin`, and click
+**添加账号**. Log in by **QR scan** (Weibo App) or **phone + SMS code** in the
+modal — the collector performs the browser login headlessly, stores the profile
+in the `weibo-profiles` volume, and begins monitoring the account with no
+restart. No `config.yaml` account entry or pre-existing profile directory is
+required.
+
+<details>
+<summary>Legacy manual login (optional)</summary>
 
 ```bash
 npm run collector:headed -- --once --no-history
 ```
 
 Complete login in the browser window. Cookies are saved to the profile directory.
+</details>
 
 ### Persistent collection
 
@@ -224,6 +235,25 @@ npm run history:full -- --account <id> --group <id> --min-delay 10 --max-delay 3
 ```bash
 npm run research               # open browser, capture network traffic
 npm run probe:history          # test API with latest + older queries
+```
+
+## REST API & docs
+
+The viewer exposes a documented, versioned REST API for data queries:
+
+- **Swagger UI:** `http://localhost:8787/api/docs`
+- **OpenAPI spec:** `http://localhost:8787/api/docs/json`
+
+The resource-oriented `/api/v1/*` surface (tagged, with response schemas) covers
+accounts, groups, members, messages (list/search/context/send), analytics
+(stats, timeseries, keyword stats, word cloud, export) and onboarding. The legacy
+`/api/*` routes that back the built-in UI remain available and are also listed in
+the docs. Examples:
+
+```bash
+curl 'http://localhost:8787/api/v1/accounts'
+curl 'http://localhost:8787/api/v1/messages?groupId=<gid>&q=<term>&limit=50'
+curl 'http://localhost:8787/api/v1/analytics/wordcloud?groupId=<gid>&limit=100'
 ```
 
 ## Docker

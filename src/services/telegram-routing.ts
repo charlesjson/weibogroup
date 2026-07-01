@@ -1,3 +1,5 @@
+import { resolveTargets } from './telegram/targets.js';
+
 export interface TelegramRouteMatchInput {
   id: number;
   botId: number;
@@ -98,7 +100,9 @@ export function buildRouteMatch(
 
   if (!senderOnlyRoute && matchedKeywords.length === 0) return undefined;
 
-  const targets = parseDelimitedList(route.targetChats);
+  // Resolve free-form target lines (t.me links, @names, ids, "label (from t.me/x)")
+  // into deliverable chat_ids at job-creation time. Unusable lines are dropped.
+  const { targets } = resolveTargets(parseDelimitedList(route.targetChats));
   if (targets.length === 0) return undefined;
 
   return {

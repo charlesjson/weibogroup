@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { Account } from '../types';
+import { resolveChatTarget } from '../../../src/services/telegram/targets';
 
 defineProps<{ accounts: Account[] }>();
 
@@ -9,7 +10,13 @@ interface BotEntry {
   id: number;
   label: string;
   botToken: string;
+  chatId: string;
+  adminChatIds: string;
   enabled: number;
+  proxyType: string;
+  proxyHost: string;
+  proxyPort: number;
+  proxyUsername: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -82,6 +89,18 @@ const routesByBot = computed(() => {
 
 const botCount = computed(() => bots.value.length);
 const routeCount = computed(() => routes.value.length);
+
+// Live resolution preview for the 推送目标 textarea (keeps the operator's raw
+// text; shows what each line resolves to + warnings for unusable lines).
+const targetPreview = computed(() =>
+  routeTargetChats.value
+    .split(/[\n,]/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map(resolveChatTarget),
+);
+const targetDeliverable = computed(() => targetPreview.value.filter((t) => t.chatId));
+const targetWarnings = computed(() => targetPreview.value.filter((t) => !t.chatId));
 
 function splitMultiValue(value: string): string[] {
   return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
@@ -286,6 +305,147 @@ async function saveRoute(): Promise<void> {
   }
 }
 
+// ── Bot management (token / proxy / enable / test / delete) ──────────────────
+const botFormOpen = ref(false);
+const botEditingId = ref<number | null>(null);
+const botTestingId = ref<number | null>(null);
+
+interface BotForm {
+  label: string; botToken: string; chatId: string;
+  proxyType: string; proxyHost: string; proxyPort: string;
+  proxyUsername: string; proxyPassword: string; enabled: boolean;
+}
+
+function emptyBotForm(): BotForm {
+  return {
+    label: '', botToken: '', chatId: '',
+    proxyType: '', proxyHost: '', proxyPort: '', proxyUsername: '', proxyPassword: '', enabled: true,
+  };
+}
+
+const botForm = ref<BotForm>(emptyBotForm());
+
+function openCreateBot(): void {
+  botEditingId.value = null;
+  botForm.value = emptyBotForm();
+  botFormOpen.value = true;
+}
+
+function openEditBot(bot: BotEntry): void {
+  botEditingId.value = bot.id;
+  botForm.value = {
+    label: bot.label,
+    botToken: '', // masked from the API; leave blank to keep the stored token
+    chatId: bot.chatId ?? '',
+    proxyType: bot.proxyType ?? '',
+    proxyHost: bot.proxyHost ?? '',
+    proxyPort: bot.proxyPort ? String(bot.proxyPort) : '',
+    proxyUsername: bot.proxyUsername ?? '',
+    proxyPassword: '', // never returned; leave blank to keep the stored password
+    enabled: bot.enabled === 1,
+  };
+  botFormOpen.value = true;
+}
+
+function cancelBotForm(): void {
+  botFormOpen.value = false;
+  botEditingId.value = null;
+}
+
+async function saveBot(): Promise<void> {
+  const form = botForm.value;
+  if (!form.label.trim()) { feedback.value = '请输入 Bot 名称'; return; }
+  if (!botEditingId.value && !form.botToken.trim()) { feedback.value = '请输入 Bot Token'; return; }
+  saving.value = true;
+  try {
+    const payload: Record<string, unknown> = {
+      label: form.label.trim(),
+      chatId: form.chatId.trim(),
+      proxyType: form.proxyType,
+      proxyHost: form.proxyHost.trim(),
+      proxyPort: form.proxyPort.trim(),
+      proxyUsername: form.proxyUsername.trim(),
+      proxyPassword: form.proxyPassword,
+    };
+    // Only send token/password when the operator actually typed one (keeps stored values otherwise).
+    if (form.botToken.trim()) payload.botToken = form.botToken.trim();
+    if (botEditingId.value) {
+      payload.enabled = form.enabled;
+      await fetchJson(`/api/admin/telegram-bots/${botEditingId.value}`, {
+        method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      });
+    } else {
+      payload.botToken = form.botToken.trim();
+      await fetchJson('/api/admin/telegram-bots', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+      });
+    }
+    botFormOpen.value = false;
+    botEditingId.value = null;
+    feedback.value = 'Bot 已保存';
+    await loadConfig();
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : '保存 Bot 失败';
+  } finally {
+    saving.value = false;
+  }
+}
+
+async function toggleBotEnabled(bot: BotEntry): Promise<void> {
+  try {
+    await fetchJson(`/api/admin/telegram-bots/${bot.id}`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: bot.label, enabled: bot.enabled !== 1 }),
+    });
+    feedback.value = bot.enabled === 1 ? 'Bot 已停用' : 'Bot 已启用';
+    await loadConfig();
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : '切换 Bot 状态失败';
+  }
+}
+
+async function testBot(bot: BotEntry): Promise<void> {
+  botTestingId.value = bot.id;
+  feedback.value = '';
+  try {
+    const result = await fetchJson<{ ok: boolean; botUsername?: string; botName?: string; reason?: string; error?: string }>(
+      `/api/admin/telegram-bots/${bot.id}/test`, { method: 'POST' },
+    );
+    feedback.value = result.ok
+      ? `✅ Bot 可用：@${result.botUsername ?? ''}${result.botName ? `（${result.botName}）` : ''}`
+      : `❌ 测试失败：${result.reason || result.error || '未知错误'}`;
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : '测试 Bot 失败';
+  } finally {
+    botTestingId.value = null;
+  }
+}
+
+async function removeBot(bot: BotEntry): Promise<void> {
+  if (!confirm(`确定删除 Bot「${bot.label}」？其推送规则和投递记录也会一并删除。`)) return;
+  try {
+    await fetchJson(`/api/admin/telegram-bots/${bot.id}`, { method: 'DELETE' });
+    if (botEditingId.value === bot.id) cancelBotForm();
+    feedback.value = 'Bot 已删除';
+    await loadConfig();
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : '删除 Bot 失败';
+  }
+}
+
+async function saveAdminChatIds(bot: BotEntry): Promise<void> {
+  try {
+    await fetchJson(`/api/admin/telegram-bots/${bot.id}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ label: bot.label, adminChatIds: bot.adminChatIds ?? '' }),
+    });
+    feedback.value = '已保存命令白名单';
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : '保存白名单失败';
+  }
+}
+
 async function removeRoute(routeId: number): Promise<void> {
   if (!confirm('确定删除这条推送规则？')) return;
   try {
@@ -304,20 +464,66 @@ onMounted(loadConfig);
   <div class="tg-config">
     <div class="tg-hero">
       <div class="hero-copy">
-        <div class="tg-kicker">Telegram 路由配置</div>
-        <h2>viewer 只配置命中规则、Bot 归属和推送目标</h2>
-        <p>Bot Token、代理和启停请在独立的 Telegram Bot 管理页维护。这里负责配置哪些关键词或指定发言人命中哪个 Bot，并推送到哪个频道或群组。</p>
+        <div class="tg-kicker">Telegram 配置</div>
+        <h2>管理 Bot 与推送规则</h2>
+        <p>在这里添加 Telegram Bot（Token、代理、启停、连通性测试），并配置哪些关键词或指定发言人命中哪个 Bot、推送到哪个频道或群组。</p>
       </div>
       <div class="hero-side">
         <div class="tg-stats">
           <div><strong>{{ botCount }}</strong><span>Bot</span></div>
           <div><strong>{{ routeCount }}</strong><span>规则</span></div>
         </div>
-        <a class="manage-link" href="/">打开 Bot 管理</a>
+        <button class="tg-btn" @click="openCreateBot">+ 添加 Bot</button>
       </div>
     </div>
 
     <div v-if="feedback" class="feedback">{{ feedback }}</div>
+
+    <section v-if="botFormOpen" class="panel bot-editor">
+      <div class="panel-title">{{ botEditingId ? '编辑 Bot' : '添加 Bot' }}</div>
+      <div class="editor-grid">
+        <label class="field-label" for="bot-label">名称</label>
+        <div class="field-body">
+          <input id="bot-label" v-model="botForm.label" class="tg-input wide" placeholder="给这个 Bot 起个名字" />
+        </div>
+
+        <label class="field-label" for="bot-token">Bot Token</label>
+        <div class="field-body">
+          <input id="bot-token" v-model="botForm.botToken" class="tg-input wide" autocomplete="off"
+                 :placeholder="botEditingId ? '留空则不修改已保存的 Token' : '从 @BotFather 获取的 Token'" />
+        </div>
+
+        <label class="field-label" for="bot-chat">默认 Chat ID</label>
+        <div class="field-body">
+          <input id="bot-chat" v-model="botForm.chatId" class="tg-input wide" placeholder="可选，默认推送目标 chat id" />
+        </div>
+
+        <label class="field-label" for="bot-proxy-type">代理</label>
+        <div class="field-body">
+          <div class="row field-inline">
+            <select id="bot-proxy-type" v-model="botForm.proxyType" class="tg-input">
+              <option value="">不使用代理</option>
+              <option value="http">HTTP</option>
+              <option value="socks5">SOCKS5</option>
+            </select>
+            <label v-if="botEditingId" class="checkbox"><input v-model="botForm.enabled" type="checkbox" /> 启用</label>
+          </div>
+          <div v-if="botForm.proxyType" class="row">
+            <input v-model="botForm.proxyHost" class="tg-input" placeholder="代理主机" />
+            <input v-model="botForm.proxyPort" class="tg-input" placeholder="端口" style="max-width:120px" />
+          </div>
+          <div v-if="botForm.proxyType" class="row">
+            <input v-model="botForm.proxyUsername" class="tg-input" placeholder="用户名（可选）" autocomplete="off" />
+            <input v-model="botForm.proxyPassword" type="password" class="tg-input"
+                   :placeholder="botEditingId ? '密码（留空不修改）' : '密码（可选）'" autocomplete="off" />
+          </div>
+        </div>
+      </div>
+      <div class="row actions">
+        <button class="tg-btn" :disabled="saving" @click="saveBot">{{ saving ? '保存中…' : '保存 Bot' }}</button>
+        <button class="tg-btn ghost" @click="cancelBotForm">取消</button>
+      </div>
+    </section>
 
     <section class="panel delivery-panel">
       <div class="section-head">
@@ -359,9 +565,8 @@ onMounted(loadConfig);
 
     <div v-if="loading" class="empty">加载中…</div>
     <div v-else-if="!bots.length" class="empty">
-      还没有配置 Telegram Bot。先去
-      <a href="/">Bot 管理页</a>
-      添加 Bot，再回来配置推送规则。
+      还没有配置 Telegram Bot。
+      <button class="tg-btn ghost inline-btn" @click="openCreateBot">+ 添加第一个 Bot</button>
     </div>
 
     <div v-else class="bot-list">
@@ -376,7 +581,29 @@ onMounted(loadConfig);
             <div class="muted">规则 {{ routesByBot.get(bot.id)?.length ?? 0 }} · 创建于 {{ formatTime(bot.createdAt) }}</div>
           </div>
           <div class="row actions">
+            <button class="tg-btn ghost" :disabled="botTestingId === bot.id" @click="testBot(bot)">
+              {{ botTestingId === bot.id ? '测试中…' : '测试' }}
+            </button>
+            <button class="tg-btn ghost" @click="toggleBotEnabled(bot)">{{ bot.enabled ? '停用' : '启用' }}</button>
+            <button class="tg-btn ghost" @click="openEditBot(bot)">编辑</button>
+            <button class="tg-btn danger" @click="removeBot(bot)">删除</button>
             <button class="tg-btn" @click="openCreateRoute(bot.id)">新增规则</button>
+          </div>
+        </div>
+
+        <div class="admin-allowlist">
+          <label :for="`admins-${bot.id}`" class="admin-allowlist-label">
+            命令白名单 chat id
+            <span class="muted">（可运行 /addkeyword、/mute 等；留空则仅 /status 可用）</span>
+          </label>
+          <div class="row">
+            <input
+              :id="`admins-${bot.id}`"
+              v-model="bot.adminChatIds"
+              class="tg-input wide"
+              placeholder="chat id，逗号或空格分隔"
+            />
+            <button class="tg-btn ghost" @click="saveAdminChatIds(bot)">保存白名单</button>
           </div>
         </div>
 
@@ -416,7 +643,25 @@ onMounted(loadConfig);
 
             <label class="field-label" for="route-targets">推送目标</label>
             <div class="field-body">
-              <textarea id="route-targets" v-model="routeTargetChats" class="tg-input area" placeholder="每行一个 chat id 或 @channel"></textarea>
+              <textarea
+                id="route-targets"
+                v-model="routeTargetChats"
+                class="tg-input area"
+                placeholder="每行一个目标，支持：&#10;  https://t.me/mychannel&#10;  @mychannel&#10;  -1001234567890&#10;  客服群 (from t.me/mychannel)"
+              ></textarea>
+              <div v-if="targetPreview.length" class="target-preview">
+                <div v-if="targetDeliverable.length" class="preview-line ok">
+                  <strong>将推送到 {{ targetDeliverable.length }} 个目标：</strong>
+                  <span v-for="(t, i) in targetDeliverable" :key="`ok-${i}`" class="chip">{{ t.chatId }}</span>
+                </div>
+                <div v-for="(t, i) in targetWarnings" :key="`warn-${i}`" class="preview-line warn">
+                  ⚠️ 「{{ t.raw }}」{{ t.warning }}
+                </div>
+              </div>
+              <div class="muted">
+                支持 t.me 链接、@频道、数字 chat id，可加备注（如 `客服群 (from t.me/xxxx)`）。
+                Bot 需已加入目标群/频道；推送给用户需填数字 id 且对方先 /start 本 Bot；邀请链接（t.me/+…）不可用。
+              </div>
             </div>
 
             <label class="field-label" for="route-conditions">命中条件</label>
@@ -590,6 +835,17 @@ onMounted(loadConfig);
 
 .tg-input.wide { flex: 1 1 320px; }
 
+.admin-allowlist {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 10px;
+  padding: 10px 12px;
+  border: 1px dashed var(--color-line);
+  border-radius: 10px;
+  background: var(--color-wash);
+}
+.admin-allowlist-label { font-size: 12px; font-weight: 700; color: var(--color-ink); }
+
 .area {
   min-height: 88px;
   width: 100%;
@@ -671,6 +927,34 @@ onMounted(loadConfig);
 
 .empty-inline {
   padding: 4px 0;
+}
+
+.inline-btn {
+  margin-left: 8px;
+  padding: 6px 12px;
+}
+
+.bot-editor { display: grid; gap: 12px; }
+
+.target-preview {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--color-wash);
+  border: 1px solid var(--color-line);
+}
+.preview-line { font-size: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.preview-line.ok { color: var(--color-ink); }
+.preview-line.warn { color: var(--color-danger); }
+.chip {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-family: monospace;
+  font-size: 12px;
 }
 
 .checkbox {

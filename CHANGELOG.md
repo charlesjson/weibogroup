@@ -2,6 +2,69 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-01]
+
+### Added
+
+- **One-click account onboarding.** A new "添加账号" button in the admin UI opens
+  a modal that logs into Weibo by **QR scan** or **phone + SMS code** — no more
+  hand-run login scripts or pre-baked profile directories. The collector drives a
+  headless Chromium login (`src/services/collector/onboarding.ts`), streams the QR
+  back to the modal, and on success stores the profile in the `weibo-profiles`
+  volume and starts monitoring the account **with no restart**.
+- **Runtime account supervisor** (`src/services/collector/supervisor.ts`) that
+  keeps one crash-recovery worker per enabled account and reconciles against the
+  database, so accounts added via onboarding or toggled in the UI start/stop live.
+- **Onboarding REST endpoints** (`/api/admin/onboarding…`) and repo
+  (`account_onboarding_sessions` table + `OnboardingRepo`) coordinating the
+  viewer↔collector login hand-off.
+- **Login recon doc** (`LOGIN_FLOW.md`) capturing the real weibo.com login
+  selectors and signals, produced by `scripts/analyze-login.ts`.
+- **Richer queries & export.** Message search now accepts a `from`/`to` date range;
+  the word cloud and message export accept a `senderUid` filter (per-user analysis);
+  and export adds a **JSON** format alongside CSV/XLSX (selectable in the export UI).
+- **Flexible push targets.** Route delivery targets now accept t.me links, `@names`,
+  numeric chat ids, and annotated forms like `客服群 (from t.me/xxxx)` — resolved to
+  deliverable chat_ids at send time via a shared, dependency-free parser
+  (`src/services/telegram/targets.ts`). The route editor shows a live preview of what
+  each line resolves to and warns about unusable inputs (invite links, user-by-@).
+- **Telegram Bot management UI.** The "Telegram 配置" tab now manages bots directly —
+  add/edit (token, default chat id, proxy), enable/disable, connectivity **test**, and
+  delete — using the existing `/api/admin/telegram-bots` endpoints. Removed the dead
+  links to a non-existent standalone "Bot 管理页"; bot management is embedded in the
+  viewer alongside routes and the command allowlist (no separate service).
+- **Fixed: partial bot PATCH wiped the default chat id.** The bot update route always
+  sent `chatId`, so toggling enable/disable or saving the command allowlist blanked the
+  stored `chatId`. It's now only written when the client sends it.
+- **Telegram-driven config.** Bots now accept commands from an allowlisted chat
+  (`telegram_bots.admin_chat_ids`): `/keywords`, `/addkeyword`, `/delkeyword`,
+  `/routes`, `/mute`, `/unmute`, plus an open `/status`. The allowlist is editable
+  per-bot in the Telegram config UI. Command handlers live in
+  `src/services/telegram/commands.ts` and write through the existing repos.
+- **Documented REST API.** A versioned, resource-oriented `/api/v1/*` surface
+  (accounts, groups, members, messages, analytics, onboarding) with response
+  schemas, plus OpenAPI docs via `@fastify/swagger` at `/api/docs`. Existing
+  `/api/*` routes are retained as aliases and also appear in the spec.
+
+### Changed
+
+- **Profiles are now dynamic.** The collector uses a named `weibo-profiles`
+  Docker volume with one auto-generated profile per account (`/app/profiles/<uid>`)
+  instead of host-bound, hard-coded `profileDir`s. `config.yaml` accounts are now
+  optional/legacy — an empty accounts list is valid and the collector idles until
+  an account is onboarded.
+
+### Fixed
+
+- **Test discovery.** `npm test`'s glob only matched one directory level, silently
+  skipping `src/services/collector/*.test.ts`. Switched to Node's recursive glob so
+  all suites run (155 → 176 tests).
+- **Word-cloud dynamic import.** The admin word-cloud route imported the segmenter
+  module on every request; it is now a static top-level import.
+- **Admin layout width.** The admin main panel (`.admin-main`) lacked `flex: 1`, so
+  every tab's content stopped ~300px short of the right edge, wasting horizontal
+  space. It now fills the row; charts, tables and the word cloud use the full width.
+
 ## [2026-06-29]
 
 ### Changed

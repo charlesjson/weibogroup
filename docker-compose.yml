@@ -40,11 +40,14 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: collector
       LOG_DIR: /app/logs
+      # Per-account browser profiles are created dynamically by the onboarding
+      # flow and persist in the weibo-profiles volume (no host hard-coding).
+      WEIBO_PROFILES_DIR: /app/profiles
     command: ["node", "--import", "tsx", "src/app/collector.ts", "--no-history"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
-      - ./profiles:/app/profiles
+      - weibo-profiles:/app/profiles
       - ./logs/collector:/app/logs
 
   viewer:
@@ -120,3 +123,4 @@ services:
 volumes:
   postgres-data:
   logs-nginx:
+  weibo-profiles:

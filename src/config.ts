@@ -56,6 +56,10 @@ export function loadConfig(path?: string): AppConfig {
   const text = readFileSync(resolved, 'utf8');
   const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig>;
 
+  // Accounts are now sourced primarily from the database (created via browser
+  // onboarding). A config-defined account is optional / legacy: it seeds the DB
+  // on first run. An empty list is valid — the collector idles until an account
+  // is onboarded through the admin UI.
   const accounts = raw.accounts?.length
     ? raw.accounts
     : raw.targetGroups?.length
@@ -68,15 +72,7 @@ export function loadConfig(path?: string): AppConfig {
             targetGroups: raw.targetGroups,
           },
         ]
-      : undefined;
-
-  if (!accounts || !accounts.length) {
-    const pathHint = resolved ? ` (loaded from ${resolved})` : '';
-    throw new Error(
-      `No accounts configured${pathHint}. ` +
-        'Define at least one account with targetGroups in your config file.',
-    );
-  }
+      : [];
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',

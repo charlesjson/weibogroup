@@ -33,6 +33,10 @@ import { classifyMessage } from '../../weibo/classifier.js';
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
 
+// Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
+// date range is requested on a high-traffic group (word cloud / export downloads).
+const EXPORT_MAX_ROWS = 100_000;
+
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
   return message.messageType === 344
     && message.subType === 101
@@ -299,6 +303,8 @@ export class MessagesRepo {
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
     if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
+    if (query.fromTs != null) conditions.push(gte(messages.messageTime, query.fromTs));
+    if (query.toTs != null) conditions.push(lte(messages.messageTime, query.toTs));
     if (query.search?.trim()) {
       const parsed = parseSearchQuery(query.search);
       for (const senderTerm of parsed.senderTerms) {
@@ -484,6 +490,12 @@ export class MessagesRepo {
 
   async exportMessages(opts: {
     accountId: string; groupId: string; from?: number; to?: number;
+    /** Restrict to a single sender (word cloud / export "by user"). */
+    senderUid?: string;
+    /** Cap the number of rows loaded into memory. Guards against OOM on high-traffic groups. */
+    limit?: number;
+    /** 'asc' (chronological, default) for exports; 'desc' to sample the most recent rows. */
+    order?: 'asc' | 'desc';
   }): Promise<Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }>> {
     const conditions: (SQL<unknown> | undefined)[] = [
       eq(messages.isDeleted, 0),
@@ -492,6 +504,14 @@ export class MessagesRepo {
     ];
     if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
     if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
+    if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
+    // Always bound the result set. A missing/oversized limit falls back to a hard ceiling
+    // so a wide date range on a busy group can never load unbounded rows into memory.
+    const limit = Math.min(Math.max(1, opts.limit ?? EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
+    const timeOrder = opts.order === 'desc' ? desc(messages.messageTime) : asc(messages.messageTime);
+    const idOrder = opts.order === 'desc'
+      ? sql`${messageIdOrderExpr(messages.messageId)} DESC`
+      : sql`${messageIdOrderExpr(messages.messageId)} ASC`;
     const rows = await this.db
       .select({
         messageId: messages.messageId,
@@ -504,7 +524,8 @@ export class MessagesRepo {
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(...conditions))
-      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .orderBy(timeOrder, idOrder)
+      .limit(limit)
       .execute();
     return rows.map((row) => ({
       messageId: String(row.messageId),

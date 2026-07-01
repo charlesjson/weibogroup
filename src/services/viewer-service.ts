@@ -1,6 +1,8 @@
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
+import fastifySwagger from '@fastify/swagger';
+import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyWebsocket from '@fastify/websocket';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
@@ -35,6 +37,31 @@ export async function startViewer(): Promise<void> {
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
   };
+
+  // OpenAPI must be registered before the route modules so every route (legacy
+  // /api/* and the new /api/v1/*) is captured from its JSON schema. UI at /api/docs.
+  await app.register(fastifySwagger, {
+    openapi: {
+      info: {
+        title: 'Weibo Group Platform API',
+        description: 'Query archived Weibo group messages, users, groups, keyword stats and word clouds. '
+          + 'The versioned `/api/v1` surface is resource-oriented with response schemas; legacy `/api/*` routes power the built-in UI.',
+        version: '1.0.0',
+      },
+      tags: [
+        { name: 'accounts', description: 'Monitored Weibo accounts and their groups' },
+        { name: 'messages', description: 'Archived group messages, search and context' },
+        { name: 'users', description: 'Group members and scraped user profiles' },
+        { name: 'keywords', description: 'Keyword hit statistics' },
+        { name: 'analytics', description: 'Word cloud, stats and data export' },
+        { name: 'onboarding', description: 'Browser-login account onboarding' },
+      ],
+    },
+  });
+  await app.register(fastifySwaggerUi, {
+    routePrefix: '/api/docs',
+    uiConfig: { docExpansion: 'list', deepLinking: true },
+  });
 
   await app.register(fastifyWebsocket);
   await app.register(fastifyStatic, {

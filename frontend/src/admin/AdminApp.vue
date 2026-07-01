@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import AccountForm from './AccountForm.vue';
+import AddAccountModal from './AddAccountModal.vue';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
 import UsersView from './UsersView.vue';
@@ -34,6 +34,7 @@ const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
 ];
 const activeTab = ref<TabId>('accounts');
 const selectedAccountId = ref('');
+const showAddAccount = ref(false);
 
 function onTabKeydown(e: KeyboardEvent, index: number): void {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
@@ -68,18 +69,11 @@ async function loadAll(): Promise<void> {
   if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';
 }
 
-async function onAddAccount(payload: { accountId: string; profileDir: string; label: string }): Promise<void> {
-  try {
-    await fetchJson('/api/admin/accounts', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    errorMsg.value = '';
-    await loadAll();
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
-  }
+async function onAccountAdded(accountId: string): Promise<void> {
+  showAddAccount.value = false;
+  errorMsg.value = '';
+  await loadAll();
+  selectedAccountId.value = accountId;
 }
 
 async function onSetTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
@@ -171,8 +165,8 @@ onMounted(async () => {
 
         <div v-if="activeTab === 'accounts'" class="sidebar-card">
           <div class="sidebar-title">添加账号</div>
-          <div class="sidebar-copy">录入一个账号和浏览器 Profile 目录后，就能开始同步群组和消息。</div>
-          <AccountForm @submit="onAddAccount" />
+          <div class="sidebar-copy">点击下方按钮，用微博 App 扫码或短信验证码登录，系统会自动创建并保存登录态。</div>
+          <button type="button" class="add-account-btn" @click="showAddAccount = true">+ 添加账号</button>
         </div>
       </aside>
 
@@ -261,6 +255,8 @@ onMounted(async () => {
         </div>
       </main>
     </div>
+
+    <AddAccountModal :open="showAddAccount" @close="showAddAccount = false" @added="onAccountAdded" />
   </div>
 </template>
 
@@ -392,6 +388,20 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
+.add-account-btn {
+  border: none;
+  border-radius: 10px;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  padding: 10px 14px;
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background 140ms ease;
+}
+
+.add-account-btn:hover { background: var(--color-accent-h); }
+
 .tab-bar {
   display: grid;
   gap: 6px;
@@ -418,6 +428,7 @@ onMounted(async () => {
 }
 
 .admin-main {
+  flex: 1;
   min-width: 0;
   min-height: 0;
   display: grid;

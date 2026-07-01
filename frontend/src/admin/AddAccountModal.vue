@@ -1,0 +1,283 @@
+<script setup lang="ts">
+import { ref, watch, onBeforeUnmount } from 'vue';
+import { fetchJson } from '../utils/api';
+
+const props = defineProps<{ open: boolean }>();
+const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
+
+interface Session {
+  id: number;
+  mode: 'qr' | 'sms';
+  status: string;
+  qrImage: string | null;
+  qrExpiresAt: number | null;
+  accountId: string | null;
+  error: string | null;
+  codeRequestedAt: number | null;
+}
+
+type Step = 'choose' | 'sms-phone' | 'progress';
+
+const step = ref<Step>('choose');
+const label = ref('');
+const phone = ref('');
+const code = ref('');
+const session = ref<Session | null>(null);
+const errorMsg = ref('');
+const busy = ref(false);
+let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+const STATUS_TEXT: Record<string, string> = {
+  pending: '正在启动浏览器…',
+  launching: '正在打开微博登录页…',
+  awaiting_scan: '请使用微博 App 扫描二维码',
+  awaiting_code: '请输入短信验证码',
+  success: '登录成功！',
+  failed: '登录失败',
+  expired: '会话超时',
+  canceled: '已取消',
+};
+
+function stopPolling(): void {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+function reset(): void {
+  stopPolling();
+  step.value = 'choose';
+  label.value = '';
+  phone.value = '';
+  code.value = '';
+  session.value = null;
+  errorMsg.value = '';
+  busy.value = false;
+}
+
+async function startPolling(id: number): Promise<void> {
+  stopPolling();
+  pollTimer = setInterval(async () => {
+    try {
+      const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${id}`);
+      session.value = data.session;
+      if (data.session.status === 'success' && data.session.accountId) {
+        stopPolling();
+        emit('added', data.session.accountId);
+      } else if (['failed', 'expired', 'canceled'].includes(data.session.status)) {
+        stopPolling();
+        errorMsg.value = data.session.error || STATUS_TEXT[data.session.status] || '登录失败';
+      }
+    } catch (err) {
+      errorMsg.value = err instanceof Error ? err.message : String(err);
+    }
+  }, 2000);
+}
+
+async function beginQr(): Promise<void> {
+  busy.value = true; errorMsg.value = '';
+  try {
+    const data = await fetchJson<{ session: Session }>('/api/admin/onboarding', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'qr', label: label.value.trim() }),
+    });
+    session.value = data.session;
+    step.value = 'progress';
+    await startPolling(data.session.id);
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function beginSms(): Promise<void> {
+  if (!/^\d{6,20}$/.test(phone.value.trim())) { errorMsg.value = '请输入有效的手机号'; return; }
+  busy.value = true; errorMsg.value = '';
+  try {
+    const data = await fetchJson<{ session: Session }>('/api/admin/onboarding', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'sms', phone: phone.value.trim(), label: label.value.trim() }),
+    });
+    session.value = data.session;
+    step.value = 'progress';
+    await startPolling(data.session.id);
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function submitCode(): Promise<void> {
+  if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) { errorMsg.value = '请输入验证码'; return; }
+  busy.value = true; errorMsg.value = '';
+  try {
+    await fetchJson(`/api/admin/onboarding/${session.value.id}/code`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: code.value.trim() }),
+    });
+    code.value = '';
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+async function close(): Promise<void> {
+  if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
+    await fetchJson(`/api/admin/onboarding/${session.value.id}/cancel`, { method: 'POST' }).catch(() => undefined);
+  }
+  reset();
+  emit('close');
+}
+
+watch(() => props.open, (open) => { if (!open) reset(); });
+onBeforeUnmount(stopPolling);
+</script>
+
+<template>
+  <div v-if="open" class="modal-overlay" @click.self="close">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="添加账号">
+      <header class="modal-head">
+        <h2>添加微博账号</h2>
+        <button class="icon-btn" aria-label="关闭" @click="close">✕</button>
+      </header>
+
+      <div class="modal-body">
+        <!-- Step 1: choose method -->
+        <template v-if="step === 'choose'">
+          <label class="field">
+            <span class="field-label">备注（可选）</span>
+            <input v-model="label" placeholder="给这个账号起个名字" />
+          </label>
+          <div class="method-grid">
+            <button class="method-card" :disabled="busy" @click="beginQr">
+              <div class="method-icon">▦</div>
+              <div class="method-title">扫码登录</div>
+              <div class="method-sub">用微博 App 扫码，最省事</div>
+            </button>
+            <button class="method-card" :disabled="busy" @click="step = 'sms-phone'">
+              <div class="method-icon">✉</div>
+              <div class="method-title">短信验证码</div>
+              <div class="method-sub">手机号 + 验证码登录</div>
+            </button>
+          </div>
+        </template>
+
+        <!-- Step 2: SMS phone entry -->
+        <template v-else-if="step === 'sms-phone'">
+          <label class="field">
+            <span class="field-label">手机号</span>
+            <input v-model="phone" inputmode="numeric" placeholder="11 位手机号" />
+          </label>
+          <div class="row-actions">
+            <button class="ghost-btn" @click="step = 'choose'">返回</button>
+            <button class="primary-btn" :disabled="busy" @click="beginSms">发送验证码</button>
+          </div>
+        </template>
+
+        <!-- Step 3: progress (QR display / code relay / result) -->
+        <template v-else>
+          <div class="progress">
+            <div class="status-line" :class="{ ok: session?.status === 'success' }">
+              {{ STATUS_TEXT[session?.status ?? ''] ?? session?.status }}
+            </div>
+
+            <div v-if="session?.mode === 'qr' && session?.qrImage && session.status === 'awaiting_scan'" class="qr-wrap">
+              <img :src="session.qrImage" alt="登录二维码" class="qr-img" />
+              <p class="qr-hint">打开微博 App → 扫一扫</p>
+            </div>
+
+            <div v-else-if="session?.status === 'awaiting_code'" class="code-wrap">
+              <label class="field">
+                <span class="field-label">短信验证码</span>
+                <input v-model="code" inputmode="numeric" placeholder="收到的验证码" />
+              </label>
+              <button class="primary-btn" :disabled="busy" @click="submitCode">提交验证码</button>
+            </div>
+
+            <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
+
+            <div v-else class="spinner" aria-hidden="true"></div>
+          </div>
+        </template>
+
+        <p v-if="errorMsg" class="error">{{ errorMsg }}</p>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgb(15 32 25 / 45%);
+  display: grid; place-items: center; padding: 20px;
+}
+.modal {
+  width: min(460px, 100%);
+  background: var(--color-panel, #fff);
+  border: 1px solid var(--color-line);
+  border-radius: 18px;
+  box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
+  overflow: hidden;
+}
+.modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 20px; border-bottom: 1px solid var(--color-line);
+}
+.modal-head h2 { font-size: 16px; font-weight: 700; }
+.icon-btn { border: none; background: transparent; color: var(--color-muted); font-size: 16px; cursor: pointer; }
+.modal-body { padding: 20px; display: grid; gap: 16px; }
+
+.field { display: grid; gap: 6px; }
+.field-label { font-size: 12px; color: var(--color-muted); font-weight: 700; }
+input {
+  border: 1px solid var(--color-line); border-radius: 8px;
+  background: var(--color-panel); color: var(--color-ink);
+  padding: 9px 11px; outline: none; font-size: 14px;
+}
+input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px rgb(15 107 92 / 10%); }
+
+.method-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.method-card {
+  display: grid; gap: 4px; justify-items: center; text-align: center;
+  padding: 18px 12px; border: 1px solid var(--color-line); border-radius: 14px;
+  background: var(--color-wash); cursor: pointer; transition: border-color 140ms, transform 140ms;
+}
+.method-card:hover:not(:disabled) { border-color: var(--color-accent); transform: translateY(-1px); }
+.method-card:disabled { opacity: 0.5; cursor: default; }
+.method-icon { font-size: 26px; color: var(--color-accent); }
+.method-title { font-weight: 700; font-size: 14px; }
+.method-sub { font-size: 11px; color: var(--color-muted); }
+
+.row-actions { display: flex; justify-content: space-between; gap: 10px; }
+.primary-btn {
+  border: none; border-radius: 8px; background: var(--color-accent);
+  color: var(--color-accent-ink); padding: 9px 16px; font-weight: 600; cursor: pointer;
+}
+.primary-btn:disabled { opacity: 0.6; cursor: default; }
+.ghost-btn {
+  border: 1px solid var(--color-line); border-radius: 8px; background: transparent;
+  color: var(--color-muted); padding: 9px 16px; font-weight: 600; cursor: pointer;
+}
+
+.progress { display: grid; gap: 14px; justify-items: center; padding: 8px 0; }
+.status-line { font-size: 14px; font-weight: 600; color: var(--color-ink); }
+.status-line.ok { color: var(--color-accent); }
+.qr-wrap { display: grid; gap: 8px; justify-items: center; }
+.qr-img { width: 200px; height: 200px; border: 1px solid var(--color-line); border-radius: 10px; background: #fff; }
+.qr-hint { font-size: 12px; color: var(--color-muted); }
+.code-wrap { display: grid; gap: 12px; width: 100%; max-width: 260px; }
+.success-mark {
+  width: 64px; height: 64px; border-radius: 50%; background: var(--color-accent-soft, #dcefe8);
+  color: var(--color-accent); font-size: 32px; display: grid; place-items: center;
+}
+.spinner {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 3px solid var(--color-line); border-top-color: var(--color-accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.error { color: var(--color-danger); font-size: 13px; text-align: center; }
+</style>

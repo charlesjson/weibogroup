@@ -139,6 +139,15 @@ export class KeywordRepo {
     await this.db.delete(keywordAlerts).where(eq(keywordAlerts.id, id)).execute();
   }
 
+  /** Delete by keyword text (Telegram /delkeyword). Returns true if a row was removed. */
+  async deleteKeywordByText(keyword: string): Promise<boolean> {
+    const result = await this.db
+      .delete(keywordAlerts)
+      .where(eq(keywordAlerts.keyword, keyword))
+      .execute();
+    return Number(result.rowCount ?? 0) > 0;
+  }
+
   async setKeywordEnabled(id: number, enabled: boolean): Promise<void> {
     await this.db
       .update(keywordAlerts)

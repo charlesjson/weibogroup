@@ -10,8 +10,10 @@ import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js'
 import { createFidWorkQueue, type FidWorkQueue } from './collector/fid-queue.js';
 import { crawlHistory, initSessionAndQueueGapFills, processHistoryJobs } from './collector/history.js';
 import { createLatestScheduler } from './collector/latest-scheduler.js';
+import { runOnboardingLoop } from './collector/onboarding.js';
 import { runRealtimeWorker } from './collector/realtime-worker.js';
 import { refreshSessionViaWeibo, syncAccountCookies, syncAccountProfile, waitForLogin } from './collector/session.js';
+import { createAccountSupervisor } from './collector/supervisor.js';
 import type { RuntimeAccount } from './collector/types.js';
 
 async function runAccountWorker(
@@ -174,36 +176,45 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   process.once('SIGTERM', onSigterm);
 
   try {
-    const accounts = await loadRuntimeAccounts(db, config);
-    if (!accounts.length) throw new Error('No enabled accounts configured.');
-
     if (once) {
+      // One-shot mode keeps the simple sequential path: no supervisor, no onboarding.
+      const accounts = await loadRuntimeAccounts(db, config);
+      if (!accounts.length) {
+        rootLogger.warn('No enabled accounts configured; nothing to collect in --once mode.');
+        return;
+      }
       for (const account of accounts) await runAccountWorker(db, config, publisher, account, () => true);
       return;
     }
 
-    // Each account runs in its own crash-recovery loop: if a browser context
-    // dies or the worker throws, wait 5 s and restart it. Only permanent exit
-    // is via SIGINT / SIGTERM which sets shuttingDown = true.
-    await Promise.all(accounts.map((account) =>
-      (async () => {
-        while (!shuttingDown) {
-          try {
-            await runAccountWorker(db, config, publisher, account, () => shuttingDown);
-            return; // clean exit (once mode or normal shutdown)
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
-            const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
-            rootLogger.error(
-              { account: account.id, err: msg, cause: causeMsg },
-              'account worker crashed — restarting in 5 s',
-            );
-            if (!shuttingDown) await sleepInterruptibly(5000, () => shuttingDown);
-          }
-        }
-      })(),
-    ));
+    // Persistent mode: a supervisor keeps one crash-recovery worker per enabled
+    // account and reconciles against the DB, so accounts added via onboarding or
+    // toggled in the UI start/stop with no process restart.
+    const supervisor = createAccountSupervisor({
+      desired: () => loadRuntimeAccounts(db, config),
+      runWorker: (account, shouldStop) => runAccountWorker(db, config, publisher, account, shouldStop),
+      globalShouldStop: () => shuttingDown,
+      log: rootLogger,
+    });
+
+    await supervisor.reconcile();
+
+    // Drive browser-based account onboarding (QR / SMS) requested from the viewer.
+    const onboardingDone = runOnboardingLoop(
+      db,
+      config,
+      () => supervisor.reconcile(),
+      () => shuttingDown,
+    ).catch((err) => rootLogger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop crashed'));
+
+    // Periodically reconcile so UI enable/disable is picked up without a restart.
+    while (!shuttingDown) {
+      await sleepInterruptibly(15_000, () => shuttingDown);
+      await supervisor.reconcile();
+    }
+
+    await supervisor.stopAll();
+    await onboardingDone;
   } finally {
     process.off('SIGINT', onSigint);
     process.off('SIGTERM', onSigterm);

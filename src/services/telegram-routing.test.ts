@@ -13,7 +13,7 @@ const baseRoute: TelegramRouteMatchInput = {
   id: 1,
   botId: 2,
   label: 'route',
-  targetChats: '-1001,@chan',
+  targetChats: '-1001,@mychannel',
   keywords: '',
   messageTemplate: '',
   filterAccounts: '',
@@ -50,7 +50,7 @@ describe('telegram-routing helpers', () => {
     const match = buildRouteMatch(baseRoute, baseEvent, basePayload, ['apple']);
     assert.ok(match);
     assert.equal(match.source, 'keyword');
-    assert.deepEqual(match.targets, ['-1001', '@chan']);
+    assert.deepEqual(match.targets, ['-1001', '@mychannel']);
     assert.deepEqual(match.keywords, ['apple']);
   });
 

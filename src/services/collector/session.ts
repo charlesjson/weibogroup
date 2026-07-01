@@ -221,7 +221,16 @@ export async function syncAccountCookies(db: ChatDatabase, context: BrowserConte
 
   await db.accounts.updateAccountCookies(accountId, cookies);
 
-  const storedList: CookieEntry[] = storedJson ? JSON.parse(storedJson) : [];
+  // Diff is best-effort logging only; the cookies are already persisted above, so a
+  // corrupt stored blob must never abort this function. Fall back to an empty baseline.
+  let storedList: CookieEntry[] = [];
+  if (storedJson) {
+    try {
+      storedList = JSON.parse(storedJson);
+    } catch {
+      storedList = [];
+    }
+  }
   const currentList: CookieEntry[] = cookies as CookieEntry[];
   const { added, removed, changed } = diffCookies(storedList, currentList);
 

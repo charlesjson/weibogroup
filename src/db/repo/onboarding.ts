@@ -1,0 +1,160 @@
+import { and, asc, eq, inArray, lt, or, sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { accountOnboardingSessions } from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
+
+/** Statuses that are still in flight (a collector may still be driving them). */
+const ACTIVE_STATUSES: OnboardingStatus[] = ['pending', 'launching', 'awaiting_scan', 'awaiting_code'];
+
+function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    label: String(row.label ?? ''),
+    mode: String(row.mode ?? 'qr') as OnboardingMode,
+    status: String(row.status ?? 'pending') as OnboardingStatus,
+    phone: row.phone == null ? undefined : String(row.phone),
+    codeInput: row.codeInput == null ? undefined : String(row.codeInput),
+    codeRequestedAt: row.codeRequestedAt == null ? undefined : Number(row.codeRequestedAt),
+    qrImage: row.qrImage == null ? undefined : String(row.qrImage),
+    qrExpiresAt: row.qrExpiresAt == null ? undefined : Number(row.qrExpiresAt),
+    accountId: row.accountId == null ? undefined : String(row.accountId),
+    profileDir: row.profileDir == null ? undefined : String(row.profileDir),
+    error: row.error == null ? undefined : String(row.error),
+    claimedAt: row.claimedAt == null ? undefined : Number(row.claimedAt),
+    createdAt: Number(row.createdAt ?? 0),
+    updatedAt: Number(row.updatedAt ?? 0),
+  };
+}
+
+const COLUMNS = {
+  id: accountOnboardingSessions.id,
+  label: accountOnboardingSessions.label,
+  mode: accountOnboardingSessions.mode,
+  status: accountOnboardingSessions.status,
+  phone: accountOnboardingSessions.phone,
+  codeInput: accountOnboardingSessions.codeInput,
+  codeRequestedAt: accountOnboardingSessions.codeRequestedAt,
+  qrImage: accountOnboardingSessions.qrImage,
+  qrExpiresAt: accountOnboardingSessions.qrExpiresAt,
+  accountId: accountOnboardingSessions.accountId,
+  profileDir: accountOnboardingSessions.profileDir,
+  error: accountOnboardingSessions.error,
+  claimedAt: accountOnboardingSessions.claimedAt,
+  createdAt: accountOnboardingSessions.createdAt,
+  updatedAt: accountOnboardingSessions.updatedAt,
+} as const;
+
+export interface OnboardingUpdate {
+  status?: OnboardingStatus;
+  qrImage?: string | null;
+  qrExpiresAt?: number | null;
+  accountId?: string | null;
+  profileDir?: string | null;
+  error?: string | null;
+  codeRequestedAt?: number | null;
+  /** Clears the relayed code after the collector consumes it. */
+  codeInput?: string | null;
+}
+
+export class OnboardingRepo {
+  constructor(private db: NodePgDatabase<typeof schema>) {}
+
+  async createSession(input: { label?: string; mode: OnboardingMode; phone?: string }): Promise<OnboardingSession> {
+    const rows = await this.db
+      .insert(accountOnboardingSessions)
+      .values({
+        label: input.label ?? '',
+        mode: input.mode,
+        phone: input.phone ?? null,
+        status: 'pending',
+        createdAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
+      .returning(COLUMNS);
+    return mapRow(rows[0])!;
+  }
+
+  async getSession(id: number): Promise<OnboardingSession | undefined> {
+    const rows = await this.db.select(COLUMNS).from(accountOnboardingSessions)
+      .where(eq(accountOnboardingSessions.id, id)).limit(1);
+    return mapRow(rows[0]);
+  }
+
+  async listActiveSessions(): Promise<OnboardingSession[]> {
+    const rows = await this.db.select(COLUMNS).from(accountOnboardingSessions)
+      .where(inArray(accountOnboardingSessions.status, ACTIVE_STATUSES))
+      .orderBy(asc(accountOnboardingSessions.createdAt));
+    return rows.map((r) => mapRow(r)!);
+  }
+
+  /**
+   * Atomically claim the oldest pending session for the collector. Uses a
+   * conditional UPDATE so two collector loops can never drive the same login.
+   */
+  async claimNextPending(): Promise<OnboardingSession | undefined> {
+    const rows = await this.db
+      .update(accountOnboardingSessions)
+      .set({ status: 'launching', claimedAt: nowEpochSql, updatedAt: nowEpochSql })
+      .where(eq(accountOnboardingSessions.id, sql`(
+        select ${accountOnboardingSessions.id} from ${accountOnboardingSessions}
+        where ${accountOnboardingSessions.status} = 'pending'
+        order by ${accountOnboardingSessions.createdAt} asc
+        limit 1
+        for update skip locked
+      )`))
+      .returning(COLUMNS);
+    return mapRow(rows[0]);
+  }
+
+  async update(id: number, patch: OnboardingUpdate): Promise<void> {
+    const set: Record<string, unknown> = { updatedAt: nowEpochSql };
+    if (patch.status !== undefined) set.status = patch.status;
+    if (patch.qrImage !== undefined) set.qrImage = patch.qrImage;
+    if (patch.qrExpiresAt !== undefined) set.qrExpiresAt = patch.qrExpiresAt;
+    if (patch.accountId !== undefined) set.accountId = patch.accountId;
+    if (patch.profileDir !== undefined) set.profileDir = patch.profileDir;
+    if (patch.error !== undefined) set.error = patch.error;
+    if (patch.codeRequestedAt !== undefined) set.codeRequestedAt = patch.codeRequestedAt;
+    if (patch.codeInput !== undefined) set.codeInput = patch.codeInput;
+    await this.db.update(accountOnboardingSessions).set(set)
+      .where(eq(accountOnboardingSessions.id, id)).execute();
+  }
+
+  /** Viewer relays an SMS code into a session awaiting one. */
+  async setCode(id: number, code: string): Promise<void> {
+    await this.db.update(accountOnboardingSessions)
+      .set({ codeInput: code, updatedAt: nowEpochSql })
+      .where(eq(accountOnboardingSessions.id, id)).execute();
+  }
+
+  async cancel(id: number): Promise<void> {
+    await this.db.update(accountOnboardingSessions)
+      .set({ status: 'canceled', updatedAt: nowEpochSql })
+      .where(and(
+        eq(accountOnboardingSessions.id, id),
+        inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+      )).execute();
+  }
+
+  /**
+   * Expire sessions that have been in flight too long. Covers both abandoned
+   * pending requests and claims left dangling by a crashed collector.
+   */
+  async expireStale(olderThanEpoch: number): Promise<number> {
+    const result = await this.db
+      .update(accountOnboardingSessions)
+      .set({ status: 'expired', error: 'onboarding timed out', updatedAt: nowEpochSql })
+      .where(and(
+        inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+        or(
+          lt(accountOnboardingSessions.updatedAt, olderThanEpoch),
+          lt(accountOnboardingSessions.createdAt, olderThanEpoch),
+        ),
+      ))
+      .execute();
+    return Number(result.rowCount ?? 0);
+  }
+}

@@ -11,7 +11,7 @@ const accountId = ref('');
 const groupId = ref('');
 const fromDate = ref('');
 const toDate = ref('');
-const format = ref<'csv' | 'xlsx'>('xlsx');
+const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
 const downloading = ref(false);
 const feedback = ref('');
 
@@ -89,6 +89,9 @@ async function onDownload() {
         </button>
         <button :class="{ active: format === 'csv' }" @click="format = 'csv'">
           CSV (.csv)
+        </button>
+        <button :class="{ active: format === 'json' }" @click="format = 'json'">
+          JSON (.json)
         </button>
       </div>
     </div>

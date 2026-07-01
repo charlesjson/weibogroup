@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 
-export type ExportFormat = 'csv' | 'xlsx';
+export type ExportFormat = 'csv' | 'xlsx' | 'json';
 
 export interface ExportRow {
   messageId: string;
@@ -41,6 +41,14 @@ export function exportFilenameBase(groupId: string, from?: string, to?: string):
  * so it can be unit-tested and reused by other callers (CLI tools, etc.).
  */
 export function buildMessageExport(rows: ExportRow[], format: ExportFormat, filenameBase: string): ExportArtifact {
+  if (format === 'json') {
+    return {
+      contentType: 'application/json; charset=utf-8',
+      filename: `${filenameBase}.json`,
+      body: JSON.stringify(rows, null, 2),
+    };
+  }
+
   if (format === 'xlsx') {
     const sheetData = [
       HEADERS,

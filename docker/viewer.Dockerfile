@@ -4,6 +4,9 @@ COPY package.json package-lock.json ./
 RUN npm ci
 COPY tsconfig.json vite.config.ts ./
 COPY frontend ./frontend
+# The admin frontend imports shared, dependency-free modules from src/ (e.g. the
+# Telegram target resolver), so src/ must be present for the Vite build to resolve them.
+COPY src ./src
 RUN npm run build
 
 FROM node:22-bookworm-slim

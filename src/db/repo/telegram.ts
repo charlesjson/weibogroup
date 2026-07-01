@@ -14,14 +14,15 @@ export class TelegramRepo {
   // ── Bots ──────────────────────────────────────────────────────────────────
 
   async listEnabledTelegramBots(): Promise<Array<{
-    id: number; label: string; botToken: string; enabled: number;
+    id: number; label: string; botToken: string; chatId: string; adminChatIds: string; enabled: number;
     proxyType: string; proxyHost: string; proxyPort: number;
     proxyUsername: string; proxyPassword: string;
   }>> {
     return this.db
       .select({
         id: telegramBots.id, label: telegramBots.label,
-        botToken: telegramBots.botToken, enabled: telegramBots.enabled,
+        botToken: telegramBots.botToken, chatId: telegramBots.chatId,
+        adminChatIds: telegramBots.adminChatIds, enabled: telegramBots.enabled,
         proxyType: telegramBots.proxyType, proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort,
         proxyUsername: telegramBots.proxyUsername, proxyPassword: telegramBots.proxyPassword,
@@ -31,8 +32,32 @@ export class TelegramRepo {
       .execute();
   }
 
+  /** Routes belonging to one bot (all states), for Telegram /routes /mute commands. */
+  async listTelegramRoutesForBot(botId: number): Promise<Array<{
+    id: number; label: string; enabled: number; keywords: string; targetChats: string;
+  }>> {
+    return this.db
+      .select({
+        id: telegramRoutes.id, label: telegramRoutes.label, enabled: telegramRoutes.enabled,
+        keywords: telegramRoutes.keywords, targetChats: telegramRoutes.targetChats,
+      })
+      .from(telegramRoutes)
+      .where(eq(telegramRoutes.botId, botId))
+      .orderBy(asc(telegramRoutes.createdAt))
+      .execute();
+  }
+
+  /** Enable/disable a single route (Telegram /mute /unmute); marks it command-managed. */
+  async setTelegramRouteEnabled(id: number, enabled: boolean): Promise<void> {
+    await this.db
+      .update(telegramRoutes)
+      .set({ enabled: enabled ? 1 : 0, commandManaged: 1, updatedAt: nowEpochSql })
+      .where(eq(telegramRoutes.id, id))
+      .execute();
+  }
+
   async listTelegramBots(): Promise<Array<{
-    id: number; label: string; botToken: string; chatId: string; enabled: number;
+    id: number; label: string; botToken: string; chatId: string; adminChatIds: string; enabled: number;
     proxyType: string; proxyHost: string; proxyPort: number;
     proxyUsername: string; createdAt: number; updatedAt: number;
   }>> {
@@ -40,7 +65,7 @@ export class TelegramRepo {
       .select({
         id: telegramBots.id, label: telegramBots.label,
         botToken: telegramBots.botToken, chatId: telegramBots.chatId,
-        enabled: telegramBots.enabled,
+        adminChatIds: telegramBots.adminChatIds, enabled: telegramBots.enabled,
         proxyType: telegramBots.proxyType, proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort, proxyUsername: telegramBots.proxyUsername,
         createdAt: telegramBots.createdAt, updatedAt: telegramBots.updatedAt,
@@ -51,7 +76,7 @@ export class TelegramRepo {
   }
 
   async upsertTelegramBot(bot: {
-    id?: number; label: string; botToken: string; chatId?: string; enabled?: boolean;
+    id?: number; label: string; botToken: string; chatId?: string; adminChatIds?: string; enabled?: boolean;
     proxyType?: string; proxyHost?: string; proxyPort?: number;
     proxyUsername?: string; proxyPassword?: string;
   }): Promise<{ id: number }> {
@@ -60,6 +85,7 @@ export class TelegramRepo {
       const update: Record<string, unknown> = { label: bot.label, updatedAt: now };
       if (bot.botToken) update.botToken = bot.botToken;
       if (bot.chatId !== undefined) update.chatId = bot.chatId;
+      if (bot.adminChatIds !== undefined) update.adminChatIds = bot.adminChatIds;
       if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
       if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
       if (bot.proxyHost !== undefined) update.proxyHost = bot.proxyHost;
@@ -73,7 +99,8 @@ export class TelegramRepo {
       .insert(telegramBots)
       .values({
         label: bot.label, botToken: bot.botToken,
-        chatId: bot.chatId || '', enabled: bot.enabled === false ? 0 : 1,
+        chatId: bot.chatId || '', adminChatIds: bot.adminChatIds || '',
+        enabled: bot.enabled === false ? 0 : 1,
         proxyType: bot.proxyType || '', proxyHost: bot.proxyHost || '',
         proxyPort: bot.proxyPort || 0,
         proxyUsername: bot.proxyUsername || '', proxyPassword: bot.proxyPassword || '',

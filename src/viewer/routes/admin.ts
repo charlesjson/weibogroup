@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { rootLogger } from '../../logger.js';
 import { parseSafeInt, dayStartEpoch, dayEndEpoch } from '../services/common.js';
 import { buildMessageExport, exportFilenameBase, type ExportFormat } from '../services/export.js';
+import { buildWordCloud } from '../../services/wordcloud.js';
 import { refetchMissingFidMeta } from '../services/weibo/fid-repair.js';
 import type { ViewerContext } from '../context.js';
 
@@ -65,7 +66,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       querystring: {
         type: 'object',
         properties: {
-          accountId: { type: 'string' }, groupId: { type: 'string' },
+          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
           from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           limit: { type: 'string', pattern: '^\\d+$' },
@@ -73,13 +74,12 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       },
     },
   }, async (request) => {
-    const { accountId, groupId, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, groupId, senderUid, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
     const fromTs = dayStartEpoch(from);
     const toTs = dayEndEpoch(to);
-    const { buildWordCloud } = await import('../../services/wordcloud.js');
     return {
       words: await buildWordCloud(context.db, {
-        accountId, groupId, fromTs, toTs,
+        accountId, groupId, senderUid: senderUid || undefined, fromTs, toTs,
         limit: limit ? Number(limit) : 100,
       }),
     };
@@ -94,7 +94,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
           accountId: accountIdQS, groupId: groupIdQS,
           from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          format: { type: 'string', enum: ['csv', 'xlsx'] },
+          format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
         },
       },
     },

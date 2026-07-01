@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { buildMessageExport, exportFilenameBase, type ExportRow } from './export.js';
+
+const rows: ExportRow[] = [
+  { messageId: '1', messageTime: 1700000000, senderUid: 'u1', senderName: '张三', content: 'hello, "world"', messageKind: 'user_message' },
+  { messageId: '2', messageTime: null, senderUid: null, senderName: null, content: null, messageKind: 'system' },
+];
+
+describe('buildMessageExport', () => {
+  test('CSV escapes commas/quotes and prepends a BOM', () => {
+    const out = buildMessageExport(rows, 'csv', 'msgs');
+    assert.equal(out.filename, 'msgs.csv');
+    assert.match(out.contentType, /text\/csv/);
+    const text = String(out.body);
+    assert.ok(text.startsWith('﻿'), 'has UTF-8 BOM');
+    assert.ok(text.includes('"hello, ""world"""'), 'escapes quotes and commas');
+  });
+
+  test('JSON export returns the rows verbatim', () => {
+    const out = buildMessageExport(rows, 'json', 'msgs');
+    assert.equal(out.filename, 'msgs.json');
+    assert.match(out.contentType, /application\/json/);
+    assert.deepEqual(JSON.parse(String(out.body)), rows);
+  });
+
+  test('XLSX export returns a binary buffer', () => {
+    const out = buildMessageExport(rows, 'xlsx', 'msgs');
+    assert.equal(out.filename, 'msgs.xlsx');
+    assert.ok(Buffer.isBuffer(out.body));
+    assert.ok((out.body as Buffer).length > 0);
+  });
+
+  test('exportFilenameBase strips path/unsafe characters', () => {
+    const base = exportFilenameBase('群/组:1', '2026-01-01', '2026-01-31');
+    assert.doesNotMatch(base, /[/:]/, 'no slashes or colons remain');
+    assert.ok(base.startsWith('messages_'));
+    assert.ok(base.endsWith('_2026-01-01_2026-01-31'));
+  });
+});

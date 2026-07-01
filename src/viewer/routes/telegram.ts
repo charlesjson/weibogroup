@@ -13,7 +13,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
       bots: bots.map((b) => ({
         id: b.id, label: b.label,
         botToken: `${b.botToken.slice(0, 8)}...${b.botToken.slice(-4)}`,
-        chatId: b.chatId, enabled: b.enabled,
+        chatId: b.chatId, adminChatIds: b.adminChatIds, enabled: b.enabled,
         proxyType: b.proxyType, proxyHost: b.proxyHost, proxyPort: b.proxyPort,
         proxyUsername: b.proxyUsername,
         createdAt: b.createdAt, updatedAt: b.updatedAt,
@@ -28,7 +28,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
         properties: {
           label: { type: 'string', minLength: 1 },
           botToken: { type: 'string', minLength: 1 },
-          chatId: { type: 'string' },
+          chatId: { type: 'string' }, adminChatIds: { type: 'string' },
           proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
           proxyHost: { type: 'string' }, proxyPort: { type: 'string' },
           proxyUsername: { type: 'string' }, proxyPassword: { type: 'string' },
@@ -39,6 +39,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     const body = request.body as Record<string, string>;
     const result = await context.db.telegram.upsertTelegramBot({
       label: body.label, botToken: body.botToken, chatId: body.chatId || '',
+      adminChatIds: body.adminChatIds || '',
       proxyType: body.proxyType, proxyHost: body.proxyHost,
       proxyPort: body.proxyPort ? Number(body.proxyPort) : undefined,
       proxyUsername: body.proxyUsername, proxyPassword: body.proxyPassword,
@@ -53,6 +54,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
         type: 'object',
         properties: {
           label: { type: 'string' }, botToken: { type: 'string' }, chatId: { type: 'string' },
+          adminChatIds: { type: 'string' },
           enabled: { type: 'boolean' },
           proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
           proxyHost: { type: 'string' }, proxyPort: { type: 'string' },
@@ -65,7 +67,10 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     const body = request.body as Record<string, unknown>;
     await context.db.telegram.upsertTelegramBot({
       id, label: String(body.label || 'Bot'), botToken: String(body.botToken || ''),
-      chatId: String(body.chatId || ''),
+      // Only touch chatId when the client actually sent it, so partial PATCHes
+      // (enable toggle, allowlist save) don't wipe the stored default chat id.
+      chatId: body.chatId !== undefined ? String(body.chatId) : undefined,
+      adminChatIds: body.adminChatIds !== undefined ? String(body.adminChatIds) : undefined,
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
       proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
       proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
