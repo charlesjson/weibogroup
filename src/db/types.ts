@@ -67,6 +67,10 @@ export interface StoredMessage {
   isRecalled?: boolean;
   isSystem?: boolean;
   messageKind?: MessageKind;
+  /** Ingestion path that produced this write ('realtime', 'backfill', …). First write wins. */
+  source?: string;
+  /** Durable alert policy: may this message ever raise an alert? Only ever upgrades 0 → 1. */
+  alertEligible?: boolean;
   rawJson: unknown;
 }
 
@@ -151,6 +155,16 @@ export interface GroupRealtimeState {
 
 export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
 
+/** Why a history job reached a terminal state — surfaced to the admin UI. */
+export type HistoryJobCompletionReason =
+  | 'exhausted'
+  | 'target-reached'
+  | 'page-limit'
+  | 'duration'
+  | 'operator'
+  | 'error'
+  | 'superseded-duplicate';
+
 export interface HistoryJobRecord {
   id: number;
   accountId: string;
@@ -168,6 +182,12 @@ export interface HistoryJobRecord {
   targetMid?: string;
   sessionId?: number;
   error?: string;
+  leaseOwner?: string;
+  leaseExpiresAt?: number;
+  nextRunAt: number;
+  attempts: number;
+  pagesDone: number;
+  completionReason?: HistoryJobCompletionReason;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -233,6 +253,12 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     targetMid: row.targetMid == null ? undefined : String(row.targetMid),
     sessionId: row.sessionId == null ? undefined : Number(row.sessionId),
     error: row.error == null ? undefined : String(row.error),
+    leaseOwner: row.leaseOwner == null ? undefined : String(row.leaseOwner),
+    leaseExpiresAt: row.leaseExpiresAt == null ? undefined : Number(row.leaseExpiresAt),
+    nextRunAt: Number(row.nextRunAt || 0),
+    attempts: Number(row.attempts || 0),
+    pagesDone: Number(row.pagesDone || 0),
+    completionReason: row.completionReason == null ? undefined : String(row.completionReason) as HistoryJobCompletionReason,
     createdAt: Number(row.createdAt || 0),
     startedAt: row.startedAt == null ? undefined : Number(row.startedAt),
     finishedAt: row.finishedAt == null ? undefined : Number(row.finishedAt),

@@ -102,6 +102,12 @@ export const messages = pgTable(
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),
     messageKind: text('message_kind').notNull().default('user_message'),
+    // Which ingestion path saved this row ('realtime', 'backfill', …) and whether
+    // it may ever raise an alert. Set at persist time; alert_eligible only ever
+    // upgrades 0 → 1, so re-crawling history can never demote a live message and
+    // a matcher backfill can never alert on rows persisted index-only (F-A).
+    source: text('source').notNull().default('unknown'),
+    alertEligible: integer('alert_eligible').notNull().default(0),
     rawJson: jsonb('raw_json').notNull(),
     insertedAt: integer('inserted_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -152,6 +158,15 @@ export const historyJobs = pgTable(
     targetMid: text('target_mid'),
     sessionId: integer('session_id'),
     error: text('error'),
+    // Single-page-quantum scheduling: a worker claims a due job (next_run_at <= now,
+    // lease free or expired), processes ONE page, and releases with the next due time.
+    // Crash recovery = lease expiry; no bulk status reset needed.
+    leaseOwner: text('lease_owner'),
+    leaseExpiresAt: integer('lease_expires_at'),
+    nextRunAt: integer('next_run_at').notNull().default(0),
+    attempts: integer('attempts').notNull().default(0),
+    pagesDone: integer('pages_done').notNull().default(0),
+    completionReason: text('completion_reason'),
     createdAt: integer('created_at').notNull(),
     startedAt: integer('started_at'),
     finishedAt: integer('finished_at'),
@@ -160,8 +175,19 @@ export const historyJobs = pgTable(
   (t) => [
     index('idx_history_jobs_status_created').on(t.status, t.createdAt),
     index('idx_history_jobs_account_group_updated').on(t.accountId, t.groupId, t.updatedAt),
+    index('idx_history_jobs_claim').on(t.accountId, t.status, t.nextRunAt),
   ],
 );
+
+// Exclusive per-account collector ownership (F1). One row per account; a worker
+// may only drive an account's browser profile while it holds an unexpired lease.
+export const accountLeases = pgTable('account_leases', {
+  accountId: text('account_id').primaryKey(),
+  owner: text('owner').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  acquiredAt: integer('acquired_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
 
 export const crawlSessions = pgTable(
   'crawl_sessions',

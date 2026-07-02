@@ -87,10 +87,22 @@ export class ChatDatabase {
    */
   private async migrate(): Promise<void> {
     const migrationsSchema = await getCurrentSchema(this.pool);
-    await migrate(createDb(this.pool), {
-      migrationsFolder: './drizzle-pg',
-      migrationsSchema,
-    });
+    // All four services run migrations on startup and Compose starts them
+    // concurrently (F6). Serialize behind a session-level advisory lock held on
+    // one dedicated connection: the first process migrates, the rest wait and
+    // then no-op. The key is arbitrary but must be stable across services.
+    const MIGRATION_LOCK_KEY = 0x7765_6962; // 'weib'
+    const client = await this.pool.connect();
+    try {
+      await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
+      await migrate(createDb(this.pool), {
+        migrationsFolder: './drizzle-pg',
+        migrationsSchema,
+      });
+    } finally {
+      await client.query('select pg_advisory_unlock($1)', [MIGRATION_LOCK_KEY]).catch(() => undefined);
+      client.release();
+    }
   }
 
   async close(): Promise<void> {
