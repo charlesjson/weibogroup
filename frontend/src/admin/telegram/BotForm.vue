@@ -99,7 +99,7 @@ async function save(): Promise<void> {
       <label class="field-label" for="bot-token">Bot Token</label>
       <div class="field-body">
         <input id="bot-token" v-model="form.botToken" class="tg-input wide" autocomplete="off"
-               :placeholder="bot ? $t('admin.ui.telegram.tokenUnchanged') : $t('admin.ui.telegramTokenSourceSafe')" />
+               :placeholder="bot ? $t('admin.ui.telegram.tokenUnchanged') : $t('admin.ui.telegram.tokenFromBotFather')" />
       </div>
 
       <label class="field-label" for="bot-chat">{{ $t('admin.ui.telegram.defaultChatId') }}</label>
@@ -107,19 +107,19 @@ async function save(): Promise<void> {
         <input id="bot-chat" v-model="form.chatId" class="tg-input wide" :placeholder="$t('admin.ui.telegram.defaultChatPlaceholder')" />
       </div>
 
-      <label class="field-label" for="bot-api-root">api_root</label>
+      <label class="field-label" for="bot-api-root">{{ $t('admin.ui.telegram.apiRoot') }}</label>
       <div class="field-body">
-        <input id="bot-api-root" v-model="form.apiRoot" class="tg-input wide" placeholder="可选，自定义 Bot API Server" />
+        <input id="bot-api-root" v-model="form.apiRoot" class="tg-input wide" :placeholder="$t('admin.ui.telegram.apiRootPlaceholder')" />
       </div>
 
-      <label class="field-label" for="bot-default-target">default_target</label>
+      <label class="field-label" for="bot-default-target">{{ $t('admin.ui.telegram.defaultTarget') }}</label>
       <div class="field-body">
-        <input id="bot-default-target" v-model="form.defaultTarget" class="tg-input wide" placeholder="可选，默认推送 chat_id" />
+        <input id="bot-default-target" v-model="form.defaultTarget" class="tg-input wide" :placeholder="$t('admin.ui.telegram.defaultTargetPlaceholder')" />
       </div>
 
-      <label class="field-label" for="bot-remarks">remarks</label>
+      <label class="field-label" for="bot-remarks">{{ $t('admin.ui.telegram.remarks') }}</label>
       <div class="field-body">
-        <textarea id="bot-remarks" v-model="form.remarks" class="tg-input wide" rows="2" placeholder="备注"></textarea>
+        <textarea id="bot-remarks" v-model="form.remarks" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.remarksPlaceholder')"></textarea>
       </div>
 
       <label class="field-label" for="bot-proxy-type">{{ $t('admin.ui.telegram.proxy') }}</label>
