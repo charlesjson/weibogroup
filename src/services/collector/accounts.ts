@@ -34,12 +34,19 @@ async function seedConfigAccounts(db: ChatDatabase, config: AppConfig): Promise<
   }
 }
 
-export async function loadRuntimeAccounts(db: ChatDatabase, config: AppConfig): Promise<RuntimeAccount[]> {
-  await seedConfigAccounts(db, config);
+export async function loadRuntimeAccounts(
+  db: ChatDatabase,
+  config: AppConfig,
+  opts: { seed?: boolean } = {},
+): Promise<RuntimeAccount[]> {
+  // Seed YAML-configured accounts only when asked (collector startup). Running
+  // it on every supervisor reconcile let the config overwrite DB state, so an
+  // account disabled in the UI came back on the next 15 s tick (F-SEED); the DB
+  // is the runtime source of truth between restarts.
+  if (opts.seed) await seedConfigAccounts(db, config);
   const configs = accountConfigsById(config);
 
-  const accounts = (await db.accounts.listAccounts())
-    .filter((row) => Number(row.enabled) !== 0)
+  const accounts = (await db.accounts.listEnabledAccounts())
     .map((row) => {
       const id = String(row.accountId);
       const configId = String(row.configId || row.accountId);

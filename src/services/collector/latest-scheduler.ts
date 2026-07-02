@@ -3,6 +3,7 @@ import type { AppConfig } from '../../config.js';
 import { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import type { EventPublisher } from '../../event-bus.js';
+import type { WeiboGateway } from '../../weibo/gateway.js';
 import { trackedGroups } from './accounts.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import { pollLatest } from './messages.js';
@@ -19,6 +20,7 @@ export interface LatestScheduler {
 export function createLatestScheduler(
   db: ChatDatabase,
   page: Page,
+  gateway: WeiboGateway,
   config: AppConfig,
   publisher: EventPublisher,
   fidQueue: FidWorkQueue,
@@ -45,7 +47,7 @@ export function createLatestScheduler(
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, page, config, publisher, group, reason, fidQueue, gLog);
+      await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');

@@ -1,27 +1,46 @@
-import type { Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
-import { ChatDatabase } from '../../db/index.js';
+import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
-import { queryGroupMessages, type WeiboMessage } from '../../weibo/api.js';
+import type { WeiboMessage } from '../../weibo/api.js';
+import type { WeiboGateway } from '../../weibo/gateway.js';
 import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { ResolvedGroup } from './types.js';
 
+/** Capability the ingest pipeline actually needs from the database. */
+type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>;
+
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
+/**
+ * Every collector write path is one of these. The set below is the single place
+ * where source is mapped to alert policy (P0-5 / F-A): only live pipelines may
+ * raise Telegram alerts; history backfills, catch-up jobs, and startup gap-fills
+ * persist + index messages with alert_eligible = 0, durably.
+ */
+export type IngestSource =
+  | 'realtime'
+  | 'latest-poll'
+  | 'startup'
+  | 'catchup'
+  | 'backfill'
+  | 'manual-history';
+
+const ALERT_ELIGIBLE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
+
 export async function persistMessages(
-  db: ChatDatabase,
+  db: IngestDb,
   group: ResolvedGroup,
   messages: WeiboMessage[],
   fidQueue: FidWorkQueue | undefined,
-  // Only realtime / latest-poll ingestion should raise Telegram alerts. History
-  // backfills, catch-up jobs, and startup gap-fills persist + index messages but
-  // must NOT flood the alert outbox with old messages (P0-5). Defaults to false
-  // so any new caller is fail-closed (index-only) unless it opts in.
-  notify = false,
+  source: IngestSource,
 ): Promise<PersistBatchResult> {
-  const result = await persistBatch(db, group.accountId, group.id, messages);
+  const notify = ALERT_ELIGIBLE_SOURCES.has(source);
+  const result = await persistBatch(db, group.accountId, group.id, messages, {
+    source,
+    alertEligible: notify,
+  });
 
   if (fidQueue && result.fidOwners.size > 0) {
     for (const [fid, messageIds] of result.fidOwners) {
@@ -88,8 +107,8 @@ export async function publishLatestUpdate(publisher: EventPublisher, group: Reso
 }
 
 export async function pollLatest(
-  db: ChatDatabase,
-  page: Page,
+  db: IngestDb,
+  gateway: WeiboGateway,
   config: AppConfig,
   publisher: EventPublisher,
   group: ResolvedGroup,
@@ -97,10 +116,11 @@ export async function pollLatest(
   fidQueue: FidWorkQueue,
   log: Logger,
 ): Promise<void> {
-  const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
+  const result = await gateway.queryMessages(group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  // Realtime + fallback-timer polling is the only path allowed to raise alerts.
-  const p = await persistMessages(db, group, messages, fidQueue, true);
+  // Realtime push and fallback-timer polling are the only alert-raising paths.
+  const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
+  const p = await persistMessages(db, group, messages, fidQueue, ingestSource);
   log.info({
     source,
     fetched: messages.length,

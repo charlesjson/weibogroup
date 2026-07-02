@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
+  accountLeases,
   accounts,
   crawlSessions,
   groups,
@@ -79,6 +80,30 @@ export class AccountsRepo {
       .execute() as Promise<Array<Record<string, unknown>>>;
   }
 
+  /**
+   * Lightweight runtime read for the supervisor's reconcile tick (F-SEED):
+   * no group/message count joins, enabled accounts only. `listAccounts` stays
+   * the management-oriented query for the admin UI.
+   */
+  async listEnabledAccounts(): Promise<Array<{
+    accountId: string; configId: string | null; label: string | null;
+    screenName: string | null; profileDir: string; enabled: number;
+  }>> {
+    return this.db
+      .select({
+        accountId: accounts.accountId,
+        configId: accounts.configId,
+        label: accounts.label,
+        screenName: accounts.screenName,
+        profileDir: accounts.profileDir,
+        enabled: accounts.enabled,
+      })
+      .from(accounts)
+      .where(eq(accounts.enabled, 1))
+      .orderBy(asc(accounts.accountId))
+      .execute();
+  }
+
   async getAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
     const rows = await this.db
       .select({
@@ -105,6 +130,50 @@ export class AccountsRepo {
       .where(eq(accounts.configId, configId))
       .limit(1);
     return rows[0];
+  }
+
+  // ── Account leases (F1) ────────────────────────────────────────────────────
+  // Exactly one collector worker may drive an account's browser profile at a
+  // time. The lease key is the account's *immutable* configId (the account_id
+  // column mutates after login — P0-3), so ownership survives the UID rename.
+  // A worker that stops renewing (crash, SIGKILL, network partition) frees the
+  // account after the TTL; a second process trying to start it just skips.
+
+  async acquireAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    const rows = await this.db
+      .insert(accountLeases)
+      .values({ accountId: leaseKey, owner, expiresAt: now + ttlSeconds, acquiredAt: now, updatedAt: now })
+      .onConflictDoUpdate({
+        target: accountLeases.accountId,
+        set: {
+          owner: sql`excluded.owner`,
+          expiresAt: sql`excluded.expires_at`,
+          acquiredAt: sql`CASE WHEN ${accountLeases.owner} = excluded.owner THEN ${accountLeases.acquiredAt} ELSE excluded.acquired_at END`,
+          updatedAt: sql`excluded.updated_at`,
+        },
+        // Steal only expired leases; re-acquiring your own lease is always allowed.
+        setWhere: sql`${accountLeases.expiresAt} <= ${now} OR ${accountLeases.owner} = ${owner}`,
+      })
+      .returning({ accountId: accountLeases.accountId });
+    return rows.length > 0;
+  }
+
+  async renewAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    const rows = await this.db
+      .update(accountLeases)
+      .set({ expiresAt: now + ttlSeconds, updatedAt: now })
+      .where(and(eq(accountLeases.accountId, leaseKey), eq(accountLeases.owner, owner)))
+      .returning({ accountId: accountLeases.accountId });
+    return rows.length > 0;
+  }
+
+  async releaseAccountLease(leaseKey: string, owner: string): Promise<void> {
+    await this.db
+      .delete(accountLeases)
+      .where(and(eq(accountLeases.accountId, leaseKey), eq(accountLeases.owner, owner)))
+      .execute();
   }
 
   async renameAccount(oldId: string, newId: string): Promise<void> {

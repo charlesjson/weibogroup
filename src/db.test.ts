@@ -406,7 +406,7 @@ describe('history jobs', () => {
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     assert.equal(job.status, 'queued');
 
-    const claimed = await db.groups.claimNextHistoryJob('acc1');
+    const claimed = await db.groups.claimDueHistoryJob('acc1', 'w1');
     assert.ok(claimed);
     assert.equal(claimed.id, job.id);
     assert.equal(claimed.status, 'running');
@@ -424,7 +424,7 @@ describe('history jobs', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
 
     await db.groups.updateHistoryJobProgress(job.id, {
       fetchedCount: 40,
@@ -445,7 +445,7 @@ describe('history jobs', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
     const done = await db.groups.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: false, error: 'timeout' });
     assert.ok(done);
     assert.equal(done.status, 'failed');
@@ -457,7 +457,7 @@ describe('history jobs', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
     const done = await db.groups.failHistoryJob(job.id, 'network error');
     assert.ok(done);
     assert.equal(done.status, 'failed');
@@ -469,7 +469,7 @@ describe('history jobs', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
     const done = await db.groups.completeHistoryJob(job.id, { fetchedCount: 5, savedCount: 5, exhausted: true });
     assert.ok(done);
     assert.equal(done.exhausted, true);
@@ -488,7 +488,7 @@ describe('history jobs', () => {
   test('claimNextHistoryJob returns undefined when queue is empty', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
-    assert.equal(await db.groups.claimNextHistoryJob('acc1'), undefined);
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w1'), undefined);
     await db.close();
   });
 
@@ -498,7 +498,7 @@ describe('history jobs', () => {
     const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     assert.ok(await db.groups.getActiveHistoryJob('acc1', 'g1'));
 
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
     assert.ok(await db.groups.getActiveHistoryJob('acc1', 'g1')); // still active while running
 
     await db.groups.completeHistoryJob(job.id, { fetchedCount: 0, savedCount: 0, exhausted: true });
@@ -548,7 +548,7 @@ describe('history jobs', () => {
     const canceled = await db.groups.requestCancelHistoryJob(job.id);
     assert.equal(canceled?.status, 'canceled');
     // A canceled queued job is not claimable.
-    assert.equal(await db.groups.claimNextHistoryJob('acc1'), undefined);
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w1'), undefined);
     await db.close();
   });
 
@@ -556,7 +556,7 @@ describe('history jobs', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
-    await db.groups.claimNextHistoryJob('acc1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
     const asking = await db.groups.requestCancelHistoryJob(job.id);
     assert.equal(asking?.status, 'canceling');
     assert.equal(await db.groups.getHistoryJobStatus(job.id), 'canceling');
@@ -568,24 +568,105 @@ describe('history jobs', () => {
     await db.close();
   });
 
-  test('resetRunningJobs re-queues running jobs and seals canceling ones', async () => {
+  test('leases: a claimed job is invisible to other workers until released', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    const claimed = await db.groups.claimDueHistoryJob('acc1', 'w1');
+    assert.equal(claimed?.id, job.id);
+    assert.equal(claimed?.status, 'running');
+
+    // Another worker cannot claim while the lease is held…
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w2'), undefined);
+    // …but the owner may re-claim its own lease (restart within the TTL).
+    const reclaimed = await db.groups.claimDueHistoryJob('acc1', 'w1');
+    assert.equal(reclaimed?.id, job.id);
+
+    // After a release with nextRunAt in the past, any worker resumes the job
+    // from its persisted cursor, preserving the original startedAt.
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: 0, attempts: 0 });
+    const resumed = await db.groups.claimDueHistoryJob('acc1', 'w2');
+    assert.equal(resumed?.id, job.id);
+    assert.equal(resumed?.status, 'running');
+    assert.equal(resumed?.startedAt, claimed?.startedAt);
+    await db.close();
+  });
+
+  test('releaseHistoryJob persists progress and defers the next claim via nextRunAt', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const released = await db.groups.releaseHistoryJob(job.id, 'w1', {
+      nextRunAt: future, fetchedCount: 40, savedCount: 25, pagesDone: 2, attempts: 0, cursorMid: '123',
+    });
+    assert.equal(released, true);
+
+    const row = await db.groups.getHistoryJob(job.id);
+    assert.equal(row?.status, 'running');
+    assert.equal(row?.fetchedCount, 40);
+    assert.equal(row?.savedCount, 25);
+    assert.equal(row?.pagesDone, 2);
+    assert.equal(row?.cursorMid, '123');
+    assert.equal(row?.leaseOwner, undefined);
+    assert.equal(row?.nextRunAt, future);
+
+    // Not due yet → no claim; the pacing lives in the queue, not in worker sleeps.
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w1'), undefined);
+    await db.close();
+  });
+
+  test('releaseHistoryJob is owner-checked (a stale worker cannot clobber a reclaimed job)', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    assert.equal(await db.groups.releaseHistoryJob(job.id, 'w2', { nextRunAt: 0 }), false);
+    assert.equal((await db.groups.getHistoryJob(job.id))?.leaseOwner, 'w1');
+    await db.close();
+  });
+
+  test('canceling jobs are claimed with top priority so operator stops seal promptly', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     await db.groups.upsertGroup('acc1', 'g2', 'G2');
-    const running = await db.groups.enqueueBackfillJob('acc1', 'g1');
-    const firstClaim = await db.groups.claimNextHistoryJob('acc1'); // g1 → running
-    const originalStartedAt = firstClaim?.startedAt;
-    const canceling = await db.groups.enqueueBackfillJob('acc1', 'g2');
-    await db.groups.claimNextHistoryJob('acc1'); // g2 → running
-    await db.groups.requestCancelHistoryJob(canceling.id); // g2 → canceling
+    const paced = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    // Defer g1 far into the future so it is not due.
+    await db.groups.releaseHistoryJob(paced.id, 'w1', { nextRunAt: Math.floor(Date.now() / 1000) + 3600 });
 
-    await db.groups.resetRunningJobs('acc1');
-    assert.equal(await db.groups.getHistoryJobStatus(running.id), 'queued');
-    assert.equal(await db.groups.getHistoryJobStatus(canceling.id), 'canceled');
-    assert.equal((await db.groups.getHistoryJob(running.id))?.startedAt, originalStartedAt);
-    const resumed = await db.groups.claimNextHistoryJob('acc1');
-    assert.equal(resumed?.id, running.id);
-    assert.equal(resumed?.startedAt, originalStartedAt);
+    const toCancel = await db.groups.enqueueBackfillJob('acc1', 'g2');
+    await db.groups.claimDueHistoryJob('acc1', 'w1'); // g2 → running (only due job)
+    await db.groups.requestCancelHistoryJob(toCancel.id); // g2 → canceling
+    await db.groups.releaseHistoryJob(toCancel.id, 'w1', { nextRunAt: 0 });
+
+    const next = await db.groups.claimDueHistoryJob('acc1', 'w2');
+    assert.equal(next?.id, toCancel.id);
+    assert.equal(next?.status, 'canceling');
+
+    const sealed = await db.groups.markHistoryJobCanceled(toCancel.id, { fetchedCount: 0, savedCount: 0 });
+    assert.equal(sealed?.status, 'canceled');
+    assert.equal(sealed?.completionReason, 'operator');
+    await db.close();
+  });
+
+  test('account leases: exclusive acquire, owner renew, expired steal', async () => {
+    const db = await makeDb();
+    assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w1', 60), true);
+    // Second worker cannot take an unexpired lease…
+    assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w2', 60), false);
+    // …the owner may re-acquire and renew…
+    assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w1', 60), true);
+    assert.equal(await db.accounts.renewAccountLease('cfg-1', 'w1', 60), true);
+    assert.equal(await db.accounts.renewAccountLease('cfg-1', 'w2', 60), false);
+    // …and an expired lease is stealable (simulate by acquiring with ttl 0).
+    assert.equal(await db.accounts.acquireAccountLease('cfg-2', 'w1', 0), true);
+    assert.equal(await db.accounts.acquireAccountLease('cfg-2', 'w2', 60), true);
+    // Release frees it for anyone.
+    await db.accounts.releaseAccountLease('cfg-1', 'w1');
+    assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w2', 60), true);
     await db.close();
   });
 });

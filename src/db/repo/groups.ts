@@ -16,6 +16,7 @@ import {
   type CrawlSessionRecord,
   type GapRecord,
   type GroupRealtimeState,
+  type HistoryJobCompletionReason,
   type HistoryJobRecord,
   type HistoryJobStatus,
 } from '../types.js';
@@ -298,6 +299,8 @@ export class GroupsRepo {
     if (existing) return existing;
 
     const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
+    // onConflictDoNothing + the partial unique index close the select-then-insert
+    // race (F-DEDUP): two concurrent enqueues yield exactly one active job.
     const [inserted] = await this.db
       .insert(historyJobs)
       .values({
@@ -305,8 +308,10 @@ export class GroupsRepo {
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
         error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
       })
+      .onConflictDoNothing()
       .returning({ id: historyJobs.id });
 
+    if (!inserted) return await this.getActiveHistoryJob(accountId, groupId) as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
@@ -339,8 +344,10 @@ export class GroupsRepo {
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
         error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
       })
+      .onConflictDoNothing()
       .returning({ id: historyJobs.id });
 
+    if (!inserted) return await this.getActiveHistoryJob(accountId, groupId) as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
@@ -361,7 +368,9 @@ export class GroupsRepo {
         cursorMid: opts.cursorMid, targetMid: opts.targetMid, sessionId: opts.sessionId,
         error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
       })
+      .onConflictDoNothing()
       .returning({ id: historyJobs.id });
+    if (!inserted) return await this.getActiveCatchupJobForSession(opts.sessionId) as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
@@ -371,23 +380,37 @@ export class GroupsRepo {
       .from(historyJobs)
       .where(and(
         eq(historyJobs.sessionId, sessionId),
-        inArray(historyJobs.status, ['queued', 'running']),
+        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
       ))
       .limit(1);
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async claimNextHistoryJob(accountId: string): Promise<HistoryJobRecord | undefined> {
+  /**
+   * Claim the next due job for one page of work (single-page quantum).
+   *
+   * A job is due when `next_run_at` has passed and no other worker holds an
+   * unexpired lease on it. `queued` jobs start running; `running` jobs that were
+   * released after a page (or whose worker crashed — lease expired) are resumed;
+   * `canceling` jobs are claimed with top priority so the operator's stop is
+   * sealed promptly. Crash recovery is lease expiry — there is no bulk reset.
+   */
+  async claimDueHistoryJob(accountId: string, owner: string, leaseSeconds = 120): Promise<HistoryJobRecord | undefined> {
     const now = Math.floor(Date.now() / 1000);
     const result = await this.db.execute(sql`
       UPDATE history_jobs
-      SET status = 'running', started_at = coalesce(started_at, ${now}),
+      SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
+          started_at = coalesce(started_at, ${now}),
+          lease_owner = ${owner}, lease_expires_at = ${now + Math.max(1, leaseSeconds)},
           finished_at = NULL, error = NULL, updated_at = ${now}
       WHERE id = (
         SELECT id FROM history_jobs
-        WHERE account_id = ${accountId} AND status = 'queued'
+        WHERE account_id = ${accountId}
+          AND status IN ('queued', 'running', 'canceling')
+          AND next_run_at <= ${now}
+          AND (lease_expires_at IS NULL OR lease_expires_at <= ${now} OR lease_owner = ${owner})
         ORDER BY
-          CASE WHEN job_kind = 'catchup' THEN 0 ELSE 1 END,
+          CASE WHEN status = 'canceling' THEN 0 WHEN job_kind = 'catchup' THEN 1 ELSE 2 END,
           created_at ASC, id ASC
         FOR UPDATE SKIP LOCKED LIMIT 1
       )
@@ -397,9 +420,53 @@ export class GroupsRepo {
     return jobId != null ? await this.getHistoryJob(Number(jobId)) : undefined;
   }
 
+  /**
+   * Release a claimed job after one page: persist progress, clear the lease, and
+   * schedule the next quantum via `next_run_at` (pacing lives in the queue, not
+   * in worker sleeps). Owner-checked so a worker whose lease expired mid-page
+   * cannot clobber the job after another worker reclaimed it.
+   */
+  async releaseHistoryJob(
+    id: number,
+    owner: string,
+    patch: {
+      nextRunAt: number;
+      fetchedCount?: number;
+      savedCount?: number;
+      pagesDone?: number;
+      attempts?: number;
+      cursorMid?: string;
+    },
+  ): Promise<boolean> {
+    const now = Math.floor(Date.now() / 1000);
+    const result = await this.db
+      .update(historyJobs)
+      .set({
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        nextRunAt: patch.nextRunAt,
+        ...(patch.fetchedCount !== undefined ? { fetchedCount: patch.fetchedCount } : {}),
+        ...(patch.savedCount !== undefined ? { savedCount: patch.savedCount } : {}),
+        ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
+        ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
+        ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
+        updatedAt: now,
+      })
+      .where(and(
+        eq(historyJobs.id, id),
+        eq(historyJobs.leaseOwner, owner),
+        inArray(historyJobs.status, ['running', 'canceling']),
+      ))
+      .returning({ id: historyJobs.id });
+    return result.length > 0;
+  }
+
   async completeHistoryJob(
     id: number,
-    patch: { fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string; error?: string },
+    patch: {
+      fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string;
+      error?: string; pagesDone?: number; completionReason?: HistoryJobCompletionReason;
+    },
   ): Promise<HistoryJobRecord | undefined> {
     const now = Math.floor(Date.now() / 1000);
     const status = patch.error ? 'failed' : 'succeeded';
@@ -408,6 +475,9 @@ export class GroupsRepo {
       .set({
         status, fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
         exhausted: patch.exhausted ? 1 : 0, cursorMid: patch.cursorMid ?? null,
+        ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
+        completionReason: patch.completionReason ?? (patch.error ? 'error' : null),
+        leaseOwner: null, leaseExpiresAt: null,
         error: patch.error ?? null, finishedAt: now, updatedAt: now,
       })
       .where(eq(historyJobs.id, id))
@@ -419,7 +489,11 @@ export class GroupsRepo {
     const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(historyJobs)
-      .set({ status: 'failed', error, finishedAt: now, updatedAt: now })
+      .set({
+        status: 'failed', error, completionReason: 'error',
+        leaseOwner: null, leaseExpiresAt: null,
+        finishedAt: now, updatedAt: now,
+      })
       .where(eq(historyJobs.id, id))
       .execute();
     return this.getHistoryJob(id);
@@ -439,7 +513,7 @@ export class GroupsRepo {
     if (job.status === 'queued') {
       await this.db
         .update(historyJobs)
-        .set({ status: 'canceled', finishedAt: now, updatedAt: now })
+        .set({ status: 'canceled', completionReason: 'operator', finishedAt: now, updatedAt: now })
         .where(and(eq(historyJobs.id, id), eq(historyJobs.status, 'queued')))
         .execute();
     } else if (job.status === 'running') {
@@ -472,7 +546,9 @@ export class GroupsRepo {
       .update(historyJobs)
       .set({
         status: 'canceled', fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
-        cursorMid: patch.cursorMid ?? null, finishedAt: now, updatedAt: now,
+        cursorMid: patch.cursorMid ?? null, completionReason: 'operator',
+        leaseOwner: null, leaseExpiresAt: null,
+        finishedAt: now, updatedAt: now,
       })
       .where(eq(historyJobs.id, id))
       .execute();
@@ -513,22 +589,6 @@ export class GroupsRepo {
       .execute();
   }
 
-  async resetRunningJobs(accountId: string): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
-    // Jobs interrupted by a collector crash: re-queue running ones so they resume
-    // from their persisted cursor, and honor a pending stop by sealing canceling ones.
-    await this.db
-      .update(historyJobs)
-      .set({ status: 'queued', updatedAt: now })
-      .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'running')))
-      .execute();
-    await this.db
-      .update(historyJobs)
-      .set({ status: 'canceled', finishedAt: now, updatedAt: now })
-      .where(and(eq(historyJobs.accountId, accountId), eq(historyJobs.status, 'canceling')))
-      .execute();
-  }
-
   async listHistoryJobsAdmin(opts: {
     accountId?: string; status?: string; limit?: number; offset?: number;
   }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
@@ -553,6 +613,9 @@ export class GroupsRepo {
         exhausted: historyJobs.exhausted, cursorMid: historyJobs.cursorMid,
         targetMid: historyJobs.targetMid, sessionId: historyJobs.sessionId,
         error: historyJobs.error,
+        leaseOwner: historyJobs.leaseOwner, leaseExpiresAt: historyJobs.leaseExpiresAt,
+        nextRunAt: historyJobs.nextRunAt, attempts: historyJobs.attempts,
+        pagesDone: historyJobs.pagesDone, completionReason: historyJobs.completionReason,
         createdAt: historyJobs.createdAt, startedAt: historyJobs.startedAt,
         finishedAt: historyJobs.finishedAt, updatedAt: historyJobs.updatedAt,
         groupName: groups.name,
