@@ -3,7 +3,7 @@ import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import {
-  cmdAddKeyword, cmdDelKeyword, cmdKeywords, cmdRoutes, cmdSetRouteMuted, cmdStatus,
+  cmdAddKeyword, cmdDelKeyword, cmdKeywords, cmdRoutes, cmdSetRoute, cmdSetRouteMuted, cmdStatus,
   isAdminChat, parseAdminChatIds,
 } from './commands.js';
 
@@ -55,6 +55,56 @@ describe('telegram admin commands', () => {
 
     assert.match(await cmdSetRouteMuted(db, botId, '99999', true), /未找到/);
     assert.match(await cmdSetRouteMuted(db, botId, 'abc', true), /用法/);
+  });
+
+  test('setroute edits route fields and reports old/new values', async () => {
+    const route = await db.telegram.createTelegramRoute({ botId, label: 'old label', targetChats: '1' });
+    const cases = [
+      ['label', 'new label', 'label'],
+      ['targets', '100,200', 'targetChats'],
+      ['keywords', '苹果\n梨子', 'keywords'],
+      ['template', '命中：{{content}}', 'messageTemplate'],
+      ['accounts', 'acc1,acc2', 'filterAccounts'],
+      ['groups', 'group1\ngroup2', 'filterGroups'],
+      ['senders', '123,456', 'filterSenderUids'],
+      ['sendernames', '张三,李四', 'filterSenderNames'],
+    ] as const;
+
+    for (const [field, value, column] of cases) {
+      const before = (await db.telegram.listTelegramRoutes()).find((r) => r.id === route.id);
+      assert.ok(before);
+      const previous = String(before[column] ?? '');
+
+      const text = await cmdSetRoute(db, botId, `${route.id} ${field} ${value}`);
+      assert.match(text, new RegExp(`已更新规则 #${route.id}`));
+      assert.match(text, new RegExp(`旧值：${previous || '（空）'}`));
+      assert.match(text, new RegExp(`新值：${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+
+      const after = (await db.telegram.listTelegramRoutes()).find((r) => r.id === route.id);
+      assert.ok(after);
+      assert.equal(after[column], value);
+      assert.equal(after.commandManaged, 1);
+    }
+  });
+
+  test('setroute can clear fields and rejects invalid requests', async () => {
+    const route = await db.telegram.createTelegramRoute({ botId, label: 'to clear', targetChats: '100', keywords: '旧关键词' });
+    const cleared = await cmdSetRoute(db, botId, `${route.id} keywords    `);
+    assert.match(cleared, /旧值：旧关键词/);
+    assert.match(cleared, /新值：（空）/);
+    let rows = await db.telegram.listTelegramRoutes();
+    assert.equal(rows.find((r) => r.id === route.id)?.keywords, '');
+    assert.equal(rows.find((r) => r.id === route.id)?.commandManaged, 1);
+
+    const otherBot = await db.telegram.upsertTelegramBot({ label: 'other', botToken: 't2', chatId: '200' });
+    const otherRoute = await db.telegram.createTelegramRoute({ botId: otherBot.id, label: 'other route', targetChats: '2' });
+    assert.match(await cmdSetRoute(db, botId, `${otherRoute.id} label x`), /未找到/);
+    assert.match(await cmdSetRoute(db, botId, `${route.id} unknown x`), /用法/);
+    assert.match(await cmdSetRoute(db, botId, ''), /用法/);
+    assert.match(await cmdSetRoute(db, botId, `${route.id}`), /用法/);
+
+    rows = await db.telegram.listTelegramRoutes();
+    assert.equal(rows.find((r) => r.id === otherRoute.id)?.label, 'other route');
   });
 
   test('status reports keyword and route counts', async () => {

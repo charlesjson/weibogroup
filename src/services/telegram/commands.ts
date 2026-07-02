@@ -69,6 +69,52 @@ export async function cmdSetRouteMuted(db: ChatDatabase, botId: number, arg: str
   return muted ? `🔇 已静音规则 #${id}` : `🔔 已恢复规则 #${id}`;
 }
 
+const SET_ROUTE_FIELDS = {
+  label: 'label',
+  targets: 'targetChats',
+  keywords: 'keywords',
+  template: 'messageTemplate',
+  accounts: 'filterAccounts',
+  groups: 'filterGroups',
+  senders: 'filterSenderUids',
+  sendernames: 'filterSenderNames',
+} as const;
+
+type SetRouteField = keyof typeof SET_ROUTE_FIELDS;
+type SetRouteColumn = typeof SET_ROUTE_FIELDS[SetRouteField];
+
+const SET_ROUTE_FIELD_LIST = Object.keys(SET_ROUTE_FIELDS).join(' / ');
+const SET_ROUTE_USAGE = `用法：/setroute <规则ID> <字段> <值>\n字段：${SET_ROUTE_FIELD_LIST}`;
+
+function displayRouteValue(value: string): string {
+  return value.trim() ? value : '（空）';
+}
+
+export async function cmdSetRoute(db: ChatDatabase, botId: number, arg: string): Promise<string> {
+  const match = arg.match(/^\s*(\d+)\s+(\S+)(?:\s+([\s\S]*))?$/);
+  if (!match) return SET_ROUTE_USAGE;
+
+  const id = Number(match[1]);
+  if (!Number.isInteger(id) || id <= 0) return SET_ROUTE_USAGE;
+
+  const field = match[2].toLowerCase();
+  if (!(field in SET_ROUTE_FIELDS)) return `⚠️ 未知字段「${match[2]}」\n${SET_ROUTE_USAGE}`;
+
+  const column = SET_ROUTE_FIELDS[field as SetRouteField] as SetRouteColumn;
+  const value = (match[3] ?? '').trim();
+  const routes = await db.telegram.listTelegramRoutesForBot(botId);
+  const route = routes.find((r) => r.id === id);
+  if (!route) return `未找到属于该 Bot 的规则 #${id}`;
+
+  const previous = String(route[column] ?? '');
+  await db.telegram.updateTelegramRoute({ id, [column]: value, commandManaged: true });
+  return [
+    `✅ 已更新规则 #${id} 的 ${field}`,
+    `旧值：${displayRouteValue(previous)}`,
+    `新值：${displayRouteValue(value)}`,
+  ].join('\n');
+}
+
 const HELP = [
   '本 Bot 支持通过命令管理推送配置（需在管理白名单内）：',
   '/status - 查看状态（所有人可用）',
@@ -78,6 +124,7 @@ const HELP = [
   '/routes - 列出推送规则',
   '/mute <规则ID> - 静音规则',
   '/unmute <规则ID> - 恢复规则',
+  '/setroute <规则ID> <字段> <值> - 修改推送规则字段',
 ].join('\n');
 
 export const COMMAND_DEFS = [
@@ -88,6 +135,7 @@ export const COMMAND_DEFS = [
   { command: 'routes', description: '列出推送规则' },
   { command: 'mute', description: '静音规则' },
   { command: 'unmute', description: '恢复规则' },
+  { command: 'setroute', description: '修改推送规则字段' },
   { command: 'help', description: '查看帮助' },
 ];
 
@@ -124,4 +172,5 @@ export function registerAdminCommands(bot: Telegraf, opts: {
   bot.command('routes', (ctx) => admin(ctx, () => cmdRoutes(db, botId)));
   bot.command('mute', (ctx) => admin(ctx, () => cmdSetRouteMuted(db, botId, arg((ctx.message as { text?: string }).text), true)));
   bot.command('unmute', (ctx) => admin(ctx, () => cmdSetRouteMuted(db, botId, arg((ctx.message as { text?: string }).text), false)));
+  bot.command('setroute', (ctx) => admin(ctx, () => cmdSetRoute(db, botId, arg((ctx.message as { text?: string }).text))));
 }

@@ -35,11 +35,19 @@ export class TelegramRepo {
   /** Routes belonging to one bot (all states), for Telegram /routes /mute commands. */
   async listTelegramRoutesForBot(botId: number): Promise<Array<{
     id: number; label: string; enabled: number; keywords: string; targetChats: string;
+    messageTemplate: string; filterAccounts: string; filterGroups: string;
+    filterSenderUids: string; filterSenderNames: string; commandManaged: number;
   }>> {
     return this.db
       .select({
         id: telegramRoutes.id, label: telegramRoutes.label, enabled: telegramRoutes.enabled,
         keywords: telegramRoutes.keywords, targetChats: telegramRoutes.targetChats,
+        messageTemplate: telegramRoutes.messageTemplate,
+        filterAccounts: telegramRoutes.filterAccounts,
+        filterGroups: telegramRoutes.filterGroups,
+        filterSenderUids: telegramRoutes.filterSenderUids,
+        filterSenderNames: telegramRoutes.filterSenderNames,
+        commandManaged: telegramRoutes.commandManaged,
       })
       .from(telegramRoutes)
       .where(eq(telegramRoutes.botId, botId))
