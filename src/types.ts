@@ -68,6 +68,7 @@ export interface ApiAccount {
   screenName?: string;
   avatarUrl?: string;
   profileDir?: string;
+  enabled?: number | boolean;
   groupCount?: number;
   messageCount?: number;
   online?: boolean;

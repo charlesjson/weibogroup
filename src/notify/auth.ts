@@ -4,6 +4,7 @@ import type { PermissionLevel } from '../db/repo/whitelist.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const LEVEL_RANK: Record<PermissionLevel, number> = { viewer: 1, admin: 2, owner: 3 };
+const DEFAULT_AUTH_CODE_TTL_SECONDS = 24 * 60 * 60;
 
 export function generateAuthCode(length = 8): string {
   let out = '';
@@ -36,15 +37,22 @@ export async function issueAuthCode(db: ChatDatabase, input: {
   expiresAt?: number;
   createdBy?: string;
 } = {}): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
-  const expiresAt = input.expiresAt ?? Math.floor(Date.now() / 1000) + 24 * 60 * 60;
+  const now = Math.floor(Date.now() / 1000);
+  const requestedExpiresAt = Math.floor(Number(input.expiresAt));
+  const expiresAt = Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
+    ? requestedExpiresAt
+    : now + DEFAULT_AUTH_CODE_TTL_SECONDS;
+  const level = (['owner', 'admin', 'viewer'].includes(String(input.level)) ? input.level : 'admin') as PermissionLevel;
+  const requestedMaxUses = Math.floor(Number(input.maxUses ?? 1));
+  const maxUses = Number.isFinite(requestedMaxUses) && requestedMaxUses > 0 ? requestedMaxUses : 1;
   for (let attempts = 0; attempts < 5; attempts += 1) {
     const code = generateAuthCode();
     try {
       const row = await db.whitelist.createAuthCode({
         code,
-        level: input.level ?? 'admin',
+        level,
         note: input.note ?? '',
-        maxUses: input.maxUses ?? 1,
+        maxUses,
         expiresAt,
         createdBy: input.createdBy ?? 'admin',
       });
@@ -121,4 +129,8 @@ export function canRead(level: PermissionLevel | undefined): boolean {
 
 export function canWrite(level: PermissionLevel | undefined): boolean {
   return level === 'admin' || level === 'owner';
+}
+
+export function canOwn(level: PermissionLevel | undefined): boolean {
+  return level === 'owner';
 }

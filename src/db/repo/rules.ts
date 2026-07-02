@@ -332,4 +332,28 @@ export class RulesRepo {
       .execute();
     return Number(rows[0]?.count ?? 0);
   }
+
+  async getLastSentAtForRule(ruleId: number): Promise<number | undefined> {
+    const rows = await this.db
+      .select({ sentAt: pushJobs.sentAt })
+      .from(pushJobs)
+      .where(and(eq(pushJobs.ruleId, ruleId), eq(pushJobs.status, 'sent'), sql`${pushJobs.sentAt} is not null`))
+      .orderBy(desc(pushJobs.sentAt))
+      .limit(1)
+      .execute();
+    return rows[0]?.sentAt ?? undefined;
+  }
+
+  async countPushesForRuleSince(ruleId: number, since: number): Promise<number> {
+    const rows = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(pushJobs)
+      .where(and(
+        eq(pushJobs.ruleId, ruleId),
+        sql`${pushJobs.createdAt} >= ${since}`,
+        sql`${pushJobs.status} <> 'cancelled'`,
+      ))
+      .execute();
+    return Number(rows[0]?.count ?? 0);
+  }
 }

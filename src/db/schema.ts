@@ -335,6 +335,27 @@ export const telegramBots = pgTable(
   },
 );
 
+export const discordConfigs = pgTable(
+  'discord_configs',
+  {
+    id: serial('id').primaryKey(),
+    label: text('label').notNull(),
+    botToken: text('bot_token').notNull(),
+    applicationId: text('application_id').notNull().default(''),
+    enabled: integer('enabled').notNull().default(1),
+    proxyType: text('proxy_type').notNull().default(''),
+    proxyHost: text('proxy_host').notNull().default(''),
+    proxyPort: integer('proxy_port').notNull().default(0),
+    proxyUsername: text('proxy_username').notNull().default(''),
+    proxyPassword: text('proxy_password').notNull().default(''),
+    apiBase: text('api_base').notNull().default(''),
+    defaultTarget: text('default_target').notNull().default(''),
+    remarks: text('remarks').notNull().default(''),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+);
+
 export const telegramRoutes = pgTable(
   'telegram_routes',
   {

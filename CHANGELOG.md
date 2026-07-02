@@ -62,9 +62,9 @@ All notable changes to this project are documented here.
 
 - **Profiles are now dynamic.** The collector uses a named `weibo-profiles`
   Docker volume with one auto-generated profile per account (`/app/profiles/<uid>`)
-  instead of host-bound, hard-coded `profileDir`s. `config.yaml` accounts are now
-  optional/legacy — an empty accounts list is valid and the collector idles until
-  an account is onboarded.
+  instead of host-bound, hard-coded `profileDir`s. Account and group tracking
+  state is managed from the database/admin UI; `config.yaml` account blocks are
+  no longer supported.
 
 ### Fixed
 

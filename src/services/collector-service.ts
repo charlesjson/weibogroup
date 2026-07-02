@@ -221,9 +221,9 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   try {
     if (once) {
       // One-shot mode keeps the simple sequential path: no supervisor, no onboarding.
-      const accounts = await loadRuntimeAccounts(db, config, { seed: true });
+      const accounts = await loadRuntimeAccounts(db);
       if (!accounts.length) {
-        rootLogger.warn('No enabled accounts configured; nothing to collect in --once mode.');
+        rootLogger.warn('No enabled accounts found in the database; nothing to collect in --once mode.');
         return;
       }
       for (const account of accounts) await runAccountWorker(db, config, publisher, account, () => true);
@@ -232,12 +232,9 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
 
     // Persistent mode: a supervisor keeps one crash-recovery worker per enabled
     // account and reconciles against the DB, so accounts added via onboarding or
-    // toggled in the UI start/stop with no process restart. YAML accounts are
-    // seeded exactly once here; the reconcile tick reads the DB only, so a UI
-    // "disable" can never be clobbered by config re-seeding (F-SEED).
-    await loadRuntimeAccounts(db, config, { seed: true });
+    // toggled in the UI start/stop with no process restart.
     const supervisor = createAccountSupervisor({
-      desired: () => loadRuntimeAccounts(db, config),
+      desired: () => loadRuntimeAccounts(db),
       runWorker: (account, shouldStop) => runAccountWorker(db, config, publisher, account, shouldStop),
       globalShouldStop: () => shuttingDown,
       log: rootLogger,

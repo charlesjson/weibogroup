@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watchEffect } from 'vue';
+import { ref, computed, onMounted, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AddAccountModal from './AddAccountModal.vue';
 import AccountCard from './AccountCard.vue';
@@ -41,6 +41,10 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
 const activeTab = ref<TabId>('accounts');
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
+const accountEditLabel = ref('');
+const accountEditProfileDir = ref('');
+const accountEditEnabled = ref(true);
+const accountEditBusy = ref(false);
 
 function onTabKeydown(e: KeyboardEvent, index: number): void {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
@@ -58,6 +62,12 @@ function onTabKeydown(e: KeyboardEvent, index: number): void {
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
 const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
+
+watch(selectedAccount, (account) => {
+  accountEditLabel.value = account?.label ?? '';
+  accountEditProfileDir.value = account?.profileDir ?? '';
+  accountEditEnabled.value = Number(account?.enabled ?? 1) !== 0;
+}, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
   const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(account.accountId)}/groups`);
@@ -110,6 +120,30 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
   const account = accounts.value.find((a) => a.accountId === accountId);
   if (account) await loadGroups(account);
   groupsByAccount.value = new Map(groupsByAccount.value);
+}
+
+async function saveSelectedAccount(): Promise<void> {
+  const account = selectedAccount.value;
+  if (!account) return;
+  accountEditBusy.value = true;
+  errorMsg.value = '';
+  try {
+    await fetchJson(`/api/admin/accounts/${encodeURIComponent(account.accountId)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        label: accountEditLabel.value.trim(),
+        profileDir: accountEditProfileDir.value.trim() || account.profileDir,
+        enabled: accountEditEnabled.value,
+      }),
+    });
+    await loadAll();
+    selectedAccountId.value = account.accountId;
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    accountEditBusy.value = false;
+  }
 }
 
 async function onDeleteMessages(accountId: string, groupId: string | null): Promise<void> {
@@ -246,6 +280,27 @@ watchEffect(() => { document.title = t('admin.title'); });
                   {{ $t('admin.deleteAccountMessages') }}
                 </button>
               </header>
+
+              <section class="account-settings">
+                <div class="section-kicker">{{ $t('admin.ui.accountSettings') }}</div>
+                <div class="account-settings-grid">
+                  <label class="settings-field">
+                    <span>{{ $t('admin.ui.accountLabel') }}</span>
+                    <input v-model="accountEditLabel" type="text" />
+                  </label>
+                  <label class="settings-field">
+                    <span>{{ $t('admin.ui.accountProfileDir') }}</span>
+                    <input v-model="accountEditProfileDir" type="text" />
+                  </label>
+                  <label class="settings-toggle">
+                    <input v-model="accountEditEnabled" type="checkbox" />
+                    <span>{{ accountEditEnabled ? $t('admin.ui.telegram.enabled') : $t('admin.ui.telegram.disabled') }}</span>
+                  </label>
+                  <button type="button" class="save-account-btn" :disabled="accountEditBusy" @click="saveSelectedAccount">
+                    {{ accountEditBusy ? $t('admin.ui.telegram.saving') : $t('admin.ui.saveAccount') }}
+                  </button>
+                </div>
+              </section>
 
               <AccountGroupList
                 :account="selectedAccount"
@@ -560,6 +615,70 @@ watchEffect(() => { document.title = t('admin.title'); });
 
 .detail-head .danger-button:hover { background: var(--color-danger-h); }
 
+.account-settings {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.account-settings-grid {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(220px, 2fr) auto auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.settings-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.settings-field span,
+.settings-toggle span {
+  font-size: 12px;
+  color: var(--color-muted);
+  font-weight: 600;
+}
+
+.settings-field input {
+  min-width: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  padding: 8px 10px;
+  font-size: 13px;
+}
+
+.settings-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  white-space: nowrap;
+}
+
+.save-account-btn {
+  border: none;
+  border-radius: 7px;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.save-account-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .users-panel {
   padding: 18px 22px;
   min-height: 0;
@@ -621,6 +740,11 @@ watchEffect(() => { document.title = t('admin.title'); });
 
   .accounts-layout {
     grid-template-columns: 1fr;
+  }
+
+  .account-settings-grid {
+    grid-template-columns: 1fr;
+    align-items: stretch;
   }
 
   .account-card-grid {

@@ -38,6 +38,34 @@ describe('notify db repos', () => {
     db = await createTestDatabase();
   });
 
+  test('discord config repo supports create, list, update, enabled filter and delete', async () => {
+    const created = await db.discord.upsertDiscordConfig({
+      label: 'Discord main',
+      botToken: 'secret-token',
+      applicationId: '123456789012345678',
+      apiBase: 'https://discord.test/api',
+      defaultTarget: '987654321098765432',
+      remarks: 'primary',
+    });
+    let rows = await db.discord.listDiscordConfigs();
+    assert.ok(rows.some((row) => row.id === created.id && row.applicationId === '123456789012345678'));
+    assert.ok(rows.find((row) => row.id === created.id)?.botToken.includes('secret-token'));
+
+    await db.discord.upsertDiscordConfig({
+      id: created.id,
+      label: 'Discord renamed',
+      botToken: '',
+      enabled: false,
+      remarks: 'updated',
+    });
+    assert.equal((await db.discord.getDiscordConfigById(created.id))?.label, 'Discord renamed');
+    assert.equal((await db.discord.getDiscordConfigById(created.id))?.botToken, 'secret-token');
+    assert.equal((await db.discord.listEnabledDiscordConfigs()).some((row) => row.id === created.id), false);
+
+    await db.discord.deleteDiscordConfig(created.id);
+    assert.equal(await db.discord.getDiscordConfigById(created.id), undefined);
+  });
+
   after(async () => {
     await db.close();
   });
@@ -80,6 +108,20 @@ describe('notify db repos', () => {
       username: 'backfilled',
     });
     assert.equal((await db.targets.getTarget(created.id))?.displayName, 'Backfilled');
+
+    const discordTarget = await db.targets.upsertTarget({
+      platform: 'discord',
+      channelConfigId: 21,
+      chatId: '123456789012345678',
+      source: 'manual',
+    });
+    await db.targets.backfillDiscordTargetMetadata({
+      channelConfigId: 21,
+      chatId: '123456789012345678',
+      chatType: 'guild_text',
+      displayName: 'alerts',
+    });
+    assert.equal((await db.targets.getTarget(discordTarget.id))?.displayName, 'alerts');
 
     await db.targets.deleteTarget(created.id);
     assert.equal(await db.targets.getTarget(created.id), undefined);

@@ -110,6 +110,19 @@
   gap: 8px;
 }
 
+.tg-config .route-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tg-config .auth-code-row code {
+  font-family: var(--font-family-mono);
+}
+
 .tg-config .route-meta {
   display: grid;
   gap: 4px;
@@ -125,6 +138,7 @@
 }
 
 .tg-config .tg-input.wide { flex: 1 1 320px; }
+.tg-config .tg-input.short { width: 84px; }
 
 .tg-config .admin-allowlist {
   display: grid;

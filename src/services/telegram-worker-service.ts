@@ -2,28 +2,28 @@ import { Telegraf } from 'telegraf';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { getPermission, normalizeAuthCode, redeemAuthCode } from '../notify/auth.js';
+import { getPermission, normalizeAuthCode } from '../notify/auth.js';
+import { retryDelaySec } from '../notify/push-worker.js';
 import {
   cmdAddRuleCore,
   cmdDelRuleCore,
+  cmdGrantCore,
   cmdHelpCore,
   cmdRecentCore,
+  cmdRevokeCore,
   cmdRuleCardCore,
   cmdRulesCore,
   cmdSetRuleCore,
   cmdSetRuleMutedCore,
+  cmdStatsCore,
   cmdStatusCore,
   type CommandKeyboard,
   type CommandScope,
 } from '../notify/commands-core.js';
-import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
+import { fetchTelegramChatMetadata, sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
+import { bindTelegramChat, telegramBindingChatType, telegramBindingDisplayName } from './telegram/binding.js';
 import { isAdminSender, parseAdminAllowlist } from './telegram/commands.js';
 import { createAgent, toProxyConfig } from './telegram/proxy.js';
-
-function retryDelaySec(attempts: number, errorCode?: number): number {
-  if (errorCode === 429) return Math.min(30 * Math.max(1, attempts + 1), 300);
-  return Math.min(5 * Math.pow(2, attempts), 300);
-}
 
 interface BotCacheEntry {
   id: number;
@@ -43,7 +43,10 @@ const COMMAND_DEFS = [
   { command: 'mute', description: '静音规则' },
   { command: 'unmute', description: '恢复规则' },
   { command: 'delrule', description: '删除规则' },
+  { command: 'stats', description: '查看统计' },
   { command: 'recent', description: '最近推送' },
+  { command: 'grant', description: '授权用户' },
+  { command: 'revoke', description: '撤销授权' },
   { command: 'help', description: '查看帮助' },
 ];
 
@@ -118,18 +121,8 @@ export async function startTelegramWorker(): Promise<void> {
         },
       };
     };
-    const chatType = (ctx: any): string => {
-      const type = ctx.chat?.type || '';
-      if (type === 'private') return 'user';
-      if (type === 'group' || type === 'supergroup') return 'group';
-      if (type === 'channel') return 'channel';
-      return type;
-    };
-    const displayName = (ctx: any): string => {
-      const chat = ctx.chat;
-      if (!chat) return '';
-      return chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(' ') || (chat.username ? '@' + chat.username : '');
-    };
+    const chatType = (ctx: any): string => telegramBindingChatType(ctx.chat);
+    const displayName = (ctx: any): string => telegramBindingDisplayName(ctx.chat);
 
     async function scopeFor(ctx: any, write = false): Promise<CommandScope | undefined> {
       if (!ctx.chat?.id) {
@@ -192,17 +185,12 @@ export async function startTelegramWorker(): Promise<void> {
       if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup' || ctx.chat?.type === 'channel') {
         await ctx.deleteMessage().catch(() => undefined);
       }
-      await upsertCurrentTarget(ctx);
-      const result = await redeemAuthCode(db, {
-        code,
-        platform: 'telegram',
-        channelConfigId: botRow.id,
-        chatId: String(ctx.chat.id),
-        chatType: chatType(ctx),
-        displayName: displayName(ctx),
-        userId: ctx.chat?.type === 'channel' ? '' : String(ctx.from?.id || ''),
-        userName: ctx.from?.username || '',
-        source: 'bot',
+      const result = await bindTelegramChat({
+        db,
+        botId: botRow.id,
+        rawCode: code,
+        chat: ctx.chat,
+        actor: ctx.from,
       });
       if (!result.ok) {
         await ctx.reply('⚠️ 授权码无效或已过期。请在后台重新生成。');
@@ -269,11 +257,29 @@ export async function startTelegramWorker(): Promise<void> {
       await ctx.reply(await cmdDelRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
       await audit(scope, 'cmd./delrule');
     });
+    bot.command('stats', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope) return;
+      await ctx.reply(await cmdStatsCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./stats');
+    });
     bot.command('recent', async (ctx) => {
       const scope = await scopeFor(ctx);
       if (!scope) return;
       await ctx.reply(await cmdRecentCore(db, scope, arg((ctx.message as { text?: string }).text)));
       await audit(scope, 'cmd./recent');
+    });
+    bot.command('grant', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdGrantCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./grant');
+    });
+    bot.command('revoke', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdRevokeCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./revoke');
     });
 
     bot.action(/^sr:(\d+)(?::(\w+))?$/, async (ctx) => {
@@ -385,6 +391,22 @@ export async function startTelegramWorker(): Promise<void> {
       );
       if (result.ok) {
         await db.rules.markPushJobSent(job.id);
+        try {
+          const metadata = await fetchTelegramChatMetadata(bot.botToken, job.targetChat, bot.proxy, bot.apiRoot);
+          await db.targets.backfillTelegramTargetMetadata({
+            channelConfigId: job.channelConfigId,
+            chatId: job.targetChat,
+            chatType: metadata.chatType,
+            displayName: metadata.displayName,
+            username: metadata.username,
+          });
+        } catch (metadataError) {
+          log.warn({
+            err: metadataError instanceof Error ? metadataError.message : String(metadataError),
+            botId: bot.id,
+            target: job.targetChat,
+          }, 'telegram target metadata backfill failed');
+        }
         return;
       }
       if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {

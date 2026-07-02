@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { Page, Response, WebSocket } from 'playwright';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig } from '../config.js';
+import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 
 const log: Logger = rootLogger.child({ module: 'research' });
@@ -140,9 +141,15 @@ async function clickTargetGroup(page: Page, groupName: string): Promise<boolean>
 async function main(): Promise<void> {
   const config = loadConfig();
   mkdirSync(config.captureDir, { recursive: true });
+  const db = await ChatDatabase.open(config.databaseUrl);
+  const accounts = await db.accounts.listAccounts();
+  const account = accounts[0];
+  if (!account) throw new Error('No accounts in database. Add an account from the admin UI first.');
+  const accountId = String(account.accountId);
+  const trackedGroups = await db.groups.trackedGroups(accountId);
 
   const events: CaptureEvent[] = [];
-  const context = await launchWeiboContext(config);
+  const context = await launchWeiboContext(config, String(account.profileDir || config.profileDir));
   const page = context.pages()[0] || await context.newPage();
   attachCapture(page, events);
 
@@ -151,7 +158,7 @@ async function main(): Promise<void> {
   await page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => undefined);
   await page.waitForTimeout(5000);
 
-  for (const group of config.targetGroups) {
+  for (const group of trackedGroups) {
     const selected = await clickTargetGroup(page, group.name);
     log.info({ groupName: group.name, selected }, selected ? 'selected group' : 'could not find group');
     await page.waitForTimeout(10_000);
@@ -168,6 +175,7 @@ async function main(): Promise<void> {
     const finalPath = join(config.captureDir, `weibo-chat-final-${Date.now()}.json`);
     writeFileSync(finalPath, JSON.stringify({ title: await page.title().catch(() => ''), url: page.url(), events }, null, 2));
     await context.close();
+    await db.close();
     process.exit(0);
   });
 

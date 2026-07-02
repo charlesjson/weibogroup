@@ -21,6 +21,7 @@ const trackedCount = computed(() => props.groups.filter((g) => Number(g.tracked)
 const activeCount = computed(() => props.groups.filter((g) => Number(g.tracked) && g.active).length);
 
 const status = computed(() => {
+  if (Number(props.account.enabled ?? 1) === 0) return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
   if (activeCount.value > 0) return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
   if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
   return { cls: 'off', dot: '○', text: t('admin.ui.notCollecting') };

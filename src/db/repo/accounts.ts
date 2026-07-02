@@ -58,6 +58,19 @@ export class AccountsRepo {
       .execute();
   }
 
+  async updateAccount(accountId: string, patch: { label?: string | null; profileDir?: string; enabled?: boolean }): Promise<void> {
+    const set: { label?: string | null; profileDir?: string; enabled?: number; updatedAt: typeof nowEpochSql } = { updatedAt: nowEpochSql };
+    if ('label' in patch) set.label = patch.label && patch.label.trim() ? patch.label.trim() : null;
+    if (patch.profileDir != null) set.profileDir = patch.profileDir;
+    if (patch.enabled != null) set.enabled = patch.enabled ? 1 : 0;
+
+    await this.db
+      .update(accounts)
+      .set(set)
+      .where(eq(accounts.accountId, accountId))
+      .execute();
+  }
+
   async listAccounts(): Promise<Array<Record<string, unknown>>> {
     return this.db
       .select({

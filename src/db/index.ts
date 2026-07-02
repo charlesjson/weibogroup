@@ -10,6 +10,7 @@ import { KeywordRepo } from './repo/keywords.js';
 import { MessagesRepo } from './repo/messages.js';
 import { OnboardingRepo } from './repo/onboarding.js';
 import { TelegramRepo } from './repo/telegram.js';
+import { DiscordRepo } from './repo/discord.js';
 import { UsersRepo } from './repo/users.js';
 import { TargetsRepo } from './repo/targets.js';
 import { WhitelistRepo } from './repo/whitelist.js';
@@ -55,6 +56,7 @@ export class ChatDatabase {
   readonly messages: MessagesRepo;
   readonly onboarding: OnboardingRepo;
   readonly telegram: TelegramRepo;
+  readonly discord: DiscordRepo;
   readonly targets: TargetsRepo;
   readonly whitelist: WhitelistRepo;
   readonly rules: RulesRepo;
@@ -74,6 +76,7 @@ export class ChatDatabase {
     this.users = new UsersRepo(db);
     this.keywords = new KeywordRepo(db);
     this.telegram = new TelegramRepo(db);
+    this.discord = new DiscordRepo(db);
     this.targets = new TargetsRepo(db);
     this.whitelist = new WhitelistRepo(db);
     this.rules = new RulesRepo(db);

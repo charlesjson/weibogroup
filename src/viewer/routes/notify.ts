@@ -3,9 +3,11 @@ import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
 import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
 import { toProxyConfig } from '../../services/telegram/proxy.js';
+import { DiscordProvider } from '../../services/discord/provider.js';
+import { resolveDiscordTargets } from '../../services/discord/targets.js';
 import type { ViewerContext } from '../context.js';
 
-const idParam = { type: 'string' as const, pattern: '^\d+$' as const };
+const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
 
 function boolQuery(value: unknown): boolean | undefined {
   if (value === undefined) return undefined;
@@ -20,9 +22,37 @@ function normalizeStringArray(value: unknown): string[] {
   return [];
 }
 
+function maskSecret(value: string): string {
+  if (!value) return '';
+  if (value.length <= 12) return value.slice(0, 2) + '...' + value.slice(-2);
+  return value.slice(0, 8) + '...' + value.slice(-4);
+}
+
 export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get('/api/admin/channels', async (request) => {
     const platform = String(((request.query || {}) as Record<string, unknown>).platform || 'telegram');
+    if (platform === 'discord') {
+      const configs = await context.db.discord.listDiscordConfigs();
+      return {
+        channels: configs.map((c) => ({
+          id: c.id,
+          platform: 'discord',
+          label: c.label,
+          botToken: maskSecret(c.botToken),
+          applicationId: c.applicationId,
+          enabled: c.enabled,
+          proxyType: c.proxyType,
+          proxyHost: c.proxyHost,
+          proxyPort: c.proxyPort,
+          proxyUsername: c.proxyUsername,
+          apiBase: c.apiBase,
+          defaultTarget: c.defaultTarget,
+          remarks: c.remarks,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        })),
+      };
+    }
     if (platform !== 'telegram') return { channels: [] };
     const bots = await context.db.telegram.listTelegramBots();
     return {
@@ -30,7 +60,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         id: b.id,
         platform: 'telegram',
         label: b.label,
-        botToken: b.botToken ? b.botToken.slice(0, 8) + '...' + b.botToken.slice(-4) : '',
+        botToken: maskSecret(b.botToken),
         enabled: b.enabled,
         proxyType: b.proxyType,
         proxyHost: b.proxyHost,
@@ -48,7 +78,25 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
   app.post('/api/admin/channels', async (request) => {
     const body = request.body as Record<string, unknown>;
     const platform = String(body.platform || 'telegram');
-    if (platform !== 'telegram') return { ok: false, error: 'Phase 1 仅支持 Telegram' };
+    if (platform === 'discord') {
+      const result = await context.db.discord.upsertDiscordConfig({
+        label: String(body.label || 'Discord'),
+        botToken: String(body.botToken || ''),
+        applicationId: String(body.applicationId || ''),
+        enabled: body.enabled !== false,
+        proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
+        proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
+        proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
+        proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
+        proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
+        apiBase: body.apiBase !== undefined ? String(body.apiBase) : undefined,
+        defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
+        remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+      });
+      await context.db.activity.log({ kind: 'config', platform: 'discord', channelConfigId: result.id, action: 'channel.create' });
+      return { ok: true, id: result.id };
+    }
+    if (platform !== 'telegram') return { ok: false, error: '不支持的平台' };
     const result = await context.db.telegram.upsertTelegramBot({
       label: String(body.label || 'Bot'),
       botToken: String(body.botToken || ''),
@@ -70,8 +118,28 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
   app.patch('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request) => {
     const params = request.params as Record<string, string>;
     const body = request.body as Record<string, unknown>;
-    if (params.platform !== 'telegram') return { ok: false, error: 'Phase 1 仅支持 Telegram' };
     const id = Number(params.id);
+    if (params.platform === 'discord') {
+      await context.db.discord.upsertDiscordConfig({
+        id,
+        label: body.label !== undefined ? String(body.label) : 'Discord',
+        botToken: body.botToken !== undefined ? String(body.botToken) : undefined,
+        applicationId: body.applicationId !== undefined ? String(body.applicationId) : undefined,
+        enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+        proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
+        proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
+        proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
+        proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
+        proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
+        apiBase: body.apiBase !== undefined ? String(body.apiBase) : undefined,
+        defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
+        remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+      });
+      if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id);
+      await context.db.activity.log({ kind: 'config', platform: 'discord', channelConfigId: id, action: 'channel.update' });
+      return { ok: true };
+    }
+    if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
     await context.db.telegram.upsertTelegramBot({
       id,
       label: body.label !== undefined ? String(body.label) : 'Bot',
@@ -95,11 +163,27 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
   app.delete('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request) => {
     const params = request.params as Record<string, string>;
     if (params.platform === 'telegram') await context.db.telegram.deleteTelegramBot(Number(params.id));
+    else if (params.platform === 'discord') await context.db.discord.deleteDiscordConfig(Number(params.id));
     return { ok: true };
   });
 
   app.post('/api/admin/channels/:platform/:id/test', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request, reply) => {
     const params = request.params as Record<string, string>;
+    if (params.platform === 'discord') {
+      const config = await context.db.discord.getDiscordConfigById(Number(params.id));
+      if (!config) return reply.code(404).send({ error: 'Discord 配置不存在' });
+      const provider = new DiscordProvider(context.db, {
+        id: config.id,
+        label: config.label,
+        botToken: config.botToken,
+        applicationId: config.applicationId,
+        proxy: toProxyConfig(config.proxyType, config.proxyHost, config.proxyPort, config.proxyUsername, config.proxyPassword),
+        apiBase: config.apiBase,
+        defaultTarget: config.defaultTarget,
+      });
+      const result = await provider.validateCredentials();
+      return result.ok ? { ok: true } : { ok: false, reason: 'network', error: result.error };
+    }
     if (params.platform !== 'telegram') return reply.code(400).send({ error: 'Phase 1 仅支持 Telegram' });
     const bot = await context.db.telegram.getTelegramBotById(Number(params.id));
     if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
@@ -141,6 +225,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
   });
 
   app.post('/api/admin/targets/parse', async (request) => {
+    const body = request.body as Record<string, unknown>;
+    if (String(body.platform || 'telegram') === 'discord') return resolveDiscordTargets(normalizeStringArray(body.lines));
     const lines = normalizeStringArray((request.body as Record<string, unknown>).lines);
     return resolveTargets(lines);
   });

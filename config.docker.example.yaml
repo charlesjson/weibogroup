@@ -2,16 +2,6 @@
 
 chatUrl: "https://api.weibo.com/chat#/chat"
 
-accounts:
-  - id: default
-    label: 默认账号
-    profileDir: /app/profiles/default
-    enabled: true
-    targetGroups:
-      - name: 茧房建筑师协会
-        id: "4761715839862414"
-        tracked: true
-
 databaseUrl: postgres://postgres:postgres@postgres:5432/weibogroup
 captureDir: /app/data/captures
 

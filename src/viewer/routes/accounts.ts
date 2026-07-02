@@ -34,6 +34,33 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true, account: await context.db.accounts.getAccount(String(accountId)) };
   });
 
+  app.patch('/api/admin/accounts/:accountId', {
+    schema: {
+      params: {
+        type: 'object', required: ['accountId'],
+        properties: { accountId: accountIdParam },
+      },
+      body: {
+        type: 'object',
+        properties: {
+          label: { type: 'string' },
+          profileDir: { type: 'string', minLength: 1 },
+          enabled: { type: 'boolean' },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId } = request.params as Record<string, string>;
+    const body = request.body as { label?: string; profileDir?: string; enabled?: boolean };
+    const id = decodeURIComponent(accountId);
+    await context.db.accounts.updateAccount(id, {
+      label: body.label,
+      profileDir: body.profileDir,
+      enabled: body.enabled,
+    });
+    return { ok: true, account: await context.db.accounts.getAccount(id) };
+  });
+
   // Groups
   app.get('/api/accounts/:accountId/groups', {
     schema: { params: { type: 'object', required: ['accountId'], properties: { accountId: accountIdParam } } },

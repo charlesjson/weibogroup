@@ -97,6 +97,7 @@ async function main(): Promise<void> {
   // ── Resolve account ─────────────────────────────────────────────────────────
   const accounts = await db.accounts.listAccounts();
   let accountId: string;
+  let accountProfileDir = config.profileDir;
   if (cliAccount) {
     const match = accounts.find((r) =>
       String(r.accountId) === cliAccount ||
@@ -105,8 +106,11 @@ async function main(): Promise<void> {
     );
     if (!match) throw new Error(`Account "${cliAccount}" not found. Available: ${accounts.map((r) => `${r.accountId} (${r.screenName || r.label})`).join(', ')}`);
     accountId = String(match.accountId);
+    accountProfileDir = String(match.profileDir || accountProfileDir);
   } else {
-    accountId = String(accounts[0]?.accountId ?? '');
+    const first = accounts[0];
+    accountId = String(first?.accountId ?? '');
+    accountProfileDir = String(first?.profileDir || accountProfileDir);
   }
   if (!accountId) throw new Error('No accounts in database. Run collector first.');
 
@@ -157,7 +161,7 @@ async function main(): Promise<void> {
   }
 
   // ── Launch browser & inject cookies from DB ──────────────────────────────────
-  const context: BrowserContext = await launchWeiboContext(config);
+  const context: BrowserContext = await launchWeiboContext(config, accountProfileDir);
   const page: Page = context.pages()[0] ?? (await context.newPage());
 
   // Load cookies synced by the collector from the database. The local profile

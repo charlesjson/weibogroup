@@ -127,6 +127,13 @@
       "when": 1790300500000,
       "tag": "0017_notify_model_phase1",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1790300600000,
+      "tag": "0018_discord_configs",
+      "breakpoints": true
     }
   ]
 }

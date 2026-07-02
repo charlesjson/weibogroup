@@ -68,6 +68,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-fa3d8a715117bc4c147ce53cec3eec44}
     command: ["node", "--import", "tsx", "src/app/viewer.ts"]
     volumes:
       - ./config:/app/config:ro
@@ -109,6 +110,23 @@ services:
     volumes:
       - ./config:/app/config:ro
       - ./logs/telegram-worker:/app/logs
+
+  discord-worker:
+    build:
+      context: .
+      dockerfile: docker/telegram.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      WEIBO_CHAT_CONFIG: /app/config/config.yaml
+      SERVICE_NAME: discord-worker
+      LOG_DIR: /app/logs
+    command: ["node", "--import", "tsx", "src/app/discord-worker.ts"]
+    volumes:
+      - ./config:/app/config:ro
+      - ./logs/discord-worker:/app/logs
 
   nginx:
     image: nginx:1.27-alpine

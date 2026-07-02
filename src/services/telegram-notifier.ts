@@ -33,6 +33,12 @@ export interface TelegramSendResult {
   description?: string;
 }
 
+export interface TelegramChatMetadata {
+  chatType: string;
+  displayName: string;
+  username: string;
+}
+
 // Cache Telegram instances keyed by botToken to avoid creating new
 // HTTP agents per alert (which would leak connections under high volume).
 const telegramCache = new Map<string, Telegram>();
@@ -50,6 +56,40 @@ function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: stri
   const tg = new Telegram(botToken, opts);
   telegramCache.set(cacheKey, tg);
   return tg;
+}
+
+export function telegramChatMetadataFromChat(chat: Record<string, unknown>): TelegramChatMetadata {
+  const rawType = String(chat.type || '');
+  const chatType = rawType === 'private'
+    ? 'user'
+    : rawType === 'group' || rawType === 'supergroup'
+      ? 'group'
+      : rawType === 'channel'
+        ? 'channel'
+        : rawType;
+  const username = typeof chat.username === 'string' && chat.username.trim()
+    ? '@' + chat.username.trim().replace(/^@/, '')
+    : '';
+  const names = [chat.first_name, chat.last_name]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  const title = String(chat.title || '').trim();
+  return {
+    chatType,
+    displayName: title || names.join(' ') || username,
+    username,
+  };
+}
+
+export async function fetchTelegramChatMetadata(
+  botToken: string,
+  chatId: string,
+  proxy?: ProxyConfig,
+  apiRoot?: string,
+): Promise<TelegramChatMetadata> {
+  const tg = getTelegramClient(botToken, proxy, apiRoot);
+  const chat = await tg.getChat(chatId);
+  return telegramChatMetadataFromChat(chat as unknown as Record<string, unknown>);
 }
 
 /**

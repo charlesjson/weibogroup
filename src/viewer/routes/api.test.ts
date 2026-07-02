@@ -11,8 +11,8 @@ import type { AppConfig } from '../../config.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
-  chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p', accounts: [],
-  databaseUrl: '', captureDir: 'captures', targetGroups: [], pollIntervalMs: 15000,
+  chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p',
+  databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15000,
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
@@ -94,5 +94,72 @@ describe('viewer API + OpenAPI', () => {
 
     const missing = await app.inject({ method: 'GET', url: '/api/v1/onboarding/9999999' });
     assert.equal(missing.statusCode, 404);
+  });
+
+  test('admin auth-code endpoints create, mask, and revoke binding codes', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth-codes',
+      payload: { level: 'admin', maxUses: 1 },
+    });
+    assert.equal(created.statusCode, 200);
+    const createdBody = created.json() as { id: number; code: string; expiresAt: number };
+    assert.match(createdBody.code, /^[A-Z2-9]{8}$/);
+    assert.ok(createdBody.expiresAt > Math.floor(Date.now() / 1000));
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/auth-codes' });
+    assert.equal(listed.statusCode, 200);
+    const rows = (listed.json() as { codes: Array<{ id: number; code: string }> }).codes;
+    const row = rows.find((item) => item.id === createdBody.id);
+    assert.ok(row);
+    assert.notEqual(row.code, createdBody.code);
+
+    const revoked = await app.inject({ method: 'DELETE', url: `/api/admin/auth-codes/${createdBody.id}` });
+    assert.equal(revoked.statusCode, 200);
+  });
+
+  test('admin discord config, target and whitelist flow works through notify API', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: {
+        platform: 'discord',
+        label: 'Discord API test',
+        botToken: 'discord-token',
+        applicationId: '123456789012345678',
+        defaultTarget: '222222222222222222',
+      },
+    });
+    assert.equal(created.statusCode, 200);
+    const channelId = created.json().id as number;
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/channels?platform=discord' });
+    assert.equal(listed.statusCode, 200);
+    assert.ok(listed.json().channels.some((row: { id: number; botToken: string }) => row.id === channelId && row.botToken !== 'discord-token'));
+
+    const parsed = await app.inject({
+      method: 'POST',
+      url: '/api/admin/targets/parse',
+      payload: { platform: 'discord', lines: ['https://discord.com/channels/111/222'] },
+    });
+    assert.equal(parsed.statusCode, 200);
+    assert.deepEqual(parsed.json().targets, ['222']);
+
+    const target = await app.inject({
+      method: 'POST',
+      url: '/api/admin/targets',
+      payload: { platform: 'discord', channelConfigId: channelId, chatId: '222', source: 'manual' },
+    });
+    assert.equal(target.statusCode, 200);
+
+    const grant = await app.inject({
+      method: 'POST',
+      url: '/api/admin/whitelist',
+      payload: { platform: 'discord', channelConfigId: channelId, chatId: '222', userId: '333', level: 'owner' },
+    });
+    assert.equal(grant.statusCode, 200);
+    const grants = await app.inject({ method: 'GET', url: `/api/admin/whitelist?platform=discord&channelId=${channelId}` });
+    assert.equal(grants.statusCode, 200);
+    assert.ok(grants.json().grants.some((row: { chatId: string; userId: string; level: string }) => row.chatId === '222' && row.userId === '333' && row.level === 'owner'));
   });
 });

@@ -113,4 +113,27 @@ export class TargetsRepo {
       ))
       .execute();
   }
+
+  async backfillDiscordTargetMetadata(input: {
+    channelConfigId: number;
+    chatId: string;
+    chatType?: string;
+    displayName?: string;
+    username?: string;
+  }): Promise<void> {
+    await this.db
+      .update(pushTargets)
+      .set({
+        chatType: input.chatType ?? '',
+        displayName: input.displayName ?? '',
+        username: input.username ?? '',
+        updatedAt: nowEpochSql,
+      })
+      .where(and(
+        eq(pushTargets.platform, 'discord'),
+        eq(pushTargets.channelConfigId, input.channelConfigId),
+        eq(pushTargets.chatId, input.chatId),
+      ))
+      .execute();
+  }
 }

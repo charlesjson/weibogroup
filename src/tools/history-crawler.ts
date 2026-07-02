@@ -14,7 +14,7 @@
  */
 import type { BrowserContext, Page } from 'playwright';
 import { launchWeiboContext } from '../weibo/browser.js';
-import { loadConfig, type AppConfig, type AccountConfig } from '../config.js';
+import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { queryGroupMessages, type WeiboMessage } from '../weibo/api.js';
@@ -130,42 +130,38 @@ interface Target {
   groupName: string;
 }
 
-async function resolveTarget(db: ChatDatabase, config: AppConfig, opts: Options): Promise<Target> {
-  // Resolve the account from config (config carries the real profileDir; the DB
-  // row may hold a container path). Match by config id or label, else first.
-  const accountMatch = (a: AccountConfig): boolean =>
-    !opts.account || a.id === opts.account || a.label === opts.account;
-  const configAccount = config.accounts.find(accountMatch) ?? config.accounts[0];
-  if (!configAccount) throw new Error('No accounts configured. Check your config file.');
+async function resolveTarget(db: ChatDatabase, opts: Options): Promise<Target> {
+  const dbAccounts = await db.accounts.listAccounts();
+  const accountMatch = (a: Record<string, unknown>): boolean => {
+    if (!opts.account) return true;
+    const values = [a.accountId, a.configId, a.label, a.screenName]
+      .filter((value) => value != null)
+      .map((value) => String(value));
+    return values.some((value) => value === opts.account || value.includes(opts.account!));
+  };
+  const account = dbAccounts.find(accountMatch);
+  if (!account) {
+    const available = dbAccounts.map((a) => `${a.accountId}${a.label ? ` (${a.label})` : ''}`).join(', ') || '(none)';
+    throw new Error(`Could not resolve account "${opts.account ?? ''}" from the database. Available: ${available}`);
+  }
 
-  const dbAccount = await db.accounts.getAccountByConfigId(configAccount.id);
-  const accountId = dbAccount ? String(dbAccount.accountId) : configAccount.id;
-
-  // Resolve the group from the DB (id, exact name, or substring), falling back
-  // to the account's configured target groups.
+  const accountId = String(account.accountId);
   const dbGroups = await db.groups.listGroups(accountId);
   const matchGroup = (g: Record<string, unknown>): boolean => {
-    if (!opts.group) return false;
+    if (!opts.group) return true;
     const id = String(g.groupId);
     const name = String(g.name ?? '');
     return id === opts.group || name === opts.group || name.includes(opts.group);
   };
-  let group = opts.group ? dbGroups.find(matchGroup) : dbGroups[0];
-
-  if (!group) {
-    const cfgGroup = (configAccount.targetGroups || []).find(
-      (g) => !opts.group || g.id === opts.group || g.name === opts.group || g.name.includes(opts.group),
-    ) ?? configAccount.targetGroups?.[0];
-    if (cfgGroup?.id) group = { groupId: cfgGroup.id, name: cfgGroup.name } as Record<string, unknown>;
-  }
+  const group = dbGroups.find(matchGroup);
   if (!group) {
     const available = dbGroups.map((g) => `${g.groupId} (${g.name})`).join(', ') || '(none)';
-    throw new Error(`Could not resolve group "${opts.group ?? ''}". Available: ${available}`);
+    throw new Error(`Could not resolve group "${opts.group ?? ''}" from the database. Available: ${available}`);
   }
 
   return {
     accountId,
-    profileDir: configAccount.profileDir,
+    profileDir: String(account.profileDir || `.weibo-profile-${accountId}`),
     groupId: String(group.groupId),
     groupName: String(group.name ?? group.groupId),
   };
@@ -177,7 +173,7 @@ async function main(): Promise<void> {
   const pageSize = opts.pageSize > 0 ? opts.pageSize : config.queryCount;
 
   const db = await ChatDatabase.open(config.databaseUrl);
-  const target = await resolveTarget(db, config, opts);
+  const target = await resolveTarget(db, opts);
 
   log.info({
     accountId: target.accountId,

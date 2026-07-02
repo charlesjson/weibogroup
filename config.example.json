@@ -1,29 +1,8 @@
 {
   "chatUrl": "https://api.weibo.com/chat#/chat",
   "profileDir": ".weibo-profile",
-  "accounts": [
-    {
-      "id": "default",
-      "label": "默认账号",
-      "profileDir": ".weibo-profile",
-      "enabled": true,
-      "targetGroups": [
-        {
-          "name": "茧房建筑师协会",
-          "id": "4761715839862414",
-          "tracked": true
-        }
-      ]
-    }
-  ],
   "databaseUrl": "postgres://postgres:postgres@localhost:5432/weibogroup",
   "captureDir": "captures",
-  "targetGroups": [
-    {
-      "name": "茧房建筑师协会",
-      "id": "4761715839862414"
-    }
-  ],
   "pollIntervalMs": 15000,
   "realtimeEnabled": true,
   "realtimeConnectTimeoutMs": 30000,

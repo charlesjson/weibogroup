@@ -1,6 +1,6 @@
 import type { ChatDatabase } from '../db/index.js';
 import type { PermissionLevel } from '../db/repo/whitelist.js';
-import { canRead, canWrite } from './auth.js';
+import { canOwn, canRead, canWrite } from './auth.js';
 
 export interface CommandScope {
   platform: string;
@@ -29,6 +29,10 @@ function requireWrite(scope: CommandScope): string | undefined {
   return canWrite(scope.actorLevel) ? undefined : '⛔ 权限不足：需要 admin 权限';
 }
 
+function requireOwner(scope: CommandScope): string | undefined {
+  return canOwn(scope.actorLevel) ? undefined : '⛔ 权限不足：需要 owner 权限';
+}
+
 function splitList(raw: string): string[] {
   return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
 }
@@ -53,6 +57,7 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
   ];
   if (canRead(scope.actorLevel)) lines.push('/rules - 查看本会话规则', '/stats - 查看统计', '/recent - 最近推送');
   if (canWrite(scope.actorLevel)) lines.push('/addrule <关键词> - 新增规则', '/setrule <ID> <字段> <值> - 修改规则', '/mute <ID> / /unmute <ID> - 开关规则', '/delrule <ID> - 删除规则');
+  if (canOwn(scope.actorLevel)) lines.push('/grant <userId> <level> - 授权用户', '/revoke <userId> - 撤销授权');
   return lines.join('\n');
 }
 
@@ -194,8 +199,31 @@ export async function cmdDelRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   if (!Number.isInteger(ruleId) || ruleId <= 0) return '用法：/delrule <规则ID>';
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return '未找到本会话的规则 #' + ruleId;
+  const actorCreatedBy = scope.platform === 'telegram' ? 'tg:' + scope.userId : scope.platform + ':' + scope.userId;
+  if (!canOwn(scope.actorLevel) && rule.createdBy !== actorCreatedBy) {
+    return '⛔ 权限不足：只有 owner 可以删除他人创建的规则';
+  }
   await db.rules.deleteRule(ruleId);
   return '🗑️ 已删除规则 #' + ruleId;
+}
+
+export async function cmdStatsCore(db: ChatDatabase, scope: CommandScope, arg = ''): Promise<string> {
+  const denied = requireRead(scope);
+  if (denied) return denied;
+  const days = Math.min(30, Math.max(1, Number((arg.match(/\d+/)?.[0]) || '7')));
+  const since = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
+  const rows = await db.rules.listRulesForChat(scope);
+  const pushes = (await db.rules.listRecentPushJobs({ platform: scope.platform, channelConfigId: scope.channelConfigId, limit: 500 }))
+    .filter((job) => job.targetChat === scope.chatId && job.createdAt >= since);
+  const sent = pushes.filter((job) => job.status === 'sent').length;
+  const failed = pushes.filter((job) => job.status === 'failed' || job.status === 'dead').length;
+  const hits = rows.reduce((sum, row) => sum + Number(row.hitCount || 0), 0);
+  return [
+    '📈 统计（近 ' + days + ' 天）',
+    '规则：' + rows.length,
+    '命中：' + hits,
+    '推送：' + pushes.length + '（成功 ' + sent + '，失败 ' + failed + '）',
+  ].join('\n');
 }
 
 export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
@@ -207,4 +235,42 @@ export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: 
     .slice(0, limit);
   if (rows.length === 0) return '暂无最近推送。';
   return ['🕘 最近推送：', ...rows.map((row) => '#' + row.id + ' ' + row.status + ' ' + new Date(row.createdAt * 1000).toISOString())].join('\n');
+}
+
+export async function cmdGrantCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
+  const denied = requireOwner(scope);
+  if (denied) return denied;
+  const match = arg.trim().match(/^(\S+)\s+(owner|admin|viewer)$/i);
+  if (!match) return '用法：/grant <userId> <owner|admin|viewer>';
+  const userId = match[1].replace(/^<@!?(\d+)>$/, '$1').trim();
+  const level = match[2].toLowerCase() as PermissionLevel;
+  if (!userId) return '用法：/grant <userId> <owner|admin|viewer>';
+  const grant = await db.whitelist.upsertGrant({
+    platform: scope.platform,
+    channelConfigId: scope.channelConfigId,
+    chatId: scope.chatId,
+    userId,
+    userName: userId,
+    level,
+    source: 'bot',
+    enabled: true,
+    verifiedAt: Math.floor(Date.now() / 1000),
+  });
+  return '✅ 已授权 ' + userId + ' 为 ' + level + '（#' + grant.id + '）';
+}
+
+export async function cmdRevokeCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
+  const denied = requireOwner(scope);
+  if (denied) return denied;
+  const userId = arg.trim().replace(/^<@!?(\d+)>$/, '$1');
+  if (!userId) return '用法：/revoke <userId>';
+  const grants = await db.whitelist.listGrants({
+    platform: scope.platform,
+    channelConfigId: scope.channelConfigId,
+    chatId: scope.chatId,
+  });
+  const grant = grants.find((row) => row.userId === userId);
+  if (!grant) return '未找到本会话内用户 ' + userId + ' 的授权';
+  await db.whitelist.updateGrant(grant.id, { enabled: false });
+  return '✅ 已撤销 ' + userId + ' 的授权';
 }

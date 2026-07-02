@@ -1,27 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 
-export interface TargetGroupConfig {
-  name: string;
-  id?: string;
-  tracked?: boolean;
-}
-
-export interface AccountConfig {
-  id: string;
-  label?: string;
-  profileDir: string;
-  enabled?: boolean;
-  targetGroups: TargetGroupConfig[];
-}
-
 export interface AppConfig {
   chatUrl: string;
   profileDir: string;
-  accounts: AccountConfig[];
   databaseUrl: string;
   captureDir: string;
-  targetGroups: TargetGroupConfig[];
   pollIntervalMs: number;
   realtimeEnabled: boolean;
   realtimeConnectTimeoutMs: number;
@@ -55,33 +39,23 @@ function resolveConfigPath(envPath?: string): string {
 export function loadConfig(path?: string): AppConfig {
   const resolved = resolveConfigPath(path ?? process.env.WEIBO_CHAT_CONFIG);
   const text = readFileSync(resolved, 'utf8');
-  const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig>;
+  const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig> & {
+    accounts?: unknown;
+    targetGroups?: unknown;
+  };
 
-  // Accounts are now sourced primarily from the database (created via browser
-  // onboarding). A config-defined account is optional / legacy: it seeds the DB
-  // on first run. An empty list is valid — the collector idles until an account
-  // is onboarded through the admin UI.
-  const accounts = raw.accounts?.length
-    ? raw.accounts
-    : raw.targetGroups?.length
-      ? [
-          {
-            id: 'default',
-            label: '默认账号',
-            profileDir: raw.profileDir || '.weibo-profile',
-            enabled: true,
-            targetGroups: raw.targetGroups,
-          },
-        ]
-      : [];
+  if (raw.accounts != null || raw.targetGroups != null) {
+    throw new Error(
+      'Static accounts/targetGroups config is no longer supported. ' +
+        'Remove those keys and configure accounts/groups from the admin UI backed by the database.',
+    );
+  }
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
     profileDir: raw.profileDir || '.weibo-profile',
-    accounts,
     databaseUrl: raw.databaseUrl || process.env.WEIBO_CHAT_DB_URL || 'postgres://postgres:postgres@localhost:5432/weibogroup',
     captureDir: raw.captureDir || 'captures',
-    targetGroups: raw.targetGroups || [],
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,
     realtimeEnabled: raw.realtimeEnabled ?? true,
     realtimeConnectTimeoutMs: raw.realtimeConnectTimeoutMs ?? 30_000,
@@ -94,9 +68,8 @@ export function loadConfig(path?: string): AppConfig {
     redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
     redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
-    adminToken: typeof raw.adminToken === 'string' && raw.adminToken.trim()
-      ? raw.adminToken
-      : (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined),
+    adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
+      ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
   };
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -120,13 +93,6 @@ export function loadConfig(path?: string): AppConfig {
     new URL(result.chatUrl);
   } catch {
     throw new Error(`Invalid chatUrl: "${result.chatUrl}". Must be a valid URL.`);
-  }
-
-  // Duplicate account IDs
-  const ids = result.accounts.map((a) => a.id);
-  const dupes = ids.filter((id, i) => ids.indexOf(id) !== i);
-  if (dupes.length > 0) {
-    throw new Error(`Duplicate account IDs: ${[...new Set(dupes)].join(', ')}`);
   }
 
   return result;

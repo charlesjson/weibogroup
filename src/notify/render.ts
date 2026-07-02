@@ -53,3 +53,33 @@ export function renderTelegramAlert(template: string | undefined, alert: NotifyA
   };
   return raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? '');
 }
+
+function escapeDiscord(text: string): string {
+  return text.replace(/([\\*_`~|>])/g, '\\$1');
+}
+
+function defaultDiscordAlertText(alert: NotifyAlert): string {
+  const keywords = alert.matchedKeywords.map((k) => '#' + k).join(' ');
+  return truncate([
+    '🔔 ' + escapeDiscord(keywords || 'sender match'),
+    '',
+    '发送者：' + escapeDiscord(alert.senderName || '未知'),
+    '群组：' + escapeDiscord(alert.groupName || '未知'),
+    '时间：' + formatTime(alert.messageTime),
+    '',
+    escapeDiscord(truncate(alert.content, 1200)),
+  ].join('\n'), 2000);
+}
+
+export function renderDiscordAlert(template: string | undefined, alert: NotifyAlert): string {
+  const raw = template?.trim();
+  if (!raw) return defaultDiscordAlertText(alert);
+  const values: Record<string, string> = {
+    keywords: escapeDiscord(alert.matchedKeywords.map((k) => '#' + k).join(' ')),
+    sender: escapeDiscord(alert.senderName || '未知'),
+    group: escapeDiscord(alert.groupName || '未知'),
+    time: formatTime(alert.messageTime),
+    content: escapeDiscord(truncate(alert.content, 1200)),
+  };
+  return truncate(raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? ''), 2000);
+}

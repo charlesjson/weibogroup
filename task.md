@@ -559,18 +559,25 @@ then applied idempotently to that local database, and parity was verified with
 
 ### Phase 2 — Discord + full permission/rule parity
 
-- [ ] 2.1 `discord_configs` migration + repo + channels API/UI section.
-- [ ] 2.2 `src/services/discord/` provider: discord.js v14, REST + gateway proxy agents,
+- [x] 2.1 `discord_configs` migration + repo + channels API/UI section.
+- [x] 2.2 `src/services/discord/` provider: discord.js v14, REST + gateway proxy agents,
       custom `api_base`; `src/app/discord-worker.ts` + docker-compose entry.
-- [ ] 2.3 Slash-command registration per config; `/bind`, `/rules`, `/addrule`, `/setrule`,
+- [x] 2.3 Slash-command registration per config; `/bind`, `/rules`, `/addrule`, `/setrule`,
       `/mute`, `/stats`, `/recent`, `/grant` wired to `commands-core.ts`.
-- [ ] 2.4 Discord targets in registry/UI (channel links, guild metadata back-fill).
-- [ ] 2.5 Matcher: no change needed (platform-tagged rules/jobs already) — verify with
+- [x] 2.4 Discord targets in registry/UI (channel links, guild metadata back-fill).
+- [x] 2.5 Matcher: no change needed (platform-tagged rules/jobs already) — verify with
       discord rules end-to-end.
-- [ ] 2.6 Owner-level commands + `/grant`/`/revoke` on both platforms; push_strategy
+- [x] 2.6 Owner-level commands + `/grant`/`/revoke` on both platforms; push_strategy
       (throttle/silent hours) enforcement in matcher.
-- [ ] 2.7 e2e: admin flows for discord config + whitelist; command-core tests for
+- [x] 2.7 e2e: admin flows for discord config + whitelist; command-core tests for
       permission matrix (owner/admin/viewer/unauthorized × each command).
+
+Phase 2 implementation note: `discord.js` was added to `package.json`, but
+`npm install --package-lock-only --ignore-scripts` could not update
+`package-lock.json` in this environment because registry access was denied
+(`connect EPERM` to registry.npmjs.org). The worker imports `discord.js`
+dynamically so local tests can still run without the package present; deployment
+must refresh the lockfile in a network-enabled environment before `npm ci`.
 
 ### Phase 3 — Stats, batch ops, cleanup
 

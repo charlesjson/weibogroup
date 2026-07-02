@@ -1,7 +1,7 @@
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { buildRuleMatch, type RuleAlertPayloadInput } from '../notify/rules.js';
+import { buildRuleMatch, evaluatePushStrategy, type RuleAlertPayloadInput } from '../notify/rules.js';
 import { buildRouteMatch, type TelegramAlertPayloadInput } from './telegram-routing.js';
 
 const CACHE_TTL_MS = 10_000;
@@ -152,23 +152,36 @@ export async function startMatcher(): Promise<void> {
       const ruleHitIds = keywordsForHits
         .map((keyword) => hitIds.get(match.ruleId + '\0' + event.messageId + '\0' + keyword))
         .filter((value): value is number => typeof value === 'number');
-      jobs.push({
-        alertEventId: event.id,
-        platform: match.platform,
-        channelConfigId: match.channelConfigId,
-        ruleId: match.ruleId,
-        targetChat: match.targetChat,
-        ruleHitIds,
-        alertJson: JSON.stringify({
-          ...match.alert,
-          accountId: event.accountId,
-          groupId: event.groupId,
-          messageId: event.messageId,
-          ruleId: match.ruleId,
-          routeSource: match.source,
-        }),
-        template: match.template,
+      const strategy = rule.pushStrategy || {};
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const hourStart = nowEpoch - 3600;
+      const decision = evaluatePushStrategy({
+        strategy,
+        nowEpoch,
+        lastSentAt: await db.rules.getLastSentAtForRule(match.ruleId),
+        sentInCurrentHour: await db.rules.countPushesForRuleSince(match.ruleId, hourStart),
       });
+      if (decision.allowed) {
+        jobs.push({
+          alertEventId: event.id,
+          platform: match.platform,
+          channelConfigId: match.channelConfigId,
+          ruleId: match.ruleId,
+          targetChat: match.targetChat,
+          ruleHitIds,
+          alertJson: JSON.stringify({
+            ...match.alert,
+            accountId: event.accountId,
+            groupId: event.groupId,
+            messageId: event.messageId,
+            ruleId: match.ruleId,
+            routeSource: match.source,
+          }),
+          template: match.template,
+        });
+      } else {
+        log.info({ eventId: event.id, ruleId: match.ruleId, reason: decision.reason }, 'matcher suppressed push by strategy');
+      }
       log.info({
         eventId: event.id,
         messageId: event.messageId,

@@ -127,16 +127,6 @@ The browser login profile lives in `.weibo-profile/`. Keep it to preserve sessio
 ```yaml
 chatUrl: "https://api.weibo.com/chat#/chat"
 
-accounts:
-  - id: default
-    label: 默认账号
-    profileDir: .weibo-profile
-    enabled: true
-    targetGroups:
-      - name: 茧房建筑师协会
-        id: "4761715839862414"
-        tracked: true
-
 databaseUrl: postgres://postgres:postgres@localhost:5432/weibogroup
 captureDir: captures
 
@@ -161,6 +151,10 @@ redisConnectTimeoutMs: 2000
 # Admin API/UI auth. Can also be supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
 adminToken: "change-me"
 ```
+
+Accounts and tracked groups are runtime data stored in Postgres. Add accounts
+from the admin UI and enable group tracking there; `accounts` and
+`targetGroups` are no longer valid config keys.
 
 | Field | Default | Notes |
 |-------|---------|-------|

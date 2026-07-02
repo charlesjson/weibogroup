@@ -33,6 +33,18 @@ export interface PreparedRuleMatch {
   template?: string;
 }
 
+export interface PushStrategyDecisionInput {
+  strategy: Record<string, unknown>;
+  nowEpoch: number;
+  lastSentAt?: number;
+  sentInCurrentHour?: number;
+}
+
+export interface PushStrategyDecision {
+  allowed: boolean;
+  reason?: 'throttle' | 'silent_hours' | 'max_per_hour';
+}
+
 function toArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.map((item) => String(item).trim()).filter(Boolean);
@@ -128,4 +140,41 @@ export function buildRuleMatch(
     },
     template: rule.template || undefined,
   };
+}
+
+function parseHourMinute(value: unknown): number | undefined {
+  const text = String(value ?? '').trim();
+  const match = text.match(/^(\d{1,2})(?::(\d{2}))?$/);
+  if (!match) return undefined;
+  const hour = Number(match[1]);
+  const minute = Number(match[2] || '0');
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return undefined;
+  return hour * 60 + minute;
+}
+
+function isWithinSilentHours(nowMinute: number, from: number, to: number): boolean {
+  if (from === to) return false;
+  if (from < to) return nowMinute >= from && nowMinute < to;
+  return nowMinute >= from || nowMinute < to;
+}
+
+export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStrategyDecision {
+  const throttleSec = Number(input.strategy.throttleSec || 0);
+  if (throttleSec > 0 && input.lastSentAt && input.nowEpoch - input.lastSentAt < throttleSec) {
+    return { allowed: false, reason: 'throttle' };
+  }
+
+  const silentFrom = parseHourMinute(input.strategy.silentFrom);
+  const silentTo = parseHourMinute(input.strategy.silentTo);
+  if (silentFrom !== undefined && silentTo !== undefined) {
+    const now = new Date(input.nowEpoch * 1000);
+    const nowMinute = now.getUTCHours() * 60 + now.getUTCMinutes();
+    if (isWithinSilentHours(nowMinute, silentFrom, silentTo)) return { allowed: false, reason: 'silent_hours' };
+  }
+
+  const maxPerHour = Number(input.strategy.maxPerHour || 0);
+  if (maxPerHour > 0 && (input.sentInCurrentHour || 0) >= maxPerHour) {
+    return { allowed: false, reason: 'max_per_hour' };
+  }
+  return { allowed: true };
 }
