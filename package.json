@@ -22,7 +22,8 @@
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/app/viewer.ts\" \"vite\"",
     "telegram-worker": "tsx src/app/telegram-worker.ts",
     "test": "node --import tsx --test \"src/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit",
+    "test:frontend": "playwright test",
+    "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit && tsc -p frontend/e2e/tsconfig.json --noEmit",
     "viewer": "tsx src/app/viewer.ts",
     "web": "tsx src/app/viewer.ts"
   },

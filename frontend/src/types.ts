@@ -1,7 +1,10 @@
-// Re-export shared wire-format types from the backend so there's a single source
-// of truth.  Frontend-only types (ScrollSnapshot, SearchResult) stay here.
+// Boundary module: re-exports shared wire-format types from the backend so
+// there's a single source of truth. Together with utils/telegram.ts these are
+// the ONLY files allowed to use the @backend alias — everything else imports
+// backend shapes through here. Frontend-only types (ScrollSnapshot,
+// SearchResult) stay in this file.
 
-import type { ApiMessage } from '../../src/types';
+import type { ApiMessage } from '@backend/types';
 
 export type {
   GroupUpdateEvent,
@@ -14,7 +17,7 @@ export type {
   ApiHistoryJob as HistoryJob,
   ApiUserProfile as UserProfile,
   ApiAdminStats as AdminStats,
-} from '../../src/types';
+} from '@backend/types';
 
 export type Message = ApiMessage;
 

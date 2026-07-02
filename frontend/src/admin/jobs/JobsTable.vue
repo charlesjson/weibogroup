@@ -1,0 +1,152 @@
+<script setup lang="ts">
+import type { HistoryJobRow } from '../../api/jobs';
+import { ACTIVE_STATUSES, KIND_LABEL, STATUS_LABEL, fmtDuration, fmtTime } from './model';
+
+defineProps<{
+  jobs: HistoryJobRow[];
+  loading: boolean;
+  errorMsg: string;
+  nowEpoch: number;
+  cancelingIds: Set<number>;
+}>();
+
+const emit = defineEmits<{
+  stop: [job: HistoryJobRow];
+}>();
+</script>
+
+<template>
+  <div class="table-wrap">
+    <div v-if="loading && !jobs.length" class="table-empty">加载中…</div>
+    <div v-else-if="errorMsg" class="table-empty table-error">{{ errorMsg }}</div>
+    <div v-else-if="!jobs.length" class="table-empty">暂无任务记录</div>
+    <table v-else class="jobs-table">
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>账号</th>
+          <th>群组</th>
+          <th>类型</th>
+          <th>状态</th>
+          <th>创建时间</th>
+          <th>耗时</th>
+          <th>任务配置</th>
+          <th>抓取 / 保存</th>
+          <th>报错</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="job in jobs" :key="job.id" :class="`row-${job.status}`">
+          <td class="col-id">{{ job.id }}</td>
+          <td>{{ job.accountLabel ?? job.accountId }}</td>
+          <td>{{ job.groupName ?? job.groupId }}</td>
+          <td>{{ KIND_LABEL[job.jobKind] ?? job.jobKind }}</td>
+          <td>
+            <span class="status-badge" :class="`badge-${job.status}`">
+              {{ STATUS_LABEL[job.status] ?? job.status }}
+            </span>
+          </td>
+          <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
+          <td class="col-dur">{{ fmtDuration(job.startedAt, job.finishedAt, nowEpoch) }}</td>
+          <td class="col-config">
+            {{ job.requestCount }}条 / {{ job.intervalSeconds }}秒 /
+            {{ job.durationSeconds > 0 ? `${Math.ceil(job.durationSeconds / 60)}分钟` : '不限时' }}
+          </td>
+          <td class="col-count">{{ job.fetchedCount }} / {{ job.savedCount }}</td>
+          <td class="col-error" :title="job.error">{{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}</td>
+          <td class="col-action">
+            <button
+              v-if="ACTIVE_STATUSES.has(job.status)"
+              class="stop-btn"
+              :disabled="job.status === 'canceling' || cancelingIds.has(job.id)"
+              @click="emit('stop', job)"
+            >{{ job.status === 'canceling' || cancelingIds.has(job.id) ? '停止中…' : '停止' }}</button>
+            <span v-else>—</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>
+
+<style scoped>
+.table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+}
+
+.table-empty {
+  padding: 40px;
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.table-error { color: var(--color-warn); }
+
+.jobs-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.jobs-table th {
+  background: var(--color-wash);
+  padding: 8px 10px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--color-muted);
+  border-bottom: 1px solid var(--color-line);
+  white-space: nowrap;
+}
+
+.jobs-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--color-line);
+  color: var(--color-ink);
+  vertical-align: middle;
+}
+
+.jobs-table tr:last-child td { border-bottom: none; }
+.jobs-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
+.jobs-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
+.jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel)); }
+.jobs-table tr.row-canceling td { background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel)); }
+.jobs-table tr.row-canceled td { background: var(--color-panel); }
+
+.col-id { color: var(--color-muted); font-size: 11px; }
+.col-time { color: var(--color-muted); white-space: nowrap; }
+.col-dur { color: var(--color-muted); white-space: nowrap; }
+.col-config { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+.col-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.col-error { color: var(--color-danger); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.status-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.badge-queued { background: var(--color-wash); color: var(--color-muted); }
+.badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
+.badge-succeeded { background: var(--color-accent-soft); color: var(--color-accent); }
+.badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
+.badge-canceling { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }
+.badge-canceled { background: var(--color-wash); color: var(--color-muted); }
+
+.col-action { white-space: nowrap; }
+
+.stop-btn {
+  border: 1px solid var(--color-danger);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-danger);
+  padding: 3px 12px; font-size: 12px; font-weight: 600;
+  transition: background 120ms;
+}
+.stop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
+.stop-btn:disabled { opacity: 0.5; }
+</style>

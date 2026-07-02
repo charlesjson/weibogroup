@@ -24,6 +24,14 @@ function versionedHtmlPlugin(): Plugin {
 
 export default defineConfig({
   root: 'frontend',
+  resolve: {
+    alias: {
+      // Backend-boundary alias. Only the two designated boundary modules
+      // (frontend/src/types.ts and frontend/src/utils/telegram.ts) may use it;
+      // everything else imports through them.
+      '@backend': resolve(__dirname, 'src'),
+    },
+  },
   plugins: [tailwindcss(), vue(), versionedHtmlPlugin()],
   build: {
     outDir: '../public',

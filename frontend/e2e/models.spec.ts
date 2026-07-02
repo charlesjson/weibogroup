@@ -1,0 +1,59 @@
+import { expect, test } from 'playwright/test';
+import {
+  composeRouteConditions,
+  jobSummary,
+  parseRouteConditionsInput,
+  splitMultiValue,
+  summarize,
+  summarizeConditions,
+  type JobEntry,
+  type RouteEntry,
+} from '../src/admin/telegram/model';
+import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
+import { proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset } from '../src/utils/assets';
+
+const route: RouteEntry = {
+  id: 1, botId: 2, label: '测试规则', targetChats: '@alerts', keywords: '故障,超时',
+  messageTemplate: '', enabled: 1, filterAccounts: '', filterGroups: '',
+  filterSenderUids: '100,100', filterSenderNames: '值班员', commandManaged: 0,
+  createdAt: 1, updatedAt: 1,
+};
+
+test('telegram model parses, deduplicates and composes route conditions', () => {
+  expect(splitMultiValue(' a, b\na ')).toEqual(['a', 'b', 'a']);
+  expect(parseRouteConditionsInput('故障,故障\nfrom:100\nfrom：值班员')).toEqual({
+    keywords: ['故障'], senderUids: ['100'], senderNames: ['值班员'],
+  });
+  expect(composeRouteConditions(route)).toBe('故障\n超时\nfrom:100\nfrom:100\nfrom:值班员');
+  expect(summarize('a,b', '空')).toBe('a 等 2 项');
+  expect(summarizeConditions(route)).toContain('等 5 项');
+});
+
+test('telegram delivery summaries handle valid and malformed payloads', () => {
+  const job = {
+    id: 1, routeId: 1, routeLabel: '规则', botId: 2, botLabel: 'Bot', targetChat: '@a', status: 'sent',
+    attempts: 1, lastError: null, createdAt: 1, updatedAt: 1, sentAt: 2,
+    alertJson: JSON.stringify({ senderName: '张三', groupName: '产品群', content: '  服务   恢复 ' }),
+  } satisfies JobEntry;
+  expect(jobSummary(job)).toBe('张三 · 产品群 · 服务 恢复');
+  expect(jobSummary({ ...job, alertJson: '{' })).toBe('无法解析告警载荷');
+});
+
+test('job formatting covers empty, seconds, minutes and hours', () => {
+  expect(fmtTime(undefined)).toBe('—');
+  expect(fmtDuration(undefined, undefined, 100)).toBe('—');
+  expect(fmtDuration(90, 100, 100)).toBe('10s');
+  expect(fmtDuration(0 + 1, 62, 62)).toBe('1m1s');
+  expect(fmtDuration(1, 3_662, 3_662)).toBe('1h1m');
+});
+
+test('asset URL helpers proxy only protected Weibo resources', () => {
+  const image = { assetKey: '1', assetType: 'image', url: 'https://wx1.sinaimg.cn/a.jpg' } as const;
+  const link = { assetKey: '2', assetType: 'url', url: 'https://example.com/a.jpg' } as const;
+  const message = { messageId: '1', accountId: 'a/b', groupId: 'g' };
+  expect(shouldProxyAsset(image, image.url)).toBe(true);
+  expect(shouldProxyAsset(link, link.url)).toBe(false);
+  expect(resolvedAssetUrl(image, message)).toContain('/api/assets/proxy?accountId=a%2Fb');
+  expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
+  expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
+});

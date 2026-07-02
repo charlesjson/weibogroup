@@ -7,10 +7,14 @@ import type { Account } from '../types';
 defineProps<{ accounts: Account[]; activeAccountId: string | null }>();
 const emit = defineEmits<{
   (e: 'select', accountId: string): void;
+  (e: 'collapsed-change', collapsed: boolean): void;
 }>();
 
 const collapsed = ref(false);
-function toggle(): void { collapsed.value = !collapsed.value; }
+function toggle(): void {
+  collapsed.value = !collapsed.value;
+  emit('collapsed-change', collapsed.value);
+}
 </script>
 
 <template>

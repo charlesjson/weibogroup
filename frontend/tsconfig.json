@@ -8,7 +8,10 @@
     "skipLibCheck": true,
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": [],
-    "paths": { "@/*": ["./src/*"] }
+    "paths": {
+      "@/*": ["./src/*"],
+      "@backend/*": ["../src/*"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "*.ts", "../src/types.ts", "../src/utils/message-id.ts"]
 }

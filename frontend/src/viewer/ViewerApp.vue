@@ -26,6 +26,7 @@ const activeGroupId = ref<string | null>(null);
 const focusMessageId = ref<string | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
+const accountRailCollapsed = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
@@ -274,11 +275,12 @@ watchEffect(() => { document.title = t('viewer.title'); });
   </Teleport>
 
   <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
-  <div v-else class="app-shell">
+  <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
     <AccountRail
       :accounts="accounts"
       :active-account-id="activeAccountId"
       @select="selectAccount"
+      @collapsed-change="accountRailCollapsed = $event"
     />
     <div class="workspace">
       <TopBar
@@ -337,6 +339,11 @@ watchEffect(() => { document.title = t('viewer.title'); });
   gap: 14px;
   height: 100vh;
   padding: 14px;
+  transition: grid-template-columns 220ms ease;
+}
+
+.app-shell.rail-collapsed {
+  grid-template-columns: 60px minmax(0, 1fr);
 }
 
 .workspace {
@@ -370,6 +377,9 @@ watchEffect(() => { document.title = t('viewer.title'); });
     gap: 10px;
     padding: 10px;
   }
+  .app-shell.rail-collapsed {
+    grid-template-columns: 60px minmax(0, 1fr);
+  }
   .main-grid {
     grid-template-columns: 190px minmax(0, 1fr);
   }
@@ -382,6 +392,9 @@ watchEffect(() => { document.title = t('viewer.title'); });
     grid-template-columns: minmax(0, 1fr);
     height: auto;
     min-height: 100dvh;
+  }
+  .app-shell.rail-collapsed {
+    grid-template-columns: minmax(0, 1fr);
   }
   .main-grid {
     grid-template-columns: minmax(0, 1fr);

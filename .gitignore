@@ -13,4 +13,8 @@ config/config.json
 # Vite build output
 public/
 
+# Playwright test output
+playwright-report/
+test-results/
+
 profiles/

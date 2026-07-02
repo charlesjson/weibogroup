@@ -1,0 +1,71 @@
+import { expect, test } from 'playwright/test';
+import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
+
+test.beforeEach(async ({ page }) => {
+  await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/');
+});
+
+test('loads accounts, groups, messages, links and recalled state', async ({ page }) => {
+  await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
+  await expect(page.getByText('测试账号 · 3 条消息')).toBeVisible();
+  await expect(page.getByText('服务运行正常')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'https://example.com' })).toHaveAttribute('target', '_blank');
+  await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
+  await expect(page.getByText('系统提示', { exact: true })).toBeVisible();
+  await expect(page.getByText('张三加入群聊')).toBeVisible();
+  await expect(page.getByRole('link', { name: /测试报告.pdf/ })).toHaveAttribute('download', '测试报告.pdf');
+  await page.getByRole('button', { name: '测试图片' }).click();
+  await expect(page.locator('.lightbox-overlay')).toBeVisible();
+  await page.getByRole('button', { name: '关闭' }).click();
+  const expandedWorkspaceX = (await page.locator('.workspace').boundingBox())?.x ?? 0;
+  await page.getByTitle('收起').click();
+  await expect(page.locator('.account-rail')).toHaveClass(/collapsed/);
+  await expect(page.locator('.app-shell')).toHaveClass(/rail-collapsed/);
+  await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
+});
+
+test('searches, navigates to a result and supports Ctrl+F focus', async ({ page }) => {
+  const search = page.getByPlaceholder(/搜索消息/);
+  await page.keyboard.press('Control+f');
+  await expect(search).toBeFocused();
+  await search.fill('运行');
+  await expect(page.getByText('搜索命中的消息')).toBeVisible();
+  await page.getByText('搜索命中的消息').click();
+  await expect(page).toHaveURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
+});
+
+test('jumps by date and sends a text message', async ({ page }) => {
+  const api = await installMockApi(page);
+  const date = page.getByTitle('跳转到指定日期');
+  await date.fill('2026-07-01');
+  await page.getByTitle('跳转到该日期最新消息').click();
+  await expect.poll(() => api.requestsFor('GET', '/api/messages/jump').length).toBe(1);
+
+  const composer = page.locator('.composer textarea');
+  await composer.fill('浏览器测试消息');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/messages/send').length).toBe(1);
+  expect(api.requestsFor('POST', '/api/messages/send')[0].postDataJSON()).toEqual({
+    accountId: 'acc-1', groupId: 'group-1', content: '浏览器测试消息',
+  });
+  await expect(page.getByText('已发送')).toBeVisible();
+});
+
+test('switches the complete viewer UI to English', async ({ page }) => {
+  await page.getByRole('combobox', { name: '语言' }).selectOption('en');
+  await expect(page.getByRole('link', { name: 'Messages' })).toBeVisible();
+  await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder(/Search messages/)).toBeVisible();
+  await expect(page).toHaveTitle('Weibo Group Messages');
+});
+
+test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/messages/send', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
+  const composer = page.locator('.composer textarea');
+  await composer.fill('失败消息');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+  await expect(page.getByText(/发送失败：发送被拒绝/)).toBeVisible();
+  await expect(page.locator('.app-shell')).toBeVisible();
+});

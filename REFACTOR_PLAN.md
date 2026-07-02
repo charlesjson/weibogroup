@@ -144,3 +144,36 @@ All statements additive / idempotent-safe on existing data:
    cannot delete anything, only prevent future spurious inserts.
 5. **Rollback:** the migration can be reverted by dropping the new columns/indexes; no
    existing column is modified, renamed, or dropped.
+
+---
+
+## 6. Phase F — Frontend structure (added 2026-07-02, after backend phases landed)
+
+Goals: clear module boundaries (no reaching into backend internals), locale data out of
+code, one typed API surface, and no 500–1000-line components. Pure restructuring — no
+behavior change; verified by `tsc -p frontend` + `vite build`.
+
+- [ ] **F-CONTRACTS — one import surface for backend code.** Frontend files import backend
+      wire types only via `frontend/src/types.ts`, and `resolveChatTarget` via a re-export
+      shim `frontend/src/utils/telegram.ts`. Add `@backend/*` tsconfig+vite alias pointing
+      at `../src/*`; only those two boundary files may use it (documented in both).
+- [ ] **F-I18N — split locale data from setup.** `frontend/src/i18n.ts` →
+      `frontend/src/i18n/index.ts` (setup/persistence) + `frontend/src/i18n/locales/zh-CN.ts`
+      + `frontend/src/i18n/locales/en.ts`. Import path `./i18n` unchanged for callers.
+- [ ] **F-API — typed API client layer.** New `frontend/src/api/` modules (`viewer.ts`,
+      `admin.ts`, `telegram.ts`, `jobs.ts`) own every endpoint URL + request/response type;
+      components stop building `/api/...` strings inline. `utils/api.ts` (fetchJson) stays
+      the transport.
+- [ ] **F-TELEGRAM — split `admin/TelegramConfig.vue` (1026 lines).** New
+      `frontend/src/admin/telegram/`: `model.ts` (entry types + parse/compose/summarize
+      helpers), `BotCard.vue` (per-bot card incl. admin-chat-ids + routes list),
+      `BotForm.vue`, `RouteForm.vue`, `DeliveryLog.vue`; `TelegramConfig.vue` remains the
+      orchestrator (load state + wiring).
+- [ ] **F-JOBS — split `admin/JobsLog.vue` (505 lines).** `admin/jobs/BackfillForm.vue`
+      (create-backfill controls) + `admin/jobs/JobsTable.vue` (rows/pagination/stop);
+      `JobsLog.vue` orchestrates polling + filters.
+- [ ] **F-ASSETS — extract pure logic from `viewer/AssetRenderer.vue` (532 lines).**
+      Classification/URL helpers + `processed` pipeline → `viewer/asset-model.ts` (pure,
+      unit-testable); the component keeps rendering only.
+- [ ] **F-VERIFY — `tsc -p frontend` clean, `vite build` green, both HTML entries render.**
+      Commit as `refactor(frontend): ...` split by the steps above.
