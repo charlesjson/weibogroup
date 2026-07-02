@@ -36,5 +36,6 @@
     "--no-sandbox"
   ],
   "redisChannel": "weibogroup:group-updates",
-  "redisConnectTimeoutMs": 2000
+  "redisConnectTimeoutMs": 2000,
+  "adminToken": "change-me"
 }

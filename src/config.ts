@@ -34,6 +34,7 @@ export interface AppConfig {
   redisUrl?: string;
   redisChannel: string;
   redisConnectTimeoutMs: number;
+  adminToken?: string;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -93,6 +94,9 @@ export function loadConfig(path?: string): AppConfig {
     redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
     redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
+    adminToken: typeof raw.adminToken === 'string' && raw.adminToken.trim()
+      ? raw.adminToken
+      : (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined),
   };
 
   // ── Validation ────────────────────────────────────────────────────────────

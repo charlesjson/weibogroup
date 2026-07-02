@@ -15,6 +15,9 @@ export interface BotPayload {
   proxyPassword?: string;
   enabled?: boolean;
   adminChatIds?: string;
+  apiRoot?: string;
+  defaultTarget?: string;
+  remarks?: string;
 }
 
 export interface RoutePayload {

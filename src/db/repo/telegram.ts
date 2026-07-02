@@ -17,6 +17,7 @@ export class TelegramRepo {
     id: number; label: string; botToken: string; chatId: string; adminChatIds: string; enabled: number;
     proxyType: string; proxyHost: string; proxyPort: number;
     proxyUsername: string; proxyPassword: string;
+    apiRoot: string; defaultTarget: string; remarks: string;
   }>> {
     return this.db
       .select({
@@ -26,6 +27,8 @@ export class TelegramRepo {
         proxyType: telegramBots.proxyType, proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort,
         proxyUsername: telegramBots.proxyUsername, proxyPassword: telegramBots.proxyPassword,
+        apiRoot: telegramBots.apiRoot, defaultTarget: telegramBots.defaultTarget,
+        remarks: telegramBots.remarks,
       })
       .from(telegramBots)
       .where(eq(telegramBots.enabled, 1))
@@ -67,7 +70,8 @@ export class TelegramRepo {
   async listTelegramBots(): Promise<Array<{
     id: number; label: string; botToken: string; chatId: string; adminChatIds: string; enabled: number;
     proxyType: string; proxyHost: string; proxyPort: number;
-    proxyUsername: string; createdAt: number; updatedAt: number;
+    proxyUsername: string; apiRoot: string; defaultTarget: string; remarks: string;
+    createdAt: number; updatedAt: number;
   }>> {
     return this.db
       .select({
@@ -76,6 +80,8 @@ export class TelegramRepo {
         adminChatIds: telegramBots.adminChatIds, enabled: telegramBots.enabled,
         proxyType: telegramBots.proxyType, proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort, proxyUsername: telegramBots.proxyUsername,
+        apiRoot: telegramBots.apiRoot, defaultTarget: telegramBots.defaultTarget,
+        remarks: telegramBots.remarks,
         createdAt: telegramBots.createdAt, updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)
@@ -87,6 +93,7 @@ export class TelegramRepo {
     id?: number; label: string; botToken: string; chatId?: string; adminChatIds?: string; enabled?: boolean;
     proxyType?: string; proxyHost?: string; proxyPort?: number;
     proxyUsername?: string; proxyPassword?: string;
+    apiRoot?: string; defaultTarget?: string; remarks?: string;
   }): Promise<{ id: number }> {
     const now = nowEpochSql;
     if (bot.id != null) {
@@ -100,6 +107,9 @@ export class TelegramRepo {
       if (bot.proxyPort !== undefined) update.proxyPort = bot.proxyPort;
       if (bot.proxyUsername !== undefined) update.proxyUsername = bot.proxyUsername;
       if (bot.proxyPassword !== undefined) update.proxyPassword = bot.proxyPassword;
+      if (bot.apiRoot !== undefined) update.apiRoot = bot.apiRoot;
+      if (bot.defaultTarget !== undefined) update.defaultTarget = bot.defaultTarget;
+      if (bot.remarks !== undefined) update.remarks = bot.remarks;
       await this.db.update(telegramBots).set(update).where(eq(telegramBots.id, bot.id)).execute();
       return { id: bot.id };
     }
@@ -112,6 +122,8 @@ export class TelegramRepo {
         proxyType: bot.proxyType || '', proxyHost: bot.proxyHost || '',
         proxyPort: bot.proxyPort || 0,
         proxyUsername: bot.proxyUsername || '', proxyPassword: bot.proxyPassword || '',
+        apiRoot: bot.apiRoot || '', defaultTarget: bot.defaultTarget || '',
+        remarks: bot.remarks || '',
         targetChats: '', keywords: '', messageTemplate: '',
         filterAccounts: '', filterGroups: '',
         createdAt: now, updatedAt: now,
@@ -125,6 +137,7 @@ export class TelegramRepo {
     id: number; label: string; botToken: string; chatId: string; enabled: number;
     proxyType: string; proxyHost: string; proxyPort: number;
     proxyUsername: string; proxyPassword: string;
+    apiRoot: string; defaultTarget: string; remarks: string;
     createdAt: number; updatedAt: number;
   } | undefined> {
     const rows = await this.db
@@ -135,6 +148,8 @@ export class TelegramRepo {
         proxyType: telegramBots.proxyType, proxyHost: telegramBots.proxyHost,
         proxyPort: telegramBots.proxyPort, proxyUsername: telegramBots.proxyUsername,
         proxyPassword: telegramBots.proxyPassword,
+        apiRoot: telegramBots.apiRoot, defaultTarget: telegramBots.defaultTarget,
+        remarks: telegramBots.remarks,
         createdAt: telegramBots.createdAt, updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)

@@ -9,6 +9,7 @@ import type { BotEntry, RouteEntry } from './telegram/model';
 import BotCard from './telegram/BotCard.vue';
 import BotForm from './telegram/BotForm.vue';
 import DeliveryLog from './telegram/DeliveryLog.vue';
+import NotifyPhase1 from './telegram/NotifyPhase1.vue';
 import './telegram/telegram.css';
 
 defineProps<{ accounts: Account[] }>();
@@ -106,6 +107,12 @@ onMounted(loadConfig);
     />
 
     <DeliveryLog @feedback="feedback = $event" />
+
+    <NotifyPhase1
+      v-if="bots.length"
+      :bots="bots"
+      @feedback="feedback = $event"
+    />
 
     <div v-if="loading" class="empty">{{ $t('common.loading') }}</div>
     <div v-else-if="!bots.length" class="empty">

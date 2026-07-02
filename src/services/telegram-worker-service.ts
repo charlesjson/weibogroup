@@ -2,9 +2,23 @@ import { Telegraf } from 'telegraf';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
+import { getPermission, normalizeAuthCode, redeemAuthCode } from '../notify/auth.js';
+import {
+  cmdAddRuleCore,
+  cmdDelRuleCore,
+  cmdHelpCore,
+  cmdRecentCore,
+  cmdRuleCardCore,
+  cmdRulesCore,
+  cmdSetRuleCore,
+  cmdSetRuleMutedCore,
+  cmdStatusCore,
+  type CommandKeyboard,
+  type CommandScope,
+} from '../notify/commands-core.js';
 import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
-import { toProxyConfig, createAgent } from './telegram/proxy.js';
-import { COMMAND_DEFS, parseAdminAllowlist, registerAdminCommands } from './telegram/commands.js';
+import { isAdminSender, parseAdminAllowlist } from './telegram/commands.js';
+import { createAgent, toProxyConfig } from './telegram/proxy.js';
 
 function retryDelaySec(attempts: number, errorCode?: number): number {
   if (errorCode === 429) return Math.min(30 * Math.max(1, attempts + 1), 300);
@@ -16,7 +30,22 @@ interface BotCacheEntry {
   label: string;
   botToken: string;
   proxy?: ProxyConfig;
+  apiRoot?: string;
 }
+
+const COMMAND_DEFS = [
+  { command: 'start', description: '开始绑定' },
+  { command: 'bind', description: '绑定授权码' },
+  { command: 'status', description: '查看状态' },
+  { command: 'rules', description: '查看规则' },
+  { command: 'addrule', description: '添加规则' },
+  { command: 'setrule', description: '修改规则' },
+  { command: 'mute', description: '静音规则' },
+  { command: 'unmute', description: '恢复规则' },
+  { command: 'delrule', description: '删除规则' },
+  { command: 'recent', description: '最近推送' },
+  { command: 'help', description: '查看帮助' },
+];
 
 export async function startTelegramWorker(): Promise<void> {
   const config = loadConfig();
@@ -40,6 +69,9 @@ export async function startTelegramWorker(): Promise<void> {
     proxyPort: number;
     proxyUsername: string;
     proxyPassword: string;
+    apiRoot: string;
+    defaultTarget: string;
+    remarks: string;
   }>> {
     const bots = await db.telegram.listEnabledTelegramBots();
     const next = new Map<number, BotCacheEntry>();
@@ -49,59 +81,237 @@ export async function startTelegramWorker(): Promise<void> {
         label: bot.label,
         botToken: bot.botToken,
         proxy: toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword),
+        apiRoot: bot.apiRoot || undefined,
       });
     }
     botCache = next;
     return bots;
   }
 
-  function startPolling(botRow: {
-    id: number;
-    label: string;
-    botToken: string;
-    chatId: string;
-    adminChatIds: string;
-    proxyType: string;
-    proxyHost: string;
-    proxyPort: number;
-    proxyUsername: string;
-    proxyPassword: string;
-  }): void {
+  function startPolling(botRow: Awaited<ReturnType<typeof refreshBotCache>>[number]): void {
     if (tokenOwners.has(botRow.botToken)) {
-      log.warn({
-        botId: botRow.id,
-        ownerBotId: tokenOwners.get(botRow.botToken),
-        label: botRow.label,
-      }, 'duplicate bot token detected; command polling only started once for this token');
+      log.warn({ botId: botRow.id, ownerBotId: tokenOwners.get(botRow.botToken), label: botRow.label }, 'duplicate bot token detected; command polling only started once for this token');
       return;
     }
 
-    const proxy = toProxyConfig(
-      botRow.proxyType,
-      botRow.proxyHost,
-      botRow.proxyPort,
-      botRow.proxyUsername,
-      botRow.proxyPassword,
-    );
+    const proxy = toProxyConfig(botRow.proxyType, botRow.proxyHost, botRow.proxyPort, botRow.proxyUsername, botRow.proxyPassword);
     const telegrafOpts: Record<string, unknown> = {};
-    if (proxy) telegrafOpts.telegram = { agent: createAgent(proxy) };
-
+    if (proxy || botRow.apiRoot) {
+      telegrafOpts.telegram = {
+        ...(proxy ? { agent: createAgent(proxy) } : {}),
+        ...(botRow.apiRoot ? { apiRoot: botRow.apiRoot } : {}),
+      };
+    }
     const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
-
-    const allowlist = parseAdminAllowlist(botRow.adminChatIds);
+    const emergencyAllowlist = parseAdminAllowlist(process.env.TELEGRAM_ADMIN_OVERRIDE || '');
 
     bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
     });
 
+    const arg = (text: string | undefined): string => (text ?? '').replace(/^\/\w+(@\w+)?\s*/, '');
+    const keyboardExtra = (buttons: CommandKeyboard['buttons']): Record<string, unknown> | undefined => {
+      if (!buttons.length) return undefined;
+      return {
+        reply_markup: {
+          inline_keyboard: buttons.map((row) => row.map((button) => ({ text: button.text, callback_data: button.data }))),
+        },
+      };
+    };
+    const chatType = (ctx: any): string => {
+      const type = ctx.chat?.type || '';
+      if (type === 'private') return 'user';
+      if (type === 'group' || type === 'supergroup') return 'group';
+      if (type === 'channel') return 'channel';
+      return type;
+    };
+    const displayName = (ctx: any): string => {
+      const chat = ctx.chat;
+      if (!chat) return '';
+      return chat.title || [chat.first_name, chat.last_name].filter(Boolean).join(' ') || (chat.username ? '@' + chat.username : '');
+    };
+
+    async function scopeFor(ctx: any, write = false): Promise<CommandScope | undefined> {
+      if (!ctx.chat?.id) {
+        if (ctx.reply) await ctx.reply('无法识别当前会话。');
+        return undefined;
+      }
+      const chatId = String(ctx.chat.id);
+      const userId = ctx.from?.id != null ? String(ctx.from.id) : '';
+      let actorLevel = await getPermission(db, {
+        platform: 'telegram',
+        channelConfigId: botRow.id,
+        chatId,
+        userId,
+        write,
+      });
+      if (!actorLevel && isAdminSender({ chatId, userId, username: ctx.from?.username }, emergencyAllowlist)) {
+        actorLevel = 'owner';
+      }
+      return {
+        platform: 'telegram',
+        channelConfigId: botRow.id,
+        chatId,
+        userId,
+        userName: ctx.from?.username || '',
+        actorLevel,
+      };
+    }
+
+    async function audit(scope: CommandScope | undefined, action: string): Promise<void> {
+      if (!scope) return;
+      await db.activity.log({
+        kind: 'command',
+        platform: scope.platform,
+        channelConfigId: scope.channelConfigId,
+        chatId: scope.chatId,
+        userId: scope.userId,
+        action,
+      });
+    }
+
+    async function upsertCurrentTarget(ctx: any): Promise<void> {
+      if (!ctx.chat?.id) return;
+      await db.targets.upsertTarget({
+        platform: 'telegram',
+        channelConfigId: botRow.id,
+        chatId: String(ctx.chat.id),
+        chatType: chatType(ctx),
+        displayName: displayName(ctx),
+        username: ctx.chat.username ? '@' + ctx.chat.username : '',
+        source: 'bot',
+      });
+    }
+
+    async function bindCurrentChat(ctx: any, rawCode: string): Promise<void> {
+      const code = normalizeAuthCode(rawCode);
+      if (!code) {
+        await ctx.reply('用法：/bind <授权码>');
+        return;
+      }
+      if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup' || ctx.chat?.type === 'channel') {
+        await ctx.deleteMessage().catch(() => undefined);
+      }
+      await upsertCurrentTarget(ctx);
+      const result = await redeemAuthCode(db, {
+        code,
+        platform: 'telegram',
+        channelConfigId: botRow.id,
+        chatId: String(ctx.chat.id),
+        chatType: chatType(ctx),
+        displayName: displayName(ctx),
+        userId: ctx.chat?.type === 'channel' ? '' : String(ctx.from?.id || ''),
+        userName: ctx.from?.username || '',
+        source: 'bot',
+      });
+      if (!result.ok) {
+        await ctx.reply('⚠️ 授权码无效或已过期。请在后台重新生成。');
+        return;
+      }
+      if (ctx.chat?.type === 'private') await ctx.reply('✅ 绑定成功，当前权限：' + result.level);
+      else if (ctx.chat?.type === 'channel') await ctx.reply('✅ 本频道已加入白名单');
+      else await ctx.reply('✅ 本群已加入白名单（操作者：' + (ctx.from?.username ? '@' + ctx.from.username : String(ctx.from?.id || '未知')) + '，权限：' + result.level + '）');
+    }
+
     bot.start(async (ctx) => {
-      await ctx.reply(
-        '这个 Bot 由系统托管。\n发送 /help 查看可用命令。关键词与推送规则可在此处（白名单会话内）或 viewer 管理后台配置。',
-      );
+      await upsertCurrentTarget(ctx);
+      await ctx.reply('请发送后台生成的授权码完成绑定。群组/频道请使用 /bind <授权码>，并确保 Bot 有权限删除包含授权码的消息。');
     });
 
-    // Config commands (/keywords, /addkeyword, /mute, …) gated by the admin allowlist.
-    registerAdminCommands(bot, { db, botId: botRow.id, allowlist, log });
+    bot.help(async (ctx) => {
+      const scope = await scopeFor(ctx);
+      const fallback = { platform: 'telegram', channelConfigId: botRow.id, chatId: String(ctx.chat?.id || ''), userId: String(ctx.from?.id || '') };
+      await ctx.reply(await cmdHelpCore(scope || fallback));
+      await audit(scope, 'cmd./help');
+    });
+
+    bot.command('bind', (ctx) => bindCurrentChat(ctx, arg((ctx.message as { text?: string }).text)));
+    bot.command('status', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope) return;
+      await ctx.reply(await cmdStatusCore(db, scope));
+      await audit(scope, 'cmd./status');
+    });
+    bot.command('rules', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope) return;
+      const result = await cmdRulesCore(db, scope);
+      await ctx.reply(result.text, keyboardExtra(result.buttons) as any);
+      await audit(scope, 'cmd./rules');
+    });
+    bot.command('addrule', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdAddRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./addrule');
+    });
+    bot.command('setrule', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdSetRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./setrule');
+    });
+    bot.command('mute', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdSetRuleMutedCore(db, scope, arg((ctx.message as { text?: string }).text), true));
+      await audit(scope, 'cmd./mute');
+    });
+    bot.command('unmute', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdSetRuleMutedCore(db, scope, arg((ctx.message as { text?: string }).text), false));
+      await audit(scope, 'cmd./unmute');
+    });
+    bot.command('delrule', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdDelRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./delrule');
+    });
+    bot.command('recent', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope) return;
+      await ctx.reply(await cmdRecentCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./recent');
+    });
+
+    bot.action(/^sr:(\d+)(?::(\w+))?$/, async (ctx) => {
+      const match = ctx.match as RegExpExecArray;
+      const ruleId = Number(match[1]);
+      const action = match[2]?.toLowerCase();
+      const scope = await scopeFor(ctx, Boolean(action));
+      if (!scope) return;
+      try {
+        if (action === 'mute' || action === 'unmute') {
+          await cmdSetRuleMutedCore(db, scope, String(ruleId), action === 'mute');
+          const card = await cmdRuleCardCore(db, scope, ruleId);
+          await ctx.answerCbQuery(action === 'mute' ? '已静音' : '已恢复');
+          await ctx.editMessageText(card.text, keyboardExtra(card.buttons) as any);
+          await audit(scope, 'cmd.callback.' + action);
+          return;
+        }
+        const card = await cmdRuleCardCore(db, scope, ruleId);
+        await ctx.answerCbQuery();
+        await ctx.editMessageText(card.text, keyboardExtra(card.buttons) as any);
+        await audit(scope, 'cmd.callback.rule');
+      } catch (err) {
+        log.warn({ err: err instanceof Error ? err.message : String(err), botId: botRow.id }, 'telegram rule callback failed');
+        await ctx.answerCbQuery('操作失败').catch(() => undefined);
+      }
+    });
+
+    bot.on('channel_post', async (ctx: any) => {
+      const text = ctx.channelPost?.text || '';
+      const match = text.match(/^\/bind(?:@\w+)?\s+(.+)$/);
+      if (match) await bindCurrentChat(ctx, match[1]);
+    });
+
+    bot.on('text', async (ctx) => {
+      const text = (ctx.message as { text?: string }).text || '';
+      if (text.startsWith('/')) return;
+      if (ctx.chat?.type === 'private' && /^[A-Za-z2-9 -]{8,20}$/.test(text.trim())) await bindCurrentChat(ctx, text);
+    });
 
     bot.catch((error, ctx) => {
       log.error({ err: error, botId: botRow.id, updateType: ctx.updateType }, 'telegraf command error');
@@ -144,103 +354,115 @@ export async function startTelegramWorker(): Promise<void> {
     }
   }
 
-  // `final` is set only by the shutdown drain: it lets the loop run (and finish
-  // sending) one last time even though `shuttingDown` is already true. Without
-  // it the drain would no-op, and any jobs it claimed would sit in `sending`
-  // until the 900s stale-claim timeout.
+  async function sendPushJob(job: Awaited<ReturnType<ChatDatabase['rules']['claimPushJobs']>>[number]): Promise<void> {
+    const bot = botCache.get(job.channelConfigId);
+    if (!bot) {
+      await db.rules.markPushJobDead(job.id, 'bot not found or disabled');
+      return;
+    }
+    try {
+      const alert = JSON.parse(job.alertJson) as {
+        matchedKeywords?: string[];
+        senderName?: string;
+        content?: string;
+        groupName?: string;
+        messageTime?: number;
+      };
+      const result = await sendTelegramAlert(
+        bot.botToken,
+        job.targetChat,
+        {
+          matchedKeywords: alert.matchedKeywords || [],
+          senderName: alert.senderName || '',
+          content: alert.content || '',
+          groupName: alert.groupName || '',
+          messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
+        },
+        bot.proxy,
+        job.template || undefined,
+        { botLabel: bot.label, target: job.targetChat, messageId: 'push-job-' + job.id },
+        bot.apiRoot,
+      );
+      if (result.ok) {
+        await db.rules.markPushJobSent(job.id);
+        return;
+      }
+      if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
+        await db.rules.markPushJobDead(job.id, result.description || 'telegram ' + result.errorCode);
+        await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.dead', detailJson: { jobId: job.id, errorCode: result.errorCode } });
+        return;
+      }
+      const delay = retryDelaySec(job.attempts, result.errorCode);
+      await db.rules.markPushJobFailed(job.id, result.description || 'telegram send failed', delay);
+      await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.failed', detailJson: { jobId: job.id, retryInSec: delay, errorCode: result.errorCode } });
+    } catch (error) {
+      const delay = retryDelaySec(job.attempts);
+      await db.rules.markPushJobFailed(job.id, error instanceof Error ? error.message : String(error), delay);
+      await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.failed', detailJson: { jobId: job.id, retryInSec: delay } });
+    }
+  }
+
+  async function sendLegacyJob(job: Awaited<ReturnType<ChatDatabase['telegram']['claimTelegramJobs']>>[number]): Promise<void> {
+    const bot = botCache.get(job.botId);
+    if (!bot) {
+      await db.telegram.markTelegramJobDead(job.id, 'bot not found or disabled');
+      return;
+    }
+    try {
+      const alert = JSON.parse(job.alertJson) as {
+        matchedKeywords?: string[];
+        senderName?: string;
+        content?: string;
+        groupName?: string;
+        messageTime?: number;
+      };
+      const result = await sendTelegramAlert(
+        bot.botToken,
+        job.targetChat,
+        {
+          matchedKeywords: alert.matchedKeywords || job.keywords,
+          senderName: alert.senderName || '',
+          content: alert.content || '',
+          groupName: alert.groupName || '',
+          messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
+        },
+        bot.proxy,
+        job.template || undefined,
+        { botLabel: bot.label, target: job.targetChat, messageId: 'job-' + job.id },
+        bot.apiRoot,
+      );
+      if (result.ok) {
+        await db.telegram.markTelegramJobSent(job.id);
+        return;
+      }
+      if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
+        await db.telegram.markTelegramJobDead(job.id, result.description || 'telegram ' + result.errorCode);
+        return;
+      }
+      await db.telegram.markTelegramJobFailed(job.id, result.description || 'telegram send failed', retryDelaySec(job.attempts, result.errorCode));
+    } catch (error) {
+      await db.telegram.markTelegramJobFailed(job.id, error instanceof Error ? error.message : String(error), retryDelaySec(job.attempts));
+    }
+  }
+
   async function runSendLoop(final = false): Promise<void> {
     if (sendLoopRunning || (shuttingDown && !final)) return;
     sendLoopRunning = true;
     try {
       await refreshBotCache();
-      const jobs = await db.telegram.claimTelegramJobs(50);
-      if (jobs.length === 0) return;
-      log.info({ count: jobs.length }, 'telegram worker claimed telegram_jobs');
-
-      for (const job of jobs) {
+      const pushJobs = await db.rules.claimPushJobs('telegram', 50);
+      if (pushJobs.length > 0) log.info({ count: pushJobs.length }, 'telegram worker claimed push_jobs');
+      for (const job of pushJobs) {
         if (shuttingDown && !final) break;
-        const bot = botCache.get(job.botId);
-        if (!bot) {
-          await db.telegram.markTelegramJobDead(job.id, 'bot not found or disabled');
-          log.warn({ jobId: job.id, botId: job.botId }, 'telegram worker dropped job for missing bot');
-          continue;
-        }
+        await sendPushJob(job);
+      }
 
-        try {
-          const alert = JSON.parse(job.alertJson) as {
-            matchedKeywords?: string[];
-            senderName?: string;
-            content?: string;
-            groupName?: string;
-            messageTime?: number;
-          };
-          const result = await sendTelegramAlert(
-            bot.botToken,
-            job.targetChat,
-            {
-              matchedKeywords: alert.matchedKeywords || job.keywords,
-              senderName: alert.senderName || '',
-              content: alert.content || '',
-              groupName: alert.groupName || '',
-              messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
-            },
-            bot.proxy,
-            job.template || undefined,
-            {
-              botLabel: bot.label,
-              target: job.targetChat,
-              messageId: `job-${job.id}`,
-            },
-          );
-
-          if (result.ok) {
-            await db.telegram.markTelegramJobSent(job.id);
-            log.info({
-              jobId: job.id,
-              routeId: job.routeId,
-              botId: job.botId,
-              targetChat: job.targetChat,
-              keywordHitIds: job.keywordHitIds,
-            }, 'telegram worker delivered job');
-            continue;
-          }
-
-          if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
-            await db.telegram.markTelegramJobDead(job.id, result.description || `telegram ${result.errorCode}`);
-            log.warn({
-              jobId: job.id,
-              routeId: job.routeId,
-              botId: job.botId,
-              targetChat: job.targetChat,
-              errorCode: result.errorCode,
-            }, 'telegram worker marked job dead');
-            continue;
-          }
-
-          const delay = retryDelaySec(job.attempts, result.errorCode);
-          await db.telegram.markTelegramJobFailed(job.id, result.description || 'telegram send failed', delay);
-          log.warn({
-            jobId: job.id,
-            routeId: job.routeId,
-            botId: job.botId,
-            targetChat: job.targetChat,
-            attempts: job.attempts + 1,
-            retryInSec: delay,
-            errorCode: result.errorCode,
-          }, 'telegram worker scheduled job retry');
-        } catch (error) {
-          const delay = retryDelaySec(job.attempts);
-          await db.telegram.markTelegramJobFailed(
-            job.id,
-            error instanceof Error ? error.message : String(error),
-            delay,
-          );
-          log.error({
-            err: error instanceof Error ? error.message : String(error),
-            jobId: job.id,
-            botId: job.botId,
-            routeId: job.routeId,
-          }, 'telegram worker failed while sending job');
+      if (process.env.TELEGRAM_LEGACY_JOBS === '1') {
+        const jobs = await db.telegram.claimTelegramJobs(50);
+        if (jobs.length > 0) log.info({ count: jobs.length }, 'telegram worker claimed legacy telegram_jobs');
+        for (const job of jobs) {
+          if (shuttingDown && !final) break;
+          await sendLegacyJob(job);
         }
       }
     } finally {
@@ -269,21 +491,13 @@ export async function startTelegramWorker(): Promise<void> {
     clearInterval(sendLoop);
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'telegram worker shutting down');
-
-    // Wait for in-flight send operation to complete, then drain once more
-    while (sendLoopRunning) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    // One final flush to deliver any jobs claimed in this drain pass.
+    while (sendLoopRunning) await new Promise((r) => setTimeout(r, 100));
     try {
       await runSendLoop(true);
     } catch {
-      // ignore
+      // ignore final drain errors
     }
-
-    for (const [botId] of pollers) {
-      await stopPolling(botId);
-    }
+    for (const [botId] of pollers) await stopPolling(botId);
     await db.close();
     process.exit(0);
   }

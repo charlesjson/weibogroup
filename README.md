@@ -9,11 +9,11 @@ The project runs as four main services, with PostgreSQL as the system of record 
 | Service | Description |
 |---------|-------------|
 | `collector` | Playwright ingestion — logs into Weibo, listens for realtime group updates, backfills history, normalizes messages, writes PostgreSQL |
-| `matcher` | Consumes `alert_events` from PostgreSQL, applies routing/keyword rules, creates `telegram_jobs` |
-| `telegram-worker` | Consumes `telegram_jobs` from PostgreSQL and delivers alerts via Telegram bots |
-| `viewer` | Web UI — serves message/admin pages, proxies authenticated media, API, WebSocket push |
+| `matcher` | Consumes `alert_events`, evaluates chat-scoped `monitor_rules`, writes `rule_hits` and `push_jobs` |
+| `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
+| `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push |
 | `redis` | Optional event bus between collector and viewer. Falls back to DB polling when not configured. |
-| `postgres` | Primary storage for messages, users, groups, crawl state, outbox events, and delivery jobs |
+| `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
 
 ```mermaid
 flowchart LR
@@ -25,8 +25,8 @@ flowchart LR
 
     subgraph Pipeline["Pipeline"]
         COL["collector<br/>Playwright + ingestion"]
-        MAT["matcher<br/>route / keyword matching"]
-        TGW["telegram-worker<br/>Telegram delivery"]
+        MAT["matcher<br/>monitor_rules matching"]
+        TGW["telegram-worker<br/>Telegram auth + delivery"]
     end
 
     subgraph Storage["Storage"]
@@ -51,12 +51,12 @@ flowchart LR
     COL -->|"group-updated / history-job-updated / account-status"| RD
 
     PG -->|"claim alert_events"| MAT
-    MAT -->|"telegram_jobs / keyword_hits"| PG
+    MAT -->|"push_jobs / rule_hits"| PG
 
-    PG -->|"claim telegram_jobs"| TGW
+    PG -->|"claim push_jobs where platform=telegram"| TGW
     TGW --> TG
 
-    VIEW -->|"read messages / groups / users / jobs / config"| PG
+    VIEW -->|"authenticated admin API + read messages / groups / users / jobs / config"| PG
     RD -->|"subscribe realtime events"| VIEW
     PG -.->|"polling fallback when Redis is disabled"| VIEW
 
@@ -157,6 +157,9 @@ chromiumArgs:
 # redisUrl: redis://localhost:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
+
+# Admin API/UI auth. Can also be supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
+adminToken: "change-me"
 ```
 
 | Field | Default | Notes |
@@ -169,6 +172,7 @@ redisConnectTimeoutMs: 2000
 | `realtimeConnectTimeoutMs` | 30000 | Minimum Bayeux request timeout. Runtime waits at least the server advice timeout plus a 5s grace period. |
 | `redisUrl` | — | If unset, viewer polls DB for changes |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
+| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
 
 ## Run
 

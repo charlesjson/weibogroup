@@ -1,0 +1,176 @@
+import { and, asc, desc, eq, sql, type SQL } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { authCodes, whitelistGrants } from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+
+export type PermissionLevel = 'owner' | 'admin' | 'viewer';
+
+export interface GrantInput {
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  chatType?: string;
+  displayName?: string;
+  userId?: string;
+  userName?: string;
+  level?: PermissionLevel;
+  source?: string;
+  authCodeId?: number | null;
+  enabled?: boolean;
+  verifiedAt?: number | null;
+}
+
+export class WhitelistRepo {
+  constructor(private db: NodePgDatabase<typeof schema>) {}
+
+  async upsertGrant(input: GrantInput): Promise<{ id: number }> {
+    const [row] = await this.db
+      .insert(whitelistGrants)
+      .values({
+        platform: input.platform,
+        channelConfigId: input.channelConfigId,
+        chatId: input.chatId,
+        chatType: input.chatType ?? '',
+        displayName: input.displayName ?? '',
+        userId: input.userId ?? '',
+        userName: input.userName ?? '',
+        level: input.level ?? 'viewer',
+        source: input.source ?? 'backend',
+        authCodeId: input.authCodeId ?? null,
+        enabled: input.enabled === false ? 0 : 1,
+        verifiedAt: input.verifiedAt ?? null,
+        createdAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoUpdate({
+        target: [whitelistGrants.platform, whitelistGrants.channelConfigId, whitelistGrants.chatId, whitelistGrants.userId],
+        set: {
+          chatType: sql`coalesce(nullif(excluded.chat_type, ''), ${whitelistGrants.chatType})`,
+          displayName: sql`coalesce(nullif(excluded.display_name, ''), ${whitelistGrants.displayName})`,
+          userName: sql`coalesce(nullif(excluded.user_name, ''), ${whitelistGrants.userName})`,
+          level: sql`excluded.level`,
+          source: sql`excluded.source`,
+          authCodeId: sql`excluded.auth_code_id`,
+          enabled: sql`excluded.enabled`,
+          verifiedAt: sql`coalesce(excluded.verified_at, ${whitelistGrants.verifiedAt})`,
+          updatedAt: nowEpochSql,
+        },
+      })
+      .returning({ id: whitelistGrants.id })
+      .execute();
+    return row;
+  }
+
+  async listGrants(filters: {
+    platform?: string;
+    channelConfigId?: number;
+    chatId?: string;
+    level?: string;
+    enabled?: boolean;
+  } = {}): Promise<Array<typeof whitelistGrants.$inferSelect>> {
+    const where: SQL[] = [];
+    if (filters.platform) where.push(eq(whitelistGrants.platform, filters.platform));
+    if (filters.channelConfigId != null) where.push(eq(whitelistGrants.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) where.push(eq(whitelistGrants.chatId, filters.chatId));
+    if (filters.level) where.push(eq(whitelistGrants.level, filters.level));
+    if (filters.enabled != null) where.push(eq(whitelistGrants.enabled, filters.enabled ? 1 : 0));
+    return this.db
+      .select()
+      .from(whitelistGrants)
+      .where(where.length ? and(...where) : undefined)
+      .orderBy(asc(whitelistGrants.platform), asc(whitelistGrants.channelConfigId), asc(whitelistGrants.chatId), asc(whitelistGrants.userId))
+      .execute();
+  }
+
+  async getGrant(id: number): Promise<typeof whitelistGrants.$inferSelect | undefined> {
+    const rows = await this.db.select().from(whitelistGrants).where(eq(whitelistGrants.id, id)).limit(1).execute();
+    return rows[0];
+  }
+
+  async updateGrant(id: number, patch: Partial<Pick<GrantInput, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>>): Promise<void> {
+    const update: Record<string, unknown> = { updatedAt: nowEpochSql };
+    if (patch.level !== undefined) update.level = patch.level;
+    if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
+    if (patch.chatType !== undefined) update.chatType = patch.chatType;
+    if (patch.displayName !== undefined) update.displayName = patch.displayName;
+    if (patch.userName !== undefined) update.userName = patch.userName;
+    await this.db.update(whitelistGrants).set(update).where(eq(whitelistGrants.id, id)).execute();
+  }
+
+  async deleteGrant(id: number): Promise<void> {
+    await this.db.delete(whitelistGrants).where(eq(whitelistGrants.id, id)).execute();
+  }
+
+  async findEnabledGrants(scope: {
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    userId?: string;
+  }): Promise<Array<typeof whitelistGrants.$inferSelect>> {
+    const userId = scope.userId ?? '';
+    return this.db
+      .select()
+      .from(whitelistGrants)
+      .where(and(
+        eq(whitelistGrants.platform, scope.platform),
+        eq(whitelistGrants.channelConfigId, scope.channelConfigId),
+        eq(whitelistGrants.chatId, scope.chatId),
+        eq(whitelistGrants.enabled, 1),
+        sql`(${whitelistGrants.userId} = '' or ${whitelistGrants.userId} = ${userId})`,
+      ))
+      .execute();
+  }
+
+  async createAuthCode(input: {
+    code: string;
+    level?: PermissionLevel;
+    note?: string;
+    maxUses?: number;
+    expiresAt: number;
+    createdBy?: string;
+  }): Promise<typeof authCodes.$inferSelect> {
+    const [row] = await this.db
+      .insert(authCodes)
+      .values({
+        code: input.code,
+        level: input.level ?? 'admin',
+        note: input.note ?? '',
+        maxUses: input.maxUses ?? 1,
+        usedCount: 0,
+        expiresAt: input.expiresAt,
+        createdBy: input.createdBy ?? 'admin',
+        createdAt: nowEpochSql,
+      })
+      .returning()
+      .execute();
+    return row;
+  }
+
+  async listAuthCodes(limit = 50): Promise<Array<typeof authCodes.$inferSelect>> {
+    return this.db.select().from(authCodes).orderBy(desc(authCodes.createdAt), desc(authCodes.id)).limit(limit).execute();
+  }
+
+  async getAuthCodeByCode(code: string): Promise<typeof authCodes.$inferSelect | undefined> {
+    const rows = await this.db.select().from(authCodes).where(eq(authCodes.code, code)).limit(1).execute();
+    return rows[0];
+  }
+
+  async redeemAuthCode(code: string, now: number): Promise<typeof authCodes.$inferSelect | undefined> {
+    const [row] = await this.db
+      .update(authCodes)
+      .set({ usedCount: sql`${authCodes.usedCount} + 1` })
+      .where(and(
+        eq(authCodes.code, code),
+        sql`${authCodes.expiresAt} > ${now}`,
+        sql`${authCodes.usedCount} < ${authCodes.maxUses}`,
+      ))
+      .returning()
+      .execute();
+    return row;
+  }
+
+  async revokeAuthCode(id: number): Promise<void> {
+    await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(eq(authCodes.id, id)).execute();
+  }
+}

@@ -327,6 +327,9 @@ export const telegramBots = pgTable(
     // Comma/space separated Telegram chat IDs allowed to run config commands
     // (/addkeyword, /mute, …). Empty = no one may change config (read-only /status).
     adminChatIds: text('admin_chat_ids').notNull().default(''),
+    apiRoot: text('api_root').notNull().default(''),
+    defaultTarget: text('default_target').notNull().default(''),
+    remarks: text('remarks').notNull().default(''),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -456,5 +459,185 @@ export const telegramJobs = pgTable(
       foreignColumns: [telegramBots.id],
       name: 'telegram_jobs_bot_fk',
     }).onDelete('cascade'),
+  ],
+);
+
+export const pushTargets = pgTable(
+  'push_targets',
+  {
+    id: serial('id').primaryKey(),
+    platform: text('platform').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    chatId: text('chat_id').notNull(),
+    chatType: text('chat_type').notNull().default(''),
+    displayName: text('display_name').notNull().default(''),
+    username: text('username').notNull().default(''),
+    source: text('source').notNull().default('manual'),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_push_targets_platform_channel_chat').on(t.platform, t.channelConfigId, t.chatId),
+    index('idx_push_targets_platform_channel').on(t.platform, t.channelConfigId, t.enabled),
+  ],
+);
+
+export const whitelistGrants = pgTable(
+  'whitelist_grants',
+  {
+    id: serial('id').primaryKey(),
+    platform: text('platform').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    chatId: text('chat_id').notNull(),
+    chatType: text('chat_type').notNull().default(''),
+    displayName: text('display_name').notNull().default(''),
+    userId: text('user_id').notNull().default(''),
+    userName: text('user_name').notNull().default(''),
+    level: text('level').notNull().default('viewer'),
+    source: text('source').notNull().default('backend'),
+    authCodeId: integer('auth_code_id'),
+    enabled: integer('enabled').notNull().default(1),
+    verifiedAt: integer('verified_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_whitelist_grants_platform_channel_chat_user').on(t.platform, t.channelConfigId, t.chatId, t.userId),
+    index('idx_whitelist_grants_scope').on(t.platform, t.channelConfigId, t.chatId, t.enabled),
+  ],
+);
+
+export const authCodes = pgTable(
+  'auth_codes',
+  {
+    id: serial('id').primaryKey(),
+    code: text('code').notNull().unique(),
+    level: text('level').notNull().default('admin'),
+    note: text('note').notNull().default(''),
+    maxUses: integer('max_uses').notNull().default(1),
+    usedCount: integer('used_count').notNull().default(0),
+    expiresAt: integer('expires_at').notNull(),
+    createdBy: text('created_by').notNull().default('admin'),
+    createdAt: integer('created_at').notNull(),
+  },
+);
+
+export const monitorRules = pgTable(
+  'monitor_rules',
+  {
+    id: serial('id').primaryKey(),
+    platform: text('platform').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    targetId: integer('target_id').notNull(),
+    name: text('name').notNull().default(''),
+    keywords: jsonb('keywords').notNull().default([]),
+    matchType: text('match_type').notNull().default('contains'),
+    sourceAccounts: jsonb('source_accounts').notNull().default([]),
+    sourceGroups: jsonb('source_groups').notNull().default([]),
+    sourceSenderUids: jsonb('source_sender_uids').notNull().default([]),
+    sourceSenderNames: jsonb('source_sender_names').notNull().default([]),
+    template: text('template').notNull().default(''),
+    pushStrategy: jsonb('push_strategy').notNull().default({}),
+    enabled: integer('enabled').notNull().default(1),
+    createdBy: text('created_by').notNull().default('admin'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_monitor_rules_platform_channel_enabled').on(t.platform, t.channelConfigId, t.enabled),
+    index('idx_monitor_rules_target').on(t.targetId),
+    foreignKey({
+      columns: [t.targetId],
+      foreignColumns: [pushTargets.id],
+      name: 'monitor_rules_target_fk',
+    }).onDelete('cascade'),
+  ],
+);
+
+export const ruleHits = pgTable(
+  'rule_hits',
+  {
+    id: serial('id').primaryKey(),
+    ruleId: integer('rule_id').notNull(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    matchedKeyword: text('matched_keyword').notNull().default(''),
+    messageTime: integer('message_time'),
+    senderUid: text('sender_uid'),
+    senderName: text('sender_name'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    unique('uq_rule_hits_rule_message_keyword').on(t.ruleId, t.accountId, t.groupId, t.messageId, t.matchedKeyword),
+    index('idx_rule_hits_rule_time').on(t.ruleId, t.messageTime),
+    foreignKey({
+      columns: [t.ruleId],
+      foreignColumns: [monitorRules.id],
+      name: 'rule_hits_rule_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.accountId, t.groupId, t.messageId],
+      foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+      name: 'rule_hits_message_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
+export const pushJobs = pgTable(
+  'push_jobs',
+  {
+    id: serial('id').primaryKey(),
+    alertEventId: integer('alert_event_id'),
+    platform: text('platform').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    ruleId: integer('rule_id'),
+    targetChat: text('target_chat').notNull(),
+    ruleHitIds: integer('rule_hit_ids').array().notNull().default([]),
+    alertJson: text('alert_json').notNull(),
+    template: text('template'),
+    status: text('status').notNull().default('queued'),
+    attempts: integer('attempts').notNull().default(0),
+    nextRetryAt: integer('next_retry_at'),
+    lastError: text('last_error'),
+    claimedAt: integer('claimed_at'),
+    sentAt: integer('sent_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_push_jobs_alert_rule_target').on(t.alertEventId, t.ruleId, t.targetChat),
+    index('idx_push_jobs_platform_status_retry').on(t.platform, t.status, t.nextRetryAt),
+    index('idx_push_jobs_platform_channel_created').on(t.platform, t.channelConfigId, t.createdAt),
+    foreignKey({
+      columns: [t.alertEventId],
+      foreignColumns: [alertEvents.id],
+      name: 'push_jobs_alert_event_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.ruleId],
+      foreignColumns: [monitorRules.id],
+      name: 'push_jobs_rule_fk',
+    }).onDelete('set null'),
+  ],
+);
+
+export const activityLogs = pgTable(
+  'activity_logs',
+  {
+    id: serial('id').primaryKey(),
+    kind: text('kind').notNull(),
+    platform: text('platform').notNull().default(''),
+    channelConfigId: integer('channel_config_id').notNull().default(0),
+    chatId: text('chat_id').notNull().default(''),
+    userId: text('user_id').notNull().default(''),
+    action: text('action').notNull(),
+    detailJson: jsonb('detail_json').notNull().default({}),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_activity_logs_kind_created').on(t.kind, t.createdAt),
+    index('idx_activity_logs_chat_created').on(t.chatId, t.createdAt),
   ],
 );

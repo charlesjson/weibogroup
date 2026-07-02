@@ -21,6 +21,9 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
+const needsLogin = ref(false);
+const adminTokenInput = ref('');
+const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
 type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram';
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
@@ -72,6 +75,25 @@ async function loadAll(): Promise<void> {
   if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';
 }
 
+async function loginAdmin(): Promise<void> {
+  loginBusy.value = true;
+  errorMsg.value = '';
+  try {
+    await fetchJson('/api/admin/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: adminTokenInput.value }),
+    });
+    needsLogin.value = false;
+    adminTokenInput.value = '';
+    await loadAll();
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    loginBusy.value = false;
+  }
+}
+
 async function onAccountAdded(accountId: string): Promise<void> {
   showAddAccount.value = false;
   errorMsg.value = '';
@@ -108,6 +130,7 @@ onMounted(async () => {
     await loadAll();
   } catch (error) {
     errorMsg.value = error instanceof Error ? error.message : String(error);
+    if (errorMsg.value.startsWith('401 ')) needsLogin.value = true;
   }
 });
 watchEffect(() => { document.title = t('admin.title'); });
@@ -115,6 +138,17 @@ watchEffect(() => { document.title = t('admin.title'); });
 
 <template>
   <div class="admin-shell">
+    <div v-if="needsLogin" class="admin-main" style="max-width:520px;margin:12vh auto;min-height:auto;">
+      <section class="panel" style="display:grid;gap:14px;">
+        <h2>{{ $t('admin.ui.telegram.phase1.loginTitle') }}</h2>
+        <p class="header-sub">{{ $t('admin.ui.telegram.phase1.loginHelp') }}</p>
+        <input v-model="adminTokenInput" class="tg-input wide" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" @keyup.enter="loginAdmin" />
+        <div v-if="errorMsg" class="error-state">{{ errorMsg }}</div>
+        <button class="tg-btn" :disabled="loginBusy" @click="loginAdmin">{{ loginBusy ? $t('admin.ui.telegram.phase1.loggingIn') : $t('admin.ui.telegram.phase1.login') }}</button>
+      </section>
+    </div>
+
+    <template v-else>
     <div class="admin-topbar">
       <div class="admin-header">
         <div class="header-copy">
@@ -262,6 +296,7 @@ watchEffect(() => { document.title = t('admin.title'); });
     </div>
 
     <AddAccountModal :open="showAddAccount" @close="showAddAccount = false" @added="onAccountAdded" />
+    </template>
   </div>
 </template>
 

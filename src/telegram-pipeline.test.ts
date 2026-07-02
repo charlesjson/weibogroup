@@ -176,4 +176,43 @@ describe('telegram pipeline db helpers', () => {
     assert.equal(jobs.length, 1);
     await db.close();
   });
+
+  test('new notify repos upsert targets, rules, rule hits and push jobs', async () => {
+    const db = await makeDb();
+    await db.accounts.upsertAccount({ accountId: 'acc1', profileDir: '/tmp/test' });
+    await db.groups.upsertGroup('acc1', 'g1', 'Group One');
+    await db.messages.upsertMessage({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: 'm1',
+      messageTime: 100,
+      content: 'apple',
+      rawJson: {},
+    });
+    await db.alerts.insertAlertEvent({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: 'm1',
+      source: 'weibo-collector',
+      payloadJson: JSON.stringify({ content: 'apple', messageTime: 100 }),
+    });
+    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    const target = await db.targets.upsertTarget({ platform: 'telegram', channelConfigId: 1, chatId: '-100', source: 'manual' });
+    const sameTarget = await db.targets.upsertTarget({ platform: 'telegram', channelConfigId: 1, chatId: '-100', displayName: 'Group' });
+    assert.equal(sameTarget.id, target.id);
+
+    const rule = await db.rules.createRule({ platform: 'telegram', channelConfigId: 1, targetId: target.id, keywords: ['apple'] });
+    const rules = await db.rules.listEnabledRulesForMatcher();
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].targetChat, '-100');
+
+    const hits = await db.rules.recordRuleHits([{ ruleId: rule.id, accountId: 'acc1', groupId: 'g1', messageId: 'm1', matchedKeyword: 'apple', messageTime: 100 }]);
+    const hitId = hits.get(rule.id + '\0m1\0apple');
+    assert.ok(hitId);
+    await db.rules.insertPushJobs([{ alertEventId: event.id, platform: 'telegram', channelConfigId: 1, ruleId: rule.id, targetChat: '-100', ruleHitIds: [hitId], alertJson: JSON.stringify({ content: 'apple' }) }]);
+    await db.rules.insertPushJobs([{ alertEventId: event.id, platform: 'telegram', channelConfigId: 1, ruleId: rule.id, targetChat: '-100', ruleHitIds: [hitId], alertJson: JSON.stringify({ content: 'apple' }) }]);
+    const jobs = await db.rules.claimPushJobs('telegram', 10);
+    assert.equal(jobs.length, 1);
+    await db.close();
+  });
 });

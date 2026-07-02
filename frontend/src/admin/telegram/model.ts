@@ -14,6 +14,9 @@ export interface BotEntry {
   proxyHost: string;
   proxyPort: number;
   proxyUsername: string;
+  apiRoot: string;
+  defaultTarget: string;
+  remarks: string;
   createdAt: number;
   updatedAt: number;
 }

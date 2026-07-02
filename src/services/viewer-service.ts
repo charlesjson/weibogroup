@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifySwagger from '@fastify/swagger';
@@ -86,6 +87,65 @@ export async function startViewer(): Promise<void> {
     refetchMissingFidMeta(context).catch((err) => {
       rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'fid-refetch error');
     });
+  });
+
+  function signSession(value: string): string {
+    return createHmac('sha256', config.adminToken || '').update(value).digest('hex');
+  }
+
+  function cookieValue(header: string | undefined, name: string): string | undefined {
+    if (!header) return undefined;
+    for (const part of header.split(';')) {
+      const [key, ...rest] = part.trim().split('=');
+      if (key === name) return rest.join('=');
+    }
+    return undefined;
+  }
+
+  function safeEqual(a: string, b: string): boolean {
+    const ab = Buffer.from(a);
+    const bb = Buffer.from(b);
+    return ab.length === bb.length && timingSafeEqual(ab, bb);
+  }
+
+  app.post('/api/admin/login', {
+    schema: {
+      body: {
+        type: 'object',
+        required: ['token'],
+        properties: { token: { type: 'string' } },
+      },
+    },
+  }, async (request, reply) => {
+    if (!config.adminToken) return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
+    const token = String((request.body as { token?: string }).token || '');
+    if (!safeEqual(token, config.adminToken)) return reply.code(401).send({ error: '认证失败' });
+    const expires = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
+    const payload = 'admin:' + expires;
+    const session = Buffer.from(payload).toString('base64url') + '.' + signSession(payload);
+    reply.header('set-cookie', 'wg_admin=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (7 * 24 * 60 * 60));
+    return { ok: true };
+  });
+
+  app.addHook('onRequest', async (request, reply) => {
+    if (!request.url.startsWith('/api/admin/') || request.url === '/api/admin/login') return;
+    if (!config.adminToken) {
+      return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
+    }
+    const auth = request.headers.authorization || '';
+    if (auth.startsWith('Bearer ') && safeEqual(auth.slice('Bearer '.length), config.adminToken)) return;
+    const session = cookieValue(request.headers.cookie, 'wg_admin');
+    if (session) {
+      const [payload64, sig] = session.split('.');
+      try {
+        const payload = Buffer.from(payload64, 'base64url').toString('utf8');
+        const expires = Number(payload.split(':')[1] || '0');
+        if (expires > Math.floor(Date.now() / 1000) && safeEqual(sig || '', signSession(payload))) return;
+      } catch {
+        // fall through to 401
+      }
+    }
+    return reply.code(401).send({ error: '未认证' });
   });
 
   await registerApiRoutes(app, context, realtime.broadcast);

@@ -11,6 +11,10 @@ import { MessagesRepo } from './repo/messages.js';
 import { OnboardingRepo } from './repo/onboarding.js';
 import { TelegramRepo } from './repo/telegram.js';
 import { UsersRepo } from './repo/users.js';
+import { TargetsRepo } from './repo/targets.js';
+import { WhitelistRepo } from './repo/whitelist.js';
+import { RulesRepo } from './repo/rules.js';
+import { ActivityRepo } from './repo/activity.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -51,6 +55,10 @@ export class ChatDatabase {
   readonly messages: MessagesRepo;
   readonly onboarding: OnboardingRepo;
   readonly telegram: TelegramRepo;
+  readonly targets: TargetsRepo;
+  readonly whitelist: WhitelistRepo;
+  readonly rules: RulesRepo;
+  readonly activity: ActivityRepo;
   readonly users: UsersRepo;
 
   private readonly pool: Pool;
@@ -66,6 +74,10 @@ export class ChatDatabase {
     this.users = new UsersRepo(db);
     this.keywords = new KeywordRepo(db);
     this.telegram = new TelegramRepo(db);
+    this.targets = new TargetsRepo(db);
+    this.whitelist = new WhitelistRepo(db);
+    this.rules = new RulesRepo(db);
+    this.activity = new ActivityRepo(db);
     this.onboarding = new OnboardingRepo(db);
     this.alerts = new AlertRepo(db, this.pool);
   }

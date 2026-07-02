@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import type { ChatDatabase } from '../index.js';
+import { createTestDatabase } from '../testing.js';
+
+async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
+  const accountId = `acc-${suffix}`;
+  const groupId = `grp-${suffix}`;
+  const messageId = `msg-${suffix}`;
+  await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+  await db.groups.upsertGroup(accountId, groupId, `Group ${suffix}`);
+  await db.messages.upsertMessage({
+    accountId,
+    groupId,
+    messageId,
+    messageTime: 100,
+    senderUid: `sender-${suffix}`,
+    senderName: `Sender ${suffix}`,
+    content: 'apple banana',
+    rawJson: {},
+  });
+  await db.alerts.insertAlertEvent({
+    accountId,
+    groupId,
+    messageId,
+    source: 'repo-test',
+    payloadJson: JSON.stringify({ content: 'apple banana', messageTime: 100 }),
+  });
+  const [event] = await db.alerts.claimPendingAlertEvents(1);
+  assert.ok(event);
+  return event.id;
+}
+
+describe('notify db repos', () => {
+  let db: ChatDatabase;
+
+  before(async () => {
+    db = await createTestDatabase();
+  });
+
+  after(async () => {
+    await db.close();
+  });
+
+  test('targets repo supports upsert, filters, metadata update and delete', async () => {
+    const created = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 11,
+      chatId: '-10011',
+      chatType: 'group',
+      displayName: 'Old name',
+      username: 'old',
+      source: 'manual',
+    });
+    const updated = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 11,
+      chatId: '-10011',
+      displayName: 'New name',
+      username: 'new',
+    });
+    assert.equal(updated.id, created.id);
+
+    let rows = await db.targets.listTargets({ platform: 'telegram', channelConfigId: 11, q: 'New' });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].displayName, 'New name');
+
+    const byId = await db.targets.getTarget(created.id);
+    assert.equal(byId?.chatId, '-10011');
+
+    await db.targets.updateTarget(created.id, { enabled: false, chatType: 'supergroup' });
+    rows = await db.targets.listTargets({ platform: 'telegram', channelConfigId: 11, enabled: false });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].chatType, 'supergroup');
+
+    await db.targets.backfillTelegramTargetMetadata({
+      channelConfigId: 11,
+      chatId: '-10011',
+      displayName: 'Backfilled',
+      username: 'backfilled',
+    });
+    assert.equal((await db.targets.getTarget(created.id))?.displayName, 'Backfilled');
+
+    await db.targets.deleteTarget(created.id);
+    assert.equal(await db.targets.getTarget(created.id), undefined);
+  });
+
+  test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {
+    const grant = await db.whitelist.upsertGrant({
+      platform: 'telegram',
+      channelConfigId: 12,
+      chatId: '-10012',
+      chatType: 'group',
+      userId: '42',
+      userName: 'alice',
+      level: 'admin',
+      source: 'test',
+      verifiedAt: 123,
+    });
+    const sameGrant = await db.whitelist.upsertGrant({
+      platform: 'telegram',
+      channelConfigId: 12,
+      chatId: '-10012',
+      userId: '42',
+      userName: 'Alice Renamed',
+      level: 'viewer',
+    });
+    assert.equal(sameGrant.id, grant.id);
+
+    let grants = await db.whitelist.listGrants({ platform: 'telegram', channelConfigId: 12, level: 'viewer' });
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].userName, 'Alice Renamed');
+    assert.equal((await db.whitelist.getGrant(grant.id))?.chatId, '-10012');
+
+    let enabled = await db.whitelist.findEnabledGrants({
+      platform: 'telegram',
+      channelConfigId: 12,
+      chatId: '-10012',
+      userId: '42',
+    });
+    assert.equal(enabled.length, 1);
+
+    await db.whitelist.updateGrant(grant.id, { enabled: false, level: 'owner' });
+    assert.equal((await db.whitelist.getGrant(grant.id))?.level, 'owner');
+    enabled = await db.whitelist.findEnabledGrants({
+      platform: 'telegram',
+      channelConfigId: 12,
+      chatId: '-10012',
+      userId: '42',
+    });
+    assert.equal(enabled.length, 0);
+
+    const authCode = await db.whitelist.createAuthCode({
+      code: 'REPO1234',
+      level: 'admin',
+      maxUses: 1,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      createdBy: 'test',
+    });
+    assert.equal((await db.whitelist.getAuthCodeByCode('REPO1234'))?.id, authCode.id);
+    assert.ok((await db.whitelist.listAuthCodes()).some((row) => row.id === authCode.id));
+    assert.equal((await db.whitelist.redeemAuthCode('REPO1234', Math.floor(Date.now() / 1000)))?.usedCount, 1);
+    assert.equal(await db.whitelist.redeemAuthCode('REPO1234', Math.floor(Date.now() / 1000)), undefined);
+    await db.whitelist.revokeAuthCode(authCode.id);
+
+    await db.whitelist.deleteGrant(grant.id);
+    assert.equal(await db.whitelist.getGrant(grant.id), undefined);
+  });
+
+  test('rules repo supports CRUD, scoped chat reads, hits and push-job state transitions', async () => {
+    const alertEventId = await createAlertFixture(db, 'rules');
+    const target = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 13,
+      chatId: '-10013',
+      displayName: 'Rule target',
+    });
+    const rule = await db.rules.createRule({
+      platform: 'telegram',
+      channelConfigId: 13,
+      targetId: target.id,
+      name: 'Apple rule',
+      keywords: ['apple'],
+      matchType: 'contains',
+      sourceAccounts: ['acc-rules'],
+      sourceGroups: ['grp-rules'],
+    });
+
+    await assert.rejects(
+      db.rules.createRule({
+        platform: 'telegram',
+        channelConfigId: 13,
+        targetId: target.id,
+        keywords: ['x'.repeat(201)],
+        matchType: 'regex',
+      }),
+      /正则规则不能超过 200 个字符/,
+    );
+
+    let rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: 13, q: 'Apple' });
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].targetChat, '-10013');
+
+    const enabledRules = await db.rules.listEnabledRulesForMatcher();
+    assert.ok(enabledRules.some((row) => row.id === rule.id));
+    assert.equal((await db.rules.listRulesForChat({ platform: 'telegram', channelConfigId: 13, chatId: '-10013' })).length, 1);
+    assert.equal((await db.rules.getRuleForChat({ platform: 'telegram', channelConfigId: 13, chatId: '-10013', ruleId: rule.id }))?.id, rule.id);
+
+    await db.rules.updateRule(rule.id, { name: 'Banana rule', keywords: ['banana'], enabled: false });
+    rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: 13, enabled: false });
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].name, 'Banana rule');
+
+    const hits = await db.rules.recordRuleHits([
+      {
+        ruleId: rule.id,
+        accountId: 'acc-rules',
+        groupId: 'grp-rules',
+        messageId: 'msg-rules',
+        matchedKeyword: 'banana',
+        messageTime: 100,
+        senderUid: 'sender-rules',
+        senderName: 'Sender rules',
+      },
+    ]);
+    const hitId = hits.get(`${rule.id}\0msg-rules\0banana`);
+    assert.ok(hitId);
+
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId: 13,
+        ruleId: rule.id,
+        targetChat: '-10013',
+        ruleHitIds: [hitId],
+        alertJson: JSON.stringify({ content: 'banana' }),
+      },
+    ]);
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId: 13,
+        ruleId: rule.id,
+        targetChat: '-10013',
+        ruleHitIds: [hitId],
+        alertJson: JSON.stringify({ content: 'banana' }),
+      },
+    ]);
+    let jobs = await db.rules.claimPushJobs('telegram', 10);
+    assert.equal(jobs.length, 1);
+    assert.equal(jobs[0].status, 'sending');
+
+    await db.rules.markPushJobFailed(jobs[0].id, 'temporary failure', -1);
+    assert.equal((await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId: 13, status: 'failed' })).length, 1);
+
+    jobs = await db.rules.claimPushJobs('telegram', 10);
+    assert.equal(jobs.length, 1);
+    await db.rules.markPushJobSent(jobs[0].id);
+    assert.equal((await db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId: 13, status: 'sent' })).length, 1);
+    assert.equal(await db.rules.countTodayPushesForChat({
+      platform: 'telegram',
+      channelConfigId: 13,
+      chatId: '-10013',
+      todayStart: 0,
+    }), 1);
+
+    const cancelRule = await db.rules.createRule({
+      platform: 'telegram',
+      channelConfigId: 13,
+      targetId: target.id,
+      keywords: ['cancel'],
+    });
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId: 13,
+        ruleId: cancelRule.id,
+        targetChat: '-10013-cancel',
+        ruleHitIds: [],
+        alertJson: '{}',
+      },
+    ]);
+    await db.rules.cancelPushJobs('telegram', 13);
+    assert.equal((await db.rules.listRecentPushJobs({ status: 'cancelled' })).length, 1);
+
+    const deadRule = await db.rules.createRule({
+      platform: 'telegram',
+      channelConfigId: 13,
+      targetId: target.id,
+      keywords: ['dead'],
+    });
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId: 13,
+        ruleId: deadRule.id,
+        targetChat: '-10013-dead',
+        ruleHitIds: [],
+        alertJson: '{}',
+      },
+    ]);
+    jobs = await db.rules.claimPushJobs('telegram', 10);
+    const deadJob = jobs.find((job) => job.ruleId === deadRule.id);
+    assert.ok(deadJob);
+    await db.rules.markPushJobDead(deadJob.id, 'permanent failure');
+    assert.equal((await db.rules.listRecentPushJobs({ status: 'dead' })).length, 1);
+
+    const deleteTarget = await db.targets.upsertTarget({ platform: 'telegram', channelConfigId: 13, chatId: '-delete-rule' });
+    const deleteRule = await db.rules.createRule({ platform: 'telegram', channelConfigId: 13, targetId: deleteTarget.id, keywords: ['delete'] });
+    await db.rules.deleteRule(deleteRule.id);
+    assert.equal((await db.rules.listRules({ targetId: deleteTarget.id })).length, 0);
+  });
+
+  test('activity repo logs, filters and prunes entries', async () => {
+    await db.activity.log({
+      kind: 'command',
+      action: 'addrule',
+      platform: 'telegram',
+      channelConfigId: 14,
+      chatId: '-10014',
+      userId: '42',
+      detailJson: { rule: 'apple' },
+    });
+    await db.activity.log({
+      kind: 'auth',
+      action: 'bind',
+      platform: 'telegram',
+      channelConfigId: 14,
+      chatId: '-10014',
+      userId: '43',
+    });
+
+    let rows = await db.activity.list({ kind: 'command', chatId: '-10014', limit: 10 });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].action, 'addrule');
+
+    await db.activity.pruneOlderThan(Math.floor(Date.now() / 1000) + 3600);
+    rows = await db.activity.list({ chatId: '-10014', limit: 10 });
+    assert.equal(rows.length, 0);
+  });
+});

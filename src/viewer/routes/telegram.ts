@@ -16,6 +16,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
         chatId: b.chatId, adminChatIds: b.adminChatIds, enabled: b.enabled,
         proxyType: b.proxyType, proxyHost: b.proxyHost, proxyPort: b.proxyPort,
         proxyUsername: b.proxyUsername,
+        apiRoot: b.apiRoot, defaultTarget: b.defaultTarget, remarks: b.remarks,
         createdAt: b.createdAt, updatedAt: b.updatedAt,
       })),
     };
@@ -32,6 +33,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
           proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
           proxyHost: { type: 'string' }, proxyPort: { type: 'string' },
           proxyUsername: { type: 'string' }, proxyPassword: { type: 'string' },
+          apiRoot: { type: 'string' }, defaultTarget: { type: 'string' }, remarks: { type: 'string' },
         },
       },
     },
@@ -43,6 +45,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
       proxyType: body.proxyType, proxyHost: body.proxyHost,
       proxyPort: body.proxyPort ? Number(body.proxyPort) : undefined,
       proxyUsername: body.proxyUsername, proxyPassword: body.proxyPassword,
+      apiRoot: body.apiRoot, defaultTarget: body.defaultTarget, remarks: body.remarks,
     });
     return { ok: true, id: result.id };
   });
@@ -59,6 +62,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
           proxyType: { type: 'string', enum: ['', 'http', 'socks5'] },
           proxyHost: { type: 'string' }, proxyPort: { type: 'string' },
           proxyUsername: { type: 'string' }, proxyPassword: { type: 'string' },
+          apiRoot: { type: 'string' }, defaultTarget: { type: 'string' }, remarks: { type: 'string' },
         },
       },
     },
@@ -77,8 +81,14 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
       proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
       proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
       proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
+      apiRoot: body.apiRoot !== undefined ? String(body.apiRoot) : undefined,
+      defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
+      remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
     });
-    if (body.enabled === false) await context.db.telegram.cancelBotTelegramJobs(id);
+    if (body.enabled === false) {
+      await context.db.telegram.cancelBotTelegramJobs(id);
+      await context.db.rules.cancelPushJobs('telegram', id);
+    }
     return { ok: true };
   });
 
@@ -97,7 +107,7 @@ export function registerTelegramRoutes(app: FastifyInstance, context: ViewerCont
     const bot = await context.db.telegram.getTelegramBotById(id);
     if (!bot) return reply.code(404).send({ error: 'Bot 不存在' });
     const proxy = toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword);
-    const result = await validateTelegramBotToken(bot.botToken, proxy);
+    const result = await validateTelegramBotToken(bot.botToken, proxy, bot.apiRoot || undefined);
     if (result.ok) return { ok: true, botUsername: result.botUsername, botName: result.botName };
     return { ok: false, reason: result.reason, error: result.error };
   });

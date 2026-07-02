@@ -40,3 +40,6 @@ chromiumArgs: []
 # redisUrl: redis://localhost:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
+
+# Admin UI/API auth; can also be set with ADMIN_TOKEN or WEIBO_ADMIN_TOKEN.
+adminToken: change-me

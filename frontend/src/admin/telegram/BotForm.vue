@@ -16,7 +16,7 @@ const emit = defineEmits<{
 }>();
 
 interface BotFormState {
-  label: string; botToken: string; chatId: string;
+  label: string; botToken: string; chatId: string; apiRoot: string; defaultTarget: string; remarks: string;
   proxyType: string; proxyHost: string; proxyPort: string;
   proxyUsername: string; proxyPassword: string; enabled: boolean;
 }
@@ -24,7 +24,7 @@ interface BotFormState {
 function formFromBot(bot: BotEntry | null): BotFormState {
   if (!bot) {
     return {
-      label: '', botToken: '', chatId: '',
+      label: '', botToken: '', chatId: '', apiRoot: '', defaultTarget: '', remarks: '',
       proxyType: '', proxyHost: '', proxyPort: '', proxyUsername: '', proxyPassword: '', enabled: true,
     };
   }
@@ -32,6 +32,9 @@ function formFromBot(bot: BotEntry | null): BotFormState {
     label: bot.label,
     botToken: '', // masked from the API; leave blank to keep the stored token
     chatId: bot.chatId ?? '',
+    apiRoot: bot.apiRoot ?? '',
+    defaultTarget: bot.defaultTarget ?? '',
+    remarks: bot.remarks ?? '',
     proxyType: bot.proxyType ?? '',
     proxyHost: bot.proxyHost ?? '',
     proxyPort: bot.proxyPort ? String(bot.proxyPort) : '',
@@ -56,6 +59,9 @@ async function save(): Promise<void> {
     const payload: BotPayload = {
       label: f.label.trim(),
       chatId: f.chatId.trim(),
+      apiRoot: f.apiRoot.trim(),
+      defaultTarget: f.defaultTarget.trim(),
+      remarks: f.remarks.trim(),
       proxyType: f.proxyType,
       proxyHost: f.proxyHost.trim(),
       proxyPort: f.proxyPort.trim(),
@@ -99,6 +105,21 @@ async function save(): Promise<void> {
       <label class="field-label" for="bot-chat">{{ $t('admin.ui.telegram.defaultChatId') }}</label>
       <div class="field-body">
         <input id="bot-chat" v-model="form.chatId" class="tg-input wide" :placeholder="$t('admin.ui.telegram.defaultChatPlaceholder')" />
+      </div>
+
+      <label class="field-label" for="bot-api-root">api_root</label>
+      <div class="field-body">
+        <input id="bot-api-root" v-model="form.apiRoot" class="tg-input wide" placeholder="可选，自定义 Bot API Server" />
+      </div>
+
+      <label class="field-label" for="bot-default-target">default_target</label>
+      <div class="field-body">
+        <input id="bot-default-target" v-model="form.defaultTarget" class="tg-input wide" placeholder="可选，默认推送 chat_id" />
+      </div>
+
+      <label class="field-label" for="bot-remarks">remarks</label>
+      <div class="field-body">
+        <textarea id="bot-remarks" v-model="form.remarks" class="tg-input wide" rows="2" placeholder="备注"></textarea>
       </div>
 
       <label class="field-label" for="bot-proxy-type">{{ $t('admin.ui.telegram.proxy') }}</label>

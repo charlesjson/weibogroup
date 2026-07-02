@@ -100,6 +100,25 @@ export class AlertRepo {
       .execute();
   }
 
+  async listRecentAlertEvents(limit: number): Promise<Array<{
+    id: number; accountId: string; groupId: string; messageId: string;
+    source: string; payloadJson: string;
+  }>> {
+    return this.db
+      .select({
+        id: alertEvents.id,
+        accountId: alertEvents.accountId,
+        groupId: alertEvents.groupId,
+        messageId: alertEvents.messageId,
+        source: alertEvents.source,
+        payloadJson: alertEvents.payloadJson,
+      })
+      .from(alertEvents)
+      .orderBy(sql`${alertEvents.createdAt} desc`, sql`${alertEvents.id} desc`)
+      .limit(limit)
+      .execute();
+  }
+
   async markAlertEventDone(id: number): Promise<void> {
     await this.db
       .update(alertEvents)

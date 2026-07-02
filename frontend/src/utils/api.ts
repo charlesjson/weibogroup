@@ -7,10 +7,11 @@ export async function fetchJson<T = unknown>(url: string, options?: RequestInit 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+    const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, signal: controller.signal });
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as Record<string, unknown>;
-      throw new Error(String(body.error) || `${response.status} ${response.statusText}`);
+      const detail = String(body.error || response.statusText);
+      throw new Error(`${response.status} ${detail}`);
     }
     return response.json() as Promise<T>;
   } finally {

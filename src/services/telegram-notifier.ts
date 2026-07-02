@@ -1,5 +1,6 @@
 import { Telegram } from 'telegraf';
 import { rootLogger } from '../logger.js';
+import { renderTelegramAlert } from '../notify/render.js';
 import { createAgent, type ProxyConfig } from './telegram/proxy.js';
 
 export type { ProxyConfig } from './telegram/proxy.js';
@@ -32,65 +33,21 @@ export interface TelegramSendResult {
   description?: string;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
-function formatTime(epoch: number): string {
-  const d = new Date(epoch * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-}
-
-function truncate(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  return text.slice(0, maxLen - 1) + '…';
-}
-
-function defaultAlertText(alert: TelegramAlert): string {
-  const keywords = alert.matchedKeywords.map((k) => `#${k}`).join(' ');
-  const sender = escapeHtml(alert.senderName || '未知');
-  const group = escapeHtml(alert.groupName || '未知');
-  const time = formatTime(alert.messageTime);
-  const snippet = escapeHtml(truncate(alert.content, 200));
-
-  return (
-    `🔔 <b>${keywords}</b>\n\n` +
-    `<b>发送者：</b>${sender}\n` +
-    `<b>群组：</b>${group}\n` +
-    `<b>时间：</b>${time}\n\n` +
-    `${snippet}`
-  );
-}
-
-export function renderTelegramAlert(template: string | undefined, alert: TelegramAlert): string {
-  const raw = template?.trim();
-  if (!raw) return defaultAlertText(alert);
-  const values: Record<string, string> = {
-    keywords: escapeHtml(alert.matchedKeywords.map((k) => `#${k}`).join(' ')),
-    sender: escapeHtml(alert.senderName || '未知'),
-    group: escapeHtml(alert.groupName || '未知'),
-    time: formatTime(alert.messageTime),
-    content: escapeHtml(truncate(alert.content, 200)),
-  };
-  return raw.replace(/\{\{\s*(keywords|sender|group|time|content)\s*\}\}/g, (_, key: string) => values[key] ?? '');
-}
-
 // Cache Telegram instances keyed by botToken to avoid creating new
 // HTTP agents per alert (which would leak connections under high volume).
 const telegramCache = new Map<string, Telegram>();
 
-function getTelegramClient(botToken: string, proxy?: ProxyConfig): Telegram {
+function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: string): Telegram {
   const agent = proxy ? createAgent(proxy) : undefined;
   const cacheKey = proxy
-    ? `${botToken}\0${proxy.type}\0${proxy.host}\0${proxy.port}\0${proxy.username ?? ''}`
-    : botToken;
+    ? `${botToken}\0${proxy.type}\0${proxy.host}\0${proxy.port}\0${proxy.username ?? ''}\0${apiRoot ?? ''}`
+    : `${botToken}\0${apiRoot ?? ''}`;
   const cached = telegramCache.get(cacheKey);
   if (cached) return cached;
-  const tg = new Telegram(botToken, agent ? { agent: agent as any } : {});
+  const opts: Record<string, unknown> = {};
+  if (agent) opts.agent = agent as any;
+  if (apiRoot?.trim()) opts.apiRoot = apiRoot.trim();
+  const tg = new Telegram(botToken, opts);
   telegramCache.set(cacheKey, tg);
   return tg;
 }
@@ -106,11 +63,12 @@ export async function sendTelegramAlert(
   proxy?: ProxyConfig,
   template?: string,
   context?: TelegramDeliveryContext,
+  apiRoot?: string,
 ): Promise<TelegramSendResult> {
   const text = renderTelegramAlert(template, alert);
 
   try {
-    const tg = getTelegramClient(botToken, proxy);
+    const tg = getTelegramClient(botToken, proxy, apiRoot);
     await tg.sendMessage(chatId, text, {
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
@@ -152,9 +110,10 @@ export async function sendTelegramAlert(
 export async function validateTelegramBotToken(
   botToken: string,
   proxy?: ProxyConfig,
+  apiRoot?: string,
 ): Promise<TelegramValidationResult> {
   try {
-    const tg = getTelegramClient(botToken, proxy);
+    const tg = getTelegramClient(botToken, proxy, apiRoot);
     const me = await tg.getMe();
     return {
       ok: true,
