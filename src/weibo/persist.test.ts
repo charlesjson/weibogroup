@@ -375,3 +375,42 @@ describe('persistBatch DB integrity', () => {
     await db.close();
   });
 });
+
+// ── Ingest policy (F-A): durable alert eligibility ───────────────────────────
+
+describe('persistBatch ingest policy', () => {
+  test('alert eligibility follows the declared source and only ever upgrades', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+
+    // 1. History backfill: persisted index-only — the matcher's compensating
+    //    scan must never turn it into an alert.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'old history')], {
+      source: 'backfill', alertEligible: false,
+    });
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 0);
+
+    // 2. The same message re-seen by the realtime pipeline upgrades to eligible.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'old history')], {
+      source: 'realtime', alertEligible: true,
+    });
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 1);
+
+    // 3. Sticky upward: a later backfill re-crawl must NOT downgrade a live
+    //    message back to ineligible.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('2', 2000, 'u1', 'Alice', 'live message')], {
+      source: 'realtime', alertEligible: true,
+    });
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('2', 2000, 'u1', 'Alice', 'live message')], {
+      source: 'backfill', alertEligible: false,
+    });
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 1);
+
+    // 4. Fail-closed default: an undeclared caller can never create alerts.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('3', 3000, 'u2', 'Bob', 'undeclared')]);
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 0);
+
+    await db.close();
+  });
+});

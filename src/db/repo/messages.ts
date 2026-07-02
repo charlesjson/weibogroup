@@ -110,6 +110,8 @@ export class MessagesRepo {
         isRecalled: isRecalled ? 1 : 0,
         isSystem: isSystem ? 1 : 0,
         messageKind,
+        source: message.source ?? 'unknown',
+        alertEligible: message.alertEligible ? 1 : 0,
         rawJson: message.rawJson,
         insertedAt: nowEpochSql,
         updatedAt: nowEpochSql,
@@ -158,6 +160,9 @@ export class MessagesRepo {
           `,
           isSystem: sql`excluded.is_system`,
           messageKind: sql`excluded.message_kind`,
+          // Provenance keeps the first writer; eligibility only upgrades (a later
+          // realtime sighting may enable alerts, a re-crawl must never disable them).
+          alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
           rawJson: sql`excluded.raw_json`,
           updatedAt: nowEpochSql,
         },
@@ -174,6 +179,7 @@ export class MessagesRepo {
           OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
           OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
           OR (${incomingIsRecallPlaceholder} AND ${messages.isRecalled} = 0)
+          OR excluded.alert_eligible > ${messages.alertEligible}
         `,
       })
       .returning({ inserted: sql<boolean>`xmax = 0` })

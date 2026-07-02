@@ -50,7 +50,9 @@ export async function syncLatestGroupMessages(context: ViewerContext, accountId:
   const result = await fetchWeiboJson(context, accountId, url);
   const messages = Array.isArray(result?.messages) ? result.messages : [];
 
-  const p = await persistBatch(context.db, accountId, groupId, messages);
+  // Viewer-triggered sync never raises alerts (matches pre-policy behavior:
+  // only the collector's live pipelines feed the alert outbox).
+  const p = await persistBatch(context.db, accountId, groupId, messages, { source: 'viewer-sync', alertEligible: false });
   return { newestMessageId: p.newestMid, lastMessageTime: p.lastMessageTime };
 }
 
@@ -68,7 +70,7 @@ export async function fetchOlderGroupMessages(
 
   if (!messages.length) return { fetched: 0, oldestMid: maxMid, exhausted: true };
 
-  const p = await persistBatch(context.db, accountId, groupId, messages);
+  const p = await persistBatch(context.db, accountId, groupId, messages, { source: 'viewer-older', alertEligible: false });
 
   if (p.oldestMid && p.oldestMid !== maxMid) {
     await context.db.groups.updateState(accountId, groupId, {

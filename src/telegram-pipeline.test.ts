@@ -30,6 +30,21 @@ describe('telegram pipeline db helpers', () => {
       senderUid: 'u1',
       senderName: 'Alice',
       content: 'hello apple',
+      source: 'realtime',
+      alertEligible: true,
+      rawJson: {},
+    });
+    // Index-only history rows (alert_eligible = 0) must never be recovered into alerts.
+    await db.messages.upsertMessage({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: 'm0',
+      messageTime: 50,
+      senderUid: 'u1',
+      senderName: 'Alice',
+      content: 'old backfilled row',
+      source: 'backfill',
+      alertEligible: false,
       rawJson: {},
     });
 

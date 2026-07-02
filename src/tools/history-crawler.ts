@@ -120,7 +120,7 @@ function logSampleMessages(pageNo: number, messages: WeiboMessage[]): void {
  *  Deliberately does NOT fetch fid/image metadata (that would add requests to the
  *  rate-limited upload API); the viewer fetches images lazily on demand. */
 async function persistPage(db: ChatDatabase, accountId: string, groupId: string, messages: WeiboMessage[]): Promise<number> {
-  return (await persistBatch(db, accountId, groupId, messages)).saved;
+  return (await persistBatch(db, accountId, groupId, messages, { source: 'backfill', alertEligible: false })).saved;
 }
 
 interface Target {

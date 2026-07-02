@@ -32,17 +32,29 @@ export interface PersistBatchResult {
   fidOwners: Map<string, Set<string>>;
 }
 
+/** Declares which pipeline produced a batch and whether its rows may raise alerts. */
+export interface IngestPolicy {
+  source: string;
+  alertEligible: boolean;
+}
+
 /**
  * Normalize, classify, and upsert a batch of raw API messages into the DB.
+ *
+ * Callers should declare their ingestion policy: `source` records provenance on
+ * the row, `alertEligible` is the durable "may this ever alert" flag (F-A).
+ * The default is fail-closed (`unknown` / not eligible), so a path that forgets
+ * to declare itself can index messages but can never reach Telegram.
  *
  * Does NOT fetch fid/file metadata — that step needs a Playwright page
  * (`queryFileMeta`). The caller should iterate `result.fidOwners` afterwards.
  */
 export async function persistBatch(
-  db: ChatDatabase,
+  db: Pick<ChatDatabase, 'messages'>,
   accountId: string,
   groupId: string,
   rawMessages: WeiboMessage[],
+  ingest: IngestPolicy = { source: 'unknown', alertEligible: false },
 ): Promise<PersistBatchResult> {
   let saved = 0;
   const savedMessageIds = new Set<string>();
@@ -67,6 +79,8 @@ export async function persistBatch(
     }
 
     if (normalized.user) await db.messages.upsertUser(normalized.user);
+    normalized.message.source = ingest.source;
+    normalized.message.alertEligible = ingest.alertEligible;
     let write: { changed: boolean; inserted: boolean };
     try {
       write = await db.messages.upsertMessage(normalized.message);

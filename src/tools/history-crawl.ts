@@ -267,7 +267,7 @@ async function main(): Promise<void> {
       }
 
       // ── Persist ──────────────────────────────────────────────────────────
-      const p = await persistBatch(db, accountId, groupId, messages);
+      const p = await persistBatch(db, accountId, groupId, messages, { source: 'backfill', alertEligible: false });
       const oldestMid = minMessageId(messages.map((m) => String(m.id)));
       const times = messages.map((m) => Number(m.time || 0)).filter((n) => n > 0);
       const oldestTime = times.length ? Math.min(...times) : undefined;

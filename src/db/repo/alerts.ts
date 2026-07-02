@@ -28,21 +28,12 @@ export class AlertRepo {
   }
 
   // Crash-recovery net for the non-transactional gap between persisting a message
-  // and inserting its alert_event. It must NOT resurrect alerts for historical
-  // backfill/catch-up messages that were deliberately persisted index-only (P0-5)
-  // — otherwise the compensating scan re-injects exactly what the collector
-  // skipped. We bound it to recently *sent* messages: a realtime message that
-  // lost its alert to a crash has a message_time within seconds/minutes of now,
-  // whereas backfilled history has an old message_time and is excluded.
-  //
-  // NOTE: this is a recency heuristic. The fully correct fix is a durable
-  // per-message "alert_eligible" (ingestion source) column set at persist time,
-  // so this scan can filter on policy rather than time. See CRAWLER_ARCHITECTURE_REVIEW.md.
-  async backfillAlertEventsFromMessages(
-    limit: number,
-    maxAgeSeconds = Number(process.env.ALERT_BACKFILL_MAX_AGE_SEC || 900),
-  ): Promise<number> {
-    const cutoff = Math.floor(Date.now() / 1000) - Math.max(0, maxAgeSeconds);
+  // and inserting its alert_event. Eligibility is durable policy set at persist
+  // time (messages.alert_eligible, F-A): only rows the realtime/latest pipeline
+  // saved can ever be recovered here, so re-crawled history can never be
+  // re-injected — no wall-clock heuristic needed. The partial index
+  // idx_messages_alert_eligible keeps this scan cheap.
+  async backfillAlertEventsFromMessages(limit: number): Promise<number> {
     const result = await this.pool.query(
       `
         INSERT INTO alert_events (
@@ -72,14 +63,13 @@ export class AlertRepo {
           ON u.account_id = m.account_id
          AND u.uid = m.sender_uid
         WHERE ae.id IS NULL
+          AND m.alert_eligible = 1
           AND coalesce(m.is_deleted, 0) = 0
-          AND m.message_time IS NOT NULL
-          AND m.message_time >= $2
         ORDER BY m.inserted_at
         LIMIT $1
         ON CONFLICT DO NOTHING
       `,
-      [limit, cutoff],
+      [limit],
     );
     return result.rowCount ?? 0;
   }
