@@ -11,7 +11,7 @@ export function sendSocket(ws: WebSocket, body: unknown): void {
 export function createRealtimeBroadcaster(context: ViewerContext): {
   broadcast(payload: RealtimeEvent | { type: 'ready' }): void;
   registerConnection(socket: WebSocket): void;
-  startPollingFallback(): NodeJS.Timeout;
+  startPollingFallback(intervalMs?: number): NodeJS.Timeout;
   startSubscriber(): Promise<{ available: boolean; close(): Promise<void> }>;
 } {
   const realtimeStateCache = new Map<string, string>();
@@ -84,7 +84,11 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   return {
     broadcast,
     registerConnection,
-    startPollingFallback(): NodeJS.Timeout {
+    // DB reconcile loop. Runs *always* (F5): when Redis is up it is a low-rate
+    // safety net so a mid-run Redis drop cannot freeze realtime updates or the
+    // account-offline watchdog; without Redis it is the primary update path.
+    // State-signature caching keeps re-broadcasts cheap and mostly deduplicated.
+    startPollingFallback(intervalMs = 2000): NodeJS.Timeout {
       void refreshRealtimeStates().catch((err) => {
         rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'realtime state refresh failed');
       });
@@ -104,7 +108,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
             broadcast({ type: 'account-status', accountId, online: false });
           }
         }
-      }, 2000);
+      }, intervalMs);
     },
     async startSubscriber() {
       return createEventSubscriber(context.config, (event) => {

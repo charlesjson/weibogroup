@@ -31,6 +31,10 @@ services:
       context: .
       dockerfile: docker/collector.Dockerfile
     restart: unless-stopped
+    # The in-code shutdown drain allows up to 25 s (SHUTDOWN_TIMEOUT_MS); Docker's
+    # default 10 s grace would SIGKILL mid-drain and leave history-job leases to
+    # expire instead of being released cleanly.
+    stop_grace_period: 35s
     depends_on:
       postgres:
         condition: service_healthy

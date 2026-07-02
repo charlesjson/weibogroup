@@ -71,8 +71,15 @@ export async function startViewer(): Promise<void> {
 
   const realtime = createRealtimeBroadcaster(context);
   const subscriber = await realtime.startSubscriber();
-  const realtimeInterval = subscriber.available ? undefined : realtime.startPollingFallback();
-  rootLogger.info({ mode: subscriber.available ? 'redis-subscriber' : 'db-polling' }, 'realtime broadcaster ready');
+  // The DB reconcile always runs (F5). With Redis it drops to a low-rate safety
+  // net — Redis remains the low-latency hint path — so a Redis outage that
+  // starts *after* boot degrades to eventual consistency instead of silence,
+  // and the account-offline watchdog keeps working either way.
+  const realtimeInterval = realtime.startPollingFallback(subscriber.available ? 10_000 : 2000);
+  rootLogger.info(
+    { mode: subscriber.available ? 'redis-subscriber+db-reconcile' : 'db-polling' },
+    'realtime broadcaster ready',
+  );
 
   // Background: fetch missing fid metadata without blocking server startup
   setImmediate(() => {

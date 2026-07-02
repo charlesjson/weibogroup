@@ -6,53 +6,71 @@ import { isRecord } from '../../utils/helpers.js';
 
 export interface FidWorkQueue {
   enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void;
-  drain(): Promise<void>;
+  /** Flush remaining work, but never block shutdown past the deadline; leftovers are discarded. */
+  drain(maxWaitMs?: number): Promise<void>;
 }
 
+interface FidTask {
+  accountId: string;
+  groupId: string;
+  fid: string;
+  messageIds: Set<string>;
+}
+
+/**
+ * Bounded fid-metadata enrichment queue (F-FID).
+ *
+ * fid metadata is a best-effort enrichment — losing it costs a thumbnail title,
+ * not message data — so under pressure the queue sheds load instead of growing
+ * without bound during a deep backfill: entries dedupe by (account, group, fid)
+ * with merged message-id sets, the pending set is capped (oldest dropped), and
+ * drain() flushes with a deadline so it can never wedge collector shutdown.
+ */
 export function createFidWorkQueue(
   db: ChatDatabase,
   page: Page,
   log: Logger,
 ): FidWorkQueue {
   const MAX_CONCURRENT = 2;
+  const MAX_PENDING = Number(process.env.FID_QUEUE_MAX_PENDING || 500);
   let active = 0;
-  const pending: Array<() => Promise<void>> = [];
+  let stopped = false;
+  let droppedTotal = 0;
+  // Insertion-ordered map = FIFO queue with O(1) dedup/merge by task key.
+  const pending = new Map<string, FidTask>();
 
-  async function runOne(
-    db: ChatDatabase,
-    accountId: string,
-    groupId: string,
-    fid: string,
-    messageIds: Set<string>,
-  ): Promise<void> {
+  async function runOne(task: FidTask): Promise<void> {
     try {
-      const meta = await queryFileMeta(page, fid);
+      const meta = await queryFileMeta(page, task.fid);
       const metaRecord = isRecord(meta) ? meta : {};
       // Prefer msget (original file) over msget_thumbnail — the thumbnail
       // endpoint caps at 600px regardless of imageType=origin.
-      const thumbUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(fid)}&source=209678993`;
-      for (const messageId of messageIds) {
+      const thumbUrl = `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(task.fid)}&source=209678993`;
+      for (const messageId of task.messageIds) {
         await db.messages.upsertAsset({
-          accountId,
-          groupId,
+          accountId: task.accountId,
+          groupId: task.groupId,
           messageId,
           assetType: 'fid',
-          assetKey: fid,
+          assetKey: task.fid,
           url: thumbUrl,
-          title: String(metaRecord.filename ?? fid),
+          title: String(metaRecord.filename ?? task.fid),
           rawJson: meta,
         });
       }
     } catch (error) {
-      log.warn({ fid, err: error instanceof Error ? error.message : String(error) }, 'failed to fetch fid meta');
+      log.warn({ fid: task.fid, err: error instanceof Error ? error.message : String(error) }, 'failed to fetch fid meta');
     }
   }
 
   function next(): void {
-    if (!pending.length) return;
-    const task = pending.shift()!;
+    if (active >= MAX_CONCURRENT) return;
+    const entry = pending.entries().next();
+    if (entry.done) return;
+    const [key, task] = entry.value;
+    pending.delete(key);
     active += 1;
-    task().finally(() => {
+    runOne(task).finally(() => {
       active -= 1;
       next();
     });
@@ -60,13 +78,36 @@ export function createFidWorkQueue(
 
   return {
     enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void {
-      pending.push(() => runOne(db, accountId, groupId, fid, messageIds));
-      if (active < MAX_CONCURRENT) next();
+      if (stopped) return;
+      const key = `${accountId}:${groupId}:${fid}`;
+      const existing = pending.get(key);
+      if (existing) {
+        // Same asset queued again (re-crawled page): merge message ids, keep position.
+        for (const id of messageIds) existing.messageIds.add(id);
+        return;
+      }
+      if (pending.size >= MAX_PENDING) {
+        // Shed the oldest entry; enrichment is retried naturally on re-crawl.
+        const oldestKey = pending.keys().next().value;
+        if (oldestKey !== undefined) pending.delete(oldestKey);
+        droppedTotal += 1;
+        if (droppedTotal === 1 || droppedTotal % 100 === 0) {
+          log.warn({ dropped: droppedTotal, cap: MAX_PENDING }, 'fid queue over capacity; dropping oldest entries');
+        }
+      }
+      pending.set(key, { accountId, groupId, fid, messageIds: new Set(messageIds) });
+      next();
     },
-    async drain(): Promise<void> {
-      // Wait until all pending + active work is done, ignoring errors.
-      while (pending.length > 0 || active > 0) {
+    async drain(maxWaitMs = Number(process.env.FID_QUEUE_DRAIN_TIMEOUT_MS || 15_000)): Promise<void> {
+      stopped = true;
+      const deadline = Date.now() + Math.max(0, maxWaitMs);
+      while ((pending.size > 0 || active > 0) && Date.now() < deadline) {
+        next();
         await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (pending.size > 0 || active > 0) {
+        log.warn({ pending: pending.size, active }, 'fid queue drain deadline reached; discarding leftovers');
+        pending.clear();
       }
     },
   };
