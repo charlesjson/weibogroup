@@ -286,13 +286,13 @@ Strong today: repos, pure functions, normalization, URL builders, realtime helpe
 
 **Phase 1 — boundaries (mostly done)**
 1. ✅ P0-2 interleave maintenance · ✅ P0-3 stable key · ✅ P0-4 timeout+validation · ✅ P0-5 policy + bounded backfill.
-2. ⬜ F0 auth gate (deferred, dev phase) · ⬜ F-A durable `alert_eligible` column (retires the P0-5 heuristic) · ⬜ F-STATIC build chain.
+2. ⬜ F0 auth gate (deferred, dev phase) · ✅ F-A durable `alert_eligible` column *(2026-07-02 refactor — migration 0016; recency heuristic removed)* · ⬜ F-STATIC build chain.
 
-**Phase 2 — account runtime**
-`next_run_at` single-page history quantum + fair scheduler (retires P0-2 residual); one AbortSignal through all loops (F-P1); bounded/durable FID queue (F-FID); account leases + fencing (F1); batched/cancelable profile sync.
+**Phase 2 — account runtime** *(largely done in the 2026-07-02 refactor — see REFACTOR_PLAN.md)*
+✅ `next_run_at` single-page history quantum + fair scheduler (retires P0-2 residual, incl. job leases + retry backoff + `completion_reason`); ⬜ one AbortSignal through all loops (F-P1); ✅ bounded FID queue (F-FID: cap + dedup + deadline drain); ✅ account leases (F1, `account_leases`; fencing on job release via `lease_owner` check); ⬜ batched/cancelable profile sync. Also ✅ F5 (always-on viewer DB reconcile) and ✅ F-SEED (seed-once + lightweight reconcile query).
 
-**Phase 3 — data & interface**
-`WeiboGateway` + `MessageIngestor` (unify collector/viewer/CLI write paths); strongly-typed repo DTOs; shared contracts package; FKs + CHECK constraints + `completion_reason`; single migration owner (F6); onboarding CAS + atomic swap (F11); telegram poller fingerprints (F9); sender-level Telegram authz (F17).
+**Phase 3 — data & interface** *(partially done 2026-07-02)*
+✅ `WeiboGateway` + unified ingest policy on `persistMessages`/`persistBatch` (every write path declares source + alert eligibility); ✅ `completion_reason`; ✅ single migration owner (F6, advisory lock); ✅ F-DEDUP partial unique indexes; ⬜ strongly-typed repo DTOs; ⬜ shared contracts package; ⬜ broader FKs + CHECK constraints; ⬜ onboarding CAS + atomic swap (F11); ⬜ telegram poller fingerprints (F9); ⬜ sender-level Telegram authz (F17).
 
 **Phase 4 — operations**
 health/readiness + metrics; DB/profile backup & restore drills; Compose resource limits + `stop_grace_period` + log rotation; CI: typecheck, tests, migration upgrade, Docker smoke, security tests.

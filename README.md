@@ -82,6 +82,7 @@ src/
 │   ├── types.ts / shared.ts / testing.ts
 ├── weibo/                  # Weibo domain logic
 │   ├── api.ts              #   API client (fetchJsonInPage)
+│   ├── gateway.ts          #   WeiboGateway — narrow transport boundary for crawler logic
 │   ├── urls.ts             #   URL builders
 │   ├── normalizer.ts       #   Message normalisation
 │   ├── persist.ts          #   Batch persistence
@@ -208,6 +209,27 @@ npm run dev                    # viewer + Vite dev server for frontend
 ```
 
 Open `http://localhost:8787`.
+
+### History job scheduling (single-page quantum)
+
+History work (manual pages, deep backfills, gap catch-ups) runs as durable
+`history_jobs` rows scheduled by `next_run_at`. A collector worker claims a due
+job under a **lease**, fetches **one page**, persists it, and releases the job
+with its next due time — so heartbeats, realtime, and polling always get a turn
+even during multi-day backfills. Crash recovery is automatic: an expired lease
+makes the job claimable again and it resumes from its persisted cursor.
+Transient Weibo errors retry with exponential backoff (up to
+`HISTORY_JOB_MAX_ATTEMPTS`, default 5) before a job is marked failed, and every
+terminal job records a `completion_reason`
+(`exhausted | target-reached | page-limit | duration | operator | error`).
+
+Message writes record their **ingestion source** and a durable `alert_eligible`
+flag: only realtime / latest-poll messages can ever raise Telegram alerts —
+history backfills and re-crawls are index-only, permanently.
+
+Each account is additionally guarded by an **account lease** (`account_leases`),
+so a second collector process (or a stale one during a rolling deploy) skips a
+leased account instead of double-driving its browser profile.
 
 ### Slow history backfill
 
