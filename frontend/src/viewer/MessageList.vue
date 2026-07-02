@@ -227,8 +227,8 @@ defineExpose({ captureSnapshot, stickToBottom });
   height: 36px;
   border-radius: 50%;
   border: 1px solid var(--color-line);
-  background: var(--color-panel);
-  color: var(--color-accent);
+  background: var(--color-surface);
+  color: var(--color-muted);
   font-size: 18px;
   line-height: 1;
   cursor: pointer;
@@ -249,8 +249,9 @@ defineExpose({ captureSnapshot, stickToBottom });
 
 .scroll-to-top:hover,
 .scroll-to-bottom:hover {
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: var(--color-panel);
 }
 
 .scroll-btn-enter-active,

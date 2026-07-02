@@ -184,7 +184,7 @@ watchEffect(() => { document.title = t('admin.title'); });
             <section class="accounts-rail">
               <div class="section-headline">
                 <div>
-                  <div class="section-kicker">Accounts</div>
+                  <div class="section-kicker">{{ $t('admin.accounts') }}</div>
                   <h2>{{ $t('admin.accounts') }}</h2>
                 </div>
                 <span class="section-count">{{ accounts.length }}</span>
@@ -204,7 +204,7 @@ watchEffect(() => { document.title = t('admin.title'); });
             <section v-if="selectedAccount" class="account-detail">
               <header class="detail-head">
                 <div>
-                  <div class="section-kicker">Detail</div>
+                  <div class="section-kicker">{{ $t('admin.detail') }}</div>
                   <div class="detail-title">{{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}</div>
                   <div class="detail-sub">{{ selectedAccount.accountId }} · {{ $t('admin.groupCount', { count: selectedGroups.length }) }}</div>
                 </div>
@@ -278,15 +278,12 @@ watchEffect(() => { document.title = t('admin.title'); });
 }
 
 .admin-topbar {
-  background:
-    radial-gradient(circle at top right, rgb(15 107 92 / 14%), transparent 28%),
-    linear-gradient(135deg, rgb(255 255 255 / 96%), rgb(244 249 245 / 92%));
-  border: 1px solid rgb(201 214 206 / 90%);
-  border-radius: 24px;
-  box-shadow: var(--shadow-card);
-  padding: 22px 24px;
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  padding: 20px 24px;
   display: grid;
-  gap: 18px;
+  gap: 16px;
 }
 
 .admin-header {
@@ -296,56 +293,61 @@ watchEffect(() => { document.title = t('admin.title'); });
   gap: 24px;
 }
 
-.header-copy { display: grid; gap: 6px; }
+.header-copy { display: grid; gap: 5px; }
+.header-copy h1 { font-size: 26px; }
 .eyebrow {
-  font-size: 11px;
+  font-family: var(--font-family-mono);
+  font-size: 9px;
   text-transform: uppercase;
-  letter-spacing: 0.16em;
+  letter-spacing: 0.18em;
   color: var(--color-accent);
-  font-weight: 700;
+  font-weight: 600;
 }
 .header-sub {
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-.page-nav { display: flex; gap: 3px; }
+.page-nav { display: flex; gap: 3px; align-items: center; }
 
 .nav-link {
-  border: 1px solid transparent;
-  border-radius: 999px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-muted);
   text-decoration: none;
-  padding: 3px 11px;
-  font-size: 12px;
+  padding: 3px 10px;
+  font-size: 11.5px;
   font-weight: 500;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .nav-link:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
-.nav-link.active { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
+.nav-link.active { background: var(--color-ink); color: var(--color-panel); }
 
+/* One bordered strip with hairline-divided cells, mono numerals in ink. */
 .stats-bar {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 0;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
 }
 
 .stat-chip {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  background: rgb(255 255 255 / 78%);
-  border: 1px solid rgb(214 225 218 / 90%);
-  border-radius: 18px;
-  padding: 14px 16px;
+  border-right: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent);
+  padding: 13px 16px;
   min-width: 0;
-  gap: 5px;
+  gap: 4px;
 }
 
-.stat-num { font-size: 22px; font-weight: 800; color: var(--color-accent); letter-spacing: -0.03em; }
-.stat-lbl { font-size: 11px; color: var(--color-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.stat-chip:last-child { border-right: 0; }
+
+.stat-num { font-family: var(--font-family-mono); font-size: 20px; font-weight: 600; color: var(--color-ink); letter-spacing: -0.04em; }
+.stat-lbl { font-size: 10.5px; color: var(--color-muted); letter-spacing: 0.05em; }
 
 .admin-body {
   display: flex;
@@ -361,36 +363,40 @@ watchEffect(() => { document.title = t('admin.title'); });
   gap: 14px;
 }
 
-.sidebar-card,
 .users-panel,
 .accounts-rail,
 .account-detail,
 .error-state,
 .empty-state {
-  border: 1px solid rgb(214 223 217 / 95%);
-  border-radius: 22px;
-  background: rgb(255 255 255 / 94%);
-  box-shadow: var(--shadow-card);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-panel);
 }
 
+/* Sidebar cards are ink — the one dark constant of the Reading Room language. */
 .sidebar-card {
   display: grid;
   gap: 12px;
-  padding: 16px;
+  padding: 14px 12px;
+  border-radius: var(--radius-md);
+  background: var(--rail-bg);
 }
 
 .sidebar-title {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--color-muted);
+  color: var(--rail-muted);
+  padding: 0 4px;
 }
 
 .sidebar-copy {
-  color: var(--color-muted);
+  color: var(--rail-muted);
   font-size: 12px;
   line-height: 1.6;
+  padding: 0 4px;
 }
 
 .add-account-btn {
@@ -409,27 +415,26 @@ watchEffect(() => { document.title = t('admin.title'); });
 
 .tab-bar {
   display: grid;
-  gap: 6px;
+  gap: 2px;
 }
 
 .tab-btn {
-  border: 1px solid transparent;
-  border-radius: 14px;
+  border: 0;
+  border-radius: 7px;
   background: transparent;
-  color: var(--color-muted);
-  padding: 11px 14px;
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--rail-text);
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
   text-align: left;
-  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.tab-btn:hover { color: var(--color-ink); background: rgb(247 250 247 / 96%); border-color: rgb(221 230 223 / 90%); }
+.tab-btn:hover { color: #f3efe5; background: var(--rail-hover); }
 .tab-btn.active {
-  color: var(--color-accent);
-  background: linear-gradient(135deg, rgb(220 239 232 / 96%), rgb(245 250 247 / 92%));
-  border-color: rgb(157 203 188 / 95%);
-  box-shadow: inset 0 0 0 1px rgb(15 107 92 / 10%);
+  color: #f3efe5;
+  background: var(--rail-active);
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .admin-main {
@@ -462,24 +467,21 @@ watchEffect(() => { document.title = t('admin.title'); });
 }
 
 .section-kicker {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--color-muted);
   margin-bottom: 4px;
 }
 
 .section-count {
-  display: inline-flex;
-  min-width: 34px;
-  height: 34px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: var(--color-wash);
+  font-family: var(--font-family-mono);
   color: var(--color-accent);
-  font-weight: 800;
+  font-weight: 600;
+  font-size: 13px;
+  padding-top: 2px;
 }
 
 .account-card-grid {
@@ -506,7 +508,7 @@ watchEffect(() => { document.title = t('admin.title'); });
   gap: 16px;
 }
 
-.detail-title { font-weight: 800; font-size: 28px; line-height: 1.1; letter-spacing: -0.03em; }
+.detail-title { font-family: var(--font-family-display); font-weight: 500; font-size: 26px; line-height: 1.15; letter-spacing: 0.01em; }
 .detail-sub { color: var(--color-muted); font-size: 12px; margin-top: 2px; }
 
 .detail-head .danger-button {

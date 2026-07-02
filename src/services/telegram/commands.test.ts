@@ -3,8 +3,9 @@ import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import {
-  cmdAddKeyword, cmdDelKeyword, cmdKeywords, cmdRoutes, cmdSetRoute, cmdSetRouteMuted, cmdStatus,
-  isAdminChat, parseAdminChatIds,
+  buildEditPrompt, cmdAddKeyword, cmdDelKeyword, cmdKeywords, cmdRouteCard, cmdRoutes,
+  cmdRoutesKeyboard, cmdSetRoute, cmdSetRouteMuted, cmdStatus, parseEditPrompt,
+  describeSender, isAdminSender, parseAdminAllowlist,
 } from './commands.js';
 
 describe('telegram admin commands', () => {
@@ -17,19 +18,45 @@ describe('telegram admin commands', () => {
   });
   after(async () => { await db.close(); });
 
-  test('parseAdminChatIds splits on commas/spaces/newlines', () => {
-    const set = parseAdminChatIds('100, 200\n300  400');
-    assert.deepEqual([...set].sort(), ['100', '200', '300', '400']);
-    assert.equal(parseAdminChatIds('').size, 0);
-    assert.equal(parseAdminChatIds(null).size, 0);
+  test('parseAdminAllowlist splits on commas/spaces/newlines and sorts ids vs usernames', () => {
+    const list = parseAdminAllowlist('100, 200\n300  400');
+    assert.deepEqual([...list.ids].sort(), ['100', '200', '300', '400']);
+    assert.equal(list.usernames.size, 0);
+
+    const mixed = parseAdminAllowlist('100 @ThGaSif someone, -456');
+    assert.deepEqual([...mixed.ids].sort(), ['-456', '100']);
+    assert.deepEqual([...mixed.usernames].sort(), ['someone', 'thgasif']);
+
+    assert.equal(parseAdminAllowlist('').ids.size, 0);
+    assert.equal(parseAdminAllowlist(null).ids.size, 0);
   });
 
-  test('isAdminChat matches string/number ids', () => {
-    const set = parseAdminChatIds('100 200');
-    assert.equal(isAdminChat(100, set), true);
-    assert.equal(isAdminChat('200', set), true);
-    assert.equal(isAdminChat(999, set), false);
-    assert.equal(isAdminChat(undefined, set), false);
+  test('isAdminSender matches chat id, user id and username', () => {
+    const list = parseAdminAllowlist('100 200');
+    assert.equal(isAdminSender({ chatId: 100 }, list), true);
+    assert.equal(isAdminSender({ chatId: '200' }, list), true);
+    assert.equal(isAdminSender({ chatId: 999 }, list), false);
+    assert.equal(isAdminSender({}, list), false);
+    // Group chat: the chat id is the group, but the sender's user id is listed.
+    assert.equal(isAdminSender({ chatId: -777, userId: 100 }, list), true);
+  });
+
+  test('isAdminSender matches @usernames case-insensitively, with or without @', () => {
+    const list = parseAdminAllowlist('@thgasif');
+    assert.equal(isAdminSender({ chatId: 555, username: 'thgasif' }, list), true);
+    assert.equal(isAdminSender({ chatId: 555, username: 'ThGaSif' }, list), true);
+    assert.equal(isAdminSender({ chatId: 555, username: '@thgasif' }, list), true);
+    assert.equal(isAdminSender({ chatId: 555, username: 'other' }, list), false);
+    assert.equal(isAdminSender({ chatId: 555 }, list), false);
+
+    const noAt = parseAdminAllowlist('THGASIF');
+    assert.equal(isAdminSender({ chatId: 555, username: 'thgasif' }, noAt), true);
+  });
+
+  test('describeSender reports chat id, distinct user id and username', () => {
+    assert.equal(describeSender({ chat: { id: 5 }, from: { id: 5, username: 'a' } }), 'chat id：5\n用户名：@a');
+    assert.equal(describeSender({ chat: { id: -9 }, from: { id: 5 } }), 'chat id：-9\n用户 ID：5');
+    assert.equal(describeSender({}), 'chat id：未知');
   });
 
   test('keyword add / list / delete round-trip', async () => {
@@ -89,7 +116,7 @@ describe('telegram admin commands', () => {
 
   test('setroute can clear fields and rejects invalid requests', async () => {
     const route = await db.telegram.createTelegramRoute({ botId, label: 'to clear', targetChats: '100', keywords: '旧关键词' });
-    const cleared = await cmdSetRoute(db, botId, `${route.id} keywords    `);
+    const cleared = await cmdSetRoute(db, botId, `${route.id} keywords -`);
     assert.match(cleared, /旧值：旧关键词/);
     assert.match(cleared, /新值：（空）/);
     let rows = await db.telegram.listTelegramRoutes();
@@ -102,9 +129,49 @@ describe('telegram admin commands', () => {
     assert.match(await cmdSetRoute(db, botId, `${route.id} unknown x`), /用法/);
     assert.match(await cmdSetRoute(db, botId, ''), /用法/);
     assert.match(await cmdSetRoute(db, botId, `${route.id}`), /用法/);
+    assert.match(await cmdSetRoute(db, botId, `${route.id} targets    `), /用法/);
 
     rows = await db.telegram.listTelegramRoutes();
     assert.equal(rows.find((r) => r.id === otherRoute.id)?.label, 'other route');
+    assert.equal(rows.find((r) => r.id === route.id)?.targetChats, '100');
+  });
+
+  test('route keyboards expose route cards, edit buttons and prompt parsing', async () => {
+    const route = await db.telegram.createTelegramRoute({
+      botId,
+      label: 'keyboard route',
+      targetChats: '100',
+      keywords: '初始',
+      enabled: true,
+    });
+
+    const list = await cmdRoutesKeyboard(db, botId);
+    assert.match(list.text, new RegExp(`#${route.id}`));
+    assert.ok(list.buttons.some((row) => row.some((button) => button.data === `sr:${route.id}`)));
+
+    const card = await cmdRouteCard(db, botId, route.id);
+    assert.match(card.text, /keyboard route/);
+    assert.ok(card.buttons.some((row) => row.some((button) => button.data === `sr:${route.id}:mute`)));
+    assert.ok(card.buttons.some((row) => row.some((button) => button.data === `sr:${route.id}:keywords`)));
+    assert.ok(card.buttons.some((row) => row.some((button) => button.data === `sr:${route.id}:targets`)));
+
+    const prompt = buildEditPrompt(route.id, 'keywords', '初始');
+    assert.deepEqual(parseEditPrompt(prompt), { routeId: route.id, field: 'keywords' });
+    assert.equal(parseEditPrompt('随便一条消息'), undefined);
+    assert.equal(parseEditPrompt(`回复此消息以设置 #${route.id} nope\n（当前：x；发送 - 清空）`), undefined);
+
+    const parsed = parseEditPrompt(prompt);
+    assert.ok(parsed);
+    assert.match(await cmdSetRoute(db, botId, `${parsed.routeId} ${parsed.field} ForceReply 新值`), /新值：ForceReply 新值/);
+    let rows = await db.telegram.listTelegramRoutes();
+    assert.equal(rows.find((r) => r.id === route.id)?.keywords, 'ForceReply 新值');
+
+    const clearPrompt = buildEditPrompt(route.id, 'keywords', 'ForceReply 新值');
+    const clearParsed = parseEditPrompt(clearPrompt);
+    assert.ok(clearParsed);
+    assert.match(await cmdSetRoute(db, botId, `${clearParsed.routeId} ${clearParsed.field} -`), /新值：（空）/);
+    rows = await db.telegram.listTelegramRoutes();
+    assert.equal(rows.find((r) => r.id === route.id)?.keywords, '');
   });
 
   test('status reports keyword and route counts', async () => {

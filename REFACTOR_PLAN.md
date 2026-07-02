@@ -177,3 +177,27 @@ behavior change; verified by `tsc -p frontend` + `vite build`.
       unit-testable); the component keeps rendering only.
 - [ ] **F-VERIFY — `tsc -p frontend` clean, `vite build` green, both HTML entries render.**
       Commit as `refactor(frontend): ...` split by the steps above.
+
+---
+
+## R. UI reskin — 方案 D「Reading Room」(2026-07-02)
+
+Port the approved paper/ink/cinnabar design study (`frontend/design-d.html`,
+`frontend/design-d-admin.html`) into the production Vue app. Token-first: the palette
+swap happens in `style.css` `@theme`; component edits are limited to typography,
+structure (full-bleed panels, ink rail), and hardcoded-color cleanup.
+
+- [x] **R1 — tokens.** `style.css`: Reading Room palette (light + warm-dark variant),
+      serif/mono font vars, flat paper body bg, flatter radii/shadows, serif `h1`.
+- [x] **R2 — viewer shell.** `ViewerApp.vue` full-bleed grid (no floating cards);
+      `AccountRail.vue` → dark ink column with cinnabar active marker.
+- [x] **R3 — viewer chrome.** `TopBar.vue` editorial header (serif title, mono meta,
+      ink filter-pill nav); `GroupColumn.vue` hairline rows + cinnabar inset active.
+- [x] **R4 — reading surface.** `MessageItem/SystemMessage/MessageList/Composer`:
+      13.5px/1.8 body, mono timestamps, warm highlight wash, ink send button.
+- [x] **R5 — admin.** `AdminApp.vue`: paper topbar with serif h1 + divided metrics strip,
+      ink nav sidebar with cinnabar inset active.
+- [x] **R6 — color sweep.** Replace hardcoded greens/whites in `AddAccountModal`,
+      `JobsTable`, `GroupMembersPanel`, `AssetRenderer`, `SearchBox` et al with tokens.
+- [x] **R7 — verify.** `vue-tsc` + `vite build` green; screenshot viewer & admin in
+      light + dark; no functional changes.

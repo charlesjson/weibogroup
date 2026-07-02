@@ -4,7 +4,7 @@ import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
 import { toProxyConfig, createAgent } from './telegram/proxy.js';
-import { COMMAND_DEFS, parseAdminChatIds, registerAdminCommands } from './telegram/commands.js';
+import { COMMAND_DEFS, parseAdminAllowlist, registerAdminCommands } from './telegram/commands.js';
 
 function retryDelaySec(attempts: number, errorCode?: number): number {
   if (errorCode === 429) return Math.min(30 * Math.max(1, attempts + 1), 300);
@@ -88,7 +88,7 @@ export async function startTelegramWorker(): Promise<void> {
 
     const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
 
-    const adminChatIds = parseAdminChatIds(botRow.adminChatIds);
+    const allowlist = parseAdminAllowlist(botRow.adminChatIds);
 
     bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
@@ -101,7 +101,7 @@ export async function startTelegramWorker(): Promise<void> {
     });
 
     // Config commands (/keywords, /addkeyword, /mute, …) gated by the admin allowlist.
-    registerAdminCommands(bot, { db, botId: botRow.id, adminChatIds, log });
+    registerAdminCommands(bot, { db, botId: botRow.id, allowlist, log });
 
     bot.catch((error, ctx) => {
       log.error({ err: error, botId: botRow.id, updateType: ctx.updateType }, 'telegraf command error');

@@ -1,62 +1,81 @@
 @import "tailwindcss";
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
 
+/* Reading Room (方案 D) — paper / ink / cinnabar.
+   Source design study: frontend/design-d.html + design-d-admin.html.
+   The accent is reserved for things that want attention (active markers,
+   unread-style counts, failures); structure is drawn with hairlines, not boxes. */
 @theme {
-  --color-ink: #17211b;
-  --color-muted: #6b756b;
-  --color-line: #dde4dc;
-  --color-panel: #ffffff;
+  --color-ink: #26221c;
+  --color-muted: #8f8776;
+  --color-line: #e2dccd;
+  --color-panel: #fbf9f4;
   /* Slightly raised surface (cards/inputs) — distinct from --color-panel so it
      reads correctly in both light and dark themes. */
-  --color-surface: #ffffff;
-  --color-wash: #f3f7f0;
-  --color-accent: #0f6b5c;
-  --color-accent-h: #0b5a4d;
-  --color-accent-soft: #dcefe8;
-  --color-accent-ink: #ffffff;
-  --color-danger: #a13e22;
-  --color-danger-h: #8a3420;
-  --color-warn: #c0392b;
-  --color-chart-bar: #4dc08a;
-  --color-chart-bar-h: #2fa878;
-  --color-chart-grid: #e2ede9;
-  --radius-sm: 7px;
-  --radius-md: 14px;
-  --font-family-ui: "Avenir Next", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --color-surface: #fdfcf8;
+  --color-wash: #f6f2e9;
+  --color-accent: #b04026;
+  --color-accent-h: #93341e;
+  --color-accent-soft: #f3e2d8;
+  --color-accent-ink: #f8ece6;
+  --color-danger: #a2492f;
+  --color-danger-h: #8a3a24;
+  --color-warn: #b4552f;
+  --color-ok: #46704f;
+  --color-ok-soft: #e9eedd;
+  --color-chart-bar: #b4714f;
+  --color-chart-bar-h: #a25a37;
+  --color-chart-grid: #e8e2d3;
+  --radius-sm: 6px;
+  --radius-md: 9px;
+  --font-family-ui: "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
 }
 
 :root {
-  --shadow-card: 0 1px 3px rgb(20 32 24 / 6%), 0 10px 36px rgb(20 32 24 / 10%);
-  --scrollbar-thumb-h: #bfcbbf;
-  --body-bg:
-    linear-gradient(135deg, rgb(226 236 221 / 96%), rgb(248 251 244 / 90%)),
-    repeating-linear-gradient(90deg, rgb(15 107 92 / 5%) 0 1px, transparent 1px 42px);
+  /* Editorial voices: serif for display headings, mono for timestamps/kickers/numbers. */
+  --font-family-display: Georgia, "Songti SC", "Noto Serif CJK SC", "SimSun", serif;
+  --font-family-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  /* The ink rail/sidebar stays dark in both themes. */
+  --rail-bg: #26221c;
+  --rail-text: #cfc7b8;
+  --rail-muted: #8b8271;
+  --rail-hover: #322d25;
+  --rail-active: #3b352c;
+  --shadow-card: 0 1px 2px rgb(38 34 28 / 5%);
+  --scrollbar-thumb-h: #cfc7b6;
+  --body-bg: #e8e3d6;
 }
 
-/* Dark theme — overrides the design tokens; components that use var(--color-*)
-   adapt automatically. Honors the OS/browser preference. */
+/* Dark theme — "lamplight": the same warm ink/paper relationship, inverted.
+   Components that use var(--color-*) adapt automatically. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-ink: #e7eee9;
-    --color-muted: #93a09a;
-    --color-line: #2b3631;
-    --color-panel: #161c19;
-    --color-surface: #1e2622;
-    --color-wash: #1a211d;
-    --color-accent: #3fae98;
-    --color-accent-h: #58c1ac;
-    --color-accent-soft: #1f3a34;
-    --color-accent-ink: #0a1411;
-    --color-danger: #d9714f;
-    --color-danger-h: #e2876a;
-    --color-warn: #e57865;
-    --color-chart-bar: #3fae98;
-    --color-chart-bar-h: #58c1ac;
-    --color-chart-grid: #2b3631;
-    --shadow-card: 0 1px 3px rgb(0 0 0 / 30%), 0 10px 36px rgb(0 0 0 / 45%);
-    --scrollbar-thumb-h: #3a4641;
-    --body-bg:
-      linear-gradient(135deg, #10201b 0%, #0c1714 100%),
-      repeating-linear-gradient(90deg, rgb(63 174 152 / 6%) 0 1px, transparent 1px 42px);
+    --color-ink: #e8e2d4;
+    --color-muted: #9a9280;
+    --color-line: #37322a;
+    --color-panel: #201c16;
+    --color-surface: #282318;
+    --color-wash: #1b1712;
+    --color-accent: #d07a5a;
+    --color-accent-h: #dd8f72;
+    --color-accent-soft: #46281d;
+    --color-accent-ink: #1d120c;
+    --color-danger: #d0704f;
+    --color-danger-h: #dd8465;
+    --color-warn: #d0704f;
+    --color-ok: #8cb794;
+    --color-ok-soft: #24301f;
+    --color-chart-bar: #c07753;
+    --color-chart-bar-h: #d08a68;
+    --color-chart-grid: #37322a;
+    --rail-bg: #191510;
+    --rail-text: #cfc7b8;
+    --rail-muted: #7d7462;
+    --rail-hover: #241f18;
+    --rail-active: #2d271e;
+    --shadow-card: 0 1px 2px rgb(0 0 0 / 40%);
+    --scrollbar-thumb-h: #4a4335;
+    --body-bg: #14110c;
   }
 }
 
@@ -77,7 +96,7 @@ body {
   background: var(--body-bg);
   font-family: var(--font-family-ui);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -112,9 +131,10 @@ h1, h2, p {
 }
 
 h1 {
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-family: var(--font-family-display);
+  font-size: 20px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 h2 {

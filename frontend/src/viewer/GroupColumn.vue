@@ -21,7 +21,7 @@ const emit = defineEmits<{
           :class="{ active: group.groupId === activeGroupId }"
           @click="emit('select', group.groupId)"
         >
-          <span class="tracked-mark">{{ group.active ? '✅' : Number(group.tracked) ? '◌' : '□' }}</span>
+          <span class="tracked-mark" :class="{ on: group.active }">{{ group.active ? '●' : Number(group.tracked) ? '◌' : '○' }}</span>
           <strong>{{ group.name }}</strong>
           <div class="muted">{{ $t('viewer.groupStats', { count: group.messageCount ?? 0, time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages') }) }}</div>
         </button>
@@ -40,48 +40,54 @@ const emit = defineEmits<{
 .group-column {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-height: 0;
-  padding: 12px 10px;
+  padding: 14px 0 0;
   border-right: 1px solid var(--color-line);
   background: var(--color-wash);
   overflow: hidden;
 }
 
 .panel-title {
-  font-size: 11px;
+  font-family: var(--font-family-mono);
+  font-size: 10px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.16em;
   color: var(--color-muted);
-  padding: 2px 6px;
+  padding: 0 16px 4px;
   flex-shrink: 0;
 }
 
 .group-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 0;
   overflow-y: auto;
   flex: 1;
 }
 
+/* Hairline-separated rows; the active row is marked with a cinnabar inset bar
+   and lifts to the panel color — no rounded pills. */
 .group-row {
   display: grid;
   grid-template-columns: 1fr 30px;
   gap: 4px;
+  align-items: center;
+  padding-right: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
 }
 
 .group-button {
   width: 100%;
-  border: 1px solid transparent;
-  border-radius: 8px;
+  border: 0;
+  border-radius: 0;
   background: transparent;
-  padding: 8px 10px;
+  padding: 10px 10px 11px 16px;
   text-align: left;
   cursor: pointer;
   font-size: 13px;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, box-shadow 140ms ease;
 }
 
 .group-button strong {
@@ -90,18 +96,27 @@ const emit = defineEmits<{
   margin-bottom: 1px;
 }
 
-.group-button:hover:not(.active) { background: rgb(255 255 255 / 75%); }
-.group-button.active { border-color: var(--color-accent); background: var(--color-panel); }
+.group-button:hover:not(.active) { background: color-mix(in srgb, var(--color-ink) 5%, transparent); }
+.group-button.active {
+  background: var(--color-panel);
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
 
 .tracked-mark {
   float: right;
-  font-size: 11px;
-  opacity: 0.7;
+  font-size: 10px;
+  color: var(--color-muted);
+  opacity: 0.8;
+}
+
+.tracked-mark.on {
+  color: var(--color-ok);
+  opacity: 1;
 }
 
 .muted {
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .icon-button {

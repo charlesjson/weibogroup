@@ -12,6 +12,8 @@ const messages = {
 } as const;
 
 function initialLocale(): AppLocale {
+  // Import-safe outside the browser (e.g. helpers unit-tested under Node).
+  if (typeof localStorage === 'undefined' || typeof navigator === 'undefined') return 'zh-CN';
   const saved = localStorage.getItem(STORAGE_KEY);
   if (saved === 'zh-CN' || saved === 'en') return saved;
   return navigator.language.toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
@@ -26,8 +28,8 @@ export const i18n = createI18n({
 
 export function setLocale(locale: AppLocale): void {
   i18n.global.locale.value = locale;
-  localStorage.setItem(STORAGE_KEY, locale);
-  document.documentElement.lang = locale;
+  if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, locale);
+  if (typeof document !== 'undefined') document.documentElement.lang = locale;
 }
 
 export function translate(key: string, params?: Record<string, unknown>): string {

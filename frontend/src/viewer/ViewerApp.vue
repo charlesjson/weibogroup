@@ -333,12 +333,14 @@ watchEffect(() => { document.title = t('viewer.title'); });
   font-size: 13px;
 }
 
+/* Full-bleed Reading Room layout: the ink rail and paper panels sit edge to
+   edge, joined by hairlines, instead of floating as separate cards. */
 .app-shell {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
-  gap: 14px;
+  gap: 0;
   height: 100vh;
-  padding: 14px;
+  padding: 0;
   transition: grid-template-columns 220ms ease;
 }
 
@@ -351,16 +353,13 @@ watchEffect(() => { document.title = t('viewer.title'); });
   grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--color-panel) 94%, transparent);
-  box-shadow: var(--shadow-card);
+  background: var(--color-panel);
   overflow: hidden;
 }
 
 .main-grid {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr);
   min-height: 0;
 }
 
@@ -374,8 +373,6 @@ watchEffect(() => { document.title = t('viewer.title'); });
 @media (max-width: 960px) {
   .app-shell {
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 10px;
-    padding: 10px;
   }
   .app-shell.rail-collapsed {
     grid-template-columns: 60px minmax(0, 1fr);

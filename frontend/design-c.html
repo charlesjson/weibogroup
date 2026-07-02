@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>方案 C · Signal Room</title>
+    <link rel="stylesheet" href="/src/design-preview.css" />
+  </head>
+  <body class="c-page">
+    <div class="demo-ribbon dark"><a href="/design-preview.html">← 所有方案</a><span>方案 C · Signal Room</span><em>监控与数据优先</em></div>
+    <main class="c-app">
+      <aside class="c-sidebar">
+        <div class="c-logo"><span>W</span><div><strong>SIGNAL ROOM</strong><small>WEIBOGROUP OPS</small></div></div>
+        <nav><a class="active"><span>01</span>运行概览<i></i></a><a><span>02</span>实时消息</a><a><span>03</span>采集账号<b>08</b></a><a><span>04</span>任务队列<b class="alert">03</b></a><a><span>05</span>关键词雷达</a><a><span>06</span>投递路由</a></nav>
+        <div class="c-health"><header><span>系统健康度</span><b>98.7%</b></header><div><i></i></div><p>所有核心服务运行正常</p></div>
+        <div class="c-user"><span>SJ</span><div><strong>沈嘉禾</strong><small>SUPER ADMIN</small></div><button>⌄</button></div>
+      </aside>
+      <section class="c-main">
+        <header class="c-top"><div><span class="c-live"><i></i> LIVE</span><span>TAIPEI · 10:48:32</span></div><nav><button>⌕ 搜索</button><button>近 24 小时 ⌄</button><button class="c-command">⌘ K</button></nav></header>
+        <div class="c-content">
+          <header class="c-page-head"><div><small>THURSDAY / 02 JUL 2026</small><h1>运行概览</h1><p>跨账号消息采集、任务队列与告警的实时状态。</p></div><button>生成报告 ↗</button></header>
+          <section class="c-kpis">
+            <article><header><span>消息吞吐</span><b class="good">+12.4%</b></header><strong>12,684</strong><p>今日采集消息</p><div class="spark"><i style="height:30%"></i><i style="height:50%"></i><i style="height:43%"></i><i style="height:70%"></i><i style="height:58%"></i><i style="height:82%"></i><i style="height:76%"></i><i style="height:100%"></i></div></article>
+            <article><header><span>活跃连接</span><b class="good">稳定</b></header><strong>7 <em>/ 8</em></strong><p>账号在线</p><div class="c-dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="off"></i></div></article>
+            <article><header><span>任务队列</span><b class="bad">需处理</b></header><strong>03</strong><p>失败或阻塞任务</p><div class="c-taskbar"><i></i><i></i><i></i><i></i><i class="bad"></i></div></article>
+            <article><header><span>投递成功率</span><b class="good">+0.3%</b></header><strong>99.2%</strong><p>Telegram 路由</p><div class="c-progress"><i></i></div></article>
+          </section>
+          <section class="c-grid">
+            <article class="c-panel c-volume"><header><div><small>MESSAGE VOLUME</small><h2>消息采集趋势</h2></div><nav><button class="active">小时</button><button>天</button><button>周</button></nav></header><div class="c-chart"><div class="grid-lines"><i></i><i></i><i></i><i></i></div><svg viewBox="0 0 700 210" preserveAspectRatio="none"><defs><linearGradient id="area" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#58e7b2" stop-opacity=".28"/><stop offset="1" stop-color="#58e7b2" stop-opacity="0"/></linearGradient></defs><path class="area" d="M0 182 C70 180 70 125 140 140 S230 105 290 115 S370 55 430 82 S515 92 560 43 S640 60 700 18 L700 210 L0 210Z"/><path class="line" d="M0 182 C70 180 70 125 140 140 S230 105 290 115 S370 55 430 82 S515 92 560 43 S640 60 700 18"/></svg><div class="c-axis"><span>00:00</span><span>04:00</span><span>08:00</span><span>12:00</span><span>16:00</span><span>20:00</span><span>现在</span></div></div></article>
+            <article class="c-panel c-events"><header><div><small>EVENT STREAM</small><h2>实时事件</h2></div><button>全部事件 →</button></header><div class="c-event"><time>10:47:58</time><i class="green"></i><div><strong>消息同步完成</strong><p>产品反馈交流群 · 新增 84 条</p></div></div><div class="c-event"><time>10:45:12</time><i class="red"></i><div><strong>历史任务失败</strong><p>深圳市场组 · AUTH_EXPIRED</p></div></div><div class="c-event"><time>10:41:06</time><i class="yellow"></i><div><strong>关键词告警触发</strong><p>“夏日活动” · 命中 16 条</p></div></div><div class="c-event"><time>10:38:44</time><i class="green"></i><div><strong>Telegram 投递完成</strong><p>运营日报 · 3 个目标</p></div></div></article>
+            <article class="c-panel c-queue"><header><div><small>ACTIVE JOBS</small><h2>任务队列</h2></div><b>24 RUNNING</b></header><table><thead><tr><th>任务</th><th>账号</th><th>进度</th><th>状态</th><th>耗时</th></tr></thead><tbody><tr><td>历史消息回填</td><td>北京运营组</td><td><div><i style="width:76%"></i></div>76%</td><td><span class="running">RUNNING</span></td><td>08:42</td></tr><tr><td>用户资料抓取</td><td>杭州内容组</td><td><div><i style="width:44%"></i></div>44%</td><td><span class="running">RUNNING</span></td><td>03:18</td></tr><tr><td>关键词统计</td><td>全部账号</td><td><div><i style="width:100%"></i></div>100%</td><td><span class="done">DONE</span></td><td>00:52</td></tr></tbody></table></article>
+          </section>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

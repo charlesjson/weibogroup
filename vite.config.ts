@@ -40,6 +40,10 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'frontend/index.html'),
         admin: resolve(__dirname, 'frontend/admin.html'),
+        designPreview: resolve(__dirname, 'frontend/design-preview.html'),
+        designA: resolve(__dirname, 'frontend/design-a.html'),
+        designB: resolve(__dirname, 'frontend/design-b.html'),
+        designC: resolve(__dirname, 'frontend/design-c.html'),
       },
     },
   },

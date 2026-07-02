@@ -83,7 +83,7 @@ const contentSegments = computed<ContentSegment[]>(() => {
   grid-template-columns: 36px minmax(0, 1fr);
   gap: 12px;
   padding: 13px 0;
-  border-bottom: 1px solid rgb(221 228 220 / 55%);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
 }
 
 .message:last-child {
@@ -91,7 +91,7 @@ const contentSegments = computed<ContentSegment[]>(() => {
 }
 
 .message-highlight {
-  background: linear-gradient(90deg, rgb(220 239 232 / 65%), transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent);
   border-radius: 6px;
   margin: 0 -10px;
   padding-left: 10px;
@@ -117,13 +117,18 @@ const contentSegments = computed<ContentSegment[]>(() => {
 
 .sender {
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
-.message-time,
+.message-time {
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+}
+
 .muted {
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .message-anchor {
@@ -146,9 +151,11 @@ const contentSegments = computed<ContentSegment[]>(() => {
 
 .message-content {
   margin-top: 4px;
+  max-width: 72ch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  line-height: 1.6;
+  font-size: 13.5px;
+  line-height: 1.8;
 }
 
 .message-content a {
@@ -164,14 +171,6 @@ const contentSegments = computed<ContentSegment[]>(() => {
 .message-status {
   margin-top: 6px;
   color: var(--color-danger);
-  font-size: 11px;
-  font-weight: 500;
-  text-align: right;
-}
-
-.message-status {
-  margin-top: 6px;
-  color: #8d4a28;
   font-size: 11px;
   font-weight: 500;
   text-align: right;

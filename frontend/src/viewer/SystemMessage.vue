@@ -23,7 +23,7 @@ defineProps<{ message: Message; highlighted?: boolean }>();
 }
 
 .message-highlight {
-  background: linear-gradient(90deg, rgb(220 239 232 / 65%), transparent);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent);
   border-radius: 6px;
   margin: 0 -10px;
   padding-left: 10px;
@@ -36,7 +36,7 @@ defineProps<{ message: Message; highlighted?: boolean }>();
   gap: 4px 8px;
   max-width: min(680px, 92%);
   padding: 6px 14px;
-  border: 1px solid var(--color-line);
+  border: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent);
   border-radius: 999px;
   background: var(--color-wash);
   color: var(--color-muted);
@@ -44,14 +44,17 @@ defineProps<{ message: Message; highlighted?: boolean }>();
 }
 
 .system-label {
+  font-family: var(--font-family-mono);
   font-weight: 600;
-  font-size: 11px;
-  opacity: 0.65;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  opacity: 0.7;
 }
 
 .message-time {
   color: var(--color-muted);
-  font-size: 12px;
+  font-family: var(--font-family-mono);
+  font-size: 10px;
 }
 
 .system-content {

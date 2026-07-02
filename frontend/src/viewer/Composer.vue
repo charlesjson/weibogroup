@@ -54,9 +54,9 @@ function onKeydown(event: KeyboardEvent): void {
 .composer {
   display: grid;
   gap: 8px;
-  padding: 12px 16px;
+  padding: 12px 20px 14px;
   border-top: 1px solid var(--color-line);
-  background: rgb(248 251 246 / 80%);
+  background: var(--color-wash);
 }
 
 textarea {
@@ -64,18 +64,18 @@ textarea {
   min-height: 70px;
   resize: vertical;
   border: 1px solid var(--color-line);
-  border-radius: 9px;
+  border-radius: 8px;
   padding: 8px 12px;
   outline: none;
-  background: var(--color-panel);
+  background: var(--color-surface);
   color: var(--color-ink);
-  line-height: 1.55;
+  line-height: 1.6;
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 textarea:focus {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px rgb(15 107 92 / 10%);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 
 textarea:disabled {
@@ -92,20 +92,21 @@ textarea:disabled {
 
 .composer-status {
   color: var(--color-muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
+/* Ink send button — the accent stays reserved for attention, not actions. */
 button {
   border: none;
   border-radius: 7px;
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
-  padding: 7px 20px;
-  font-weight: 600;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  padding: 7px 22px;
+  font-weight: 500;
   font-size: 13px;
-  transition: background 140ms ease, opacity 140ms ease;
+  transition: opacity 140ms ease;
 }
 
-button:hover:not(:disabled) { background: var(--color-accent-h); }
-button:disabled { opacity: 0.4; cursor: not-allowed; }
+button:hover:not(:disabled) { opacity: 0.85; }
+button:disabled { opacity: 0.35; cursor: not-allowed; }
 </style>

@@ -118,6 +118,41 @@ export class KeywordRepo {
       .execute();
   }
 
+  async getKeywordAlert(id: number): Promise<{ id: number; keyword: string } | null> {
+    const rows = await this.db
+      .select({ id: keywordAlerts.id, keyword: keywordAlerts.keyword })
+      .from(keywordAlerts)
+      .where(eq(keywordAlerts.id, id))
+      .execute();
+    return rows[0] ?? null;
+  }
+
+  /** Most recent hits for one keyword, with the matched message's text for context. */
+  async listRecentKeywordHits(keyword: string, limit = 10): Promise<Array<{
+    accountId: string; groupId: string; messageId: string;
+    messageTime: number | null; senderName: string | null; content: string | null;
+  }>> {
+    return this.db
+      .select({
+        accountId: keywordHits.accountId,
+        groupId: keywordHits.groupId,
+        messageId: keywordHits.messageId,
+        messageTime: keywordHits.messageTime,
+        senderName: keywordHits.senderName,
+        content: messages.content,
+      })
+      .from(keywordHits)
+      .leftJoin(messages, and(
+        eq(messages.accountId, keywordHits.accountId),
+        eq(messages.groupId, keywordHits.groupId),
+        eq(messages.messageId, keywordHits.messageId),
+      ))
+      .where(eq(keywordHits.keyword, keyword))
+      .orderBy(desc(keywordHits.messageTime))
+      .limit(limit)
+      .execute();
+  }
+
   async addKeywordAlert(keyword: string): Promise<{ id: number; keyword: string }> {
     const existing = await this.db
       .select({ id: keywordAlerts.id })

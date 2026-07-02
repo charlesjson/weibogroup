@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account } from '../../types';
 import { deleteBot, deleteRoute, testBot, updateBot } from '../../api/telegram';
-import { formatTime, summarize, summarizeConditions, type BotEntry, type RouteEntry } from './model';
+import {
+  formatTime, isValidAllowlistEntry, normalizeAllowlistEntry, parseAllowlistEntries,
+  summarize, summarizeConditions, type BotEntry, type RouteEntry,
+} from './model';
 import RouteForm from './RouteForm.vue';
 
 const props = defineProps<{
@@ -21,6 +25,7 @@ const emit = defineEmits<{
 const testing = ref(false);
 const routeFormOpen = ref(false);
 const routeEditing = ref<RouteEntry | null>(null);
+const { t } = useI18n({ useScope: 'global' });
 
 function openCreateRoute(): void {
   routeEditing.value = null;
@@ -45,10 +50,10 @@ function onRouteSaved(): void {
 async function toggleEnabled(): Promise<void> {
   try {
     await updateBot(props.bot.id, { label: props.bot.label, enabled: props.bot.enabled !== 1 });
-    emit('feedback', props.bot.enabled === 1 ? 'Bot 已停用' : 'Bot 已启用');
+    emit('feedback', props.bot.enabled === 1 ? t('admin.ui.telegram.botDisabled') : t('admin.ui.telegram.botEnabled'));
     emit('changed');
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '切换 Bot 状态失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.toggleFailed'));
   }
 }
 
@@ -58,43 +63,73 @@ async function runTest(): Promise<void> {
   try {
     const result = await testBot(props.bot.id);
     emit('feedback', result.ok
-      ? `✅ Bot 可用：@${result.botUsername ?? ''}${result.botName ? `（${result.botName}）` : ''}`
-      : `❌ 测试失败：${result.reason || result.error || '未知错误'}`);
+      ? `✅ ${t('admin.ui.telegramBotAvailableSafe', { username: result.botUsername ? `@${result.botUsername}` : '', name: result.botName ? ` (${result.botName})` : '' })}`
+      : `❌ ${t('admin.ui.telegram.testFailed', { reason: result.reason || result.error || t('admin.ui.telegram.unknownError') })}`);
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '测试 Bot 失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.testBotFailed'));
   } finally {
     testing.value = false;
   }
 }
 
 async function remove(): Promise<void> {
-  if (!confirm(`确定删除 Bot「${props.bot.label}」？其推送规则和投递记录也会一并删除。`)) return;
+  if (!confirm(t('admin.ui.telegram.deleteBotConfirm', { label: props.bot.label }))) return;
   try {
     await deleteBot(props.bot.id);
-    emit('feedback', 'Bot 已删除');
+    emit('feedback', t('admin.ui.telegram.botDeleted'));
     emit('changed');
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '删除 Bot 失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.deleteBotFailed'));
   }
 }
 
-async function saveAdminChatIds(): Promise<void> {
+// ── Command allowlist (chat ids / @usernames), edited as chips and saved on
+//    every add/remove so "把 @某人 加进白名单" is a single action. ──────────────
+const allowlistEntries = computed(() => parseAllowlistEntries(props.bot.adminChatIds ?? ''));
+const allowlistDraft = ref('');
+const allowlistError = ref('');
+
+async function saveAllowlist(entries: string[], okMessage: string): Promise<void> {
+  const previous = props.bot.adminChatIds;
+  props.bot.adminChatIds = entries.join(', ');
   try {
-    await updateBot(props.bot.id, { label: props.bot.label, adminChatIds: props.bot.adminChatIds ?? '' });
-    emit('feedback', '已保存命令白名单');
+    await updateBot(props.bot.id, { label: props.bot.label, adminChatIds: props.bot.adminChatIds });
+    emit('feedback', okMessage);
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '保存白名单失败');
+    props.bot.adminChatIds = previous;
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.allowlistFailed'));
   }
+}
+
+async function addAllowlistEntry(): Promise<void> {
+  const raw = allowlistDraft.value.trim();
+  if (!raw) return;
+  if (!isValidAllowlistEntry(raw)) {
+    allowlistError.value = t('admin.ui.telegramInvalidAllowlistSafe');
+    return;
+  }
+  allowlistError.value = '';
+  const entry = normalizeAllowlistEntry(raw);
+  if (allowlistEntries.value.some((e) => e.toLowerCase() === entry.toLowerCase())) {
+    allowlistDraft.value = '';
+    return;
+  }
+  await saveAllowlist([...allowlistEntries.value, entry], t('admin.ui.telegram.allowlistAdded', { entry }));
+  allowlistDraft.value = '';
+}
+
+async function removeAllowlistEntry(entry: string): Promise<void> {
+  await saveAllowlist(allowlistEntries.value.filter((e) => e !== entry), t('admin.ui.telegram.allowlistRemoved', { entry }));
 }
 
 async function removeRoute(routeId: number): Promise<void> {
-  if (!confirm('确定删除这条推送规则？')) return;
+  if (!confirm(t('admin.ui.telegram.deleteRouteConfirm'))) return;
   try {
     await deleteRoute(routeId);
     if (routeEditing.value?.id === routeId) closeRouteForm();
     emit('changed');
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '删除规则失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.deleteRouteFailed'));
   }
 }
 </script>
@@ -105,57 +140,71 @@ async function removeRoute(routeId: number): Promise<void> {
       <div>
         <div class="panel-title">
           {{ bot.label }}
-          <span :class="['tag', bot.enabled ? 'tag-ok' : 'tag-off']">{{ bot.enabled ? '启用' : '停用' }}</span>
+          <span :class="['tag', bot.enabled ? 'tag-ok' : 'tag-off']">{{ bot.enabled ? $t('admin.ui.telegram.enabled') : $t('admin.ui.telegram.disabled') }}</span>
         </div>
         <div class="muted">{{ bot.botToken }}</div>
-        <div class="muted">规则 {{ routes.length }} · 创建于 {{ formatTime(bot.createdAt) }}</div>
+        <div class="muted">{{ $t('admin.ui.telegram.rulesCreated', { count: routes.length, time: formatTime(bot.createdAt) }) }}</div>
       </div>
       <div class="row actions">
         <button class="tg-btn ghost" :disabled="testing" @click="runTest">
-          {{ testing ? '测试中…' : '测试' }}
+          {{ testing ? $t('admin.ui.telegram.testing') : $t('admin.ui.telegram.test') }}
         </button>
-        <button class="tg-btn ghost" @click="toggleEnabled">{{ bot.enabled ? '停用' : '启用' }}</button>
-        <button class="tg-btn ghost" @click="emit('edit', bot)">编辑</button>
-        <button class="tg-btn danger" @click="remove">删除</button>
-        <button class="tg-btn" @click="openCreateRoute">新增规则</button>
+        <button class="tg-btn ghost" @click="toggleEnabled">{{ bot.enabled ? $t('admin.ui.telegram.disabled') : $t('admin.ui.telegram.enabled') }}</button>
+        <button class="tg-btn ghost" @click="emit('edit', bot)">{{ $t('admin.ui.telegram.edit') }}</button>
+        <button class="tg-btn danger" @click="remove">{{ $t('admin.ui.delete') }}</button>
+        <button class="tg-btn" @click="openCreateRoute">{{ $t('admin.ui.telegram.addRoute') }}</button>
       </div>
     </div>
 
     <div class="admin-allowlist">
       <label :for="`admins-${bot.id}`" class="admin-allowlist-label">
-        命令白名单 chat id
-        <span class="muted">（可运行 /addkeyword、/mute 等；留空则仅 /status 可用）</span>
+        {{ $t('admin.ui.telegram.commandAllowlist') }}
+        <span class="muted">{{ $t('admin.ui.telegramCommandHelpSafe') }}</span>
       </label>
-      <div class="row">
-        <input
-          :id="`admins-${bot.id}`"
-          v-model="bot.adminChatIds"
-          class="tg-input wide"
-          placeholder="chat id，逗号或空格分隔"
-        />
-        <button class="tg-btn ghost" @click="saveAdminChatIds">保存白名单</button>
+      <div class="allowlist-chips">
+        <span v-for="entry in allowlistEntries" :key="entry" class="allowlist-chip">
+          {{ entry }}
+          <button
+            type="button"
+            class="chip-remove"
+            :aria-label="$t('admin.ui.telegram.removeAllowlist', { entry })"
+            @click="removeAllowlistEntry(entry)"
+          >×</button>
+        </span>
+        <form class="chip-add" @submit.prevent="addAllowlistEntry">
+          <input
+            :id="`admins-${bot.id}`"
+            v-model="allowlistDraft"
+            class="tg-input"
+            :placeholder="$t('admin.ui.telegramAllowlistPlaceholderSafe')"
+            @keydown.enter.prevent="addAllowlistEntry"
+          />
+          <button type="submit" class="tg-btn ghost">{{ $t('admin.ui.telegram.add') }}</button>
+        </form>
       </div>
+      <div v-if="allowlistError" class="allowlist-error">{{ allowlistError }}</div>
+      <div class="muted allowlist-hint">{{ $t('admin.ui.telegram.allowlistHint') }}</div>
     </div>
 
-    <div v-if="!routes.length" class="muted empty-inline">这个 Bot 还没有推送规则。</div>
+    <div v-if="!routes.length" class="muted empty-inline">{{ $t('admin.ui.telegram.noRoutes') }}</div>
     <div v-else class="route-list">
       <div v-for="route in routes" :key="route.id" class="route-card">
         <div class="route-top">
           <div>
             <strong>{{ route.label }}</strong>
-            <span v-if="route.filterSenderUids || route.filterSenderNames" class="tag">指定人监控</span>
-            <span v-if="route.enabled !== 1" class="tag tag-off">停用</span>
+            <span v-if="route.filterSenderUids || route.filterSenderNames" class="tag">{{ $t('admin.ui.telegram.senderWatch') }}</span>
+            <span v-if="route.enabled !== 1" class="tag tag-off">{{ $t('admin.ui.telegram.disabled') }}</span>
           </div>
           <div class="row actions">
-            <button class="tg-btn ghost" @click="openEditRoute(route)">编辑规则</button>
-            <button class="tg-btn danger" @click="removeRoute(route.id)">删除</button>
+            <button class="tg-btn ghost" @click="openEditRoute(route)">{{ $t('admin.ui.telegram.editRoute') }}</button>
+            <button class="tg-btn danger" @click="removeRoute(route.id)">{{ $t('admin.ui.delete') }}</button>
           </div>
         </div>
         <div class="route-meta">
-          <span><strong>目标</strong>{{ summarize(route.targetChats, '未配置') }}</span>
-          <span><strong>条件</strong>{{ summarizeConditions(route) }}</span>
-          <span><strong>账号</strong>{{ summarize(route.filterAccounts, '全部账号') }}</span>
-          <span><strong>群组</strong>{{ summarize(route.filterGroups, '全部群组') }}</span>
+          <span><strong>{{ $t('admin.ui.telegram.target') }}</strong>{{ summarize(route.targetChats, $t('admin.ui.telegram.notConfigured')) }}</span>
+          <span><strong>{{ $t('admin.ui.telegram.conditions') }}</strong>{{ summarizeConditions(route) }}</span>
+          <span><strong>{{ $t('admin.ui.telegram.accounts') }}</strong>{{ summarize(route.filterAccounts, $t('admin.ui.allAccounts')) }}</span>
+          <span><strong>{{ $t('admin.ui.telegram.groups') }}</strong>{{ summarize(route.filterGroups, $t('admin.ui.allGroups')) }}</span>
         </div>
       </div>
     </div>

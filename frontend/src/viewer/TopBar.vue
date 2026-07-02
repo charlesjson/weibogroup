@@ -77,27 +77,28 @@ defineExpose({ focusSearch });
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 18px;
+  padding: 14px 24px 12px;
   border-bottom: 1px solid var(--color-line);
-  background: rgb(255 255 255 / 70%);
+  background: var(--color-panel);
 }
 
 .page-nav {
   display: flex;
   gap: 3px;
-  margin-bottom: 8px;
+  margin-bottom: 7px;
 }
 
+/* Ink filter-pill: the active section is set solid ink, like D's 全部/关注 filter. */
 .nav-link {
-  border: 1px solid transparent;
-  border-radius: 999px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--color-muted);
   text-decoration: none;
-  padding: 3px 11px;
-  font-size: 12px;
+  padding: 3px 10px;
+  font-size: 11.5px;
   font-weight: 500;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
 
 .nav-link:hover:not(.active) {
@@ -106,15 +107,16 @@ defineExpose({ focusSearch });
 }
 
 .nav-link.active {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-  font-weight: 600;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-weight: 500;
 }
 
 .meta {
   color: var(--color-muted);
-  font-size: 12px;
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  margin-top: 2px;
 }
 
 .search-row {
@@ -129,9 +131,9 @@ defineExpose({ focusSearch });
   align-items: center;
   gap: 0;
   border: 1px solid var(--color-line);
-  border-radius: 8px;
+  border-radius: 7px;
   overflow: hidden;
-  background: var(--color-panel);
+  background: var(--color-surface);
   flex-shrink: 0;
 }
 

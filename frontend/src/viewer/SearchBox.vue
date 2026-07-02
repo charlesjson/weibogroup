@@ -102,7 +102,7 @@ input {
   min-width: 0;
   border: 1px solid var(--color-line);
   border-radius: 7px;
-  background: var(--color-panel);
+  background: var(--color-surface);
   color: var(--color-ink);
   padding: 7px 10px;
   outline: none;
@@ -111,7 +111,7 @@ input {
 
 input:focus {
   border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px rgb(15 107 92 / 10%);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent);
 }
 
 .search-dropdown {

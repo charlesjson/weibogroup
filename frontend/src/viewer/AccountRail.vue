@@ -50,15 +50,13 @@ function toggle(): void {
 </template>
 
 <style scoped>
+/* The dark ink rail — constant in both light and dark themes. */
 .account-rail {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 94%);
-  box-shadow: var(--shadow-card);
-  padding: 12px;
+  background: var(--rail-bg);
+  padding: 14px 10px;
   overflow: hidden;
   transition: width 220ms ease;
 }
@@ -73,24 +71,26 @@ function toggle(): void {
   justify-content: space-between;
   gap: 8px;
   min-height: 30px;
+  padding: 0 4px;
 }
 
 .rail-title {
-  font-size: 11px;
+  font-family: var(--font-family-mono);
+  font-size: 9px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--color-muted);
+  letter-spacing: 0.16em;
+  color: var(--rail-muted);
 }
 
 .icon-button {
   flex-shrink: 0;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--color-line);
+  border: 1px solid var(--rail-active);
   border-radius: 7px;
   background: transparent;
-  color: var(--color-muted);
+  color: var(--rail-muted);
   font-size: 12px;
   display: flex;
   align-items: center;
@@ -99,9 +99,9 @@ function toggle(): void {
 }
 
 .icon-button:hover {
-  background: var(--color-wash);
-  border-color: var(--color-line);
-  color: var(--color-ink);
+  background: var(--rail-hover);
+  border-color: var(--rail-active);
+  color: var(--rail-text);
 }
 
 .account-list {
@@ -119,26 +119,31 @@ function toggle(): void {
   gap: 9px;
   align-items: center;
   width: 100%;
-  border: 1px solid transparent;
-  border-radius: 9px;
+  border: 0;
+  border-radius: 8px;
   background: transparent;
+  color: var(--rail-text);
   padding: 7px 8px;
   text-align: left;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease, color 140ms ease;
 }
 
-.account-button:hover:not(.active) { background: var(--color-wash); }
-.account-button.active { border-color: var(--color-accent); background: var(--color-accent-soft); }
+.account-button:hover:not(.active) { background: var(--rail-hover); }
+.account-button.active {
+  background: var(--rail-active);
+  color: #f3efe5;
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
 .account-button.offline { opacity: 0.45; filter: grayscale(0.8); }
 .account-button.offline:hover:not(.active) { opacity: 0.65; }
 
 .avatar {
   width: 34px;
   height: 34px;
-  border: 1.5px solid var(--color-line);
+  border: 1.5px solid var(--rail-active);
   border-radius: 50%;
-  background: var(--color-accent-soft);
+  background: var(--rail-hover);
   object-fit: cover;
   flex-shrink: 0;
 }
@@ -146,10 +151,13 @@ function toggle(): void {
 .account-name {
   font-weight: 600;
   font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .account-meta {
-  color: var(--color-muted);
-  font-size: 12px;
+  color: var(--rail-muted);
+  font-size: 11px;
 }
 </style>

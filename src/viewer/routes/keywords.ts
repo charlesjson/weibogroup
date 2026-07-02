@@ -23,6 +23,19 @@ export function registerKeywordRoutes(app: FastifyInstance, context: ViewerConte
     }
   });
 
+  app.get('/api/admin/keyword-alerts/:id/hits', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      querystring: { type: 'object', properties: { limit: { type: 'integer', minimum: 1, maximum: 50 } } },
+    },
+  }, async (request, reply) => {
+    const id = Number((request.params as Record<string, string>).id);
+    const limit = Number((request.query as Record<string, unknown>).limit ?? 10);
+    const alert = await context.db.keywords.getKeywordAlert(id);
+    if (!alert) return reply.code(404).send({ error: '关键词不存在' });
+    return { hits: await context.db.keywords.listRecentKeywordHits(alert.keyword, limit) };
+  });
+
   app.delete('/api/admin/keyword-alerts/:id', {
     schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } },
   }, async (request) => {
