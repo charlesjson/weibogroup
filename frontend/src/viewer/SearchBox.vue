@@ -67,7 +67,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
       ref="inputRef"
       v-model="query"
       type="search"
-      placeholder="搜索消息… (支持 from:昵称)"
+      :placeholder="$t('viewer.searchPlaceholder')"
       @input="onInput"
       @focus="onFocus"
       @keydown="onKeydown"
@@ -81,7 +81,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
         @click="onResultClick(result)"
       >
         <div class="search-result-meta">
-          {{ result.senderName ?? result.senderUid ?? '未知发送人' }} · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
+          {{ result.senderName ?? result.senderUid ?? $t('common.unknownSender') }} · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
         </div>
         <div class="search-result-content">
           {{ result.content ?? `[media_type=${result.mediaType ?? 'unknown'}]` }}

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import SearchBox from './SearchBox.vue';
+import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import type { SearchResult } from '../types';
 
 const props = defineProps<{
@@ -35,8 +36,8 @@ defineExpose({ focusSearch });
   <header class="topbar">
     <div>
       <nav class="page-nav">
-        <a href="/" class="nav-link active">消息</a>
-        <a href="/admin" class="nav-link">管理</a>
+        <a href="/" class="nav-link active">{{ $t('common.messages') }}</a>
+        <a href="/admin" class="nav-link">{{ $t('common.admin') }}</a>
       </nav>
       <h1>{{ title }}</h1>
       <p class="meta">{{ meta }}</p>
@@ -48,15 +49,15 @@ defineExpose({ focusSearch });
           type="date"
           class="date-input"
           :disabled="!accountId || !groupId"
-          title="跳转到指定日期"
+          :title="$t('viewer.jumpToDate')"
           @keydown.enter="onJump"
         />
         <button
           class="jump-btn"
           :disabled="!jumpDate || !accountId || !groupId"
-          title="跳转到该日期最新消息"
+          :title="$t('viewer.jumpToLatestOnDate')"
           @click="onJump"
-        >跳转</button>
+        >{{ $t('viewer.jump') }}</button>
       </div>
       <SearchBox
         ref="searchBoxRef"
@@ -65,6 +66,7 @@ defineExpose({ focusSearch });
         @navigate="(r, sq) => emit('navigate', r, sq)"
         @query-change="emit('query-change', $event)"
       />
+      <LocaleSwitcher />
     </div>
   </header>
 </template>

@@ -11,9 +11,9 @@ const emit = defineEmits<{
 
 <template>
   <div class="group-column">
-    <div class="panel-title">群组</div>
+    <div class="panel-title">{{ $t('viewer.groups') }}</div>
     <div class="group-list">
-      <div v-if="!groups.length" class="empty-state compact-empty">该账号还没有同步群组</div>
+      <div v-if="!groups.length" class="empty-state compact-empty">{{ $t('viewer.noSyncedGroups') }}</div>
       <div v-for="group in groups" :key="group.groupId" class="group-row">
         <button
           type="button"
@@ -23,14 +23,14 @@ const emit = defineEmits<{
         >
           <span class="tracked-mark">{{ group.active ? '✅' : Number(group.tracked) ? '◌' : '□' }}</span>
           <strong>{{ group.name }}</strong>
-          <div class="muted">{{ group.messageCount ?? 0 }} 条 · {{ group.lastMessageTime ? formatTime(group.lastMessageTime) : '暂无消息' }}</div>
+          <div class="muted">{{ $t('viewer.groupStats', { count: group.messageCount ?? 0, time: group.lastMessageTime ? formatTime(group.lastMessageTime) : $t('viewer.noMessages') }) }}</div>
         </button>
         <button
           type="button"
           class="icon-button"
-          :title="Number(group.tracked) ? '停止抓取' : '开始抓取'"
+          :title="Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking')"
           @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-        >{{ Number(group.tracked) ? '停' : '抓' }}</button>
+        >{{ Number(group.tracked) ? $t('viewer.stopShort') : $t('viewer.startShort') }}</button>
       </div>
     </div>
   </div>

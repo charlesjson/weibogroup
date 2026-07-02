@@ -48,17 +48,17 @@ const contentSegments = computed<ContentSegment[]>(() => {
       class="avatar"
       loading="lazy"
       :src="proxiedAvatarUrl(message.accountId, message.senderAvatarUrl) || fallbackAvatar(message.senderName ?? message.senderUid)"
-      :alt="message.senderName ?? message.senderUid ?? '发送人'"
+      :alt="message.senderName ?? message.senderUid ?? $t('viewer.sender')"
     />
     <div>
       <div class="message-head">
-        <span class="sender">{{ message.senderName ?? message.senderUid ?? '未知发送人' }}</span>
+        <span class="sender">{{ message.senderName ?? message.senderUid ?? $t('common.unknownSender') }}</span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span class="muted">{{ message.groupName ?? '' }}</span>
         <a
           class="message-anchor"
           :href="buildMessageUrl(message.accountId, message.groupId, message.messageId)"
-          title="复制或打开这条消息的链接"
+          :title="$t('viewer.messageLink')"
           @click="onAnchorClick"
         >#</a>
       </div>
@@ -72,7 +72,7 @@ const contentSegments = computed<ContentSegment[]>(() => {
         <template v-else>{{ `[media_type=${message.mediaType ?? 'unknown'}]` }}</template>
       </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
-      <div v-if="showRecalled" class="message-status">已撤回</div>
+      <div v-if="showRecalled" class="message-status">{{ $t('viewer.recalled') }}</div>
     </div>
   </article>
 </template>

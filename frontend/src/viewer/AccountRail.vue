@@ -16,8 +16,8 @@ function toggle(): void { collapsed.value = !collapsed.value; }
 <template>
   <aside class="account-rail" :class="{ collapsed }">
     <div class="rail-head">
-      <span v-if="!collapsed" class="rail-title">账号</span>
-      <button type="button" class="icon-button" @click="toggle" :title="collapsed ? '展开' : '收起'">
+      <span v-if="!collapsed" class="rail-title">{{ $t('viewer.accounts') }}</span>
+      <button type="button" class="icon-button" @click="toggle" :title="collapsed ? $t('viewer.expand') : $t('viewer.collapse')">
         {{ collapsed ? '⇥' : '⇤' }}
       </button>
     </div>
@@ -28,7 +28,7 @@ function toggle(): void { collapsed.value = !collapsed.value; }
         type="button"
         class="account-button"
         :class="{ active: account.accountId === activeAccountId, offline: account.online === false }"
-        :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ' (离线)' : '')"
+        :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ` (${$t('viewer.offline')})` : '')"
         @click="emit('select', account.accountId)"
       >
         <img
@@ -38,7 +38,7 @@ function toggle(): void { collapsed.value = !collapsed.value; }
         />
         <div v-if="!collapsed" class="account-text">
           <div class="account-name">{{ account.screenName ?? account.label ?? account.accountId }}</div>
-          <div class="account-meta">{{ account.groupCount ?? 0 }} 个群组 · {{ account.messageCount ?? 0 }} 条消息</div>
+          <div class="account-meta">{{ $t('viewer.accountStats', { groups: account.groupCount ?? 0, messages: account.messageCount ?? 0 }) }}</div>
         </div>
       </button>
     </div>

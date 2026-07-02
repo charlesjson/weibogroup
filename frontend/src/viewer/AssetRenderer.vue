@@ -227,7 +227,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
         @error="onVideoError(item.key)"
         @keydown="onVideoKeydown"
       >
-        您的浏览器不支持视频播放
+        {{ $t('viewer.videoUnsupported') }}
       </video>
       <div class="video-meta">
         <div class="video-filename">{{ fidFilename(item.asset) }}</div>
@@ -237,16 +237,16 @@ function onVideoKeydown(event: KeyboardEvent): void {
             :href="fidOpenUrl(item.asset)"
             target="_blank"
             rel="noreferrer"
-          >打开原文件</a>
+          >{{ $t('viewer.openOriginal') }}</a>
           <a
             class="video-action"
             :href="fidDownloadUrl(item.asset)"
             :download="fidFilename(item.asset)"
             rel="noreferrer"
-          >下载原文件</a>
+          >{{ $t('viewer.downloadOriginal') }}</a>
         </div>
         <div v-if="failedVideoKeys.has(item.key)" class="video-hint video-hint-error">
-          当前浏览器可能不支持这个视频编码。请尝试“打开原文件”或“下载原文件”。
+          {{ $t('viewer.unsupportedVideoCodec') }}
         </div>
         <!-- <div v-else class="video-hint">
           如果画面黑屏，通常是当前浏览器不支持该视频编码，可改用“打开原文件”或“下载原文件”。
@@ -300,7 +300,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
         @keydown.enter.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
         @keydown.space.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
       >
-        <span v-if="failedKeys.has(item.key)" class="asset-missing">图片已过期或不可用</span>
+        <span v-if="failedKeys.has(item.key)" class="asset-missing">{{ $t('viewer.imageExpired') }}</span>
         <img
           v-else
           class="asset-image"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onBeforeUnmount } from 'vue';
+import { ref, computed, onMounted, onUnmounted, onBeforeUnmount, watchEffect } from 'vue';
+import { useI18n } from 'vue-i18n';
 import AccountRail from './AccountRail.vue';
 import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
@@ -18,6 +19,7 @@ const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
 const { groups, loadGroups, setTracked } = useGroups();
 const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
+const { t } = useI18n({ useScope: 'global' });
 
 const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
@@ -32,12 +34,12 @@ const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const activeAccount = computed<Account | undefined>(() => accounts.value.find((a) => a.accountId === activeAccountId.value));
 const activeGroup = computed<Group | undefined>(() => groups.value.find((g) => g.groupId === activeGroupId.value));
 
-const topbarTitle = computed(() => activeGroup.value?.name ?? '请选择群组');
+const topbarTitle = computed(() => activeGroup.value?.name ?? t('viewer.selectGroup'));
 const topbarMeta = computed(() => {
   const acc = activeAccount.value;
   const grp = activeGroup.value;
   if (!acc || !grp) return '';
-  return `${acc.screenName ?? acc.label ?? acc.accountId} · ${grp.messageCount ?? 0} 条消息`;
+  return `${acc.screenName ?? acc.label ?? acc.accountId} · ${t('viewer.messageCount', { count: grp.messageCount ?? 0 })}`;
 });
 
 function syncToUrl(): void {
@@ -166,7 +168,7 @@ async function onJumpToDate(date: string): Promise<void> {
 
   const match = date.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!match) {
-    setHint('日期格式无效');
+    setHint(t('viewer.invalidDate'));
     return;
   }
   const year = Number(match[1]);
@@ -184,7 +186,7 @@ async function onJumpToDate(date: string): Promise<void> {
   });
   const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
   if (!data?.messageId) {
-    setHint('该日期没有消息');
+    setHint(t('viewer.noMessagesOnDate'));
     return;
   }
   focusMessageId.value = data.messageId;
@@ -260,17 +262,18 @@ onMounted(async () => {
 onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown));
 onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
+watchEffect(() => { document.title = t('viewer.title'); });
 </script>
 
 <template>
   <Teleport to="body">
     <div v-if="lightboxUrl" class="lightbox-overlay" @click.self="closeLightbox">
-      <button class="lightbox-close" aria-label="关闭" @click="closeLightbox">✕</button>
+      <button class="lightbox-close" :aria-label="$t('common.close')" @click="closeLightbox">✕</button>
       <img class="lightbox-img" :src="lightboxUrl" alt="" />
     </div>
   </Teleport>
 
-  <div v-if="errorMsg" class="error-banner">加载失败：{{ errorMsg }}</div>
+  <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell">
     <AccountRail
       :accounts="accounts"

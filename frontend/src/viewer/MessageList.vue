@@ -160,8 +160,8 @@ defineExpose({ captureSnapshot, stickToBottom });
   <div class="messages-wrapper">
     <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
       <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
-      <div v-if="loading && !messages.length" class="empty-state">加载中…</div>
-      <div v-else-if="!messages.length" class="empty-state">没有匹配消息</div>
+      <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
+      <div v-else-if="!messages.length" class="empty-state">{{ $t('viewer.noMatchingMessages') }}</div>
       <template v-for="msg in messages" :key="msg.messageId">
         <SystemMessage
           v-if="isSystemMessage(msg)"
@@ -177,12 +177,12 @@ defineExpose({ captureSnapshot, stickToBottom });
       </template>
     </div>
     <Transition name="scroll-btn">
-      <button v-if="showScrollToTop" class="scroll-to-top" @click="scrollToTop" title="跳到最早消息">
+      <button v-if="showScrollToTop" class="scroll-to-top" @click="scrollToTop" :title="$t('viewer.scrollOldest')">
         ↑
       </button>
     </Transition>
     <Transition name="scroll-btn">
-      <button v-if="showScrollToBottom" class="scroll-to-bottom" @click="scrollToBottom" title="跳到最新消息">
+      <button v-if="showScrollToBottom" class="scroll-to-bottom" @click="scrollToBottom" :title="$t('viewer.scrollLatest')">
         ↓
       </button>
     </Transition>

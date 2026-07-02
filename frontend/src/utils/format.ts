@@ -1,4 +1,12 @@
-const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+import { i18n, translate } from '../i18n';
+
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
+function dateFormatter(): Intl.DateTimeFormat {
+  const locale = i18n.global.locale.value;
+  const cached = formatters.get(locale);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat(locale, {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
@@ -6,11 +14,14 @@ const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
   second: '2-digit',
   hour12: false,
-});
+  });
+  formatters.set(locale, formatter);
+  return formatter;
+}
 
 export function formatTime(seconds: number | undefined | null): string {
-  if (!seconds) return '未知时间';
-  return dateFormatter.format(new Date(Number(seconds) * 1000));
+  if (!seconds) return translate('common.unknownTime');
+  return dateFormatter().format(new Date(Number(seconds) * 1000));
 }
 
 export function fallbackAvatar(label: string | undefined | null): string {

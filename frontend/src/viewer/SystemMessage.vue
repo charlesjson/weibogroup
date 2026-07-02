@@ -8,9 +8,9 @@ defineProps<{ message: Message; highlighted?: boolean }>();
 <template>
   <article :id="`message-${message.messageId}`" class="system-message" :class="{ 'message-highlight': highlighted }">
     <div class="system-notice">
-      <span class="system-label">系统提示</span>
+      <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
       <span class="message-time">{{ formatTime(message.messageTime) }}</span>
-      <div class="system-content">{{ message.content ?? '[系统提示]' }}</div>
+      <div class="system-content">{{ message.content ?? $t('viewer.systemFallback') }}</div>
     </div>
   </article>
 </template>

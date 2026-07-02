@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { useComposer } from '../composables/useComposer';
+import { useI18n } from 'vue-i18n';
 
 const props = defineProps<{
   accountId: string | null;
@@ -11,11 +12,12 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'sent'): void }>();
 
 const { value, sending, status, send } = useComposer();
+const { t, locale } = useI18n({ useScope: 'global' });
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const enabled = () => Boolean(props.accountId && props.groupId);
 
-watch([() => props.accountId, () => props.groupId, () => props.groupName], () => {
-  status.value = enabled() ? `发送到 ${props.groupName}` : '仅支持发送文本消息';
+watch([() => props.accountId, () => props.groupId, () => props.groupName, locale], () => {
+  status.value = enabled() ? t('viewer.sendTo', { group: props.groupName }) : t('viewer.textOnly');
 }, { immediate: true });
 
 async function submit(): Promise<void> {
@@ -38,12 +40,12 @@ function onKeydown(event: KeyboardEvent): void {
       ref="textareaRef"
       v-model="value"
       :disabled="!enabled() || sending"
-      :placeholder="enabled() ? `发送到 ${groupName}` : '选择群组后可发送文本消息'"
+      :placeholder="enabled() ? $t('viewer.sendTo', { group: groupName }) : $t('viewer.selectGroupToSend')"
       @keydown="onKeydown"
     />
     <div class="composer-actions">
       <span class="composer-status">{{ status }}</span>
-      <button type="submit" :disabled="!enabled() || sending || !value.trim()">发送</button>
+      <button type="submit" :disabled="!enabled() || sending || !value.trim()">{{ $t('viewer.send') }}</button>
     </div>
   </form>
 </template>

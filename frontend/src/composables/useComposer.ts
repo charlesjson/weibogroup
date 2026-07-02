@@ -1,5 +1,6 @@
 import { ref, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
+import { translate } from '../i18n';
 
 export function useComposer() {
   const value = ref('');
@@ -15,7 +16,7 @@ export function useComposer() {
     const content = value.value.trim();
     if (!content || sending.value) return;
     sending.value = true;
-    status.value = '发送中...';
+    status.value = translate('viewer.sending');
     try {
       await fetchJson('/api/messages/send', {
         method: 'POST',
@@ -23,13 +24,13 @@ export function useComposer() {
         body: JSON.stringify({ accountId, groupId, content }),
       });
       value.value = '';
-      status.value = '已发送';
+      status.value = translate('viewer.sent');
     } catch (error) {
-      status.value = `发送失败：${error instanceof Error ? error.message : String(error)}`;
+      status.value = translate('viewer.sendFailed', { error: error instanceof Error ? error.message : String(error) });
     } finally {
       sending.value = false;
       if (statusTimer !== null) clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => { if (status.value === '已发送') status.value = `发送到 ${groupName}`; }, 3000);
+      statusTimer = setTimeout(() => { status.value = translate('viewer.sendTo', { group: groupName }); }, 3000);
     }
   }
 

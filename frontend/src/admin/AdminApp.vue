@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, watchEffect } from 'vue';
+import { useI18n } from 'vue-i18n';
 import AddAccountModal from './AddAccountModal.vue';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
@@ -12,6 +13,7 @@ import WordCloud from './WordCloud.vue';
 import KeywordAlertForm from './KeywordAlertForm.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import UserStats from './UserStats.vue';
+import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { fetchJson } from '../utils/api';
 import type { Account, Group, AdminStats } from '../types';
 
@@ -19,19 +21,20 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
+const { t } = useI18n({ useScope: 'global' });
 type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram';
-const TABS: ReadonlyArray<{ id: TabId; label: string }> = [
-  { id: 'accounts', label: '账号管理' },
-  { id: 'users', label: '用户数据库' },
-  { id: 'stats', label: '消息统计' },
-  { id: 'userstats', label: '用户发言' },
-  { id: 'keywords', label: '关键词统计' },
-  { id: 'wordcloud', label: '词云' },
-  { id: 'export', label: '导出数据' },
-  { id: 'jobs', label: '抓取日志' },
-  { id: 'alerts', label: '关键词提醒' },
-  { id: 'telegram', label: 'Telegram 配置' },
-];
+const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
+  { id: 'accounts', label: t('admin.tabs.accounts') },
+  { id: 'users', label: t('admin.tabs.users') },
+  { id: 'stats', label: t('admin.tabs.stats') },
+  { id: 'userstats', label: t('admin.tabs.userstats') },
+  { id: 'keywords', label: t('admin.tabs.keywords') },
+  { id: 'wordcloud', label: t('admin.tabs.wordcloud') },
+  { id: 'export', label: t('admin.tabs.export') },
+  { id: 'jobs', label: t('admin.tabs.jobs') },
+  { id: 'alerts', label: t('admin.tabs.alerts') },
+  { id: 'telegram', label: t('admin.tabs.telegram') },
+]);
 const activeTab = ref<TabId>('accounts');
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
@@ -41,11 +44,11 @@ function onTabKeydown(e: KeyboardEvent, index: number): void {
   if (!keys.includes(e.key)) return;
   e.preventDefault();
   let next = index;
-  if (e.key === 'ArrowDown') next = (index + 1) % TABS.length;
-  else if (e.key === 'ArrowUp') next = (index - 1 + TABS.length) % TABS.length;
+  if (e.key === 'ArrowDown') next = (index + 1) % TABS.value.length;
+  else if (e.key === 'ArrowUp') next = (index - 1 + TABS.value.length) % TABS.value.length;
   else if (e.key === 'Home') next = 0;
   else if (e.key === 'End') next = TABS.length - 1;
-  activeTab.value = TABS[next].id;
+  activeTab.value = TABS.value[next].id;
   const el = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
   el?.focus();
 }
@@ -92,7 +95,7 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
   const label = groupId
     ? (groupsByAccount.value.get(accountId)?.find((g) => g.groupId === groupId)?.name ?? groupId)
     : (account?.screenName ?? account?.label ?? accountId);
-  if (!confirm(`确认删除「${label}」的已抓取消息？`)) return;
+  if (!confirm(t('admin.confirmDelete', { label }))) return;
   const deletePath = groupId
     ? `/api/admin/accounts/${encodeURIComponent(accountId)}/messages?groupId=${encodeURIComponent(groupId)}`
     : `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;
@@ -107,6 +110,7 @@ onMounted(async () => {
     errorMsg.value = error instanceof Error ? error.message : String(error);
   }
 });
+watchEffect(() => { document.title = t('admin.title'); });
 </script>
 
 <template>
@@ -114,32 +118,33 @@ onMounted(async () => {
     <div class="admin-topbar">
       <div class="admin-header">
         <div class="header-copy">
-          <div class="eyebrow">Control Room</div>
-          <h1>微博群组管理后台</h1>
-          <p class="header-sub">账号、抓取、检索、提醒和 Telegram 推送在同一套后台里管理。</p>
+          <div class="eyebrow">{{ $t('admin.eyebrow') }}</div>
+          <h1>{{ $t('admin.title') }}</h1>
+          <p class="header-sub">{{ $t('admin.subtitle') }}</p>
         </div>
         <nav class="page-nav">
-          <a href="/" class="nav-link">消息</a>
-          <a href="/admin" class="nav-link active">管理</a>
+          <a href="/" class="nav-link">{{ $t('common.messages') }}</a>
+          <a href="/admin" class="nav-link active">{{ $t('common.admin') }}</a>
+          <LocaleSwitcher />
         </nav>
       </div>
 
       <div v-if="stats" class="stats-bar">
         <div class="stat-chip">
           <span class="stat-num">{{ stats.trackedGroups }}</span>
-          <span class="stat-lbl">追踪群组</span>
+          <span class="stat-lbl">{{ $t('admin.trackedGroups') }}</span>
         </div>
         <div class="stat-chip">
           <span class="stat-num">{{ stats.totalMessages.toLocaleString() }}</span>
-          <span class="stat-lbl">条消息</span>
+          <span class="stat-lbl">{{ $t('admin.messages') }}</span>
         </div>
         <div class="stat-chip">
           <span class="stat-num">{{ stats.totalMembers.toLocaleString() }}</span>
-          <span class="stat-lbl">成员记录</span>
+          <span class="stat-lbl">{{ $t('admin.members') }}</span>
         </div>
         <div class="stat-chip">
           <span class="stat-num">{{ stats.scrapedUsers.toLocaleString() }}</span>
-          <span class="stat-lbl">已抓取用户</span>
+          <span class="stat-lbl">{{ $t('admin.scrapedUsers') }}</span>
         </div>
       </div>
     </div>
@@ -147,8 +152,8 @@ onMounted(async () => {
     <div class="admin-body">
       <aside class="admin-sidebar">
         <div class="sidebar-card">
-          <div class="sidebar-title">导航</div>
-          <div class="tab-bar" role="tablist" aria-orientation="vertical" aria-label="管理导航">
+          <div class="sidebar-title">{{ $t('admin.navigation') }}</div>
+          <div class="tab-bar" role="tablist" aria-orientation="vertical" :aria-label="$t('admin.navigationLabel')">
             <button
               v-for="(tab, i) in TABS"
               :key="tab.id"
@@ -164,23 +169,23 @@ onMounted(async () => {
         </div>
 
         <div v-if="activeTab === 'accounts'" class="sidebar-card">
-          <div class="sidebar-title">添加账号</div>
-          <div class="sidebar-copy">点击下方按钮，用微博 App 扫码或短信验证码登录，系统会自动创建并保存登录态。</div>
-          <button type="button" class="add-account-btn" @click="showAddAccount = true">+ 添加账号</button>
+          <div class="sidebar-title">{{ $t('admin.addAccount') }}</div>
+          <div class="sidebar-copy">{{ $t('admin.addAccountHelp') }}</div>
+          <button type="button" class="add-account-btn" @click="showAddAccount = true">{{ $t('admin.addAccountButton') }}</button>
         </div>
       </aside>
 
       <main class="admin-main">
-        <div v-if="errorMsg" class="error-state">加载失败：{{ errorMsg }}</div>
+        <div v-if="errorMsg" class="error-state">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
 
         <template v-else-if="activeTab === 'accounts'">
-          <div v-if="!accounts.length" class="empty-state">还没有账号，先在左侧添加一个账号。</div>
+          <div v-if="!accounts.length" class="empty-state">{{ $t('admin.noAccounts') }}</div>
           <div v-else class="accounts-layout">
             <section class="accounts-rail">
               <div class="section-headline">
                 <div>
                   <div class="section-kicker">Accounts</div>
-                  <h2>账号列表</h2>
+                  <h2>{{ $t('admin.accounts') }}</h2>
                 </div>
                 <span class="section-count">{{ accounts.length }}</span>
               </div>
@@ -201,10 +206,10 @@ onMounted(async () => {
                 <div>
                   <div class="section-kicker">Detail</div>
                   <div class="detail-title">{{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}</div>
-                  <div class="detail-sub">{{ selectedAccount.accountId }} · {{ selectedGroups.length }} 个群组</div>
+                  <div class="detail-sub">{{ selectedAccount.accountId }} · {{ $t('admin.groupCount', { count: selectedGroups.length }) }}</div>
                 </div>
                 <button type="button" class="danger-button" @click="onDeleteMessages(selectedAccount.accountId, null)">
-                  删除账号消息
+                  {{ $t('admin.deleteAccountMessages') }}
                 </button>
               </header>
 

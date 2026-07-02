@@ -1,6 +1,7 @@
 import { ref, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
 import type { HistoryJob, HistoryJobUpdateEvent, Message } from '../types';
+import { translate } from '../i18n';
 
 const INITIAL_LIMIT = 120;
 const PAGE_SIZE = 80;
@@ -118,13 +119,13 @@ export function useMessages() {
           },
         );
         if (!result.ok || !result.job) {
-          historyHint.value = '历史抓取任务提交失败，可稍后再试';
+          historyHint.value = translate('viewer.historySubmitFailed');
           return { snapshot: null };
         }
         pendingHistoryJobId.value = result.job.id;
         historyHint.value = result.job.status === 'running'
-          ? '正在抓取更早的消息…'
-          : '已提交历史抓取任务，等待返回…';
+          ? translate('viewer.historyLoading')
+          : translate('viewer.historySubmitted');
         return { snapshot: null };
       }
 
@@ -149,7 +150,7 @@ export function useMessages() {
     if (event.status === 'queued' || event.status === 'running') {
       loadingOlder.value = true;
       pendingHistoryJobId.value = event.id;
-      historyHint.value = event.status === 'running' ? '正在抓取更早的消息…' : '历史抓取任务排队中…';
+      historyHint.value = event.status === 'running' ? translate('viewer.historyLoading') : translate('viewer.historyQueued');
       return { shouldRefresh: false };
     }
 
@@ -157,13 +158,13 @@ export function useMessages() {
     pendingHistoryJobId.value = null;
 
     if (event.status === 'failed') {
-      historyHint.value = `历史抓取失败：${event.error ?? '未知错误'}，可稍后再试`;
+      historyHint.value = translate('viewer.historyFailed', { error: event.error ?? translate('viewer.unknownError') });
       return { shouldRefresh: false };
     }
 
     if (event.exhausted) {
       hasMoreHistory.value = false;
-      historyHint.value = '已经没有更早的消息了';
+      historyHint.value = translate('viewer.noEarlierMessages');
       return { shouldRefresh: Boolean(event.fetchedCount) };
     }
 
