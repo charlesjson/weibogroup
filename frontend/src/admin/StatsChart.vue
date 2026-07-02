@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { fetchJson } from '../utils/api';
 import type { Account, Group } from '../types';
 
@@ -17,6 +18,7 @@ const filterGroupId = ref('');
 const buckets = ref<Bucket[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
+const { t } = useI18n({ useScope: 'global' });
 
 const filteredGroups = computed(() =>
   filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
@@ -33,7 +35,7 @@ async function load() {
     buckets.value = data.buckets ?? [];
   } catch (err) {
     buckets.value = [];
-    errorMsg.value = err instanceof Error ? err.message : '加载统计失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.statsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -114,19 +116,19 @@ const hovered = ref<number | null>(null);
   <div class="stats-chart">
     <div class="chart-controls">
       <div class="period-switch">
-        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">按日</button>
-        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">按周</button>
-        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">按月</button>
+        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
+        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
+        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
       </div>
       <div class="filter-row">
         <select v-model="filterAccountId">
-          <option value="">全部账号</option>
+          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
           <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
             {{ a.screenName ?? a.label ?? a.accountId }}
           </option>
         </select>
         <select v-model="filterGroupId" :disabled="!filterAccountId">
-          <option value="">全部群组</option>
+          <option value="">{{ $t('admin.ui.allGroups') }}</option>
           <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
             {{ g.name }}
           </option>
@@ -135,9 +137,9 @@ const hovered = ref<number | null>(null);
     </div>
 
     <div class="chart-wrap">
-      <div v-if="loading" class="chart-loading">加载中…</div>
+      <div v-if="loading" class="chart-loading">{{ $t('common.loading') }}</div>
       <div v-else-if="errorMsg" class="chart-empty chart-error">{{ errorMsg }}</div>
-      <div v-else-if="!displayed.length" class="chart-empty">暂无数据</div>
+      <div v-else-if="!displayed.length" class="chart-empty">{{ $t('admin.ui.noData') }}</div>
       <svg v-else :viewBox="`0 0 ${W} ${H}`" class="chart-svg" preserveAspectRatio="xMidYMid meet">
         <!-- Y-axis grid lines + labels -->
         <g v-for="v in yTicks" :key="v">
@@ -194,8 +196,7 @@ const hovered = ref<number | null>(null);
     </div>
 
     <div v-if="displayed.length" class="chart-footer">
-      共 {{ displayed.reduce((s, b) => s + b.count, 0).toLocaleString() }} 条消息 ·
-      {{ displayed.length }} 个{{ period === 'daily' ? '天' : period === 'weekly' ? '周' : '月' }}
+      {{ $t('admin.ui.totalMessagesPeriod', { messages: displayed.reduce((s, b) => s + b.count, 0).toLocaleString(), count: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
     </div>
   </div>
 </template>

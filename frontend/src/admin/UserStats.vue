@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { fetchJson } from '../utils/api';
 import { formatTime, fallbackAvatar } from '../utils/format';
@@ -19,6 +20,7 @@ const filterGroupId = ref('');
 const users = ref<UserStat[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
+const { t } = useI18n({ useScope: 'global' });
 
 const filteredGroups = computed(() =>
   filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
@@ -37,7 +39,7 @@ async function load() {
     users.value = data.users ?? [];
   } catch (err) {
     users.value = [];
-    errorMsg.value = err instanceof Error ? err.message : '加载发言统计失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.userStatsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -46,7 +48,7 @@ async function load() {
 watch([filterAccountId, filterGroupId], load);
 
 function label(name: string | null, uid: string | null): string {
-  return name || uid || '未知';
+  return name || uid || t('admin.ui.unknown');
 }
 </script>
 
@@ -54,31 +56,31 @@ function label(name: string | null, uid: string | null): string {
   <div class="user-stats">
     <div class="controls">
       <select v-model="filterAccountId" class="filter-select">
-        <option value="">选择账号</option>
+        <option value="">{{ $t('admin.ui.selectAccount') }}</option>
         <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
           {{ a.screenName ?? a.label ?? a.accountId }}
         </option>
       </select>
       <select v-model="filterGroupId" class="filter-select" :disabled="!filterAccountId">
-        <option value="">全部群组</option>
+        <option value="">{{ $t('admin.ui.allGroups') }}</option>
         <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
       </select>
     </div>
 
-    <div v-if="!filterAccountId" class="empty">请选择账号查看发言统计</div>
-    <div v-else-if="loading" class="empty">加载中…</div>
+    <div v-if="!filterAccountId" class="empty">{{ $t('admin.ui.selectAccountForStats') }}</div>
+    <div v-else-if="loading" class="empty">{{ $t('common.loading') }}</div>
     <div v-else-if="errorMsg" class="empty error">{{ errorMsg }}</div>
-    <div v-else-if="!users.length" class="empty">暂无数据</div>
+    <div v-else-if="!users.length" class="empty">{{ $t('admin.ui.noData') }}</div>
     <div v-else class="table-wrap">
       <table class="stats-table">
         <thead>
           <tr>
             <th style="width:40px">#</th>
             <th style="width:36px"></th>
-            <th>用户</th>
+            <th>{{ $t('admin.ui.user') }}</th>
             <th>UID</th>
-            <th class="num">发言数</th>
-            <th>最后发言</th>
+            <th class="num">{{ $t('admin.ui.postCount') }}</th>
+            <th>{{ $t('admin.ui.lastPost') }}</th>
           </tr>
         </thead>
         <tbody>

@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { fetchJson } from '../utils/api';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
+const { t } = useI18n({ useScope: 'global' });
 
 interface Session {
   id: number;
@@ -27,16 +29,12 @@ const errorMsg = ref('');
 const busy = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-const STATUS_TEXT: Record<string, string> = {
-  pending: '正在启动浏览器…',
-  launching: '正在打开微博登录页…',
-  awaiting_scan: '请使用微博 App 扫描二维码',
-  awaiting_code: '请输入短信验证码',
-  success: '登录成功！',
-  failed: '登录失败',
-  expired: '会话超时',
-  canceled: '已取消',
-};
+const statusText = computed((): Record<string, string> => ({
+  pending: t('admin.ui.onboarding.pending'), launching: t('admin.ui.onboarding.launching'),
+  awaiting_scan: t('admin.ui.onboarding.awaitingScan'), awaiting_code: t('admin.ui.onboarding.awaitingCode'),
+  success: t('admin.ui.onboarding.success'), failed: t('admin.ui.onboarding.failed'),
+  expired: t('admin.ui.onboarding.expired'), canceled: t('admin.ui.onboarding.canceled'),
+}));
 
 function stopPolling(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -64,7 +62,7 @@ async function startPolling(id: number): Promise<void> {
         emit('added', data.session.accountId);
       } else if (['failed', 'expired', 'canceled'].includes(data.session.status)) {
         stopPolling();
-        errorMsg.value = data.session.error || STATUS_TEXT[data.session.status] || '登录失败';
+        errorMsg.value = data.session.error || statusText.value[data.session.status] || t('admin.ui.onboarding.failed');
       }
     } catch (err) {
       errorMsg.value = err instanceof Error ? err.message : String(err);
@@ -90,7 +88,7 @@ async function beginQr(): Promise<void> {
 }
 
 async function beginSms(): Promise<void> {
-  if (!/^\d{6,20}$/.test(phone.value.trim())) { errorMsg.value = '请输入有效的手机号'; return; }
+  if (!/^\d{6,20}$/.test(phone.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidPhone'); return; }
   busy.value = true; errorMsg.value = '';
   try {
     const data = await fetchJson<{ session: Session }>('/api/admin/onboarding', {
@@ -108,7 +106,7 @@ async function beginSms(): Promise<void> {
 }
 
 async function submitCode(): Promise<void> {
-  if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) { errorMsg.value = '请输入验证码'; return; }
+  if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidCode'); return; }
   busy.value = true; errorMsg.value = '';
   try {
     await fetchJson(`/api/admin/onboarding/${session.value.id}/code`, {
@@ -137,29 +135,29 @@ onBeforeUnmount(stopPolling);
 
 <template>
   <div v-if="open" class="modal-overlay" @click.self="close">
-    <div class="modal" role="dialog" aria-modal="true" aria-label="添加账号">
+    <div class="modal" role="dialog" aria-modal="true" :aria-label="$t('admin.ui.onboarding.title')">
       <header class="modal-head">
-        <h2>添加微博账号</h2>
-        <button class="icon-btn" aria-label="关闭" @click="close">✕</button>
+        <h2>{{ $t('admin.ui.onboarding.title') }}</h2>
+        <button class="icon-btn" :aria-label="$t('common.close')" @click="close">✕</button>
       </header>
 
       <div class="modal-body">
         <!-- Step 1: choose method -->
         <template v-if="step === 'choose'">
           <label class="field">
-            <span class="field-label">备注（可选）</span>
-            <input v-model="label" placeholder="给这个账号起个名字" />
+            <span class="field-label">{{ $t('admin.ui.onboarding.label') }}</span>
+            <input v-model="label" :placeholder="$t('admin.ui.onboarding.labelPlaceholder')" />
           </label>
           <div class="method-grid">
             <button class="method-card" :disabled="busy" @click="beginQr">
               <div class="method-icon">▦</div>
-              <div class="method-title">扫码登录</div>
-              <div class="method-sub">用微博 App 扫码，最省事</div>
+              <div class="method-title">{{ $t('admin.ui.onboarding.qrLogin') }}</div>
+              <div class="method-sub">{{ $t('admin.ui.onboarding.qrHelp') }}</div>
             </button>
             <button class="method-card" :disabled="busy" @click="step = 'sms-phone'">
               <div class="method-icon">✉</div>
-              <div class="method-title">短信验证码</div>
-              <div class="method-sub">手机号 + 验证码登录</div>
+              <div class="method-title">{{ $t('admin.ui.onboarding.smsLogin') }}</div>
+              <div class="method-sub">{{ $t('admin.ui.onboarding.smsHelp') }}</div>
             </button>
           </div>
         </template>
@@ -167,12 +165,12 @@ onBeforeUnmount(stopPolling);
         <!-- Step 2: SMS phone entry -->
         <template v-else-if="step === 'sms-phone'">
           <label class="field">
-            <span class="field-label">手机号</span>
-            <input v-model="phone" inputmode="numeric" placeholder="11 位手机号" />
+            <span class="field-label">{{ $t('admin.ui.onboarding.phone') }}</span>
+            <input v-model="phone" inputmode="numeric" :placeholder="$t('admin.ui.onboarding.phonePlaceholder')" />
           </label>
           <div class="row-actions">
-            <button class="ghost-btn" @click="step = 'choose'">返回</button>
-            <button class="primary-btn" :disabled="busy" @click="beginSms">发送验证码</button>
+            <button class="ghost-btn" @click="step = 'choose'">{{ $t('admin.ui.onboarding.back') }}</button>
+            <button class="primary-btn" :disabled="busy" @click="beginSms">{{ $t('admin.ui.onboarding.sendCode') }}</button>
           </div>
         </template>
 
@@ -180,20 +178,20 @@ onBeforeUnmount(stopPolling);
         <template v-else>
           <div class="progress">
             <div class="status-line" :class="{ ok: session?.status === 'success' }">
-              {{ STATUS_TEXT[session?.status ?? ''] ?? session?.status }}
+              {{ statusText[session?.status ?? ''] ?? session?.status }}
             </div>
 
             <div v-if="session?.mode === 'qr' && session?.qrImage && session.status === 'awaiting_scan'" class="qr-wrap">
-              <img :src="session.qrImage" alt="登录二维码" class="qr-img" />
-              <p class="qr-hint">打开微博 App → 扫一扫</p>
+              <img :src="session.qrImage" :alt="$t('admin.ui.onboarding.qrAlt')" class="qr-img" />
+              <p class="qr-hint">{{ $t('admin.ui.onboarding.qrHint') }}</p>
             </div>
 
             <div v-else-if="session?.status === 'awaiting_code'" class="code-wrap">
               <label class="field">
-                <span class="field-label">短信验证码</span>
-                <input v-model="code" inputmode="numeric" placeholder="收到的验证码" />
+                <span class="field-label">{{ $t('admin.ui.onboarding.code') }}</span>
+                <input v-model="code" inputmode="numeric" :placeholder="$t('admin.ui.onboarding.codePlaceholder')" />
               </label>
-              <button class="primary-btn" :disabled="busy" @click="submitCode">提交验证码</button>
+              <button class="primary-btn" :disabled="busy" @click="submitCode">{{ $t('admin.ui.onboarding.submitCode') }}</button>
             </div>
 
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
@@ -237,7 +235,7 @@ input {
   background: var(--color-panel); color: var(--color-ink);
   padding: 9px 11px; outline: none; font-size: 14px;
 }
-input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px rgb(15 107 92 / 10%); }
+input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent); }
 
 .method-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .method-card {
@@ -253,8 +251,8 @@ input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px rgb(15 10
 
 .row-actions { display: flex; justify-content: space-between; gap: 10px; }
 .primary-btn {
-  border: none; border-radius: 8px; background: var(--color-accent);
-  color: var(--color-accent-ink); padding: 9px 16px; font-weight: 600; cursor: pointer;
+  border: none; border-radius: 7px; background: var(--color-ink);
+  color: var(--color-panel); padding: 9px 16px; font-weight: 500; cursor: pointer;
 }
 .primary-btn:disabled { opacity: 0.6; cursor: default; }
 .ghost-btn {
@@ -264,7 +262,7 @@ input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px rgb(15 10
 
 .progress { display: grid; gap: 14px; justify-items: center; padding: 8px 0; }
 .status-line { font-size: 14px; font-weight: 600; color: var(--color-ink); }
-.status-line.ok { color: var(--color-accent); }
+.status-line.ok { color: var(--color-ok); }
 .qr-wrap { display: grid; gap: 8px; justify-items: center; }
 .qr-img { width: 200px; height: 200px; border: 1px solid var(--color-line); border-radius: 10px; background: #fff; }
 .qr-hint { font-size: 12px; color: var(--color-muted); }

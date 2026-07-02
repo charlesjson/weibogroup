@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { fetchJson } from '../utils/api';
 import type { Account, Group } from '../types';
 
@@ -19,6 +20,7 @@ const buckets = ref<Bucket[]>([]);
 const loading = ref(false);
 const searched = ref(false);
 const errorMsg = ref('');
+const { t } = useI18n({ useScope: 'global' });
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 const filteredGroups = computed(() =>
@@ -40,7 +42,7 @@ async function load() {
     buckets.value = data.buckets ?? [];
   } catch (err) {
     buckets.value = [];
-    errorMsg.value = err instanceof Error ? err.message : '加载关键词趋势失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.keywordStatsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -126,24 +128,24 @@ const hovered = ref<number | null>(null);
           v-model="keyword"
           class="kw-input"
           type="text"
-          placeholder="输入关键词搜索趋势…"
+          :placeholder="$t('admin.ui.searchKeyword')"
           @input="onKeywordInput"
         />
       </div>
       <div class="period-switch">
-        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">按日</button>
-        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">按周</button>
-        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">按月</button>
+        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
+        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
+        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
       </div>
       <div class="filter-row">
         <select v-model="filterAccountId">
-          <option value="">全部账号</option>
+          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
           <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
             {{ a.screenName ?? a.label ?? a.accountId }}
           </option>
         </select>
         <select v-model="filterGroupId" :disabled="!filterAccountId">
-          <option value="">全部群组</option>
+          <option value="">{{ $t('admin.ui.allGroups') }}</option>
           <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
             {{ g.name }}
           </option>
@@ -152,10 +154,10 @@ const hovered = ref<number | null>(null);
     </div>
 
     <div class="chart-wrap">
-      <div v-if="!keyword.trim()" class="chart-empty">输入关键词后显示趋势图</div>
-      <div v-else-if="loading" class="chart-empty">搜索中…</div>
+      <div v-if="!keyword.trim()" class="chart-empty">{{ $t('admin.ui.searchKeywordEmpty') }}</div>
+      <div v-else-if="loading" class="chart-empty">{{ $t('admin.ui.searching') }}</div>
       <div v-else-if="errorMsg" class="chart-empty chart-error">{{ errorMsg }}</div>
-      <div v-else-if="searched && !displayed.length" class="chart-empty">未找到包含「{{ keyword }}」的消息</div>
+      <div v-else-if="searched && !displayed.length" class="chart-empty">{{ $t('admin.ui.keywordNoMatches', { keyword }) }}</div>
       <svg v-else-if="displayed.length" :viewBox="`0 0 ${W} ${H}`" class="chart-svg" preserveAspectRatio="xMidYMid meet">
         <g v-for="v in yTicks" :key="v">
           <line :x1="ML" :y1="yPos(v)" :x2="W - MR" :y2="yPos(v)" stroke="var(--color-chart-grid)" stroke-width="1" />
@@ -197,8 +199,7 @@ const hovered = ref<number | null>(null);
     </div>
 
     <div v-if="displayed.length" class="chart-footer">
-      「{{ keyword }}」共出现 {{ displayed.reduce((s, b) => s + b.count, 0).toLocaleString() }} 次 ·
-      {{ displayed.length }} 个{{ period === 'daily' ? '天' : period === 'weekly' ? '周' : '月' }}
+      {{ $t('admin.ui.keywordPeriodTotal', { keyword, count: displayed.reduce((s, b) => s + b.count, 0).toLocaleString(), periods: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
     </div>
   </div>
 </template>

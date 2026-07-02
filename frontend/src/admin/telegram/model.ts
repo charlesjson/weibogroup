@@ -1,6 +1,7 @@
 // Entity shapes + pure helpers for the Telegram admin section. Extracted from
 // the former 1000-line TelegramConfig.vue so the parsing/formatting rules are
 // unit-testable and shared by the split components.
+import { translate } from '../../i18n';
 
 export interface BotEntry {
   id: number;
@@ -50,8 +51,12 @@ export interface JobEntry {
   alertJson: string;
 }
 
-export const DEFAULT_TEMPLATE =
-  '🔔 <b>{{keywords}}</b>\n\n<b>发送者：</b>{{sender}}\n<b>群组：</b>{{group}}\n<b>时间：</b>{{time}}\n\n{{content}}';
+export function defaultTemplate(): string {
+  const sender = translate('admin.ui.telegramTemplateSenderSafe');
+  const group = translate('admin.ui.telegramTemplateGroupSafe');
+  const time = translate('admin.ui.telegramTemplateTimeSafe');
+  return `🔔 <b>{{keywords}}</b>\n\n<b>${sender}:</b> {{sender}}\n<b>${group}:</b> {{group}}\n<b>${time}:</b> {{time}}\n\n{{content}}`;
+}
 
 export function splitMultiValue(value: string): string[] {
   return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
@@ -116,6 +121,27 @@ export function composeRouteConditions(route: RouteEntry): string {
   return items.join('\n');
 }
 
+/** Split a stored allowlist string into displayable entries (ids / @usernames). */
+export function parseAllowlistEntries(raw: string): string[] {
+  return dedupe(String(raw ?? '').split(/[\s,]+/));
+}
+
+/**
+ * A valid entry is a numeric chat/user id (groups are negative) or a Telegram
+ * username — letters/digits/underscores, with or without the leading `@`.
+ */
+export function isValidAllowlistEntry(entry: string): boolean {
+  const t = entry.trim();
+  return /^-?\d+$/.test(t) || /^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(t);
+}
+
+/** Normalize for display/storage: usernames get their `@` back, ids stay as-is. */
+export function normalizeAllowlistEntry(entry: string): string {
+  const t = entry.trim();
+  if (/^-?\d+$/.test(t)) return t;
+  return `@${t.replace(/^@/, '')}`;
+}
+
 export function formatTime(epoch: number): string {
   const d = new Date(epoch * 1000);
   const pad = (value: number) => String(value).padStart(2, '0');
@@ -126,24 +152,24 @@ export function summarize(value: string, emptyText: string): string {
   const items = splitMultiValue(value);
   if (!items.length) return emptyText;
   if (items.length === 1) return items[0];
-  return `${items[0]} 等 ${items.length} 项`;
+  return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
 }
 
 export function summarizeConditions(route: RouteEntry): string {
   const items = splitMultiValue(composeRouteConditions(route));
-  if (!items.length) return '仅全局关键词';
+  if (!items.length) return translate('admin.ui.telegram.globalKeywordsOnly');
   if (items.length === 1) return items[0];
-  return `${items[0]} 等 ${items.length} 项`;
+  return translate('admin.ui.telegram.multipleItems', { first: items[0], count: items.length });
 }
 
 export function jobSummary(job: JobEntry): string {
   try {
     const payload = JSON.parse(job.alertJson) as { senderName?: string; groupName?: string; content?: string };
-    const sender = payload.senderName || '未知发送人';
-    const group = payload.groupName || '未知群组';
+    const sender = payload.senderName || translate('common.unknownSender');
+    const group = payload.groupName || translate('admin.ui.telegram.unknownGroup');
     const content = String(payload.content || '').replace(/\s+/g, ' ').trim();
-    return `${sender} · ${group} · ${content.slice(0, 48) || '空消息'}`;
+    return `${sender} · ${group} · ${content.slice(0, 48) || translate('admin.ui.telegram.emptyMessage')}`;
   } catch {
-    return '无法解析告警载荷';
+    return translate('admin.ui.telegram.parseFailed');
   }
 }

@@ -76,19 +76,19 @@ async function load() {
   <div class="wordcloud-view">
     <div class="controls">
       <select v-model="filterAccountId">
-        <option value="">全部账号</option>
+        <option value="">{{ $t('admin.ui.allAccounts') }}</option>
         <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">{{ a.screenName || a.label || a.accountId }}</option>
       </select>
       <select v-model="filterGroupId" :disabled="!filterAccountId">
-        <option value="">全部群</option>
+        <option value="">{{ $t('admin.ui.allGroups') }}</option>
         <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
       </select>
       <input type="date" v-model="fromDate" />
       <span class="sep">→</span>
       <input type="date" v-model="toDate" />
-      <button class="btn-sm" @click="setToday">今天</button>
-      <button class="btn-sm" @click="setWeek">近7天</button>
-      <button class="btn-primary" @click="load" :disabled="loading">{{ loading ? '分析中...' : '生成词云' }}</button>
+      <button class="btn-sm" @click="setToday">{{ $t('admin.ui.today') }}</button>
+      <button class="btn-sm" @click="setWeek">{{ $t('admin.ui.last7Days') }}</button>
+      <button class="btn-primary" @click="load" :disabled="loading">{{ loading ? $t('admin.ui.analyze') : $t('admin.ui.generateWordCloud') }}</button>
     </div>
 
     <div v-if="errorMsg" class="error">{{ errorMsg }}</div>
@@ -98,10 +98,10 @@ async function load() {
         v-for="w in words" :key="w.text"
         :style="wordStyle(w)"
         class="word"
-        :title="`${w.text}: ${w.count} 次`"
+        :title="$t('admin.ui.wordCount', { word: w.text, count: w.count })"
       >{{ w.text }}</span>
     </div>
-    <div v-else-if="!loading" class="empty">选择一个日期范围，点击"生成词云"</div>
+    <div v-else-if="!loading" class="empty">{{ $t('admin.ui.wordCloudEmpty') }}</div>
   </div>
 </template>
 
@@ -119,7 +119,7 @@ async function load() {
 }
 .btn-primary {
   padding: 4px 16px; border: none; border-radius: 4px;
-  background: var(--color-accent); color: var(--color-accent-ink); cursor: pointer; font-size: 13px;
+  background: var(--color-ink); color: var(--color-panel); cursor: pointer; font-size: 13px;
 }
 .btn-primary:disabled { opacity: 0.5; }
 .error { color: var(--color-danger); margin-bottom: 12px; }

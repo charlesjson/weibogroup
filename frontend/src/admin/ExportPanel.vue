@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 
 const props = defineProps<{
   accounts: Account[];
   groupsByAccount: Map<string, Group[]>;
 }>();
+const { t } = useI18n({ useScope: 'global' });
 
 const accountId = ref('');
 const groupId = ref('');
@@ -30,14 +32,14 @@ function buildUrl() {
 
 async function onDownload() {
   if (!accountId.value || !groupId.value) {
-    feedback.value = '请选择账号和群组';
+    feedback.value = t('admin.ui.exportRequired');
     return;
   }
   feedback.value = '';
   downloading.value = true;
   try {
     const res = await fetch(buildUrl());
-    if (!res.ok) { feedback.value = `下载失败 (${res.status})`; return; }
+    if (!res.ok) { feedback.value = t('admin.ui.downloadFailed', { status: res.status }); return; }
     const blob = await res.blob();
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
@@ -46,9 +48,9 @@ async function onDownload() {
     a.download = match ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, '')) : `export.${format.value}`;
     a.click();
     URL.revokeObjectURL(a.href);
-    feedback.value = '导出成功';
+    feedback.value = t('admin.ui.exportSuccess');
   } catch {
-    feedback.value = '网络错误，请重试';
+    feedback.value = t('admin.ui.networkError');
   } finally {
     downloading.value = false;
   }
@@ -57,32 +59,32 @@ async function onDownload() {
 
 <template>
   <div class="export-panel">
-    <div class="panel-title">导出消息</div>
+    <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
 
     <div class="form-grid">
-      <label class="form-label">账号</label>
+      <label class="form-label">{{ $t('admin.ui.accountSection') }}</label>
       <select v-model="accountId" class="form-select">
-        <option value="">请选择账号</option>
+        <option value="">{{ $t('admin.ui.selectAccount') }}</option>
         <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
           {{ a.screenName ?? a.label ?? a.accountId }}
         </option>
       </select>
 
-      <label class="form-label">群组</label>
+      <label class="form-label">{{ $t('admin.ui.groupSection') }}</label>
       <select v-model="groupId" class="form-select" :disabled="!accountId">
-        <option value="">请选择群组</option>
+        <option value="">{{ $t('admin.ui.selectGroup') }}</option>
         <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
           {{ g.name }}
         </option>
       </select>
 
-      <label class="form-label">开始日期</label>
-      <input v-model="fromDate" type="date" class="form-input" placeholder="不限" />
+      <label class="form-label">{{ $t('admin.ui.fromDate') }}</label>
+      <input v-model="fromDate" type="date" class="form-input" :placeholder="$t('admin.ui.unlimited')" />
 
-      <label class="form-label">结束日期</label>
-      <input v-model="toDate" type="date" class="form-input" :min="fromDate || undefined" placeholder="不限" />
+      <label class="form-label">{{ $t('admin.ui.toDate') }}</label>
+      <input v-model="toDate" type="date" class="form-input" :min="fromDate || undefined" :placeholder="$t('admin.ui.unlimited')" />
 
-      <label class="form-label">格式</label>
+      <label class="form-label">{{ $t('admin.ui.format') }}</label>
       <div class="format-switch">
         <button :class="{ active: format === 'xlsx' }" @click="format = 'xlsx'">
           Excel (.xlsx)
@@ -102,16 +104,15 @@ async function onDownload() {
         :disabled="!accountId || !groupId || downloading"
         @click="onDownload"
       >
-        {{ downloading ? '导出中…' : `下载 ${format.toUpperCase()}` }}
+        {{ downloading ? $t('admin.ui.exporting') : $t('admin.ui.downloadFormat', { format: format.toUpperCase() }) }}
       </button>
-      <span v-if="feedback" class="feedback" :class="{ error: feedback.startsWith('下载失败') || feedback.startsWith('网络') }">
+      <span v-if="feedback" class="feedback" :class="{ error: feedback === $t('admin.ui.networkError') || feedback.startsWith($t('admin.ui.downloadFailed', { status: '' }).replace('()', '')) }">
         {{ feedback }}
       </span>
     </div>
 
     <div class="export-hint">
-      导出字段：消息ID、时间、发送者UID、发送者昵称、消息类型、内容。
-      Excel 格式可直接用 Microsoft Excel / WPS 打开；CSV 为 UTF-8 编码。
+      {{ $t('admin.ui.exportHint') }}
     </div>
   </div>
 </template>
@@ -186,16 +187,16 @@ async function onDownload() {
 
 .download-btn {
   border: none;
-  border-radius: 8px;
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
+  border-radius: 7px;
+  background: var(--color-ink);
+  color: var(--color-panel);
   padding: 8px 20px;
   font-size: 13px;
-  font-weight: 600;
-  transition: background 140ms;
+  font-weight: 500;
+  transition: opacity 140ms;
 }
 
-.download-btn:hover:not(:disabled) { background: var(--color-accent-h); }
+.download-btn:hover:not(:disabled) { opacity: 0.85; }
 .download-btn:disabled { opacity: 0.5; }
 
 .feedback {

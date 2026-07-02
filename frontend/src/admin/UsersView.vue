@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account, Group, UserProfile } from '../types';
 import { fetchJson } from '../utils/api';
 import { formatTime, fallbackAvatar } from '../utils/format';
@@ -19,6 +20,7 @@ const PAGE = 100;
 const loading = ref(false);
 const errorMsg = ref('');
 const selectedProfile = ref<UserProfile | null>(null);
+const { t, locale } = useI18n({ useScope: 'global' });
 
 watch(selectedAccountId, async (id) => {
   selectedGroupId.value = '';
@@ -50,7 +52,7 @@ async function loadUsers(): Promise<void> {
   } catch (err) {
     users.value = [];
     total.value = 0;
-    errorMsg.value = err instanceof Error ? err.message : '加载用户数据失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.usersLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -70,15 +72,14 @@ const filtered = computed(() => {
 });
 
 function genderLabel(g: string | undefined): string {
-  if (g === 'm') return '男';
-  if (g === 'f') return '女';
+  if (g === 'm') return t('admin.ui.male');
+  if (g === 'f') return t('admin.ui.female');
   return '-';
 }
 
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
-  return String(n);
+  return new Intl.NumberFormat(locale.value, { notation: n >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
 }
 </script>
 
@@ -87,47 +88,41 @@ function fmt(n: number | undefined): string {
     <div class="users-toolbar">
       <div class="filters">
         <select v-model="selectedAccountId" class="filter-select">
-          <option value="">全部账号</option>
+          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
           <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
             {{ a.screenName ?? a.label ?? a.accountId }}
           </option>
         </select>
         <select v-model="selectedGroupId" class="filter-select" :disabled="!selectedAccountId">
-          <option value="">全部群组</option>
+          <option value="">{{ $t('admin.ui.allGroups') }}</option>
           <option v-for="g in groups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
         </select>
         <input
           v-model="searchQuery"
           type="search"
-          placeholder="搜索昵称 / UID / 地区…"
+          :placeholder="$t('admin.ui.searchUsers')"
           class="search-input"
         />
       </div>
       <div class="pager">
-        <span class="pager-info">{{ searchQuery.trim() ? `${filtered.length} / ${total}` : `共 ${total}` }} 条</span>
+        <span class="pager-info">{{ searchQuery.trim() ? $t('admin.ui.resultCount', { filtered: filtered.length, total }) : $t('admin.ui.totalItems', { count: total }) }}</span>
         <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
         <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
         <button :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
       </div>
     </div>
 
-    <div v-if="loading" class="loading-state">加载中…</div>
+    <div v-if="loading" class="loading-state">{{ $t('common.loading') }}</div>
     <div v-else-if="errorMsg" class="empty-state error-state">{{ errorMsg }}</div>
-    <div v-else-if="!filtered.length" class="empty-state">暂无用户数据</div>
+    <div v-else-if="!filtered.length" class="empty-state">{{ $t('admin.ui.noData') }}</div>
     <div v-else class="users-table-wrap">
       <table class="users-table">
         <thead>
           <tr>
             <th style="width:40px"></th>
-            <th>昵称</th>
+            <th>{{ $t('admin.ui.nickname') }}</th>
             <th>UID</th>
-            <th>性别</th>
-            <th>地区</th>
-            <th>关注</th>
-            <th>粉丝</th>
-            <th>等级</th>
-            <th>认证</th>
-            <th>抓取时间</th>
+            <th>{{ $t('admin.ui.gender') }}</th><th>{{ $t('admin.ui.location') }}</th><th>{{ $t('admin.ui.following') }}</th><th>{{ $t('admin.ui.followersLabel') }}</th><th>{{ $t('admin.ui.level') }}</th><th>{{ $t('admin.ui.verified') }}</th><th>{{ $t('admin.ui.collectedAt') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -155,7 +150,7 @@ function fmt(n: number | undefined): string {
             <td>{{ fmt(u.followersCount) }}</td>
             <td>{{ u.weiboLevel != null ? `Lv.${u.weiboLevel}` : '-' }}</td>
             <td>
-              <span v-if="u.verified" class="verified-badge">已认证</span>
+              <span v-if="u.verified" class="verified-badge">{{ $t('admin.ui.verifiedBadge') }}</span>
               <span v-else class="unverified">-</span>
             </td>
             <td class="time-cell">{{ u.scrapedAt ? formatTime(u.scrapedAt) : '-' }}</td>

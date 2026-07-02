@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { UserProfile } from '../types';
 import { fetchJson } from '../utils/api';
 import { fallbackAvatar } from '../utils/format';
@@ -15,6 +16,7 @@ const offset = ref(0);
 const loading = ref(false);
 const errorMsg = ref('');
 const selectedProfile = ref<UserProfile | null>(null);
+const { t } = useI18n({ useScope: 'global' });
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -29,7 +31,7 @@ async function load(): Promise<void> {
   } catch (err) {
     members.value = [];
     total.value = 0;
-    errorMsg.value = err instanceof Error ? err.message : '加载群成员失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.membersLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -50,7 +52,7 @@ function genderIcon(g: string | undefined): string {
 <template>
   <div class="members-panel">
     <div class="panel-head">
-      <span class="panel-title">{{ groupName }} · {{ total }} 位成员</span>
+      <span class="panel-title">{{ $t('admin.ui.membersCount', { group: groupName, count: total }) }}</span>
       <div class="panel-pager">
         <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
         <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
@@ -58,9 +60,9 @@ function genderIcon(g: string | undefined): string {
       </div>
     </div>
 
-    <div v-if="loading" class="panel-loading">加载中…</div>
+    <div v-if="loading" class="panel-loading">{{ $t('common.loading') }}</div>
     <div v-else-if="errorMsg" class="panel-empty panel-error">{{ errorMsg }}</div>
-    <div v-else-if="!members.length" class="panel-empty">暂无成员数据，等待采集器抓取</div>
+    <div v-else-if="!members.length" class="panel-empty">{{ $t('admin.ui.membersEmpty') }}</div>
     <div v-else class="member-table">
       <div
         v-for="m in members"
@@ -81,7 +83,7 @@ function genderIcon(g: string | undefined): string {
         <div class="member-meta">
           <span v-if="m.location" class="meta-tag">{{ m.location }}</span>
           <span v-if="m.weiboLevel != null" class="meta-tag">Lv.{{ m.weiboLevel }}</span>
-          <span v-if="m.followersCount != null" class="meta-tag">{{ m.followersCount >= 10000 ? `${(m.followersCount / 10000).toFixed(1)}万粉` : `${m.followersCount}粉` }}</span>
+          <span v-if="m.followersCount != null" class="meta-tag">{{ m.followersCount >= 10000 ? $t('admin.ui.tenThousandsFollowers', { count: (m.followersCount / 10000).toFixed(1) }) : $t('admin.ui.followers', { count: m.followersCount }) }}</span>
         </div>
       </div>
     </div>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account } from '../../types';
 import { resolveChatTarget } from '../../utils/telegram';
 import { createRoute, updateRoute, type RoutePayload } from '../../api/telegram';
 import {
-  DEFAULT_TEMPLATE,
+  defaultTemplate,
   composeRouteConditions,
   joinMultiValue,
   parseRouteConditionsInput,
@@ -28,25 +29,26 @@ const emit = defineEmits<{
 const label = ref('');
 const targetChats = ref('');
 const conditions = ref('');
-const template = ref(DEFAULT_TEMPLATE);
+const template = ref(defaultTemplate());
 const enabled = ref(true);
 const filterAccounts = ref<string[]>([]);
 const filterGroups = ref('');
 const advancedOpen = ref(false);
 const saving = ref(false);
 const fieldId = computed(() => props.route ? `route-${props.route.id}` : `bot-${props.botId}-new-route`);
+const { t } = useI18n({ useScope: 'global' });
 
 function resetFrom(route: RouteEntry | null): void {
   label.value = route?.label ?? '';
   targetChats.value = route?.targetChats ?? '';
   conditions.value = route ? composeRouteConditions(route) : '';
-  template.value = route?.messageTemplate || DEFAULT_TEMPLATE;
+  template.value = route?.messageTemplate || defaultTemplate();
   enabled.value = route ? route.enabled === 1 : true;
   filterAccounts.value = route ? splitMultiValue(route.filterAccounts) : [];
   filterGroups.value = route?.filterGroups || '';
   // Auto-expand advanced options only when this route actually uses them.
   advancedOpen.value = Boolean(route && (
-    (route.messageTemplate && route.messageTemplate !== DEFAULT_TEMPLATE)
+    (route.messageTemplate && route.messageTemplate !== defaultTemplate())
     || route.filterAccounts
     || route.filterGroups
   ));
@@ -69,11 +71,11 @@ const targetWarnings = computed(() => targetPreview.value.filter((t) => !t.chatI
 
 async function save(): Promise<void> {
   if (!label.value.trim()) {
-    emit('feedback', '请输入规则名称');
+    emit('feedback', t('admin.ui.telegram.routeNameRequired'));
     return;
   }
   if (!splitMultiValue(targetChats.value).length) {
-    emit('feedback', '请至少配置一个推送目标群组或频道');
+    emit('feedback', t('admin.ui.telegram.destinationRequired'));
     return;
   }
   saving.value = true;
@@ -93,10 +95,10 @@ async function save(): Promise<void> {
     };
     if (props.route) await updateRoute(props.route.id, payload);
     else await createRoute(payload);
-    emit('feedback', '规则已保存');
+    emit('feedback', t('admin.ui.telegram.routeSaved'));
     emit('saved');
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '保存规则失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.saveRouteFailed'));
   } finally {
     saving.value = false;
   }
@@ -105,60 +107,60 @@ async function save(): Promise<void> {
 
 <template>
   <div class="editor">
-    <div class="panel-title">{{ route ? '编辑规则' : '新增规则' }}</div>
+    <div class="panel-title">{{ route ? $t('admin.ui.telegram.editRouteTitle') : $t('admin.ui.telegram.addRouteTitle') }}</div>
     <div class="editor-grid">
-      <label class="field-label" :for="`${fieldId}-label`">规则名称</label>
+      <label class="field-label" :for="`${fieldId}-label`">{{ $t('admin.ui.telegram.routeName') }}</label>
       <div class="field-body">
         <div class="row field-inline">
-          <input :id="`${fieldId}-label`" v-model="label" class="tg-input wide" placeholder="例如：苹果频道 / 指定人监控" />
-          <label class="checkbox"><input v-model="enabled" type="checkbox" /> 启用规则</label>
+          <input :id="`${fieldId}-label`" v-model="label" class="tg-input wide" :placeholder="$t('admin.ui.telegram.routeNamePlaceholder')" />
+          <label class="checkbox"><input v-model="enabled" type="checkbox" /> {{ $t('admin.ui.telegram.enableRoute') }}</label>
         </div>
       </div>
 
-      <label class="field-label" :for="`${fieldId}-targets`">推送目标</label>
+      <label class="field-label" :for="`${fieldId}-targets`">{{ $t('admin.ui.telegram.destinations') }}</label>
       <div class="field-body">
         <textarea
           :id="`${fieldId}-targets`"
           v-model="targetChats"
           class="tg-input area"
-          placeholder="每行一个目标，支持：&#10;  https://t.me/mychannel&#10;  @mychannel&#10;  -1001234567890&#10;  客服群 (from t.me/mychannel)"
+          :placeholder="$t('admin.ui.telegramDestinationsPlaceholderSafe')"
         ></textarea>
         <div v-if="targetPreview.length" class="target-preview">
           <div v-if="targetDeliverable.length" class="preview-line ok">
-            <strong>将推送到 {{ targetDeliverable.length }} 个目标：</strong>
+            <strong>{{ $t('admin.ui.telegram.destinationPreview', { count: targetDeliverable.length }) }}</strong>
             <span v-for="(t, i) in targetDeliverable" :key="`ok-${i}`" class="chip">{{ t.chatId }}</span>
           </div>
           <div v-for="(t, i) in targetWarnings" :key="`warn-${i}`" class="preview-line warn">
             ⚠️ 「{{ t.raw }}」{{ t.warning }}
           </div>
         </div>
-        <div class="muted">t.me 链接 / @频道 / 数字 chat id，可加备注。Bot 需已在目标群/频道内；给用户推送需数字 id 且对方先 /start。</div>
+        <div class="muted">{{ $t('admin.ui.telegramDestinationHelpSafe') }}</div>
       </div>
 
-      <label class="field-label" :for="`${fieldId}-conditions`">命中条件</label>
+      <label class="field-label" :for="`${fieldId}-conditions`">{{ $t('admin.ui.telegram.matchConditions') }}</label>
       <div class="field-body">
         <textarea
           :id="`${fieldId}-conditions`"
           v-model="conditions"
           class="tg-input area"
-          placeholder="每行一个：关键词，或 from:8014516591 / from:昵称 监控指定发言人。留空只响应全局关键词。"
+          :placeholder="$t('admin.ui.telegram.conditionsPlaceholder')"
         ></textarea>
       </div>
 
       <div class="field-label"></div>
       <div class="field-body">
         <button type="button" class="link-toggle" @click="advancedOpen = !advancedOpen">
-          {{ advancedOpen ? '▾' : '▸' }} 高级选项（消息模板、限定账号/群组）
+          {{ advancedOpen ? '▾' : '▸' }} {{ $t('admin.ui.telegram.advancedOptions') }}
         </button>
       </div>
 
       <template v-if="advancedOpen">
-        <label class="field-label" :for="`${fieldId}-template`">消息模板</label>
+        <label class="field-label" :for="`${fieldId}-template`">{{ $t('admin.ui.telegram.messageTemplate') }}</label>
         <div class="field-body">
-          <textarea :id="`${fieldId}-template`" v-model="template" class="tg-input area" placeholder="消息模板"></textarea>
+          <textarea :id="`${fieldId}-template`" v-model="template" class="tg-input area" :placeholder="$t('admin.ui.telegram.messageTemplate')"></textarea>
         </div>
 
-        <label class="field-label" :for="`${fieldId}-accounts`">限定账号</label>
+        <label class="field-label" :for="`${fieldId}-accounts`">{{ $t('admin.ui.telegram.filterAccounts') }}</label>
         <div class="field-body">
           <select :id="`${fieldId}-accounts`" v-model="filterAccounts" class="tg-input area-select" multiple>
             <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
@@ -167,15 +169,15 @@ async function save(): Promise<void> {
           </select>
         </div>
 
-        <label class="field-label" :for="`${fieldId}-groups`">限定群组</label>
+        <label class="field-label" :for="`${fieldId}-groups`">{{ $t('admin.ui.telegram.filterGroups') }}</label>
         <div class="field-body">
-          <input :id="`${fieldId}-groups`" v-model="filterGroups" class="tg-input" placeholder="群名，逗号或换行分隔" />
+          <input :id="`${fieldId}-groups`" v-model="filterGroups" class="tg-input" :placeholder="$t('admin.ui.telegram.groupsPlaceholder')" />
         </div>
       </template>
     </div>
     <div class="row actions">
-      <button class="tg-btn" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存规则' }}</button>
-      <button class="tg-btn ghost" @click="emit('cancel')">取消</button>
+      <button class="tg-btn" :disabled="saving" @click="save">{{ saving ? $t('admin.ui.telegram.saving') : $t('admin.ui.telegram.saveRoute') }}</button>
+      <button class="tg-btn ghost" @click="emit('cancel')">{{ $t('admin.ui.telegram.cancel') }}</button>
     </div>
   </div>
 </template>

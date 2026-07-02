@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ account: Account; groups: Group[]; selected: boolean }>();
 const emit = defineEmits<{ (e: 'select'): void }>();
+const { t } = useI18n({ useScope: 'global' });
 
 const displayName = computed(
   () => props.account.screenName ?? props.account.label ?? props.account.accountId,
@@ -19,9 +21,9 @@ const trackedCount = computed(() => props.groups.filter((g) => Number(g.tracked)
 const activeCount = computed(() => props.groups.filter((g) => Number(g.tracked) && g.active).length);
 
 const status = computed(() => {
-  if (activeCount.value > 0) return { cls: 'live', dot: '●', text: `采集中 · ${activeCount.value}` };
-  if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: `待采集 · ${trackedCount.value}` };
-  return { cls: 'off', dot: '○', text: '未采集' };
+  if (activeCount.value > 0) return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
+  if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
+  return { cls: 'off', dot: '○', text: t('admin.ui.notCollecting') };
 });
 </script>
 
@@ -37,9 +39,9 @@ const status = computed(() => {
       <div class="card-name">{{ displayName }}</div>
       <div class="card-id">{{ account.accountId }}</div>
       <div class="card-stats">
-        <span>{{ account.groupCount ?? groups.length }} 群组</span>
+        <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups.length }) }}</span>
         <span class="dot-sep">·</span>
-        <span>{{ (account.messageCount ?? 0).toLocaleString() }} 条</span>
+        <span>{{ $t('admin.ui.messageStat', { messages: (account.messageCount ?? 0).toLocaleString() }) }}</span>
       </div>
     </div>
     <span class="card-status" :class="status.cls">
@@ -60,22 +62,20 @@ const status = computed(() => {
   width: 100%;
   text-align: left;
   border: 1px solid var(--color-line);
-  border-radius: 12px;
-  background: var(--color-panel);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
   padding: 14px 16px;
-  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+  transition: background 140ms ease, box-shadow 140ms ease;
 }
 
 .account-card:hover {
-  border-color: var(--color-accent);
-  box-shadow: var(--shadow-card);
-  transform: translateY(-1px);
+  background: var(--color-wash);
 }
 
+/* Selected reads like D's table row: warm wash + cinnabar inset bar. */
 .account-card.selected {
-  border-color: var(--color-accent);
-  background: var(--color-accent-soft);
-  box-shadow: 0 0 0 1px var(--color-accent);
+  background: var(--color-wash);
+  box-shadow: inset 3px 0 0 var(--color-accent);
 }
 
 .card-avatar {
@@ -114,7 +114,7 @@ const status = computed(() => {
 
 .status-dot { font-size: 9px; line-height: 1; }
 
-.card-status.live { color: var(--color-accent); }
+.card-status.live { color: var(--color-ok); }
 .card-status.idle { color: var(--color-muted); }
 .card-status.off { color: var(--color-muted); opacity: 0.7; }
 </style>

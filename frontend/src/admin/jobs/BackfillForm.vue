@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../../types';
 import { listAccountGroups } from '../../api/accounts';
 import { startBackfill } from '../../api/jobs';
@@ -19,6 +20,7 @@ const message = ref('');
 const requestCount = ref(20);
 const intervalSeconds = ref(6);
 const durationMinutes = ref(0);
+const { t } = useI18n({ useScope: 'global' });
 
 const configValid = computed(() => (
   Number.isInteger(requestCount.value)
@@ -57,10 +59,10 @@ async function start(): Promise<void> {
       intervalSeconds: intervalSeconds.value,
       durationMinutes: durationMinutes.value,
     });
-    message.value = '已开始抓取历史';
+    message.value = t('admin.ui.backfillStarted');
     emit('started');
   } catch (err) {
-    message.value = err instanceof Error ? err.message : '启动失败';
+    message.value = err instanceof Error ? err.message : t('admin.ui.startFailed');
   } finally {
     busy.value = false;
   }
@@ -69,36 +71,36 @@ async function start(): Promise<void> {
 
 <template>
   <div class="start-bar">
-    <span class="start-label">抓取历史</span>
+    <span class="start-label">{{ $t('admin.ui.startBackfill') }}</span>
     <select v-model="accountId" class="filter-select">
-      <option value="">选择账号…</option>
+      <option value="">{{ $t('admin.ui.chooseAccount') }}</option>
       <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
         {{ a.screenName ?? a.label ?? a.accountId }}
       </option>
     </select>
     <select v-model="groupId" class="filter-select" :disabled="!accountId">
-      <option value="">选择群组…</option>
+      <option value="">{{ $t('admin.ui.chooseGroup') }}</option>
       <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
         {{ g.name ?? g.groupId }}
       </option>
     </select>
     <label class="config-field">
-      <span>每批条数</span>
+      <span>{{ $t('admin.ui.batchSize') }}</span>
       <input v-model.number="requestCount" class="config-input" type="number" min="1" max="100">
     </label>
     <label class="config-field">
-      <span>间隔（秒）</span>
+      <span>{{ $t('admin.ui.intervalSeconds') }}</span>
       <input v-model.number="intervalSeconds" class="config-input" type="number" min="1" max="3600">
     </label>
     <label class="config-field">
-      <span>持续（分钟，0 不限）</span>
+      <span>{{ $t('admin.ui.durationMinutes') }}</span>
       <input v-model.number="durationMinutes" class="config-input config-input-wide" type="number" min="0" max="10080">
     </label>
     <button
       class="start-btn"
       :disabled="!accountId || !groupId || !configValid || busy"
       @click="start"
-    >{{ busy ? '启动中…' : '开始抓取历史' }}</button>
+    >{{ busy ? $t('admin.ui.starting') : $t('admin.ui.startBackfillAction') }}</button>
     <span v-if="message" class="start-msg">{{ message }}</span>
   </div>
 </template>
@@ -144,14 +146,14 @@ async function start(): Promise<void> {
 }
 
 .start-btn {
-  border: 1px solid var(--color-accent);
+  border: none;
   border-radius: 7px;
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-  padding: 5px 14px; font-size: 13px; font-weight: 600;
-  transition: background 120ms;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  padding: 5px 14px; font-size: 13px; font-weight: 500;
+  transition: opacity 120ms;
 }
-.start-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-accent) 20%, var(--color-panel)); }
+.start-btn:hover:not(:disabled) { opacity: 0.85; }
 .start-btn:disabled { opacity: 0.5; }
 
 .start-msg { font-size: 12px; color: var(--color-muted); }

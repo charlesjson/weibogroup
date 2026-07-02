@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { HistoryJobRow } from '../../api/jobs';
-import { ACTIVE_STATUSES, KIND_LABEL, STATUS_LABEL, fmtDuration, fmtTime } from './model';
+import { ACTIVE_STATUSES, KIND_LABEL_KEY, STATUS_LABEL_KEY, fmtDuration, fmtTime } from './model';
 
 defineProps<{
   jobs: HistoryJobRow[];
@@ -17,23 +17,14 @@ const emit = defineEmits<{
 
 <template>
   <div class="table-wrap">
-    <div v-if="loading && !jobs.length" class="table-empty">加载中…</div>
+    <div v-if="loading && !jobs.length" class="table-empty">{{ $t('common.loading') }}</div>
     <div v-else-if="errorMsg" class="table-empty table-error">{{ errorMsg }}</div>
-    <div v-else-if="!jobs.length" class="table-empty">暂无任务记录</div>
+    <div v-else-if="!jobs.length" class="table-empty">{{ $t('admin.ui.jobsEmpty') }}</div>
     <table v-else class="jobs-table">
       <thead>
         <tr>
           <th>ID</th>
-          <th>账号</th>
-          <th>群组</th>
-          <th>类型</th>
-          <th>状态</th>
-          <th>创建时间</th>
-          <th>耗时</th>
-          <th>任务配置</th>
-          <th>抓取 / 保存</th>
-          <th>报错</th>
-          <th>操作</th>
+          <th>{{ $t('admin.ui.account') }}</th><th>{{ $t('admin.ui.group') }}</th><th>{{ $t('admin.ui.type') }}</th><th>{{ $t('admin.ui.status') }}</th><th>{{ $t('admin.ui.createdTime') }}</th><th>{{ $t('admin.ui.duration') }}</th><th>{{ $t('admin.ui.jobConfig') }}</th><th>{{ $t('admin.ui.fetchedSaved') }}</th><th>{{ $t('admin.ui.error') }}</th><th>{{ $t('admin.ui.actions') }}</th>
         </tr>
       </thead>
       <tbody>
@@ -41,17 +32,16 @@ const emit = defineEmits<{
           <td class="col-id">{{ job.id }}</td>
           <td>{{ job.accountLabel ?? job.accountId }}</td>
           <td>{{ job.groupName ?? job.groupId }}</td>
-          <td>{{ KIND_LABEL[job.jobKind] ?? job.jobKind }}</td>
+          <td>{{ KIND_LABEL_KEY[job.jobKind] ? $t(KIND_LABEL_KEY[job.jobKind]) : job.jobKind }}</td>
           <td>
             <span class="status-badge" :class="`badge-${job.status}`">
-              {{ STATUS_LABEL[job.status] ?? job.status }}
+              {{ STATUS_LABEL_KEY[job.status] ? $t(STATUS_LABEL_KEY[job.status]) : job.status }}
             </span>
           </td>
           <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
           <td class="col-dur">{{ fmtDuration(job.startedAt, job.finishedAt, nowEpoch) }}</td>
           <td class="col-config">
-            {{ job.requestCount }}条 / {{ job.intervalSeconds }}秒 /
-            {{ job.durationSeconds > 0 ? `${Math.ceil(job.durationSeconds / 60)}分钟` : '不限时' }}
+            {{ $t('admin.ui.batchConfig', { count: job.requestCount, seconds: job.intervalSeconds, duration: job.durationSeconds > 0 ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) }) : $t('admin.ui.noLimit') }) }}
           </td>
           <td class="col-count">{{ job.fetchedCount }} / {{ job.savedCount }}</td>
           <td class="col-error" :title="job.error">{{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}</td>
@@ -61,7 +51,7 @@ const emit = defineEmits<{
               class="stop-btn"
               :disabled="job.status === 'canceling' || cancelingIds.has(job.id)"
               @click="emit('stop', job)"
-            >{{ job.status === 'canceling' || cancelingIds.has(job.id) ? '停止中…' : '停止' }}</button>
+            >{{ job.status === 'canceling' || cancelingIds.has(job.id) ? $t('admin.ui.stopping') : $t('admin.ui.stop') }}</button>
             <span v-else>—</span>
           </td>
         </tr>
@@ -111,7 +101,7 @@ const emit = defineEmits<{
 .jobs-table tr:last-child td { border-bottom: none; }
 .jobs-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
 .jobs-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
-.jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-accent) 7%, var(--color-panel)); }
+.jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-ok) 7%, var(--color-panel)); }
 .jobs-table tr.row-canceling td { background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel)); }
 .jobs-table tr.row-canceled td { background: var(--color-panel); }
 
@@ -132,7 +122,7 @@ const emit = defineEmits<{
 
 .badge-queued { background: var(--color-wash); color: var(--color-muted); }
 .badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
-.badge-succeeded { background: var(--color-accent-soft); color: var(--color-accent); }
+.badge-succeeded { background: var(--color-ok-soft); color: var(--color-ok); }
 .badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
 .badge-canceling { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }
 .badge-canceled { background: var(--color-wash); color: var(--color-muted); }

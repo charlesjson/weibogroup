@@ -1,28 +1,20 @@
 // Labels + formatters shared by the history-jobs admin components.
 
 export const STATUS_OPTIONS = [
-  { value: 'all', label: '全部' },
-  { value: 'queued', label: '排队中' },
-  { value: 'running', label: '运行中' },
-  { value: 'succeeded', label: '已完成' },
-  { value: 'failed', label: '失败' },
-  { value: 'canceled', label: '已停止' },
+  { value: 'all', labelKey: 'admin.ui.jobAll' },
+  { value: 'queued', labelKey: 'admin.ui.jobQueued' },
+  { value: 'running', labelKey: 'admin.ui.jobRunning' },
+  { value: 'succeeded', labelKey: 'admin.ui.jobSucceeded' },
+  { value: 'failed', labelKey: 'admin.ui.jobFailed' },
+  { value: 'canceled', labelKey: 'admin.ui.jobCanceled' },
 ];
 
-export const KIND_LABEL: Record<string, string> = {
-  manual: '手动',
-  backfill: '历史回溯',
-  catchup: '补抓',
-  realtime: '实时',
+export const KIND_LABEL_KEY: Record<string, string> = {
+  manual: 'admin.ui.jobManual', backfill: 'admin.ui.jobBackfill', catchup: 'admin.ui.jobCatchup', realtime: 'admin.ui.jobRealtime',
 };
 
-export const STATUS_LABEL: Record<string, string> = {
-  queued: '排队中',
-  running: '运行中',
-  canceling: '停止中',
-  canceled: '已停止',
-  succeeded: '已完成',
-  failed: '失败',
+export const STATUS_LABEL_KEY: Record<string, string> = {
+  queued: 'admin.ui.jobQueued', running: 'admin.ui.jobRunning', canceling: 'admin.ui.jobCanceling', canceled: 'admin.ui.jobCanceled', succeeded: 'admin.ui.jobSucceeded', failed: 'admin.ui.jobFailed',
 };
 
 // Statuses that are still in flight — used to enable the stop button and drive the

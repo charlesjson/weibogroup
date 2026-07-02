@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { UserProfile } from '../types';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ profile: UserProfile; accountId: string }>();
 const emit = defineEmits<{ (e: 'close'): void }>();
+const { t, locale } = useI18n({ useScope: 'global' });
 
 const boxRef = ref<HTMLElement | null>(null);
 let previouslyFocused: HTMLElement | null = null;
@@ -32,18 +34,18 @@ const avatar = computed(() => proxiedAvatarUrl(props.accountId, props.profile.av
 
 const genderLabel = computed(() => {
   const g = props.profile.gender;
-  if (g === 'm') return '男';
-  if (g === 'f') return '女';
+  if (g === 'm') return t('admin.ui.male');
+  if (g === 'f') return t('admin.ui.female');
   return g || '-';
 });
 
 const verifiedLabel = computed(() => {
   if (!props.profile.verified) return null;
   const type = props.profile.verifiedType;
-  if (type === 0) return '个人认证';
-  if (type === 2 || type === 3) return '机构认证';
-  if (type === 220) return '政府机构';
-  return '已认证';
+  if (type === 0) return t('admin.ui.individualVerification');
+  if (type === 2 || type === 3) return t('admin.ui.organizationVerification');
+  if (type === 220) return t('admin.ui.governmentVerification');
+  return t('admin.ui.verifiedBadge');
 });
 
 function parseJson(raw: string | undefined): unknown[] {
@@ -60,8 +62,7 @@ const workExperience = computed(() => parseJson(props.profile.workExperience).fi
 
 function fmt(n: number | undefined): string {
   if (n == null) return '-';
-  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
-  return String(n);
+  return new Intl.NumberFormat(locale.value, { notation: n >= 10000 ? 'compact' : 'standard', maximumFractionDigits: 1 }).format(n);
 }
 </script>
 
@@ -72,10 +73,10 @@ function fmt(n: number | undefined): string {
       class="modal-box"
       role="dialog"
       aria-modal="true"
-      :aria-label="`${profile.screenName ?? profile.uid} 资料`"
+      :aria-label="$t('admin.ui.profileAria', { name: profile.screenName ?? profile.uid })"
       tabindex="-1"
     >
-      <button class="modal-close" @click="emit('close')" aria-label="关闭">×</button>
+      <button class="modal-close" @click="emit('close')" :aria-label="$t('common.close')">×</button>
 
       <div class="profile-header">
         <img class="profile-avatar" :src="avatar" :alt="profile.screenName ?? profile.uid" />
@@ -93,68 +94,68 @@ function fmt(n: number | undefined): string {
       <div class="profile-stats">
         <div class="stat-item">
           <span class="stat-value">{{ fmt(profile.statusesCount) }}</span>
-          <span class="stat-label">微博</span>
+          <span class="stat-label">{{ $t('admin.ui.posts') }}</span>
         </div>
         <div class="stat-item">
           <span class="stat-value">{{ fmt(profile.friendsCount) }}</span>
-          <span class="stat-label">关注</span>
+          <span class="stat-label">{{ $t('admin.ui.following') }}</span>
         </div>
         <div class="stat-item">
           <span class="stat-value">{{ fmt(profile.followersCount) }}</span>
-          <span class="stat-label">粉丝</span>
+          <span class="stat-label">{{ $t('admin.ui.followersLabel') }}</span>
         </div>
       </div>
 
       <div class="profile-fields">
         <div class="field-row">
-          <span class="field-label">性别</span>
+          <span class="field-label">{{ $t('admin.ui.gender') }}</span>
           <span class="field-value">{{ genderLabel }}</span>
         </div>
         <div v-if="profile.birthday" class="field-row">
-          <span class="field-label">生日</span>
+          <span class="field-label">{{ $t('admin.ui.birthday') }}</span>
           <span class="field-value">{{ profile.birthday }}</span>
         </div>
         <div v-if="profile.location" class="field-row">
-          <span class="field-label">地区</span>
+          <span class="field-label">{{ $t('admin.ui.location') }}</span>
           <span class="field-value">{{ profile.location }}</span>
         </div>
         <div v-if="profile.registeredAt" class="field-row">
-          <span class="field-label">注册时间</span>
+          <span class="field-label">{{ $t('admin.ui.registeredAt') }}</span>
           <span class="field-value">{{ profile.registeredAt }}</span>
         </div>
         <div v-if="profile.weiboLevel != null" class="field-row">
-          <span class="field-label">微博等级</span>
+          <span class="field-label">{{ $t('admin.ui.weiboLevel') }}</span>
           <span class="field-value">Lv.{{ profile.weiboLevel }}</span>
         </div>
         <div v-if="profile.memberLevel != null" class="field-row">
-          <span class="field-label">会员等级</span>
-          <span class="field-value">{{ profile.memberLevel === 0 ? '无' : `会员 Lv.${profile.memberLevel}` }}</span>
+          <span class="field-label">{{ $t('admin.ui.memberLevel') }}</span>
+          <span class="field-value">{{ profile.memberLevel === 0 ? $t('admin.ui.noMembership') : $t('admin.ui.memberLevelValue', { level: profile.memberLevel }) }}</span>
         </div>
         <div v-if="profile.sunshineCredit != null" class="field-row">
-          <span class="field-label">阳光信用</span>
+          <span class="field-label">{{ $t('admin.ui.credit') }}</span>
           <span class="field-value">{{ profile.sunshineCredit }}</span>
         </div>
         <div v-if="profile.profileUrl" class="field-row">
-          <span class="field-label">主页</span>
+          <span class="field-label">{{ $t('admin.ui.homepage') }}</span>
           <a class="field-value field-link" :href="`https://weibo.com${profile.profileUrl}`" target="_blank" rel="noopener">
             weibo.com{{ profile.profileUrl }}
           </a>
         </div>
         <div v-if="profile.scrapedAt" class="field-row">
-          <span class="field-label">抓取时间</span>
+          <span class="field-label">{{ $t('admin.ui.collectedAt') }}</span>
           <span class="field-value">{{ formatTime(profile.scrapedAt) }}</span>
         </div>
       </div>
 
       <div v-if="education.length" class="career-section">
-        <div class="career-title">教育经历</div>
+        <div class="career-title">{{ $t('admin.ui.education') }}</div>
         <div v-for="(school, i) in education" :key="i" class="career-item">
           {{ (school as Record<string, unknown>).school_name ?? (school as Record<string, unknown>).name ?? JSON.stringify(school) }}
         </div>
       </div>
 
       <div v-if="workExperience.length" class="career-section">
-        <div class="career-title">工作经历</div>
+        <div class="career-title">{{ $t('admin.ui.work') }}</div>
         <div v-for="(job, i) in workExperience" :key="i" class="career-item">
           {{ (job as Record<string, unknown>).company_name ?? (job as Record<string, unknown>).name ?? JSON.stringify(job) }}
           <span v-if="(job as Record<string, unknown>).department" class="career-sub"> · {{ (job as Record<string, unknown>).department }}</span>

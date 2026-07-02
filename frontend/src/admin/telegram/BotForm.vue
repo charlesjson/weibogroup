@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { createBot, updateBot, type BotPayload } from '../../api/telegram';
 import type { BotEntry } from './model';
 
@@ -42,13 +43,14 @@ function formFromBot(bot: BotEntry | null): BotFormState {
 
 const form = ref<BotFormState>(formFromBot(props.bot));
 const saving = ref(false);
+const { t } = useI18n({ useScope: 'global' });
 
 watch(() => props.bot, (bot) => { form.value = formFromBot(bot); });
 
 async function save(): Promise<void> {
   const f = form.value;
-  if (!f.label.trim()) { emit('feedback', '请输入 Bot 名称'); return; }
-  if (!props.bot && !f.botToken.trim()) { emit('feedback', '请输入 Bot Token'); return; }
+  if (!f.label.trim()) { emit('feedback', t('admin.ui.telegram.botNameRequired')); return; }
+  if (!props.bot && !f.botToken.trim()) { emit('feedback', t('admin.ui.telegram.botTokenRequired')); return; }
   saving.value = true;
   try {
     const payload: BotPayload = {
@@ -69,10 +71,10 @@ async function save(): Promise<void> {
       payload.botToken = f.botToken.trim();
       await createBot(payload);
     }
-    emit('feedback', 'Bot 已保存');
+    emit('feedback', t('admin.ui.telegram.botSaved'));
     emit('saved');
   } catch (error) {
-    emit('feedback', error instanceof Error ? error.message : '保存 Bot 失败');
+    emit('feedback', error instanceof Error ? error.message : t('admin.ui.telegram.saveBotFailed'));
   } finally {
     saving.value = false;
   }
@@ -81,48 +83,48 @@ async function save(): Promise<void> {
 
 <template>
   <section class="panel bot-editor">
-    <div class="panel-title">{{ bot ? '编辑 Bot' : '添加 Bot' }}</div>
+    <div class="panel-title">{{ bot ? $t('admin.ui.telegram.editBotTitle') : $t('admin.ui.telegram.addBotTitle') }}</div>
     <div class="editor-grid">
-      <label class="field-label" for="bot-label">名称</label>
+      <label class="field-label" for="bot-label">{{ $t('admin.ui.telegram.name') }}</label>
       <div class="field-body">
-        <input id="bot-label" v-model="form.label" class="tg-input wide" placeholder="给这个 Bot 起个名字" />
+        <input id="bot-label" v-model="form.label" class="tg-input wide" :placeholder="$t('admin.ui.telegram.namePlaceholder')" />
       </div>
 
       <label class="field-label" for="bot-token">Bot Token</label>
       <div class="field-body">
         <input id="bot-token" v-model="form.botToken" class="tg-input wide" autocomplete="off"
-               :placeholder="bot ? '留空则不修改已保存的 Token' : '从 @BotFather 获取的 Token'" />
+               :placeholder="bot ? $t('admin.ui.telegram.tokenUnchanged') : $t('admin.ui.telegramTokenSourceSafe')" />
       </div>
 
-      <label class="field-label" for="bot-chat">默认 Chat ID</label>
+      <label class="field-label" for="bot-chat">{{ $t('admin.ui.telegram.defaultChatId') }}</label>
       <div class="field-body">
-        <input id="bot-chat" v-model="form.chatId" class="tg-input wide" placeholder="可选，默认推送目标 chat id" />
+        <input id="bot-chat" v-model="form.chatId" class="tg-input wide" :placeholder="$t('admin.ui.telegram.defaultChatPlaceholder')" />
       </div>
 
-      <label class="field-label" for="bot-proxy-type">代理</label>
+      <label class="field-label" for="bot-proxy-type">{{ $t('admin.ui.telegram.proxy') }}</label>
       <div class="field-body">
         <div class="row field-inline">
           <select id="bot-proxy-type" v-model="form.proxyType" class="tg-input">
-            <option value="">不使用代理</option>
+            <option value="">{{ $t('admin.ui.telegram.noProxy') }}</option>
             <option value="http">HTTP</option>
             <option value="socks5">SOCKS5</option>
           </select>
-          <label v-if="bot" class="checkbox"><input v-model="form.enabled" type="checkbox" /> 启用</label>
+          <label v-if="bot" class="checkbox"><input v-model="form.enabled" type="checkbox" /> {{ $t('admin.ui.telegram.enabled') }}</label>
         </div>
         <div v-if="form.proxyType" class="row">
-          <input v-model="form.proxyHost" class="tg-input" placeholder="代理主机" />
-          <input v-model="form.proxyPort" class="tg-input" placeholder="端口" style="max-width:120px" />
+          <input v-model="form.proxyHost" class="tg-input" :placeholder="$t('admin.ui.telegram.host')" />
+          <input v-model="form.proxyPort" class="tg-input" :placeholder="$t('admin.ui.telegram.port')" style="max-width:120px" />
         </div>
         <div v-if="form.proxyType" class="row">
-          <input v-model="form.proxyUsername" class="tg-input" placeholder="用户名（可选）" autocomplete="off" />
+          <input v-model="form.proxyUsername" class="tg-input" :placeholder="$t('admin.ui.telegram.usernameOptional')" autocomplete="off" />
           <input v-model="form.proxyPassword" type="password" class="tg-input"
-                 :placeholder="bot ? '密码（留空不修改）' : '密码（可选）'" autocomplete="off" />
+                 :placeholder="bot ? $t('admin.ui.telegram.passwordUnchanged') : $t('admin.ui.telegram.passwordOptional')" autocomplete="off" />
         </div>
       </div>
     </div>
     <div class="row actions">
-      <button class="tg-btn" :disabled="saving" @click="save">{{ saving ? '保存中…' : '保存 Bot' }}</button>
-      <button class="tg-btn ghost" @click="emit('cancel')">取消</button>
+      <button class="tg-btn" :disabled="saving" @click="save">{{ saving ? $t('admin.ui.telegram.saving') : $t('admin.ui.telegram.saveBot') }}</button>
+      <button class="tg-btn ghost" @click="emit('cancel')">{{ $t('admin.ui.telegram.cancel') }}</button>
     </div>
   </section>
 </template>

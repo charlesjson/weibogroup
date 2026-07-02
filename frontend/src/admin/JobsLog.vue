@@ -3,6 +3,7 @@
 // poll, and job cancellation; the start-backfill bar and the table live in
 // ./jobs/* components.
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account } from '../types';
 import { cancelHistoryJob, listHistoryJobs, type HistoryJobRow } from '../api/jobs';
 import { ACTIVE_STATUSES, STATUS_OPTIONS } from './jobs/model';
@@ -20,6 +21,7 @@ const errorMsg = ref('');
 const page = ref(0);
 const nowEpoch = ref(Math.floor(Date.now() / 1000));
 const PAGE_SIZE = 50;
+const { t } = useI18n({ useScope: 'global' });
 
 const cancelingIds = ref<Set<number>>(new Set());
 
@@ -40,7 +42,7 @@ async function load() {
   } catch (err) {
     jobs.value = [];
     total.value = 0;
-    errorMsg.value = err instanceof Error ? err.message : '加载任务记录失败';
+    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.jobsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -84,7 +86,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
     <div class="log-controls">
       <select v-model="filterAccountId" class="filter-select">
-        <option value="">全部账号</option>
+        <option value="">{{ $t('admin.ui.allAccounts') }}</option>
         <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
           {{ a.screenName ?? a.label ?? a.accountId }}
         </option>
@@ -94,10 +96,10 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
           v-for="opt in STATUS_OPTIONS" :key="opt.value"
           :class="{ active: filterStatus === opt.value }"
           @click="filterStatus = opt.value"
-        >{{ opt.label }}</button>
+        >{{ $t(opt.labelKey) }}</button>
       </div>
-      <button class="refresh-btn" :disabled="loading" @click="load">刷新</button>
-      <span class="total-hint">共 {{ total.toLocaleString() }} 条</span>
+      <button class="refresh-btn" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
+      <span class="total-hint">{{ $t('admin.ui.totalItems', { count: total.toLocaleString() }) }}</span>
     </div>
 
     <JobsTable
@@ -110,9 +112,9 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
     />
 
     <div v-if="totalPages() > 1" class="pagination">
-      <button :disabled="page === 0" @click="page--; load()">上一页</button>
+      <button :disabled="page === 0" @click="page--; load()">{{ $t('admin.ui.previous') }}</button>
       <span>{{ page + 1 }} / {{ totalPages() }}</span>
-      <button :disabled="page >= totalPages() - 1" @click="page++; load()">下一页</button>
+      <button :disabled="page >= totalPages() - 1" @click="page++; load()">{{ $t('admin.ui.next') }}</button>
     </div>
   </div>
 </template>

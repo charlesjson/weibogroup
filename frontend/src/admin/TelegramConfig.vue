@@ -2,6 +2,7 @@
 // Orchestrator for the Telegram admin section: owns the bots/routes state and
 // feedback line; the per-concern UI lives in ./telegram/* components.
 import { computed, onMounted, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import type { Account } from '../types';
 import { listBots, listRoutes } from '../api/telegram';
 import type { BotEntry, RouteEntry } from './telegram/model';
@@ -16,6 +17,7 @@ const bots = ref<BotEntry[]>([]);
 const routes = ref<RouteEntry[]>([]);
 const loading = ref(false);
 const feedback = ref('');
+const { t } = useI18n({ useScope: 'global' });
 
 const botFormOpen = ref(false);
 const botEditing = ref<BotEntry | null>(null);
@@ -41,7 +43,7 @@ async function loadConfig(): Promise<void> {
     routes.value = routeData;
     feedback.value = '';
   } catch (error) {
-    feedback.value = error instanceof Error ? error.message : '加载 Telegram 配置失败';
+    feedback.value = error instanceof Error ? error.message : t('admin.ui.telegram.loadFailed');
   } finally {
     loading.value = false;
   }
@@ -80,16 +82,16 @@ onMounted(loadConfig);
   <div class="tg-config">
     <div class="tg-hero">
       <div class="hero-copy">
-        <div class="tg-kicker">Telegram 配置</div>
-        <h2>管理 Bot 与推送规则</h2>
-        <p>在这里添加 Telegram Bot（Token、代理、启停、连通性测试），并配置哪些关键词或指定发言人命中哪个 Bot、推送到哪个频道或群组。</p>
+        <div class="tg-kicker">{{ $t('admin.ui.telegram.kicker') }}</div>
+        <h2>{{ $t('admin.ui.telegram.title') }}</h2>
+        <p>{{ $t('admin.ui.telegram.description') }}</p>
       </div>
       <div class="hero-side">
         <div class="tg-stats">
-          <div><strong>{{ botCount }}</strong><span>Bot</span></div>
-          <div><strong>{{ routeCount }}</strong><span>规则</span></div>
+          <div><strong>{{ botCount }}</strong><span>{{ $t('admin.ui.telegram.bots') }}</span></div>
+          <div><strong>{{ routeCount }}</strong><span>{{ $t('admin.ui.telegram.routes') }}</span></div>
         </div>
-        <button class="tg-btn" @click="openCreateBot">+ 添加 Bot</button>
+        <button class="tg-btn" @click="openCreateBot">{{ $t('admin.ui.telegram.addBot') }}</button>
       </div>
     </div>
 
@@ -105,10 +107,10 @@ onMounted(loadConfig);
 
     <DeliveryLog @feedback="feedback = $event" />
 
-    <div v-if="loading" class="empty">加载中…</div>
+    <div v-if="loading" class="empty">{{ $t('common.loading') }}</div>
     <div v-else-if="!bots.length" class="empty">
-      还没有配置 Telegram Bot。
-      <button class="tg-btn ghost inline-btn" @click="openCreateBot">+ 添加第一个 Bot</button>
+      {{ $t('admin.ui.telegram.empty') }}
+      <button class="tg-btn ghost inline-btn" @click="openCreateBot">{{ $t('admin.ui.telegram.addFirstBot') }}</button>
     </div>
 
     <div v-else class="bot-list">

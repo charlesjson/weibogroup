@@ -19,7 +19,7 @@ function toggleMembers(groupId: string): void {
 
 <template>
   <div class="group-list">
-    <div v-if="!groups.length" class="empty-state">该账号还没有同步到群组</div>
+    <div v-if="!groups.length" class="empty-state">{{ $t('viewer.noSyncedGroups') }}</div>
 
     <div v-for="group in groups" :key="group.groupId" class="group-wrap">
       <div class="group-row">
@@ -30,10 +30,10 @@ function toggleMembers(groupId: string): void {
               v-if="Number(group.tracked)"
               class="fetch-badge"
               :class="{ live: group.active }"
-            >{{ group.active ? '● 采集中' : '◌ 待采集' }}</span>
-            <span v-else class="fetch-badge off">○ 未采集</span>
+            >{{ group.active ? $t('admin.ui.collecting') : $t('admin.ui.pending') }}</span>
+            <span v-else class="fetch-badge off">{{ $t('admin.ui.notTracked') }}</span>
           </div>
-          <div class="muted">{{ group.messageCount ?? 0 }} 条 · 最新 {{ formatTime(group.lastMessageTime) }}</div>
+          <div class="muted">{{ $t('admin.ui.latestMessages', { count: group.messageCount ?? 0, time: formatTime(group.lastMessageTime) }) }}</div>
         </div>
         <div class="group-actions">
           <button
@@ -41,16 +41,16 @@ function toggleMembers(groupId: string): void {
             type="button"
             class="ghost-button"
             @click="toggleMembers(group.groupId)"
-          >{{ expandedGroup === group.groupId ? '收起成员' : '查看成员' }}</button>
+          >{{ expandedGroup === group.groupId ? $t('admin.ui.hideMembers') : $t('admin.ui.showMembers') }}</button>
           <button
             type="button"
             @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
-          >{{ Number(group.tracked) ? '停止抓取' : '开始抓取' }}</button>
+          >{{ Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking') }}</button>
           <button
             type="button"
             class="danger-button"
             @click="emit('delete-messages', account.accountId, group.groupId)"
-          >删除消息</button>
+          >{{ $t('admin.ui.deleteMessages') }}</button>
         </div>
       </div>
 
@@ -95,28 +95,29 @@ function toggleMembers(groupId: string): void {
   border: 1px solid var(--color-line);
 }
 
-.fetch-badge.live { color: var(--color-accent); background: var(--color-accent-soft); border-color: transparent; }
+.fetch-badge.live { color: var(--color-ok); background: var(--color-ok-soft); border-color: transparent; }
 .fetch-badge.off { opacity: 0.7; }
 
 .muted { color: var(--color-muted); font-size: 12px; }
 
 .group-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 
+/* Actions are ink; the cinnabar accent stays reserved for danger. */
 button {
   border: none;
   border-radius: 7px;
-  background: var(--color-accent);
-  color: var(--color-accent-ink);
+  background: var(--color-ink);
+  color: var(--color-panel);
   padding: 8px 14px;
-  font-weight: 600;
+  font-weight: 500;
   font-size: 13px;
-  transition: background 140ms ease;
+  transition: opacity 140ms ease, background 140ms ease;
 }
 
-button:hover { background: var(--color-accent-h); }
+button:hover { opacity: 0.85; }
 
-.ghost-button { background: var(--color-panel); color: var(--color-accent); border: 1px solid var(--color-accent); }
-.ghost-button:hover { background: var(--color-accent-soft); }
+.ghost-button { background: var(--color-surface); color: var(--color-ink); border: 1px solid var(--color-line); }
+.ghost-button:hover { background: var(--color-wash); opacity: 1; }
 
 .danger-button { background: var(--color-danger); }
 .danger-button:hover { background: var(--color-danger-h); }
