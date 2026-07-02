@@ -27,12 +27,17 @@ async function waitForHistoryJobInterval(
   delayMs: number,
   deadlineMs: number | undefined,
   shouldStop: () => boolean,
+  onTick?: () => Promise<void>,
 ): Promise<HistoryJobWaitResult> {
   const intervalDeadline = Date.now() + delayMs;
   while (Date.now() < intervalDeadline) {
     if (shouldStop()) return 'shutdown';
     if (deadlineMs !== undefined && Date.now() >= deadlineMs) return 'duration';
     if (await db.groups.getHistoryJobStatus(jobId) === 'canceling') return 'canceled';
+    // Run account maintenance during the pacing wait too, so heartbeats/polling
+    // stay on schedule even when the backfill interval is long (P0-2). Cheap:
+    // each maintenance branch only acts when its own timer is due.
+    if (onTick) await onTick().catch(() => undefined);
     const nextCheckAt = Math.min(intervalDeadline, deadlineMs ?? Number.MAX_SAFE_INTEGER);
     await sleep(Math.min(500, Math.max(0, nextCheckAt - Date.now())));
   }
@@ -150,6 +155,9 @@ export async function processHistoryJobs(
   fidQueue: FidWorkQueue,
   shouldStop: () => boolean,
   log: Logger,
+  // Invoked between pages (and during pacing waits) so long-running history jobs
+  // no longer monopolize the account loop and starve heartbeats/polling (P0-2).
+  onMaintenance?: () => Promise<void>,
 ): Promise<void> {
   for (;;) {
     if (shouldStop()) return;
@@ -235,6 +243,9 @@ export async function processHistoryJobs(
           cursorMid: p.oldestMid || cursor,
         });
 
+        // Yield to account maintenance between every persisted page.
+        if (onMaintenance) await onMaintenance().catch(() => undefined);
+
         if (!p.oldestMid || p.oldestMid === cursor) {
           exhausted = true;
           cursor = p.oldestMid || cursor;
@@ -263,7 +274,7 @@ export async function processHistoryJobs(
           ? Math.max(1, job.intervalSeconds) * 1000
           : (pageNo + 1 < job.requestedPages ? 1200 : 0);
         if (delayMs > 0) {
-          const waitResult = await waitForHistoryJobInterval(db, job.id, delayMs, deadlineMs, shouldStop);
+          const waitResult = await waitForHistoryJobInterval(db, job.id, delayMs, deadlineMs, shouldStop, onMaintenance);
           if (waitResult === 'shutdown') return;
           if (waitResult === 'canceled') {
             canceled = true;

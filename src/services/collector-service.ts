@@ -32,7 +32,8 @@ async function runAccountWorker(
 
   try {
     context = await launchWeiboContext(config, account.profileDir, log);
-    const page = context.pages()[0] || await context.newPage();
+    const ctx = context; // stable non-null ref for use inside closures (runMaintenance)
+    const page = ctx.pages()[0] || await ctx.newPage();
     log.info('waiting for login');
     await waitForLogin(page, config);
     log.info('login confirmed');
@@ -90,22 +91,19 @@ async function runAccountWorker(
     let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
     let nextSessionRefreshAt = 0; // run once immediately after startup
 
-    while (!shouldStop()) {
-      await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log).catch((error) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
-        const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
-        log.warn({ err: msg, cause: causeMsg }, 'history job loop error');
-      });
-      if (shouldStop()) break;
-
+    // Account maintenance runs on wall-clock timers. It is interleaved *between*
+    // history-job pages (via the callback passed to processHistoryJobs) so a long
+    // backfill can no longer starve heartbeats, fallback polling, session refresh,
+    // or profile sync (P0-2). Each branch fires only when its timer is due, so
+    // calling this frequently is cheap.
+    const runMaintenance = async (): Promise<void> => {
       const now = Date.now();
       if (now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
         log.info('fallback poll triggered');
-        await syncAccountCookies(db, context, account.id).catch(() => undefined);
+        await syncAccountCookies(db, ctx, account.id).catch(() => undefined);
         await syncContactGroups(db, page, account, log).catch(() => undefined);
-        await scheduler.triggerAll('fallback-timer');
+        await scheduler.triggerAll('fallback-timer').catch(() => undefined);
       }
 
       if (now >= nextHeartbeatAt) {
@@ -115,7 +113,7 @@ async function runAccountWorker(
 
       if (now >= nextSessionRefreshAt) {
         nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
-        await refreshSessionViaWeibo(context, db, account.id, log, SESSION_REFRESH_INTERVAL_MS);
+        await refreshSessionViaWeibo(ctx, db, account.id, log, SESSION_REFRESH_INTERVAL_MS).catch(() => undefined);
       }
 
       if (now >= nextProfileSyncAt) {
@@ -129,7 +127,18 @@ async function runAccountWorker(
           if (shouldStop()) break;
         }
       }
+    };
 
+    while (!shouldStop()) {
+      await processHistoryJobs(db, page, config, publisher, account, fidQueue, shouldStop, log, runMaintenance).catch((error) => {
+        const msg = error instanceof Error ? error.message : String(error);
+        const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
+        const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
+        log.warn({ err: msg, cause: causeMsg }, 'history job loop error');
+      });
+      if (shouldStop()) break;
+
+      await runMaintenance();
       await sleepInterruptibly(1000, shouldStop);
     }
   } finally {

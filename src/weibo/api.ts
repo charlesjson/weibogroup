@@ -51,25 +51,58 @@ export interface PrimaryInfoResult {
   [key: string]: unknown;
 }
 
-export async function fetchJsonInPage<T>(page: Page, url: string): Promise<T> {
-  return page.evaluate(async (requestUrl) => {
-    const response = await fetch(requestUrl, {
-      credentials: 'include',
-      headers: {
-        accept: 'application/json, text/plain, */*',
-      },
-    });
+/** Distinguishable Weibo transport/parse failure so callers can tell an auth /
+ *  rate-limit / risk-control response apart from a genuine "no more data" page. */
+export class WeiboApiError extends Error {
+  readonly code: 'malformed' | 'http' | 'timeout';
+  constructor(message: string, code: WeiboApiError['code']) {
+    super(message);
+    this.name = 'WeiboApiError';
+    this.code = code;
+  }
+}
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} ${response.statusText} for ${requestUrl}`);
+const DEFAULT_REQUEST_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
+
+export async function fetchJsonInPage<T>(page: Page, url: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
+  return page.evaluate(async ({ requestUrl, timeout }) => {
+    // A hung Weibo request must not block the account loop indefinitely — abort
+    // in-page after the timeout so the rejection surfaces as a normal error.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const response = await fetch(requestUrl, {
+        credentials: 'include',
+        headers: {
+          accept: 'application/json, text/plain, */*',
+        },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status} ${response.statusText} for ${requestUrl}`);
+      }
+
+      return await response.json();
+    } finally {
+      clearTimeout(timer);
     }
-
-    return response.json();
-  }, url) as Promise<T>;
+  }, { requestUrl: url, timeout: timeoutMs }) as Promise<T>;
 }
 
 export async function queryGroupMessages(page: Page, groupId: string, maxMid: string, count: number): Promise<QueryMessagesResult> {
-  return fetchJsonInPage<QueryMessagesResult>(page, queryMessagesUrl(groupId, maxMid, count).toString());
+  const result = await fetchJsonInPage<QueryMessagesResult>(page, queryMessagesUrl(groupId, maxMid, count).toString());
+  // A well-formed response always carries a `messages` array (empty only at the
+  // true end of history). A 200 response *without* it means auth expiry, rate
+  // limiting, or a risk-control interstitial — never "history exhausted". Throw
+  // so history jobs fail/retry instead of sealing themselves as complete (P0-4).
+  if (!isRecord(result) || !Array.isArray(result.messages)) {
+    throw new WeiboApiError(
+      `query_messages for group ${groupId} returned no messages array (likely auth/rate-limit/risk-control)`,
+      'malformed',
+    );
+  }
+  return result;
 }
 
 export async function queryContacts(page: Page, count = 200): Promise<unknown> {

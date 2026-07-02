@@ -15,6 +15,11 @@ export async function persistMessages(
   group: ResolvedGroup,
   messages: WeiboMessage[],
   fidQueue: FidWorkQueue | undefined,
+  // Only realtime / latest-poll ingestion should raise Telegram alerts. History
+  // backfills, catch-up jobs, and startup gap-fills persist + index messages but
+  // must NOT flood the alert outbox with old messages (P0-5). Defaults to false
+  // so any new caller is fail-closed (index-only) unless it opts in.
+  notify = false,
 ): Promise<PersistBatchResult> {
   const result = await persistBatch(db, group.accountId, group.id, messages);
 
@@ -30,7 +35,7 @@ export async function persistMessages(
 
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.
-  if (result.saved > 0) {
+  if (notify && result.saved > 0) {
     const alertMessages = messages
       .filter((msg) => result.savedMessageIds.has(String(msg.mid ?? msg.id ?? '')))
       .map((msg) => {
@@ -94,7 +99,8 @@ export async function pollLatest(
 ): Promise<void> {
   const result = await queryGroupMessages(page, group.id, '0', config.queryCount);
   const messages = result.messages || [];
-  const p = await persistMessages(db, group, messages, fidQueue);
+  // Realtime + fallback-timer polling is the only path allowed to raise alerts.
+  const p = await persistMessages(db, group, messages, fidQueue, true);
   log.info({
     source,
     fetched: messages.length,

@@ -34,8 +34,14 @@ export function createAccountSupervisor(opts: {
   const workers = new Map<string, WorkerHandle>();
 
   function start(account: RuntimeAccount): void {
+    // Key on the immutable configId, NOT account.id: runAccountWorker mutates
+    // account.id in place once it resolves the real Weibo UID after login. Keying
+    // on the mutable id orphaned the map entry (the finally cleanup looked it up
+    // under the new id) and let the next reconcile spawn a duplicate worker for
+    // the same profile (P0-3).
+    const key = account.configId;
     const handle: WorkerHandle = { removed: false, done: Promise.resolve() };
-    workers.set(account.id, handle);
+    workers.set(key, handle);
     const shouldStop = () => globalShouldStop() || handle.removed;
 
     handle.done = (async () => {
@@ -56,7 +62,7 @@ export function createAccountSupervisor(opts: {
     })().finally(() => {
       // Only forget the handle if it is still the one we started (avoid clobbering
       // a restart that a concurrent reconcile may have created).
-      if (workers.get(account.id) === handle) workers.delete(account.id);
+      if (workers.get(key) === handle) workers.delete(key);
     });
   }
 
@@ -69,17 +75,17 @@ export function createAccountSupervisor(opts: {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'supervisor reconcile failed to load accounts');
       return;
     }
-    const wanted = new Set(accounts.map((a) => a.id));
+    const wanted = new Set(accounts.map((a) => a.configId));
 
     for (const account of accounts) {
-      if (!workers.has(account.id)) {
-        log.info({ account: account.id }, 'supervisor starting account worker');
+      if (!workers.has(account.configId)) {
+        log.info({ account: account.id, key: account.configId }, 'supervisor starting account worker');
         start(account);
       }
     }
-    for (const [id, handle] of workers) {
-      if (!wanted.has(id) && !handle.removed) {
-        log.info({ account: id }, 'supervisor stopping account worker (no longer enabled)');
+    for (const [key, handle] of workers) {
+      if (!wanted.has(key) && !handle.removed) {
+        log.info({ key }, 'supervisor stopping account worker (no longer enabled)');
         handle.removed = true;
       }
     }

@@ -1,586 +1,308 @@
-# Crawler System Architecture Review and Improvement Recommendations
+# Crawler Architecture Review
 
-Review date: 2026-07-01  
-Review baseline: commit `4fd1c38` plus uncommitted changes in the current working tree  
-Review scope: Docker Compose, Nginx, four Node.js services, the Playwright collection pipeline, PostgreSQL/Redis, history jobs, account onboarding, Telegram alerts, HTTP/WebSocket, database models, function declarations, types and interfaces, migrations, testing, and operations.
+**Review date:** 2026-07-01
+**Baseline:** branch `dev`, commit `75caef9` plus the working-tree P0 fixes described in §4.
+**Method:** First-hand static read of every service, the DB layer, the event bus, and the Compose/Nginx deployment. Type checking (`tsc --noEmit`) and the full test suite (202 tests) pass on the reviewed tree. No live Weibo/Telegram calls, load tests, or fault injection were performed; the Docker daemon was not queried, so running-container state is not a basis for any conclusion.
 
-> This report is a static code and configuration review. Type checking, the production frontend build, and 202 automated tests passed in this working tree; no real Weibo/Telegram external calls, load tests, or long-running fault injection were performed. The current environment cannot access the Docker daemon, so the state of running containers was not used as a basis for the conclusions.
+> This review was written by independently reading the code, not by trusting a prior audit. Where a claim is load-bearing it cites `file:line`. The four P0 items in §4 have already been fixed in this working tree; everything in §6 is still open.
+
+---
 
 ## 1. Summary
 
-The current system has established a sound foundational architecture based on “the database as the source of truth, with processes separated by responsibility”: collection, rule matching, Telegram delivery, and the web service are independent; message primary keys provide idempotency; the alert pipeline uses PostgreSQL queues and `SKIP LOCKED`; Redis carries only disposable real-time notifications; and accounts use isolated browser contexts. These are the right design choices.
+The system is built on a sound spine: **PostgreSQL is the single source of truth; processes are split by responsibility; queues use `FOR UPDATE SKIP LOCKED`; message writes are idempotent on `(account_id, group_id, message_id)`; Redis is an optional low-latency hint layer; each account runs an isolated Chromium context.** These are the right foundations and do not need rewriting.
 
-However, the system is not yet suitable for direct exposure to an untrusted network or for horizontal scaling of the collector. The highest-priority work is not further file splitting, but addressing these four system boundaries:
+The weaknesses are at the **system boundaries**, not in the algorithms:
 
-1. The Web API has no authentication or authorization. External callers can read messages, send Weibo group messages, delete data, modify Telegram configuration, and initiate login flows.
-2. Long-running historical backfills execute inside the account main loop, blocking fallback polling, heartbeats, session refreshes, and profile synchronization; this is especially likely to create collection gaps when the real-time pipeline fails.
-3. The collector has no account-level distributed lease, and account IDs are modified while workers are running. Duplicate workers can compete for the same Chromium profile and may reset each other’s history job state.
-4. Standard Weibo API requests have no unified timeout or application-level response validation. Authentication failures, rate limits, or malformed HTTP 200 responses may be interpreted as “history collection is complete.”
+1. The account main loop historically ran everything sequentially, so one long job could starve the rest. *(fixed — §4, P0-2)*
+2. Worker ownership was keyed on a value the worker mutates, allowing duplicate workers. *(fixed — §4, P0-3)*
+3. Weibo transport had no timeout and no response validation, so a 200-with-no-body was read as "history complete." *(fixed — §4, P0-4)*
+4. Every persisted message — including deep history — was pushed into the realtime alert outbox. *(fixed — §4, P0-5, with a documented residual)*
+5. The Web API still has **no authentication/authorization** (deferred by request — dev phase).
+6. The collector has **no account-level lease**, so it cannot be safely scaled or rolling-deployed. *(open — §6)*
 
-Complete the P0/P1 items before undertaking large-scale module refactoring. Merely rearranging directories or adding interface names will not solve scheduling, fairness, or ownership problems.
+**Guidance:** finish the boundary hardening (auth, account lease, unified ingestor) before any large module refactor. Rearranging directories or adding interface names does not fix scheduling, ownership, or trust boundaries.
 
-## 2. Current Container and Data Topology
+---
+
+## 2. Container & Data Topology
 
 ```mermaid
 flowchart LR
-    Browser[Browser] --> Nginx[nginx :8080/:8443]
-    Nginx --> Viewer[viewer / Fastify]
+    Browser --> Nginx[nginx :8080/:8443]
+    Nginx --> Viewer[viewer / Fastify :8787]
     Viewer --> PG[(PostgreSQL)]
-    Viewer <--> Redis[(Redis Pub/Sub + L1 cache)]
+    Viewer <--> Redis[(Redis pub/sub + asset cache)]
 
-    Collector[collector / Playwright] --> Weibo[Weibo Web/API/Bayeux]
+    Collector[collector / Playwright] --> Weibo[Weibo web/API/Bayeux]
     Collector --> PG
     Collector --> Redis
 
     Matcher[matcher] --> PG
     TelegramWorker[telegram-worker] --> PG
-    TelegramWorker --> Telegram[Telegram Bot API]
+    TelegramWorker --> TG[Telegram Bot API]
 
     PG -->|alert_events| Matcher
     Matcher -->|telegram_jobs| PG
+    PG -->|telegram_jobs| TelegramWorker
 ```
 
-### 2.1 Container Responsibilities and Ownership
+| Container | Responsibility | Durable state | Depends on | Comment |
+|---|---|---|---|---|
+| `postgres` | All business facts, jobs, outboxes | `postgres-data` | disk | Correct source of truth. Needs backups, resource limits, a single migration owner. |
+| `redis` | collector→viewer events + viewer asset cache | none (`--save "" --appendonly no`, `docker-compose.yml:22`) | memory | Correct for reconstructible state. Failover after mid-run disconnect is incomplete (§6, F5). |
+| `collector` | login, realtime, latest/history, members/profiles, FID meta, onboarding | `weibo-profiles` vol, PG | Weibo, PG, Redis | Broadest failure domain: many jobs share one account loop + one Playwright page. |
+| `viewer` | HTTP/WS, admin UI, media proxy, **direct Weibo send** | PG, Redis cache | PG, Redis, Weibo | Read API + admin control plane + a Weibo client with account cookies in one unauthenticated surface. |
+| `matcher` | consume `alert_events`, match routes/keywords, emit `telegram_jobs` | PG | PG | Durable-claim design is sound. Also runs a compensating outbox backfill (see §4, P0-5). |
+| `telegram-worker` | deliver alerts + Bot command polling | PG | PG, Telegram | At-least-once delivery; bot hot-reload is incomplete (§6, F9). |
+| `nginx` | TLS, static, reverse proxy | host `public/`, certs | viewer | Static source disconnected from the image build; no auth layer; CSP defined but not sent. |
 
-| Container         | Primary responsibilities                                                   | Persistent state             | Main dependencies  | Review comments                                                                                                      |
-| ----------------- | -------------------------------------------------------------------------- | ---------------------------- | ------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `postgres`        | All business facts, jobs, and outboxes                                      | `postgres-data`              | Local disk         | Correct choice as the source of truth; requires backups, resource limits, and a single migration owner.             |
-| `redis`           | collector→viewer real-time events and media L1 cache                        | None                         | Memory             | Appropriate for reconstructible state; failover behavior after disconnection is incomplete.                         |
-| `collector`       | Login, real-time listening, latest/history messages, members/profiles, FID metadata, onboarding | `weibo-profiles`, PG | Weibo, PG, Redis | Too many responsibilities share the account main loop/pages; long jobs starve maintenance tasks.                    |
-| `viewer`          | HTTP, WebSocket, admin UI, media proxy, direct Weibo message sending        | PG, Redis cache              | PG, Redis, Weibo   | Combines read APIs, an administrative control plane, and a Weibo client with account cookies; security boundary is too broad. |
-| `matcher`         | Consume `alert_events`, match rules, generate `telegram_jobs`               | PG                           | PG                 | Durable queue design is sound; semantics whereby rule changes affect only future events need clarification.         |
-| `telegram-worker` | Alert delivery and Bot command long polling                                 | PG                           | PG, Telegram       | Delivery queue is recoverable; Bot configuration hot reload is incomplete, and delivery is at-least-once.          |
-| `nginx`           | TLS, static files, reverse proxy                                             | Host `public/`, certs, logs  | viewer             | Static artifact source is disconnected from the Docker build; no authentication layer; CSP variable is not applied. |
+**Persistence boundaries.** PG is the only durable store (`messages`, `history_jobs`, `crawl_sessions`, `alert_events`, `telegram_jobs` all recover on restart). Redis carries only advisory events + rebuildable cache. Chromium profiles live solely in the `weibo-profiles` named volume (`docker-compose.yml:50`) and must stay consistent with `accounts.profile_dir`.
 
-### 2.2 Persistence Boundaries
+---
 
-- PostgreSQL is the only durable source of truth. `messages`, `history_jobs`, `crawl_sessions`, `alert_events`, and `telegram_jobs` must all recover after a process restart.
-- Redis is configured without RDB/AOF (`docker-compose.yml:22`), so it may only carry advisory events and caches; it must not become the sole source of any state.
-- Chromium profiles exist only in the `weibo-profiles` named volume (`docker-compose.yml:50`). They must remain consistent with `profile_dir` in the database and be included in the backup strategy.
-- Nginx uses the host’s `./public` directory (`docker-compose.yml:120`), while the frontend is built inside the viewer/telegram image builders. These artifacts are not copied into the same immutable image used by Nginx.
+## 3. Runtime Flows
 
-## 3. Current Runtime Flows
+### 3.1 Account collection (`runAccountWorker`, `src/services/collector-service.ts`)
 
-### 3.1 Account Collection
+1. Supervisor reconciles enabled accounts every 15 s (`:200`, `:211-214`).
+2. Each account launches a persistent Chromium context and waits for login (`:34-37`).
+3. Cookies saved; UID resolved; contacts + tracked groups synced (`:39-46`).
+4. First page per group → `crawl_sessions` + gap-fill jobs (`:62-69`).
+5. Bayeux realtime page starts in the background (`:78-83`).
+6. The main loop drives history jobs **and** interleaves maintenance (heartbeat, fallback poll, session refresh, profile sync) — see §4 P0-2 for how this now works.
 
-1. The supervisor loads enabled accounts every 15 seconds.
-2. Each account starts a persistent Chromium context.
-3. It verifies login, saves cookies, and synchronizes the account UID, contacts, and tracked groups.
-4. It fetches the latest page for each group, creates `crawl_sessions`, and creates gap-fill jobs.
-5. It starts the Bayeux real-time page.
-6. The account main loop processes all history jobs before fallback polling, heartbeats, session refreshes, and profile synchronization.
-
-Step 6 is the most significant scheduling defect. `processHistoryJobs()` runs continuously until its queue is empty, while a single backfill can itself run for hours. The relevant code is in `src/services/collector-service.ts:93-133` and `src/services/collector/history.ts:145-338`.
-
-### 3.2 Message Persistence and Alerts
+### 3.2 Message persistence & alerts
 
 ```mermaid
 sequenceDiagram
-    participant W as Weibo API
     participant C as collector
     participant P as PostgreSQL
     participant M as matcher
     participant T as telegram-worker
-    participant TG as Telegram
-
-    C->>W: query_messages
-    W-->>C: raw messages
-    C->>P: users/messages/assets upsert
-    C->>P: insert alert_events
-    M->>P: claim alert_events
-    M->>P: insert keyword_hits + telegram_jobs
-    T->>P: claim telegram_jobs
+    C->>P: persistBatch (users/messages/assets, idempotent)
+    C->>P: insert alert_events  (realtime/latest-poll ONLY, post-fix)
+    M->>P: claim alert_events (SKIP LOCKED)
+    M->>P: recordKeywordHits + insert telegram_jobs
+    T->>P: claim telegram_jobs (SKIP LOCKED)
     T->>TG: sendMessage
-    T->>P: sent / failed / dead
+    T->>P: sent / failed(+retry backoff) / dead
 ```
 
-The idempotency keys and database claim mechanism in this pipeline are sound. However, message upserts and `alert_events` insertion are not performed in the same transaction and rely on the matcher’s compensating scan. Historical and real-time messages also share `persistMessages()` without an explicit “whether notifications are allowed” policy.
+Idempotency keys and DB claims are correct. Message upsert and `alert_events` insert are **not** in one transaction; the matcher's `backfillAlertEventsFromMessages` is the compensating net (now recency-bounded — §4 P0-5).
 
-### 3.3 Viewer Real-Time Updates
+### 3.3 Viewer realtime (`src/viewer/ws/realtime.ts`, `src/services/viewer-service.ts`)
 
-- Normal path: collector→Redis Pub/Sub→viewer→WebSocket.
-- If Redis is unavailable when the viewer starts: the viewer polls PostgreSQL every two seconds.
-- If Redis is available at startup but disconnects later: DB polling fallback is not currently enabled.
-- Account offline detection also runs only inside the polling fallback interval (`src/viewer/ws/realtime.ts:87-107`). In normal Redis mode, a collector that dies abruptly may not generate an offline event.
+- Normal: collector → Redis pub/sub → viewer → WebSocket.
+- Redis down **at startup**: viewer polls PG every 2 s (`viewer-service.ts:74`).
+- Redis up at startup then **drops later**: no DB fallback engages, and the account offline watchdog (which lives *inside* the polling interval, `realtime.ts:99-106`) never runs → an abruptly-killed collector can appear online indefinitely. *(open — §6, F5)*
 
-## 4. What Is Done Well
+---
 
-1. **The service decomposition is directionally correct.** The collector, matcher, Telegram delivery, and viewer do not run in one process, giving them relatively clear failure domains.
-2. **PostgreSQL queues provide basic recovery.** `alert_events` and `telegram_jobs` use atomic UPDATE operations, `FOR UPDATE SKIP LOCKED`, and stale claims, allowing multiple consumers to work without claiming the same row.
-3. **Message writes are idempotent.** The `(account_id, group_id, message_id)` primary key, upserts, and recalled-content protection tolerate repeated collection.
-4. **Message IDs are not converted to JavaScript Number.** `compareMessageId` and SQL ordering expressions avoid cursor errors beyond `Number.MAX_SAFE_INTEGER`.
-5. **Redis is treated as an optional acceleration layer.** Core data does not exist only in Redis.
-6. **Account browsers are isolated.** One persistent context per account helps isolate cookies and session failures.
-7. **Some local interfaces already exist.** `EventPublisher`, `LatestScheduler`, `FidWorkQueue`, and `AccountSupervisor` establish several collaboration boundaries.
-8. **Test database isolation is good.** Each database test creates an independent schema, allowing migration and repository behavior to be tested in parallel.
+## 4. P0 Fixes Applied in This Tree
 
-## 5. Findings
+All four were verified against source before and after the change; `tsc` + 202 tests green.
 
-### P0: Address Immediately
+### P0-2 — History jobs no longer starve account maintenance
+**Was:** the loop did `await processHistoryJobs(...)` to completion *before* any heartbeat/poll/session/profile work (`collector-service.ts:93-134`); backfill/catchup run unbounded (`history.ts:198-199`). A multi-hour backfill silenced heartbeats → account shows offline while actually collecting.
+**Now:** maintenance is extracted into a `runMaintenance()` closure and threaded into the history loop as an `onMaintenance` callback — invoked after every persisted page (`history.ts`, after `updateHistoryJobProgress`) and on every tick of the pacing wait (`waitForHistoryJobInterval`, `onTick`). Each branch is timer-gated, so frequent calls are cheap. Heartbeats/polls/session-refresh now fire on schedule during long backfills.
+**Files:** `src/services/collector-service.ts`, `src/services/collector/history.ts`.
+**Residual:** this is interleaving, not a true fair scheduler. A single job still holds the page for its full duration; a future `next_run_at` + single-page-quantum model (§7) is the durable design.
 
-#### P0-2 Historical Backfills Starve Account Maintenance and Fallback Collection
+### P0-3 — Stable worker ownership
+**Was:** supervisor keyed the worker map on `account.id` (`supervisor.ts:38`), but `runAccountWorker` mutates `account.id` in place after login (`collector-service.ts:41-45`). The `finally` cleanup then looked the entry up under the *new* id → the old key leaked and the next reconcile spawned a **duplicate worker** for the same profile.
+**Now:** the map is keyed on the immutable `account.configId` (`supervisor.ts` — `start`/`reconcile`/`finally`). `configId` never changes across the post-login UID rename, so cleanup matches and reconcile sees the worker as already-running. This also removes the `resetRunningJobs` contention path, since duplicates can no longer exist.
+**Files:** `src/services/collector/supervisor.ts`.
 
-The account loop executes `await processHistoryJobs(...)` before heartbeats, fallback polling, and session refreshes (`src/services/collector-service.ts:93-119`). A backfill is an unbounded job; as long as it has not finished, later tasks receive no scheduling opportunity.
+### P0-4 — Weibo failures are no longer read as "history complete"
+**Was:** `fetchJsonInPage` checked only `response.ok`, had no timeout, and no schema validation (`api.ts:54-68`); the history loop treated an empty `messages` (even a 200 auth/risk-control page) as `exhausted = true`.
+**Now:** `fetchJsonInPage` wraps the in-page `fetch` in an `AbortController` timeout (`WEIBO_REQUEST_TIMEOUT_MS`, default 20 s). `queryGroupMessages` validates that `messages` is an array and otherwise throws a typed `WeiboApiError('malformed')`. That throw routes into `processHistoryJobs`' existing `catch` → `failHistoryJob` (retryable) instead of the exhausted path. A genuinely empty page (`messages: []`) still falls through to the count-30 retry → exhausted, preserving correct end-of-history behavior.
+**Files:** `src/weibo/api.ts`.
 
-Practical consequences:
+### P0-5 — Historical messages no longer flood the realtime alert pipeline
+**Was:** `persistMessages` inserted an `alert_event` for every newly saved message regardless of source (`messages.ts:31-67`); a deep backfill could page thousands of old messages to Telegram.
+**Now:** `persistMessages` takes a fail-closed `notify` flag (default `false`). Only `pollLatest` — the shared realtime + fallback-timer path — passes `true`. History paths (`crawlHistory`, `initSessionAndQueueGapFills`, `processHistoryJobs`) keep the default and are index-only.
+**Critical interaction found & closed:** the matcher's compensating scan `backfillAlertEventsFromMessages` re-created `alert_events` for *any* message lacking one (`WHERE ae.id IS NULL`, no source/recency filter, `alerts.ts`), which would have **re-injected exactly the history the collector now skips**. It is now recency-bounded (`m.message_time >= now - ALERT_BACKFILL_MAX_AGE_SEC`, default 900 s): a realtime message that lost its alert to a crash is recovered (message_time ≈ now), while old history is excluded.
+**Files:** `src/services/collector/messages.ts`, `src/db/repo/alerts.ts`.
+**Residual (important):** the recency gate is a **heuristic**, not policy. A manual backfill of the last <15 min could still be alerted, and the semantics live in two places. The correct long-term fix is a **durable per-message `alert_eligible` (ingestion-source) column** set at persist time, so both the inline insert and the compensating scan filter on policy rather than wall-clock. Tracked as F-A in §6.
 
-- Redis account heartbeats stop;
-- fallback polling does not run when the real-time listener fails;
-- cookie/session refresh does not run;
-- contacts and tracked groups are not refreshed;
-- profile synchronization does not run;
-- newly created high-priority catchup jobs cannot preempt a running backfill.
+---
 
-Convert history jobs into “single-page time slices”: claim/lease job→fetch one page→persist→set `next_run_at`→return to the scheduler. The account scheduler should use weighted fair scheduling across latest, catchup, backfill, and maintenance work instead of allowing one function to monopolize the main loop.
+## 5. What Is Genuinely Well Designed
 
-#### P0-3 Account Worker Ownership Is Unstable
+1. **Service decomposition** — collector/matcher/telegram-worker/viewer have distinct failure domains.
+2. **Durable queues** — `alert_events`/`telegram_jobs` use atomic claims, `SKIP LOCKED`, and stale-claim reclaim (`matcher-service.ts`, `telegram-worker-service.ts`).
+3. **Idempotent writes** — PK + upsert + recall protection tolerate re-collection (`persist.ts`).
+4. **Big-int-safe message IDs** — `compareMessageId` and SQL ordering avoid `Number.MAX_SAFE_INTEGER` cursor bugs.
+5. **Redis as accessory** — `createEventPublisher`/`Subscriber` degrade to no-ops without crashing (`event-bus.ts:50-59, 112-115`).
+6. **Per-account browser isolation** — one persistent context per account.
+7. **Test DB isolation** — each DB test builds its own schema and runs migrations, enabling parallel repo tests.
+8. **Graceful drain paths exist** — viewer and telegram-worker install SIGTERM handlers and flush (`viewer-service.ts:103-118`, `telegram-worker-service.ts:266-289`).
 
-The supervisor uses `account.id` as a Map key (`src/services/collector/supervisor.ts:36-39`), but `runAccountWorker` mutates `account.id` in place after login (`src/services/collector-service.ts:40-45`). The `finally` block then removes the Map entry using the modified ID (`src/services/collector/supervisor.ts:56-60`). The old key may therefore remain permanently, and the next reconciliation may start another worker for the new ID.
+---
 
-Duplicate workers can:
+## 6. Open Findings (verified, ranked)
 
-- open the same persistent profile simultaneously;
-- issue concurrent requests for the same account and groups;
-- execute `resetRunningJobs(accountId)` at startup, requeuing work currently executed by another worker;
-- generate duplicate heartbeats, sessions, and profile synchronizations.
+### High priority
 
-Recommendations:
+**F0 — Web API has no authN/authZ** *(deferred by request; dev phase)*
+The only Fastify hook registered is `onClose` (`viewer-service.ts:90`), yet ~23 mutating routes exist — `POST /api/messages/send` (sends a real Weibo group message), `DELETE /api/admin/accounts/:id/messages`, all Telegram bot/route CRUD, keyword CRUD, and onboarding/login. Do not expose this service to an untrusted network until an auth gate (global `preHandler`/`onRequest` hook) is added.
 
-- make `RuntimeAccount` immutable and use an immutable internal account key as the supervisor key;
-- return a new object when resolving the UID and perform migration through an explicit supervisor `rekey(oldKey,newKey)`;
-- add a PostgreSQL account lease table or advisory lock; the collector must hold the lease before opening a profile;
-- add `lease_owner` and `lease_expires_at` to history jobs, and prohibit unconditional bulk `resetRunningJobs` operations without ownership checks.
+**F-A — Alert eligibility is not durably recorded** *(P0-5 residual)*
+Persist the ingestion source/eligibility on the message row and filter both the inline `alert_events` insert and `backfillAlertEventsFromMessages` on it. Removes the recency heuristic entirely.
 
-#### P0-4 Weibo API Failures May Be Treated as “History Fully Collected”
+**F1 — No account lease / not horizontally scalable**
+Nothing stops a second collector process from launching a worker for the same account. Profiles are exclusive (Chromium single-instance lock), the supervisor has no DB lease, and `resetRunningJobs(accountId)` has no owner check (`groups.ts:516-523`). Short term: pin collector `replicas=1` + stop-old-before-start-new. Long term: an `account_leases` table (or advisory lock) with fencing tokens validated on every job claim and write. *(P0-3 removed the intra-process duplicate; this is the inter-process case.)*
 
-The standard `fetchJsonInPage()` checks only the HTTP status and has neither a timeout nor validation of application-level JSON fields (`src/weibo/api.ts:54-68`). The history logic treats `result.messages || []` as the result and, after one retry, marks an empty array as exhausted.
+**F5 — Redis failover decided only at startup**
+`realtimeInterval = subscriber.available ? undefined : startPollingFallback()` (`viewer-service.ts:74`). A post-startup Redis drop leaves no DB reconciliation and disables the offline watchdog. Run a low-rate DB reconcile **always** (10–30 s), use Redis only to cut latency, and expose subscriber connection state. Events should carry a monotonic seq or an `(updated_at, id)` watermark rather than second-resolution `updated_at >`.
 
-Weibo authentication expiry, rate limiting, risk controls, or format changes may return HTTP 200 without `messages`. The CLI crawler already treats a missing `messages` array as a session/throttling error, but the online collector does not provide the same protection.
+**F6 — No single migration owner**
+Every service runs `migrate()` inside `ChatDatabase.open()` (`db/index.ts:73-94`) and Compose starts all four concurrently — no advisory lock, no dedicated migrate job. Introduce a one-shot `migrate` container that others `depends_on: service_completed_successfully`; take a `pg_advisory_lock` around migration.
 
-Introduce a unified `WeiboGateway`:
+**F9 — Telegram bot hot-reload is incomplete**
+`refreshPollers` only starts/stops by bot **id** (`telegram-worker-service.ts:135-145`); a change to token/proxy/adminChatIds on an existing id is never applied. Worse, `startPolling` registers the poller in the map *before* the async `bot.launch()` resolves and does not unregister on launch failure (`:110-120`) → a failed bot is treated as running and never retried. Fingerprint each bot config; start-new-before-replace-old; never register a failed launch.
 
-- every request uses an AbortController timeout;
-- responses are checked with a runtime schema;
-- explicitly distinguish `PageResult.empty`, `AuthExpired`, `RateLimited`, `MalformedResponse`, and `TransientNetworkError`;
-- set `exhausted=true` only for a validated empty page;
-- cancellation and duration limits must abort an in-flight request, rather than being checked only between pages.
+**F11 — Onboarding profile swap is unsafe**
+`driveOnboarding` recursively deletes an existing `/profiles/<uid>` then renames the temp dir in (`onboarding.ts:112-115`). If a worker is already running for that UID this corrupts its live profile. FS replace + DB upsert are not atomic, and the outer `catch` writes `status:'failed'` with no compare-and-set, able to clobber a `canceled` state (`:65-69`). Lease-lock + stop the account first; stage→backup→atomic rename; require an allowed prior state for terminal updates.
 
-#### P0-5 Historical Messages Enter the Real-Time Telegram Alert Pipeline
+**F17 — Telegram admin check authorizes the chat, not the sender**
+`admin()` gates on `ctx.chat?.id ∈ adminChatIds` and never inspects `ctx.from.id` (`telegram/commands.ts:106-110`). If a *group* chat id is allowlisted, every member of that group can run `/addkeyword`, `/mute`, etc. Separate `allowedChatIds` from `adminUserIds`, and require sender membership (or live Telegram admin status) for writes in group chats.
 
-`persistMessages()` does not distinguish `realtime`, `startup`, `catchup`, and `backfill`; every newly inserted message creates an `alert_events` row (`src/services/collector/messages.ts:31-65`). A deep historical backfill can therefore send a large volume of old messages to Telegram.
+**F8 — Viewer media proxy is unbounded**
+Concurrency is capped at 3, but upstream fetches have no timeout and each response is fully buffered via `arrayBuffer()` then written to PG bytea + base64 to Redis with no per-object/total size cap (`viewer/services/weibo/asset-proxy.ts`). Stream instead; enforce Content-Length/byte and total-cache limits; add an AbortSignal timeout; don't store large blobs in PG.
 
-Make collection source and notification policy explicit parameters:
+**F-FID — In-memory FID queue is effectively unbounded**
+`createFidWorkQueue` bounds only `active=2`; `pending` is an unbounded array with no dedup, no backpressure (`enqueue` is sync/void), and no AbortSignal (`fid-queue.ts:17-19, 61-72`). A long backfill grows it without limit and `drain()` blocks shutdown until it empties. Cap + dedup by fid; make it cancelable; ideally make FID enrichment a durable PG job.
 
-```ts
-type IngestSource =
-  | "realtime"
-  | "latest-poll"
-  | "catchup"
-  | "backfill"
-  | "viewer-send";
-type NotificationPolicy = "enqueue" | "index-only";
-```
+### Medium priority
 
-By default, only realtime/latest-poll should use `enqueue`. If historical jobs require historical keyword statistics, write a separate keyword indexing job instead of reusing the real-time notification outbox.
+- **F-P1 — Startup work isn't promptly cancelable.** Login, contact sync, per-group session init, and a full profile scrape run before the loop's `shouldStop` checks (`collector-service.ts:33-76`); the profile scraper has no internal AbortSignal. Combined with the 25 s in-code shutdown timer vs. Docker's default 10 s `stop_grace_period` (`:167-170`), SIGKILL can arrive mid-drain. Thread one AbortSignal through all long loops; set `stop_grace_period`.
+- **F-DEDUP — History job dedup has a race.** `enqueueBackfillJob`/`enqueueCatchupJob` select-then-insert with no partial unique constraint (`groups.ts:280-360`); two concurrent HTTP requests can both insert active jobs. Use `INSERT ... ON CONFLICT` on a partial unique index of active `(account_id, group_id, kind)`.
+- **F-FK — Integrity depends on app conventions.** No FKs for groups→accounts, messages→groups, assets→messages, jobs/sessions→groups, members→groups. `renameAccount` hand-updates 8 tables (`accounts.ts:110-121`) — a fragile pattern. Prefer an immutable internal account PK with the Weibo UID as an updatable business column, so renames stop being multi-table PK rewrites.
+- **F-STATIC — Nginx static build chain is broken.** The viewer/telegram images build the Vite bundle, but Nginx mounts host `./public` (`docker-compose.yml:120`), which is git/docker-ignored. A clean `docker compose up --build` can serve a blank UI. Either `COPY --from` a dedicated frontend stage into the Nginx image, or serve all static through the viewer.
+- **F-SEED — Supervisor hot path is heavy and clobbers config.** Every 15 s, `loadRuntimeAccounts` calls `seedConfigAccounts` + the management-oriented `listAccounts` (join over groups+messages with distinct counts, `accounts.ts:37-55`, `repo/accounts.ts:60-79`), and re-lets YAML overwrite DB `enabled`/`profileDir`/`label` — so disabling an account in the UI can be undone on the next reconcile. Add a lightweight `listEnabledRuntimeAccounts()`; seed only at startup; define YAML-vs-DB precedence.
+- **F-CREDS — Secrets in plaintext.** Cookies, bot tokens, proxy passwords stored plaintext in PG; Compose uses the default `postgres/postgres` (`docker-compose.yml:7-8`); `config/config.yaml` is tracked in git. Use env/secret injection for the DB password; envelope-encrypt sensitive columns; ignore all runtime config variants.
+- **F-HEALTH — No app health checks or resource limits.** Only PG/Redis have healthchecks; collector/viewer/matcher/telegram-worker/nginx have none; no CPU/mem limits; pino writes to unrotated files; no backup job. Add `/health/live` + `/health/ready`, a worker-heartbeat table, log rotation, and limits.
+- **F-WATERMARK — Same-second polling gap.** History-job fallback and realtime state polling compare on second-resolution `updated_at`; an update in the same second after the read is skipped. Use a composite `(updated_at, id)` cursor.
 
-### P1: High Priority
-
-#### P1-1 The FID Queue Is Effectively Unbounded
-
-The comment calls it a bounded queue, but the implementation limits only `active=2`; the `pending` array has no upper bound (`src/services/collector/fid-queue.ts:17-19,61-69`). A long backfill can continuously produce FIDs, causing memory growth and an indefinite drain during shutdown.
-
-Set a queue capacity, deduplicate by FID, make `enqueue` return a Promise and provide backpressure, support AbortSignal, and record pending/active/dropped metrics. A more robust approach is to implement FID enrichment as a durable PostgreSQL job.
-
-#### P1-2 Account Startup and Profile Synchronization Cannot Be Canceled Promptly
-
-Before checking `shouldStop`, the collector performs login, contact synchronization, session initialization for every group, and a full profile sync (`src/services/collector-service.ts:33-76`). The profile scraper may fetch many users sequentially and has no AbortSignal internally. It may continue running for a long time after an account is disabled or the container is stopped.
-
-In addition, Docker Compose’s default stop grace period is usually shorter than the 25-second shutdown timer in the code (`src/services/collector-service.ts:167-170`), so Docker may send SIGKILL before the intended drain completes.
-
-Pass the same AbortSignal to all long-running loops; configure `stop_grace_period` for the collector; paginate and cap profile synchronization, with durable checkpoints.
-
-#### P1-3 The Collector Cannot Be Safely Scaled Horizontally
-
-Compose currently has only one collector, but the code does not prevent a second instance from starting. Account profiles are exclusive resources, the supervisor has no database lease, and `resetRunningJobs` has no owner condition. Scaling or rolling deployments can cause profile locks, duplicate collection, and job-state contention.
-
-Choose explicitly:
-
-- short term: enforce collector `replicas=1` and deploy stop-old-before-start-new;
-- long term: use account leases plus fencing tokens, and validate the token on all worker writes and job claims.
-
-#### P1-4 The Nginx Static Asset Build Chain Is Broken
-
-The viewer/telegram Dockerfile runs the Vite build inside its image, but Nginx does not use `/app/public` from those images. It mounts the host’s `./public` (`docker-compose.yml:117-121`), while `public/` is excluded by `.dockerignore`/`.gitignore`. Running `docker compose up --build` from a clean checkout may serve a blank or stale UI.
-
-Use a dedicated frontend build stage/image, then have Nginx run `COPY --from=frontend-builder /app/public /app/public`; alternatively, serve all static requests through the viewer and avoid maintaining two static-file sources.
-
-#### P1-5 Redis Failover Is Decided Only at Startup
-
-The viewer starts polling fallback only if the initial subscriber is unavailable. If Redis connects successfully at startup and disconnects later, the viewer does not switch automatically. The account offline watchdog also lives inside the fallback timer, so normal Redis mode has no timeout detection.
-
-Run low-frequency DB reconciliation continuously (for example, every 10–30 seconds), using Redis only to reduce latency. The subscriber should expose its connection state and increase the DB polling frequency during a disconnection. Events should carry a monotonic sequence, or use an `(updated_at,id)` watermark rather than only second-resolution `updated_at > last`.
-
-#### P1-6 Migrations Have No Single Owner, and Metadata Has Drifted
-
-Every Node service runs migrations in `ChatDatabase.open()` (`src/db/index.ts:73-93`), while Compose starts collector, viewer, matcher, and telegram-worker concurrently. There is no explicit advisory lock or dedicated migration service.
-
-Meanwhile, `drizzle-pg/meta` contains snapshots only for 0000–0002; later migrations 0003–0015 are mostly handwritten, and a `_journal.json.tmp` exists. The README still instructs users to run `npm run db:generate`, which may produce unreliable diffs from the stale snapshot.
-
-Create a one-shot `migrate` container and make other services depend on its success; repair the snapshot/journal history; in CI, run migrations once against an empty database and once against a database from the previous release.
-
-#### P1-7 History Job Deduplication Has a Race Condition
-
-`enqueueBackfillJob` selects an active job before inserting, and the database has no partial unique constraint. Two concurrent HTTP requests can insert active jobs for the same account/group. Catchup jobs have the same issue.
-
-Use a database constraint or a separate active-job key table, and atomically return the existing job through `INSERT ... ON CONFLICT`.
-
-#### P1-8 The Viewer Media Proxy Can Cause Memory and Database Bloat
-
-Although media requests are limited to three concurrent operations, upstream fetches have no timeout, and each response is fully loaded into memory with `arrayBuffer()` (`src/viewer/services/weibo/asset-proxy.ts:75-86,146-148`). It may then be written in full to PostgreSQL bytea and as base64 to Redis. There are no per-object or total cache-size limits.
-
-Use streaming forwarding, Content-Length/actual-byte limits, and an AbortSignal timeout. Do not store large files in PostgreSQL; use a size-limited disk/object-storage cache.
-
-#### P1-9 Telegram Bot Hot Reload Is Incomplete
-
-The poller is rebuilt only when the bot ID changes (`src/services/telegram-worker-service.ts:135-143`). Changes to the token, proxy, or `adminChatIds` leave the old poller running. If `bot.launch()` fails, the poller is still immediately written to the pollers Map (`src/services/telegram-worker-service.ts:110-119`), preventing subsequent retries.
-
-Compute a fingerprint for each bot configuration. When it changes, successfully start the new poller before replacing the old one; a failed launch must not be registered as running. Token ownership should be stored in the poller handle rather than looked up from an already refreshed cache.
-
-#### P1-10 The Supervisor Hot Path Uses Heavy Queries and Repeatedly Overwrites the Database with Configuration
-
-Every 15 seconds, `loadRuntimeAccounts()` calls `seedConfigAccounts()` and then the management-page-oriented `listAccounts()` (`src/services/collector/accounts.ts:37-55`). The latter joins groups and messages by account and performs distinct counts (`src/db/repo/accounts.ts:60-79`), creating a group×message intermediate result.
-
-In addition, each reconciliation lets YAML accounts overwrite DB values for enabled/profileDir/label, so disabling an account in the administration page may not persist.
-
-Add a lightweight, strongly typed `listEnabledRuntimeAccounts()`; run configuration seeding only at startup or during explicit synchronization; define a clear precedence between YAML and the database.
-
-#### P1-11 Onboarding Profile Replacement and State Updates Are Unsafe
-
-After a successful login, onboarding recursively deletes the existing `/profiles/<uid>` before renaming the new profile (`src/services/collector/onboarding.ts:112-126`). If a worker is already running for the same UID, this corrupts its profile. Filesystem replacement and database updates are also not transactional.
-
-Canceled/expired/succeeded/failed updates use no compare-and-set; the outer catch can overwrite canceled with failed (`src/services/collector/onboarding.ts:65-69`, `src/db/repo/onboarding.ts:112-123`).
-
-Before onboarding the same UID, stop and lease-lock its account; use staging→backup→atomic rename; require an allowed previous state for terminal-state updates.
-
-#### P1-12 Database Integrity Depends on Application Conventions
-
-Core tables lack several foreign keys: groups→accounts, messages→groups, message_assets→messages, history_jobs/crawl_sessions→groups, and group_members→groups. `renameAccount()` must update multiple tables manually, but currently omits `group_members` and `alert_events` (`src/db/repo/accounts.ts:110-121`).
-
-Add foreign keys/cascades, or use an immutable internal account primary key and treat the Weibo UID as an updatable business field to avoid renaming primary keys across tables.
-
-#### P1-13 Credentials and Runtime Configuration Are Insufficiently Protected
-
-- Weibo cookies, Telegram bot tokens, and proxy passwords are stored in plaintext in the database;
-- Compose uses the default PostgreSQL password;
-- a `.gitignore` comment says runtime configuration contains credentials, but it ignores only `config/config.json`, while the current `config/config.yaml` is tracked by Git;
-- backup and permission policies for logs and profiles are undocumented.
-
-Use Docker secrets/environment injection for the database password; use application-level envelope encryption for sensitive columns; ignore all runtime configuration variants and provide an example; establish profile/database backup and recovery procedures.
-
-#### P1-14 Collection Writes Follow Two Inconsistent Paths
-
-The collector uses `persistMessages()`, which updates crawl state, queues FID work, and creates the alert outbox. The viewer’s Weibo client uses the lower-level `persistBatch()` (`src/viewer/services/weibo/client.ts:48-71`), so none of those side effects occur there. The CLI uses a third combination.
-
-Create a single `MessageIngestor`, with callers explicitly passing source/policy; all paths should share transaction, crawl-state, enrichment, and outbox rules.
-
-#### P1-15 Application Health Checks and Resource Boundaries Are Missing
-
-Only PostgreSQL and Redis have health checks. The collector, viewer, matcher, telegram-worker, and Nginx have no liveness/readiness checks; no CPU or memory limits exist; pino writes both to stdout and to unrotated files; and the repository contains no PostgreSQL backup job.
-
-Provide `/health/live`, `/health/ready`, and a worker heartbeat table; configure log rotation, resource limits, and a backup/restore smoke test.
-
-#### P1-16 The Profile Volume Upgrade and Backup Path Is Unclear
-
-Compose currently uses the `weibo-profiles` named volume, while the README still documents the `./profiles` bind mount. When an existing deployment moves from the bind mount to the named volume without a one-time copy step, the collector sees an empty profile and loses the login session.
-
-Standardize on one storage model, provide explicit `profile-migrate`/backup/restore commands, and verify before upgrade that database `profile_dir` values point to directories that actually exist in the current container.
-
-#### P1-17 The Telegram Command Allowlist Checks Only the Chat, Not the Sender
-
-If the allowlist contains a group chat ID, any member of that group can execute configuration commands because authorization is based on `ctx.chat.id`, not `ctx.from.id` or Telegram administrator status (`src/services/telegram/commands.ts:105-126`). This mistakes a “group where the Bot may operate” for “a group whose every member is a system administrator.”
-
-Configure `allowedChatIds` and `adminUserIds` separately. Write operations in groups should also require the sender UID to appear in the administrator list, or dynamically verify Telegram chat administrator status.
-
-### P2: Medium Priority and Maintainability
-
-#### P2-1 Declared Abstractions Do Not Match Actual Dependencies
-
-The `ChatDatabase` comment says callers depend on narrow repositories, but most service functions still receive the entire `ChatDatabase`. For example, `processHistoryJobs`, the profile scraper, Telegram commands, and message persistence all have more capabilities than they need.
-
-Use capability interfaces, such as `Pick<ChatDatabase, 'messages' | 'groups'>` as a transition, and eventually define domain interfaces. This lets unit tests avoid a real PostgreSQL database and prevents modules from acquiring excessive dependencies.
-
-#### P2-2 The Repository Layer Leaks `Record<string, unknown>`
-
-`AccountsRepo.listAccounts/getAccount`, `GroupsRepo.listGroups`, and several MessagesRepo queries return `Record<string, unknown>`, after which callers use `String()`, `Number()`, or casts. Strict TypeScript therefore does not truly cover the database→HTTP boundary.
-
-Define explicit row/DTO types for every query; prohibit public repository methods from returning unknown records; map database rows, domain models, and API DTOs in separate layers.
-
-#### P2-3 The Frontend Imports Backend Source Directly Across Directories
-
-`frontend/src/types.ts` imports `src/types.ts`, and `TelegramConfig.vue` directly imports `src/services/telegram/targets.ts`. This has already caused Docker builds to omit `src/` and forces the frontend tsconfig/Dockerfile to know about backend directories.
-
-Create `src/shared/` or a workspace package such as `packages/contracts` containing only DTOs, schemas, and pure functions with no Node/DB dependencies. Both frontend and backend should import from that public entry point.
-
-#### P2-4 Function Parameters and Responsibilities Are Too Broad
-
-`processHistoryJobs` has eight parameters and handles claims, Weibo requests, persistence, cursors, cancellation, duration, events, and failure state. `runAccountWorker` is simultaneously a composition root, state machine, and scheduler.
-
-Group dependencies into an object:
-
-```ts
-interface AccountWorkerDeps {
-  weibo: WeiboGateway;
-  jobs: HistoryJobStore;
-  ingestor: MessageIngestor;
-  events: EventPublisher;
-  clock: Clock;
-  log: Logger;
-}
-```
-
-Functions should receive command/context objects and an AbortSignal, rather than continuing to add positional parameters and boolean switches.
-
-#### P2-5 State and Time Lack Strong Constraints
-
-Job status, job kind, and onboarding status are stored as arbitrary text without CHECK constraints. Time is represented inconsistently as epoch seconds, epoch milliseconds, and `Date.now()`, while some type names omit the unit.
-
-Add DB CHECK/domain enums for state; standardize fields and types on `...AtEpochSec` or database `timestamptz`; standardize durations on milliseconds or a Temporal/Duration value object.
-
-#### P2-6 The Redis Polling Watermark Can Miss Updates Within the Same Second
-
-History job fallback uses second-resolution `updatedAt` and `WHERE updated_at > lastUpdatedAt`. An update in the same second after the watermark is read may be skipped permanently.
-
-Use a composite `(updated_at, id)` cursor, or poll active jobs directly and compare version numbers.
-
-#### P2-7 History Job Completion Reasons Are Ambiguous
-
-`succeeded + exhausted=false` can mean that the page limit, duration limit, or some other normal early-exit condition was reached. The UI cannot explain why the job stopped.
-
-Add `completion_reason: exhausted|duration|page_limit|operator|error` and expose it through events/APIs.
-
-#### P2-8 Telegram Delivery Semantics Need to Be Explicit
-
-If the worker crashes after Telegram succeeds but before the DB marks the job as sent, it sends the message again after a stale claim. This is standard at-least-once delivery, not exactly-once delivery.
-
-Document this behavior in the UI and documentation; where possible, include the message/job ID in the message content or audit log to support manual deduplication. Do not claim exactly-once semantics.
-
-#### P2-9 Large Files Are Becoming New Module Hubs
-
-`TelegramConfig.vue` exceeds 1,000 lines, while `AdminApp.vue`, `AssetRenderer.vue`, `MessagesRepo`, and `GroupsRepo` each exceed 500 lines. File size alone is not a defect, but these files combine state, validation, I/O, and presentation, making changes prone to cross-feature regressions.
-
-Split them by stable business capability rather than “one file per 200 lines”: Bot editor, route editor, delivery log; message writes/queries/analytics; history jobs/sessions/group tracking.
-
-#### P2-10 Documentation and Deployment Configuration Have Drifted
-
-The README still describes `./profiles:/app/profiles`, while the implementation uses a named volume; the listed source structure includes files that no longer exist; test counts and scripts are stale; and the Docker collector forces `--no-history`, which does not fully match the general configuration documentation.
-
-Validate Compose configuration, CLI help, OpenAPI, and test commands as executable documentation in CI.
-
-#### P2-11 Nginx Defines a CSP but Does Not Send It
-
-`nginx/nginx.conf:8-11` defines `$csp_header`, but the server contains no `add_header Content-Security-Policy ...`. The policy also includes `unsafe-inline`, so even if sent, it provides only limited protection.
-
-#### P2-12 Configuration Loading Lacks a Complete Runtime Schema
-
-`loadConfig()` validates only some fields. Accounts, profileDir, targetGroups, Redis URL, historyScrollPages, and other values have no unified runtime schema, so YAML errors may surface only after a service has been running for a long time.
-
-Parse once with TypeBox/Zod/Valibot and produce explicit errors; HTTP contracts can reuse the same kind of schema.
-
-#### P2-13 The Telegram Configuration Model Contains Obsolete Fields and Cache-Boundary Problems
-
-The bot-level `chat_id` no longer participates in actual delivery because routing reads only `targetChats`; the UI and repository disagree on whether an empty proxy password preserves the old value; and the Telegram client cache key does not include the proxy password. Remove obsolete fields or define fallback semantics, and ensure sensitive configuration updates trigger a complete client/poller rebuild.
-
-## 6. Module-Level Coverage and Comments
-
-| Module                                                                | Current responsibilities                              | Assessment and recommendations                                                                                                  |
-| --------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `src/app/*`                                                           | Four process entry points                             | Thin enough; keep them. Exit codes and signal lifecycles should be unified in a service runner.                                |
-| `src/services/collector-service.ts`                                   | Collector composition root + account runtime          | Currently the scheduling hub and too broad; split into process bootstrap, account runtime, and fair scheduler.                 |
-| `src/services/collector/accounts.ts`                                  | Config seed, runtime accounts, contacts, and groups   | Separate configuration synchronization from remote contact synchronization; use lightweight, strongly typed runtime DTOs.     |
-| `src/services/collector/history.ts`                                   | Session gaps, startup history, durable history jobs   | Core logic is centralized and readable, but execution is too long; convert it to a one-page command handler.                   |
-| `src/services/collector/latest-scheduler.ts`                          | Merge real-time/fallback refreshes                    | Per-group coalescing is useful; add an account-wide concurrency/rate limiter, not only a per-group running set.                |
-| `src/services/collector/realtime-worker.ts` + `src/weibo/realtime.ts` | Bayeux lifecycle                                      | Timeout/backoff/recovery are fairly complete; in-flight handlers and downstream schedulers still need a shared concurrency budget. |
-| `src/services/collector/fid-queue.ts`                                 | FID enrichment                                        | Make it truly bounded, deduplicated, and cancelable; preferably durable.                                                       |
-| `src/services/collector/onboarding.ts`                                | Browser login state machine                           | Tightly coupled to profile file ownership; add account leases, CAS state updates, and atomic profile swaps.                   |
-| `src/services/profile-scraper.ts`                                     | Group members and user profiles                       | Clear functional boundary; needs batch checkpoints, cancellation, and a separate rate limit.                                 |
-| `src/weibo/api.ts`/`urls.ts`                                          | In-page API transport and URLs                        | Pure URL functions are well separated; transport must add timeouts, runtime validation, and domain errors.                    |
-| `src/weibo/normalizer.ts`/`classifier.ts`/`persist.ts`                | Domain transformation and basic writes               | A good reusable core; add a unified MessageIngestor transaction/policy above it.                                               |
-| `src/db/index.ts` + `src/db/repo/*`                                   | Pool, migrations, repositories                        | Repository partitioning is reasonable; move migrations out of `open`, return strong types from public queries, and add constraints. |
-| `src/event-bus.ts`                                                    | Redis publisher/subscriber                            | No-op fallback prevents service crashes; add runtime connection state and always-on reconciliation.                           |
-| `src/services/matcher-service.ts`                                     | Outbox→route jobs                                     | Durable claims are correct; clarify historical/real-time policy, rule versions, and replay semantics.                         |
-| `src/services/telegram-worker-service.ts`                             | Delivery + command pollers                            | Both lifecycles can share a process, but each needs its own handle/fingerprint and health status.                              |
-| `src/services/viewer-service.ts` + `src/viewer/routes/*`              | API/control plane                                     | Routes are well divided by domain; authentication, authorization, and DTO contracts should become global hooks.               |
-| `src/viewer/services/weibo/*`                                         | Viewer-to-Weibo connections                           | Reuses cookies but bypasses collector ingestion policy; long term, account writes should be executed by the collector through commands/jobs. |
-| `src/viewer/ws/realtime.ts`                                           | Redis/DB→WebSocket                                    | Simple API; Redis and DB should not be mutually exclusive, and the watermark must be reliable.                                |
-| `frontend/src/*`                                                      | Viewer/admin SPA                                      | Shared wire types are a good direction; package contracts separately and split oversized configuration components.           |
-| `src/tools/*`                                                         | Debugging and history CLI                             | Valuable for diagnosis; reuse WeiboGateway/MessageIngestor to avoid a third error-handling path.                              |
-| `docker/*`, Compose, Nginx                                            | Build and deployment                                  | Needs immutable frontend artifacts, a migration job, health checks, grace periods, secrets, and backups.                      |
-
-## 7. Recommended Target Architecture
+### Low priority / maintainability
+- `ChatDatabase` is passed whole to most service functions despite the "narrow repo" comment (`db/index.ts:38-45`); use `Pick<ChatDatabase, …>` capability types to shrink blast radius and enable DB-less unit tests.
+- Repos leak `Record<string, unknown>` (`repo/accounts.ts`, `repo/groups.ts`), pushing `String()`/`Number()` casts to callers; define row/DTO types per query.
+- Frontend imports backend `src/` directly (`frontend/src/types.ts`, `TelegramConfig.vue`); extract a `src/shared`/contracts package.
+- `processHistoryJobs` has 9 positional params and mixes claim/fetch/persist/cursor/cancel/duration/events; group deps into a context object (§7).
+- Job `status`/`kind`/onboarding status are free text with no CHECK constraints; time mixes epoch-s, epoch-ms, `Date.now()`. Add enums/CHECKs; standardize on `…AtEpochSec` or `timestamptz`.
+- `history_jobs` has no `completion_reason` (exhausted vs duration vs page-limit vs operator), so the UI can't explain why a job stopped.
+- Delivery is at-least-once (crash after Telegram 200 but before `markSent` re-sends on stale claim); document it, don't imply exactly-once.
+- Nginx defines `$csp_header` but never `add_header`s it, and it includes `unsafe-inline` (`nginx/nginx.conf:8-11`).
+- README/Compose drift: README still documents `./profiles` bind mount vs. the `weibo-profiles` named volume; the collector command force-passes `--no-history` (`docker-compose.yml:46`).
+
+---
+
+## 7. Recommended Target Architecture (incremental, no rewrite)
 
 ```mermaid
 flowchart LR
-    API[Authenticated API] --> Commands[(PostgreSQL command/jobs)]
     Migrate[one-shot migrate] --> PG[(PostgreSQL)]
-
     Coordinator[collector coordinator] --> Lease[account lease + fencing token]
-    Lease --> Runtime[Account Runtime]
-    Runtime --> Gateway[WeiboGateway]
-    Runtime --> Fair[Fair Scheduler]
-    Fair --> Latest[latest quantum]
-    Fair --> History[history one-page quantum]
-    Fair --> Profile[profile batch quantum]
-    Gateway --> Weibo[Weibo]
-
-    Latest --> Ingestor[MessageIngestor]
+    Lease --> Runtime[Account runtime]
+    Runtime --> Gateway[WeiboGateway: timeout + typed errors]
+    Runtime --> Fair[Fair scheduler: next_run_at quanta]
+    Fair --> Latest[latest]
+    Fair --> History[history one-page]
+    Fair --> Profile[profile batch]
+    Latest --> Ingestor[MessageIngestor: source+policy, one txn]
     History --> Ingestor
     Ingestor --> PG
     Ingestor --> Outbox[(alert outbox by policy)]
-
-    Outbox --> Matcher[matcher]
-    Matcher --> Delivery[(telegram_jobs)]
-    Delivery --> Worker[telegram-worker]
-
-    PG --> Reconcile[always-on low-rate reconciliation]
-    Redis[(Redis hints)] --> WS[WebSocket broadcaster]
-    Reconcile --> WS
+    Outbox --> Matcher --> Delivery[(telegram_jobs)] --> Worker[telegram-worker]
+    PG --> Reconcile[always-on low-rate reconcile] --> WS[WebSocket]
+    Redis[(hints)] --> WS
 ```
 
-### 6.1 Recommended Key Interfaces
+Four boundaries are worth making explicit — they map directly onto the open findings:
 
 ```ts
-export interface WeiboGateway {
-  queryMessages(
-    input: { groupId: string; beforeMid: string; count: number },
-    signal: AbortSignal,
-  ): Promise<{ kind: "page"; messages: WeiboMessage[] } | { kind: "end" }>;
-
-  listContacts(signal: AbortSignal): Promise<Contact[]>;
-  getPrimaryProfile(signal: AbortSignal): Promise<AccountProfile>;
+interface WeiboGateway {                                   // F0-4 done at transport; formalize the types
+  queryMessages(i: { groupId: string; beforeMid: string; count: number }, s: AbortSignal):
+    Promise<{ kind: 'page'; messages: WeiboMessage[] } | { kind: 'end' }>;
 }
-
-export interface MessageIngestor {
-  ingest(input: {
-    accountId: string;
-    group: ResolvedGroup;
-    messages: WeiboMessage[];
-    source: IngestSource;
-    notificationPolicy: NotificationPolicy;
-  }): Promise<IngestResult>;
+interface MessageIngestor {                                // F-A: source/policy in ONE place, one txn
+  ingest(i: { accountId: string; group: ResolvedGroup; messages: WeiboMessage[];
+    source: 'realtime'|'latest-poll'|'catchup'|'backfill'|'startup'|'viewer-send';
+    notify: boolean }): Promise<IngestResult>;
 }
-
-export interface HistoryJobStore {
-  claimNext(input: {
-    accountId: string;
-    owner: string;
-    leaseSeconds: number;
-  }): Promise<HistoryJob | undefined>;
-  checkpoint(input: HistoryCheckpoint): Promise<void>;
-  release(input: { id: number; nextRunAt: number }): Promise<void>;
-  finish(input: { id: number; reason: CompletionReason }): Promise<void>;
+interface HistoryJobStore {                                // P0-2 residual: single-page quantum + lease
+  claimNext(i: { accountId: string; owner: string; leaseSeconds: number }): Promise<HistoryJob | undefined>;
+  release(i: { id: number; nextRunAt: number }): Promise<void>;
+  finish(i: { id: number; reason: CompletionReason }): Promise<void>;
 }
-
-export interface AccountLease {
-  acquire(
-    accountKey: string,
-    owner: string,
-    ttlSeconds: number,
-  ): Promise<FencingToken | undefined>;
-  renew(token: FencingToken): Promise<boolean>;
-  release(token: FencingToken): Promise<void>;
+interface AccountLease {                                    // F1: exclusive ownership + fencing
+  acquire(key: string, owner: string, ttl: number): Promise<FencingToken | undefined>;
+  renew(t: FencingToken): Promise<boolean>;
 }
 ```
 
-The point of these interfaces is not that “more interfaces are better,” but to define four boundaries explicitly: remote Weibo access, message transactions, job leases, and exclusive account ownership.
+**History job state model (durable):** `status(queued|running|waiting|canceling|succeeded|failed|canceled)`, `lease_owner`, `lease_expires_at`, `next_run_at`, `attempts/max_attempts`, `completion_reason`, `cursor_mid/fetched/saved`, `deadline_at`. Process **one page per claim**; pace via `next_run_at`, never by sleeping inside the account loop. This retires the P0-2 residual: no callback interleaving needed once no single call holds the page.
 
-### 6.2 History Job State Model
+**Core per-page transaction:** (1) upsert users/messages/assets → (2) insert outbox per source/policy → (3) advance cursor/checkpoint → commit → (4) publish Redis hint. FID meta, Telegram delivery, and media caching stay outside as retryable async enrichment.
 
-Recommended fields:
+---
 
-- `status`: queued/running/waiting/canceling/succeeded/failed/canceled;
-- `lease_owner`, `lease_expires_at`, `heartbeat_at`;
-- `next_run_at`: enforce frequency without making a worker sleep;
-- `attempts`, `max_attempts`, `last_error_code`;
-- `completion_reason`;
-- `cursor_mid`, `fetched_count`, `saved_count`;
-- `started_at`, `deadline_at`.
+## 8. Interaction Map (containers ↔ files)
 
-Process only one page at a time. Implement configured collection intervals through `next_run_at`, not by sleeping inside the account main loop. Stopping from the web UI only needs an atomic cancel-request update; either the next claim or the current request’s AbortSignal can respond.
+| Interaction | Producer (file) | Channel | Consumer (file) | Risk today |
+|---|---|---|---|---|
+| new message → alert | `collector/messages.ts` `persistMessages(notify)` | `alert_events` (PG) | `matcher-service.ts` | source policy now correct inline; durability of policy = F-A |
+| crash recovery of alerts | `messages` table | `alerts.ts` `backfillAlertEventsFromMessages` | `matcher-service.ts` | recency-heuristic gate (F-A) |
+| route match → delivery | `matcher-service.ts` `insertTelegramJobs` | `telegram_jobs` (PG) | `telegram-worker-service.ts` | at-least-once; fine |
+| realtime hint | collector `EventPublisher` | Redis channel | `viewer/ws/realtime.ts` | lost on mid-run Redis drop (F5) |
+| account online/offline | collector heartbeat / `finally` | Redis + PG | `viewer/ws/realtime.ts` watchdog | watchdog only in polling mode (F5) |
+| account id rename | `collector-service.ts` `account.id =` | in-proc object + `renameAccount` | `supervisor.ts` map | key now `configId` (P0-3 fixed) |
+| profile ownership | `onboarding.ts` rename | filesystem `weibo-profiles` | `runAccountWorker` launch | unsynchronized swap (F11) |
+| schema evolution | `db/index.ts` `migrate()` ×4 | PG migration table | all services | concurrent, no owner (F6) |
+| static assets | viewer/telegram Vite build | image `/app/public` vs host `./public` | `nginx` | source mismatch (F-STATIC) |
 
-### 6.3 Transaction Recommendations
+---
 
-The core transaction for each message page should include:
+## 9. Testing & Observability Gaps
 
-1. upsert users/messages/basic assets;
-2. insert into the outbox according to source/policy;
-3. update the crawl cursor/history checkpoint;
-4. send the Redis hint after commit.
+Strong today: repos, pure functions, normalization, URL builders, realtime helpers, routing/target resolution (202 tests). Missing, in priority order:
 
-FID metadata, Telegram delivery, and media caching should not be part of this transaction; they are retryable asynchronous enrichment/delivery work.
+1. **Collector orchestration** — heartbeat/latest-poll continue during a long backfill (regression test for P0-2).
+2. **API contract** — `queryGroupMessages` throws on 200-without-`messages`; empty page still exhausts (P0-4).
+3. **Alert policy** — backfill produces zero `alert_events`; matcher backfill does not resurrect old history (P0-5 + F-A).
+4. **Supervisor** — id rename keeps one worker; disable persists across reconcile; two-instance lease (F1).
+5. **Redis** — post-startup disconnect → DB reconcile engages; offline watchdog fires (F5).
+6. **Telegram poller** — token/proxy/admin hot reload; retry after launch failure (F9).
+7. **Onboarding** — re-onboard a running UID doesn't corrupt the live profile; cancel not clobbered by failed (F11).
+8. **Docker** — clean `up --build` smoke test serves UI + API + WS (F-STATIC); concurrent-startup migration (F6).
 
-## 8. Testing and Observability Gaps
+**Metrics worth emitting:** per-account last successful poll / realtime event / session refresh; history queue depth + page latency + cursor age; FID pending/active/dropped; `alert_events`/`telegram_jobs` count + oldest-age by state; Weibo HTTP error categories (429/auth); Redis subscriber state + WS client count; PG pool used/waiting.
 
-Current tests are strongest around repositories, pure functions, normalization, URLs, real-time helpers, and some API schemas. The following tests are missing:
+---
 
-1. collector orchestration: whether latest polling and heartbeats continue on schedule during a backfill;
-2. supervisor: account ID changes, disable/re-enable, and two-instance leases;
-3. history: cancellation during fetch, duration expiry during fetch, malformed HTTP 200, expired authentication, and rate limiting;
-4. Redis: post-startup disconnection and recovery, DB reconciliation, and the offline watchdog;
-5. Telegram poller: hot reload of token/proxy/admin allowlist and retry after launch failure;
-6. Docker: homepage/API/WS smoke tests after `docker compose up --build` from a clean checkout;
-7. migration: upgrading the previous release database to the current version and concurrent service startup;
-8. fault injection: PostgreSQL restart, Redis restart, Chromium crash, and SIGTERM;
-9. queue/load: long-running history jobs, large volumes of FID work, message bursts, and Telegram 429 responses;
-10. security: unauthenticated/unauthorized tests for every write API and sensitive-field tests for onboarding DTOs.
+## 10. Prioritized Roadmap
 
-Recommended metrics:
+**Phase 1 — boundaries (mostly done)**
+1. ✅ P0-2 interleave maintenance · ✅ P0-3 stable key · ✅ P0-4 timeout+validation · ✅ P0-5 policy + bounded backfill.
+2. ⬜ F0 auth gate (deferred, dev phase) · ⬜ F-A durable `alert_eligible` column (retires the P0-5 heuristic) · ⬜ F-STATIC build chain.
 
-- last successful poll/real-time event/session refresh per account;
-- history queue depth, job lag, page latency, and cursor age;
-- FID pending/active/dropped;
-- count and oldest age by state for `alert_events`/`telegram_jobs`;
-- Weibo HTTP error categories, including 429/auth expired;
-- Redis subscriber state and WebSocket clients;
-- DB pool used/waiting;
-- profile scrape backlog.
+**Phase 2 — account runtime**
+`next_run_at` single-page history quantum + fair scheduler (retires P0-2 residual); one AbortSignal through all loops (F-P1); bounded/durable FID queue (F-FID); account leases + fencing (F1); batched/cancelable profile sync.
 
-## 9. Implementation Order
+**Phase 3 — data & interface**
+`WeiboGateway` + `MessageIngestor` (unify collector/viewer/CLI write paths); strongly-typed repo DTOs; shared contracts package; FKs + CHECK constraints + `completion_reason`; single migration owner (F6); onboarding CAS + atomic swap (F11); telegram poller fingerprints (F9); sender-level Telegram authz (F17).
 
-### Phase 1: Block High-Risk Behavior
+**Phase 4 — operations**
+health/readiness + metrics; DB/profile backup & restore drills; Compose resource limits + `stop_grace_period` + log rotation; CI: typecheck, tests, migration upgrade, Docker smoke, security tests.
 
-1. Add authentication and authorization to Nginx/Fastify.
-2. Repair the static artifact build chain.
-3. Add timeouts, response validation, and size limits to Weibo/media fetches.
-4. Do not create real-time Telegram notifications for historical collection by default.
-5. Fix the supervisor’s immutable key and explicitly restrict the collector to one instance.
+---
 
-### Phase 2: Refactor Account Scheduling
+## 11. Final Assessment
 
-1. Convert history jobs to a single-page quantum plus `next_run_at`.
-2. Introduce AbortSignal and a fair scheduler.
-3. Add capacity, deduplication, and backpressure to the FID queue.
-4. Make profile synchronization batched and cancelable.
-5. Add account/job leases and fencing tokens.
+The architecture is fundamentally sound and should be evolved, not rewritten. The two patterns worth replacing are **"the account loop runs everything sequentially"** (partially addressed by P0-2's interleaving; fully retired by the `next_run_at` quantum model) and **"every module receives the whole `ChatDatabase`/`Page`."** The target invariant is clear and achievable within the existing four-service shape, without Kafka/K8s:
 
-### Phase 3: Tighten Data and Interface Boundaries
+> PostgreSQL owns durable state and commands; Redis provides only low-latency hints; exactly one lease-holding browser runtime may operate an account; every remote request can time out and cancel; long work is sliced into short quanta; and all message writes pass through one ingestor with an explicit source and notification policy.
 
-1. Unify `WeiboGateway` and `MessageIngestor`.
-2. Return strongly typed DTOs from repositories and reduce `Record<string, unknown>`.
-3. Move shared contracts into an independent module/package.
-4. Add foreign keys, CHECK constraints, completion reasons, and a migration owner.
-5. Fix onboarding, Telegram pollers, and configuration precedence.
-
-### Phase 4: Production Operations
-
-1. health/readiness, metrics, alerts, and dashboards;
-2. DB/profile backup and recovery drills;
-3. Compose resource limits, stop grace periods, and log rotation;
-4. CI type checking, tests, migration upgrades, Docker smoke tests, and security tests.
-
-## 10. Final Assessment
-
-The current code does not need to be rewritten from scratch. The message model, database queues, process separation, idempotent primary keys, and overall real-time/fallback design can all be retained. The priorities for replacement are the runtime model in which “the account main loop executes everything sequentially” and the dependency model in which “every module receives the entire ChatDatabase/Page.”
-
-A sound target is: **PostgreSQL owns durable commands and state, while Redis provides only low-latency hints; only one browser runtime holding a lease may operate an account at any time; every remote request can time out and be canceled; long-running work is divided into short time slices; and all message writes pass through one ingestor with explicit source/policy.**
-
-Once these boundaries are established, the existing four-service architecture can continue to scale without immediately introducing Kafka, Kubernetes, or a complex microservice framework.
+Of the four P0 items, three are structurally complete and one (P0-5) is functionally complete via a recency gate with a clearly-scoped durable follow-up (F-A).
