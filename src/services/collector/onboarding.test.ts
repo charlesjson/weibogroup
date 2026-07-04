@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import type { ChatDatabase } from '../../db/index.js';
+import { createTestDatabase } from '../../db/testing.js';
+import { acquireOnboardingProfileSwapLease } from './onboarding.js';
+
+describe('onboarding profile swap lease guard', () => {
+  let db: ChatDatabase;
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    tempRoot = await mkdtemp(join(tmpdir(), 'weibogroup-onboarding-'));
+  });
+
+  afterEach(async () => {
+    await db.close();
+    await rm(tempRoot, { recursive: true, force: true });
+  });
+
+  test('does nothing for a new account with no existing profile directory', async () => {
+    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-new', join(tempRoot, 'uid-new'), 1);
+    assert.equal(lease, undefined);
+  });
+
+  test('refuses to replace an account profile while a collector lease is held', async () => {
+    const finalDir = join(tempRoot, 'uid-busy');
+    await mkdir(finalDir);
+    await db.accounts.upsertAccount({ accountId: 'uid-busy', configId: 'cfg-busy', profileDir: finalDir });
+    assert.equal(await db.accounts.acquireAccountLease('cfg-busy', 'collector', 60), true);
+
+    await assert.rejects(
+      () => acquireOnboardingProfileSwapLease(db, 'uid-busy', finalDir, 2),
+      /currently holds the account lease/,
+    );
+  });
+
+  test('holds and releases the existing account lease while replacing an idle profile', async () => {
+    const finalDir = join(tempRoot, 'uid-idle');
+    await mkdir(finalDir);
+    await db.accounts.upsertAccount({ accountId: 'uid-idle', configId: 'cfg-idle', profileDir: finalDir });
+
+    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', finalDir, 3);
+    assert.ok(lease);
+    assert.equal(lease.leaseKey, 'cfg-idle');
+    assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), false);
+
+    await lease.release();
+    assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), true);
+  });
+});

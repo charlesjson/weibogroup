@@ -283,6 +283,10 @@
   font-size: 14px;
 }
 
+.tg-config .feedback.ok {
+  color: var(--color-ok);
+}
+
 .tg-config .empty {
   padding: 24px;
   text-align: center;
@@ -340,6 +344,90 @@
   align-items: center;
   gap: 8px;
   color: var(--color-ink);
+}
+
+/* Notification-center section tabs — same ink-on-paper idiom as the sidebar nav. */
+.tg-config .section-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 12px 0 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.tg-config .section-tab {
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-muted);
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tg-config .section-tab:hover {
+  color: var(--color-ink);
+  background: var(--color-wash);
+}
+
+.tg-config .section-tab[aria-selected='true'] {
+  background: var(--color-ink);
+  color: var(--color-panel);
+}
+
+/* Entity chips (targets, whitelist grants) and their inline controls. */
+.tg-config .chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tg-config .allow-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-wash);
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.tg-config .mini-link {
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 0;
+}
+
+.tg-config .mini-link:hover {
+  color: var(--color-accent-h);
+  text-decoration: underline;
+}
+
+.tg-config .mini-select {
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 12px;
+  padding: 2px 6px;
+}
+
+.tg-config .tg-btn.danger-text {
+  color: var(--color-danger);
+}
+
+.tg-config .tg-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 @media (max-width: 720px) {

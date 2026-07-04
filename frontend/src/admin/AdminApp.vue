@@ -52,7 +52,7 @@ function onTabKeydown(e: KeyboardEvent, index: number): void {
   if (e.key === 'ArrowDown') next = (index + 1) % TABS.value.length;
   else if (e.key === 'ArrowUp') next = (index - 1 + TABS.value.length) % TABS.value.length;
   else if (e.key === 'Home') next = 0;
-  else if (e.key === 'End') next = TABS.length - 1;
+  else if (e.key === 'End') next = TABS.value.length - 1;
   activeTab.value = TABS.value[next].id;
   const el = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
   el?.focus();

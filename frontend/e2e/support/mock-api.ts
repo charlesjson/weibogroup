@@ -39,6 +39,33 @@ export const messages = [
   },
 ];
 
+export const notifyChannel = {
+  id: 2, platform: 'telegram', label: '通知机器人', botToken: '87099389...qVz8',
+  enabled: 1, defaultTarget: '', remarks: '',
+};
+
+export const notifyTarget = {
+  id: 11, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
+  chatType: 'private', displayName: '测试目标', username: 'tester', source: 'manual', enabled: 1,
+};
+
+export const notifyGrant = {
+  id: 21, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
+  chatType: 'private', displayName: '测试目标', userId: '999', userName: 'tester',
+  level: 'viewer', source: 'manual', enabled: 1,
+};
+
+export const notifyRule = {
+  id: 31, platform: 'telegram', channelConfigId: 2, targetId: 11, targetChat: '8258536521',
+  name: '故障告警', keywords: ['故障'], matchType: 'contains',
+  sourceAccounts: [], sourceGroups: [], sourceSenderUids: [], sourceSenderNames: [],
+  template: '', pushStrategy: {}, enabled: 1, hitCount: 3,
+};
+
+export const notifyAuthCode = {
+  id: 41, code: 'AUTH-1234', level: 'admin', note: '', maxUses: 1, usedCount: 0, expiresAt: 1_700_100_000,
+};
+
 export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
   await page.addInitScript(() => {
@@ -94,6 +121,25 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       }], total: 1 } });
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
+    if (path === '/api/admin/channels') {
+      const platform = url.searchParams.get('platform');
+      return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel] : [] } });
+    }
+    if (path === '/api/admin/targets') return route.fulfill({ json: { targets: [notifyTarget] } });
+    if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant] } });
+    if (path === '/api/admin/rules') return route.fulfill({ json: { rules: [notifyRule] } });
+    if (path === '/api/admin/auth-codes') return route.fulfill({ json: { codes: [notifyAuthCode] } });
+    if (path === '/api/admin/activity-logs') return route.fulfill({ json: { logs: [] } });
+    if (path === '/api/admin/stats/overview') {
+      return route.fulfill({ json: {
+        totals: { pushCount: 5, hitCount: 8, sentCount: 5, failedCount: 0, successRate: 1 },
+        channels: [{ platform: 'telegram', channelConfigId: 2, chatCount: 1, ruleCount: 1, pushCount: 5, hitCount: 8, sentCount: 5, failedCount: 0, successRate: 1 }],
+        failures: [],
+      } });
+    }
+    if (path === '/api/admin/stats/by-chat' || path === '/api/admin/stats/by-rule' || path === '/api/admin/stats/by-keyword') {
+      return route.fulfill({ json: { buckets: [] } });
+    }
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
       const mode = request.postDataJSON().mode as 'qr' | 'sms';
       return route.fulfill({ json: { session: {

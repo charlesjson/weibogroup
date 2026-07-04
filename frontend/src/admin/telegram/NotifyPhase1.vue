@@ -139,8 +139,11 @@ const rules = ref<RuleRow[]>([]);
 const authCodes = ref<AuthCodeRow[]>([]);
 const logs = ref<LogRow[]>([]);
 const loading = ref(false);
+const busy = ref(false);
 const feedback = ref('');
+const feedbackTone = ref<'error' | 'ok'>('error');
 
+const editingChannelId = ref<number | null>(null);
 const channelLabel = ref('');
 const channelToken = ref('');
 const channelApplicationId = ref('');
@@ -176,7 +179,6 @@ const ruleMaxPerHour = ref('');
 const selectedRuleIds = ref<number[]>([]);
 const importInput = ref('');
 const importPreview = ref<ImportPreviewRow[]>([]);
-const importBusy = ref(false);
 
 const overviewTotals = ref<OverviewTotals>({ pushCount: 0, hitCount: 0, sentCount: 0, failedCount: 0, successRate: 1 });
 const channelOverview = ref<ChannelOverviewRow[]>([]);
@@ -193,11 +195,29 @@ function jsonHeaders(): HeadersInit {
   return { 'content-type': 'application/json' };
 }
 
+/** Run a mutation: busy-gate the UI, surface failure in the feedback line. */
+async function run(action: () => Promise<void>, success = ''): Promise<boolean> {
+  busy.value = true;
+  try {
+    await action();
+    feedback.value = success;
+    feedbackTone.value = 'ok';
+    return true;
+  } catch (error) {
+    feedback.value = error instanceof Error ? error.message : String(error);
+    feedbackTone.value = 'error';
+    return false;
+  } finally {
+    busy.value = false;
+  }
+}
+
 function normalizeList(raw: string): string[] {
   return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
 }
 
 function resetChannelForm(): void {
+  editingChannelId.value = null;
   channelLabel.value = '';
   channelToken.value = '';
   channelApplicationId.value = '';
@@ -251,7 +271,11 @@ async function loadChannels(): Promise<void> {
   ]);
   telegramChannels.value = telegramData.channels ?? [];
   discordChannels.value = discordData.channels ?? [];
-  if (!selectedChannel.value) selectedChannelId.value = currentChannels.value[0]?.id ?? 0;
+  // Keep the <select> honest: its v-model must always match a real channel id
+  // (or 0 when the list is empty), otherwise it renders blank.
+  if (!currentChannels.value.some((row) => row.id === selectedChannelId.value)) {
+    selectedChannelId.value = currentChannels.value[0]?.id ?? 0;
+  }
 }
 
 async function loadScopedData(): Promise<void> {
@@ -296,54 +320,93 @@ async function loadStats(): Promise<void> {
   logs.value = (activity.logs ?? []).filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
 }
 
-async function refreshAll(): Promise<void> {
+async function guardedLoad(loader: () => Promise<void>): Promise<void> {
   loading.value = true;
   feedback.value = '';
   try {
-    await loadChannels();
-    if (!selectedChannel.value && currentChannels.value[0]) selectedChannelId.value = currentChannels.value[0].id;
-    await loadScopedData();
-    if (activeSection.value === 'stats') await loadStats();
+    await loader();
   } catch (error) {
     feedback.value = error instanceof Error ? error.message : String(error);
+    feedbackTone.value = 'error';
   } finally {
     loading.value = false;
   }
 }
 
-async function createChannel(): Promise<void> {
-  if (!channelLabel.value.trim() || !channelToken.value.trim()) return;
-  await fetchJson('/api/admin/channels', {
-    method: 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify({
-      platform: selectedPlatform.value,
-      label: channelLabel.value.trim(),
-      botToken: channelToken.value.trim(),
-      applicationId: selectedPlatform.value === 'discord' ? channelApplicationId.value.trim() : undefined,
-      apiRoot: selectedPlatform.value === 'telegram' ? channelApiBase.value.trim() : undefined,
-      apiBase: selectedPlatform.value === 'discord' ? channelApiBase.value.trim() : undefined,
-      defaultTarget: channelDefaultTarget.value.trim(),
-      remarks: channelRemarks.value.trim(),
-    }),
+async function refreshAll(): Promise<void> {
+  await guardedLoad(async () => {
+    await loadChannels();
+    await loadScopedData();
+    if (activeSection.value === 'stats') await loadStats();
   });
-  resetChannelForm();
-  await refreshAll();
+}
+
+async function onChannelSelected(): Promise<void> {
+  whitelistOverview.value = null;
+  await guardedLoad(async () => {
+    await loadScopedData();
+    if (activeSection.value === 'stats') await loadStats();
+  });
+}
+
+async function saveChannel(): Promise<void> {
+  // The channel list only ever shows a masked token, so the token input starts
+  // empty when editing: blank = keep the stored token (the repos ignore falsy
+  // tokens on update), non-blank = replace it. Creating still requires one.
+  if (!channelLabel.value.trim()) return;
+  if (!editingChannelId.value && !channelToken.value.trim()) return;
+  const editingId = editingChannelId.value;
+  const ok = await run(async () => {
+    await fetchJson(editingId ? `/api/admin/channels/${selectedPlatform.value}/${editingId}` : '/api/admin/channels', {
+      method: editingId ? 'PATCH' : 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({
+        platform: selectedPlatform.value,
+        label: channelLabel.value.trim(),
+        botToken: channelToken.value.trim() || undefined,
+        applicationId: selectedPlatform.value === 'discord' ? channelApplicationId.value.trim() : undefined,
+        apiRoot: selectedPlatform.value === 'telegram' ? channelApiBase.value.trim() : undefined,
+        apiBase: selectedPlatform.value === 'discord' ? channelApiBase.value.trim() : undefined,
+        defaultTarget: channelDefaultTarget.value.trim(),
+        remarks: channelRemarks.value.trim(),
+      }),
+    });
+    await loadChannels();
+    await loadScopedData();
+  }, t('admin.ui.telegram.phase1.saved'));
+  if (ok) resetChannelForm();
+}
+
+function editChannel(channel: ChannelRow): void {
+  editingChannelId.value = channel.id;
+  channelLabel.value = channel.label;
+  channelToken.value = '';
+  channelApplicationId.value = channel.applicationId ?? '';
+  channelApiBase.value = (channel.platform === 'telegram' ? channel.apiRoot : channel.apiBase) ?? '';
+  channelDefaultTarget.value = channel.defaultTarget ?? '';
+  channelRemarks.value = channel.remarks ?? '';
 }
 
 async function toggleChannel(channel: ChannelRow): Promise<void> {
-  await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ enabled: channel.enabled !== 1 }),
+  await run(async () => {
+    await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ enabled: channel.enabled !== 1 }),
+    });
+    await loadChannels();
   });
-  await refreshAll();
 }
 
 async function deleteChannel(channel: ChannelRow): Promise<void> {
-  await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, { method: 'DELETE' });
-  if (selectedChannelId.value === channel.id) selectedChannelId.value = 0;
-  await refreshAll();
+  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteChannel', { label: channel.label }))) return;
+  await run(async () => {
+    await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, { method: 'DELETE' });
+    if (editingChannelId.value === channel.id) resetChannelForm();
+    if (selectedChannelId.value === channel.id) selectedChannelId.value = 0;
+    await loadChannels();
+    await loadScopedData();
+  });
 }
 
 async function testChannel(channel: ChannelRow): Promise<void> {
@@ -360,113 +423,140 @@ async function testChannel(channel: ChannelRow): Promise<void> {
 async function addTargetsFromInput(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel || !targetInput.value.trim()) return;
-  const parsed = await fetchJson<{ targets: string[] }>('/api/admin/targets/parse', {
-    method: 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ platform: selectedPlatform.value, lines: normalizeList(targetInput.value) }),
-  });
-  for (const chatId of parsed.targets ?? []) {
-    await fetchJson('/api/admin/targets', {
+  const ok = await run(async () => {
+    const parsed = await fetchJson<{ targets: string[] }>('/api/admin/targets/parse', {
       method: 'POST',
       headers: jsonHeaders(),
-      body: JSON.stringify({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' }),
+      body: JSON.stringify({ platform: selectedPlatform.value, lines: normalizeList(targetInput.value) }),
     });
-  }
-  targetInput.value = '';
-  await loadScopedData();
+    for (const chatId of parsed.targets ?? []) {
+      await fetchJson('/api/admin/targets', {
+        method: 'POST',
+        headers: jsonHeaders(),
+        body: JSON.stringify({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' }),
+      });
+    }
+    await loadScopedData();
+  }, t('admin.ui.telegram.phase1.saved'));
+  if (ok) targetInput.value = '';
 }
 
 async function toggleTarget(target: TargetRow): Promise<void> {
-  await fetchJson(`/api/admin/targets/${target.id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ enabled: target.enabled !== 1 }),
+  await run(async () => {
+    await fetchJson(`/api/admin/targets/${target.id}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ enabled: target.enabled !== 1 }),
+    });
+    await loadScopedData();
   });
-  await loadScopedData();
 }
 
 async function deleteTarget(target: TargetRow): Promise<void> {
-  await fetchJson(`/api/admin/targets/${target.id}`, { method: 'DELETE' });
-  await loadScopedData();
+  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteTarget', { chat: target.chatId }))) return;
+  await run(async () => {
+    await fetchJson(`/api/admin/targets/${target.id}`, { method: 'DELETE' });
+    await loadScopedData();
+  });
 }
 
 async function addGrant(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel || !grantChatId.value.trim()) return;
-  await fetchJson('/api/admin/whitelist', {
-    method: 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify({
-      platform: selectedPlatform.value,
-      channelConfigId: channel.id,
-      chatId: grantChatId.value.trim(),
-      userId: grantUserId.value.trim(),
-      level: grantLevel.value,
-    }),
-  });
-  grantChatId.value = '';
-  grantUserId.value = '';
-  await loadScopedData();
+  const ok = await run(async () => {
+    await fetchJson('/api/admin/whitelist', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({
+        platform: selectedPlatform.value,
+        channelConfigId: channel.id,
+        chatId: grantChatId.value.trim(),
+        userId: grantUserId.value.trim(),
+        level: grantLevel.value,
+      }),
+    });
+    await loadScopedData();
+  }, t('admin.ui.telegram.phase1.saved'));
+  if (ok) {
+    grantChatId.value = '';
+    grantUserId.value = '';
+  }
 }
 
 async function updateGrantLevel(grant: GrantRow, level: string): Promise<void> {
-  await fetchJson(`/api/admin/whitelist/${grant.id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ level }),
+  await run(async () => {
+    await fetchJson(`/api/admin/whitelist/${grant.id}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ level }),
+    });
+    await loadScopedData();
   });
-  await loadScopedData();
 }
 
 async function toggleGrant(grant: GrantRow): Promise<void> {
-  await fetchJson(`/api/admin/whitelist/${grant.id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ enabled: grant.enabled !== 1 }),
+  await run(async () => {
+    await fetchJson(`/api/admin/whitelist/${grant.id}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ enabled: grant.enabled !== 1 }),
+    });
+    await loadScopedData();
   });
-  await loadScopedData();
 }
 
 async function deleteGrant(grant: GrantRow): Promise<void> {
-  await fetchJson(`/api/admin/whitelist/${grant.id}`, { method: 'DELETE' });
-  await loadScopedData();
+  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grant.chatId }))) return;
+  await run(async () => {
+    await fetchJson(`/api/admin/whitelist/${grant.id}`, { method: 'DELETE' });
+    await loadScopedData();
+  });
 }
 
 async function showGrantOverview(grant: GrantRow): Promise<void> {
-  whitelistOverview.value = await fetchJson(`/api/admin/whitelist/${grant.id}/overview`);
+  await run(async () => {
+    whitelistOverview.value = await fetchJson(`/api/admin/whitelist/${grant.id}/overview`);
+  });
 }
 
 async function createAuthCode(): Promise<void> {
-  const result = await fetchJson<{ code: string }>('/api/admin/auth-codes', {
-    method: 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify({
-      level: authLevel.value,
-      maxUses: Math.max(1, Number(authMaxUses.value || 1)),
-      expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
-      note: authNote.value,
-    }),
+  const ok = await run(async () => {
+    const result = await fetchJson<{ code: string }>('/api/admin/auth-codes', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({
+        level: authLevel.value,
+        maxUses: Math.max(1, Number(authMaxUses.value || 1)),
+        expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
+        note: authNote.value,
+      }),
+    });
+    authCode.value = result.code;
+    await loadScopedData();
   });
-  authCode.value = result.code;
-  authNote.value = '';
-  await loadScopedData();
+  if (ok) authNote.value = '';
 }
 
 async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
-  await fetchJson(`/api/admin/auth-codes/${code.id}`, { method: 'DELETE' });
-  await loadScopedData();
+  if (!confirm(t('admin.ui.telegram.phase1.confirmRevokeCode', { id: code.id }))) return;
+  await run(async () => {
+    await fetchJson(`/api/admin/auth-codes/${code.id}`, { method: 'DELETE' });
+    await loadScopedData();
+  });
 }
 
 async function saveRule(): Promise<void> {
   const payload = rulePayload();
   if (!payload.targetId) return;
-  await fetchJson(editingRuleId.value ? `/api/admin/rules/${editingRuleId.value}` : '/api/admin/rules', {
-    method: editingRuleId.value ? 'PATCH' : 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify(payload),
-  });
-  resetRuleForm();
-  await loadScopedData();
+  const ok = await run(async () => {
+    await fetchJson(editingRuleId.value ? `/api/admin/rules/${editingRuleId.value}` : '/api/admin/rules', {
+      method: editingRuleId.value ? 'PATCH' : 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify(payload),
+    });
+    await loadScopedData();
+  }, t('admin.ui.telegram.phase1.saved'));
+  if (ok) resetRuleForm();
 }
 
 function editRule(rule: RuleRow): void {
@@ -487,28 +577,38 @@ function editRule(rule: RuleRow): void {
 }
 
 async function toggleRule(rule: RuleRow): Promise<void> {
-  await fetchJson(`/api/admin/rules/${rule.id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ enabled: rule.enabled !== 1 }),
+  await run(async () => {
+    await fetchJson(`/api/admin/rules/${rule.id}`, {
+      method: 'PATCH',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ enabled: rule.enabled !== 1 }),
+    });
+    await loadScopedData();
   });
-  await loadScopedData();
 }
 
 async function deleteRule(rule: RuleRow): Promise<void> {
-  await fetchJson(`/api/admin/rules/${rule.id}`, { method: 'DELETE' });
-  await loadScopedData();
+  const name = rule.name || rule.keywords.join('、');
+  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name }))) return;
+  await run(async () => {
+    await fetchJson(`/api/admin/rules/${rule.id}`, { method: 'DELETE' });
+    await loadScopedData();
+  });
 }
 
 async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void> {
   if (!selectedRuleIds.value.length) return;
-  await fetchJson('/api/admin/rules/batch', {
-    method: 'POST',
-    headers: jsonHeaders(),
-    body: JSON.stringify({ action, ids: selectedRuleIds.value }),
+  if (action === 'delete'
+    && !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))) return;
+  const ok = await run(async () => {
+    await fetchJson('/api/admin/rules/batch', {
+      method: 'POST',
+      headers: jsonHeaders(),
+      body: JSON.stringify({ action, ids: selectedRuleIds.value }),
+    });
+    await loadScopedData();
   });
-  selectedRuleIds.value = [];
-  await loadScopedData();
+  if (ok) selectedRuleIds.value = [];
 }
 
 function buildImportRows(): Array<Record<string, unknown>> {
@@ -529,8 +629,7 @@ function buildImportRows(): Array<Record<string, unknown>> {
 }
 
 async function previewImport(): Promise<void> {
-  importBusy.value = true;
-  try {
+  await run(async () => {
     const rows = buildImportRows();
     const result = await fetchJson<{ results: ImportPreviewRow[] }>('/api/admin/rules/import', {
       method: 'POST',
@@ -538,14 +637,11 @@ async function previewImport(): Promise<void> {
       body: JSON.stringify({ rows }),
     });
     importPreview.value = result.results ?? [];
-  } finally {
-    importBusy.value = false;
-  }
+  });
 }
 
 async function applyImport(): Promise<void> {
-  importBusy.value = true;
-  try {
+  const ok = await run(async () => {
     const rows = buildImportRows();
     const result = await fetchJson<{ results: ImportPreviewRow[] }>('/api/admin/rules/import', {
       method: 'POST',
@@ -553,27 +649,20 @@ async function applyImport(): Promise<void> {
       body: JSON.stringify({ rows, apply: true }),
     });
     importPreview.value = result.results ?? [];
-    importInput.value = '';
     await loadScopedData();
-  } finally {
-    importBusy.value = false;
-  }
+  }, t('admin.ui.telegram.phase1.saved'));
+  if (ok) importInput.value = '';
 }
 
 watch(selectedPlatform, async () => {
   selectedChannelId.value = 0;
   whitelistOverview.value = null;
+  resetChannelForm();
   await refreshAll();
 });
 
-watch(selectedChannelId, async () => {
-  whitelistOverview.value = null;
-  await loadScopedData();
-  if (activeSection.value === 'stats') await loadStats();
-});
-
 watch(activeSection, async (section) => {
-  if (section === 'stats') await loadStats();
+  if (section === 'stats') await guardedLoad(loadStats);
 });
 
 onMounted(refreshAll);
@@ -582,24 +671,25 @@ onMounted(refreshAll);
 <template>
   <section class="panel">
     <div class="panel-title">{{ $t('admin.ui.telegram.phase1.title') }}</div>
-    <div v-if="feedback" class="feedback">{{ feedback }}</div>
+    <div v-if="feedback" class="feedback" :class="feedbackTone">{{ feedback }}</div>
     <div class="row">
       <select v-model="selectedPlatform" class="tg-input">
         <option value="telegram">Telegram</option>
         <option value="discord">Discord</option>
       </select>
-      <select v-model.number="selectedChannelId" class="tg-input">
+      <select v-model.number="selectedChannelId" class="tg-input" @change="onChannelSelected">
         <option v-for="channel in currentChannels" :key="channel.platform + ':' + channel.id" :value="channel.id">{{ channel.label }}</option>
       </select>
       <button class="tg-btn ghost" :disabled="loading" @click="refreshAll">{{ $t('admin.ui.telegram.phase1.refresh') }}</button>
     </div>
 
-    <div class="chip-list" style="margin: 12px 0 18px;">
+    <div class="section-tabs" role="tablist" :aria-label="$t('admin.ui.telegram.phase1.title')">
       <button
         v-for="section in sections"
         :key="section.id"
-        class="tg-btn ghost"
-        :class="{ active: activeSection === section.id }"
+        class="section-tab"
+        role="tab"
+        :aria-selected="activeSection === section.id"
         @click="activeSection = section.id"
       >{{ $t(section.labelKey) }}</button>
     </div>
@@ -609,16 +699,18 @@ onMounted(refreshAll);
       <div class="field-body">
         <div class="row">
           <input v-model="channelLabel" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelLabel')" />
-          <input v-model="channelToken" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelToken')" />
+          <input v-model="channelToken" class="tg-input" :placeholder="editingChannelId ? $t('admin.ui.telegram.phase1.channelTokenKeep') : $t('admin.ui.telegram.phase1.channelToken')" />
           <input v-if="selectedPlatform === 'discord'" v-model="channelApplicationId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.discordApplicationId')" />
         </div>
         <div class="row">
           <input v-model="channelApiBase" class="tg-input" :placeholder="selectedPlatform === 'telegram' ? $t('admin.ui.telegram.phase1.telegramApiRoot') : $t('admin.ui.telegram.phase1.discordApiBase')" />
           <input v-model="channelDefaultTarget" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')" />
           <input v-model="channelRemarks" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')" />
-          <button class="tg-btn ghost" @click="createChannel">{{ $t('admin.ui.telegram.phase1.createChannel') }}</button>
+          <button class="tg-btn" :disabled="busy" @click="saveChannel">{{ editingChannelId ? $t('admin.ui.telegram.phase1.updateChannel') : $t('admin.ui.telegram.phase1.createChannel') }}</button>
+          <button v-if="editingChannelId" class="tg-btn ghost" @click="resetChannelForm">{{ $t('admin.ui.telegram.phase1.cancelEdit') }}</button>
         </div>
         <div class="route-list">
+          <div v-if="!currentChannels.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noChannels') }}</div>
           <div v-for="channel in currentChannels" :key="channel.id" class="route-row">
             <span>
               {{ channel.label }} · {{ channel.botToken }} ·
@@ -627,6 +719,7 @@ onMounted(refreshAll);
               <span v-if="channel.remarks" class="muted">· {{ channel.remarks }}</span>
             </span>
             <div class="row">
+              <button class="tg-btn ghost" @click="editChannel(channel)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
               <button class="tg-btn ghost" @click="testChannel(channel)">{{ $t('admin.ui.telegram.phase1.test') }}</button>
               <button class="tg-btn ghost" @click="toggleChannel(channel)">{{ channel.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
               <button class="tg-btn ghost" @click="deleteChannel(channel)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
@@ -642,6 +735,7 @@ onMounted(refreshAll);
       <div class="field-body">
         <input v-model="targetInput" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.targetPlaceholder')" @keyup.enter="addTargetsFromInput" />
         <div class="chip-list">
+          <div v-if="!targets.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noTargets') }}</div>
           <span v-for="target in targets" :key="target.id" class="allow-chip">
             {{ target.chatId }} · {{ target.displayName || target.chatType || target.source }}
             <button class="mini-link" @click="toggleTarget(target)">{{ target.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
@@ -658,14 +752,14 @@ onMounted(refreshAll);
           <input v-model="grantChatId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantChat')" />
           <input v-model="grantUserId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantUser')" />
           <select v-model="grantLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
-          <button class="tg-btn ghost" @click="addGrant">{{ $t('admin.ui.telegram.phase1.add') }}</button>
+          <button class="tg-btn" :disabled="busy" @click="addGrant">{{ $t('admin.ui.telegram.phase1.add') }}</button>
         </div>
         <div class="row">
           <select v-model="authLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
           <input v-model.number="authMaxUses" class="tg-input short" type="number" min="1" />
           <input v-model.number="authExpiresHours" class="tg-input short" type="number" min="1" />
           <input v-model="authNote" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.codeNote')" />
-          <button class="tg-btn ghost" @click="createAuthCode">{{ $t('admin.ui.telegram.phase1.generateCode') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="createAuthCode">{{ $t('admin.ui.telegram.phase1.generateCode') }}</button>
           <code v-if="authCode">{{ authCode }}</code>
         </div>
         <div class="route-list">
@@ -675,6 +769,7 @@ onMounted(refreshAll);
           </div>
         </div>
         <div class="chip-list">
+          <div v-if="!grants.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noGrants') }}</div>
           <span v-for="grant in grants" :key="grant.id" class="allow-chip">
             {{ grant.chatId }} / {{ grant.userId || 'chat' }}
             <select :value="grant.level" class="mini-select" @change="updateGrantLevel(grant, ($event.target as HTMLSelectElement).value)">
@@ -720,16 +815,16 @@ onMounted(refreshAll);
           <input v-model="ruleMaxPerHour" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" />
         </div>
         <div class="row">
-          <button class="tg-btn ghost" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+          <button class="tg-btn" :disabled="busy" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
           <button v-if="editingRuleId" class="tg-btn ghost" @click="resetRuleForm">{{ $t('admin.ui.telegram.phase1.cancelEdit') }}</button>
-          <button class="tg-btn ghost" @click="batchRules('enable')">{{ $t('admin.ui.telegram.phase1.batchEnable') }}</button>
-          <button class="tg-btn ghost" @click="batchRules('disable')">{{ $t('admin.ui.telegram.phase1.batchDisable') }}</button>
-          <button class="tg-btn ghost" @click="batchRules('delete')">{{ $t('admin.ui.telegram.phase1.batchDelete') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="batchRules('enable')">{{ $t('admin.ui.telegram.phase1.batchEnable') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="batchRules('disable')">{{ $t('admin.ui.telegram.phase1.batchDisable') }}</button>
+          <button class="tg-btn ghost danger-text" :disabled="busy" @click="batchRules('delete')">{{ $t('admin.ui.telegram.phase1.batchDelete') }}</button>
         </div>
         <textarea v-model="importInput" class="tg-input wide" rows="4" :placeholder="$t('admin.ui.telegram.phase1.importPlaceholder')"></textarea>
         <div class="row">
-          <button class="tg-btn ghost" :disabled="importBusy" @click="previewImport">{{ $t('admin.ui.telegram.phase1.previewImport') }}</button>
-          <button class="tg-btn ghost" :disabled="importBusy" @click="applyImport">{{ $t('admin.ui.telegram.phase1.applyImport') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="previewImport">{{ $t('admin.ui.telegram.phase1.previewImport') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="applyImport">{{ $t('admin.ui.telegram.phase1.applyImport') }}</button>
         </div>
         <div v-if="importPreview.length" class="route-list">
           <div v-for="row in importPreview" :key="row.index" class="route-row">
@@ -738,6 +833,7 @@ onMounted(refreshAll);
           </div>
         </div>
         <div class="route-list">
+          <div v-if="!rules.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noRules') }}</div>
           <label v-for="rule in rules" :key="rule.id" class="route-row">
             <span>
               <input v-model="selectedRuleIds" type="checkbox" :value="rule.id" />

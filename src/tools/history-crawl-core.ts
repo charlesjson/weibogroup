@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import type { BrowserContext, Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
 import type { Logger } from '../logger.js';
@@ -19,6 +20,7 @@ export type HistoryCrawlerMode = 'simple' | 'full';
 
 const SIMPLE_PAGE_SIZE = 20;
 const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once --no-history';
+const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
 const DEFAULTS = {
   MIN_DELAY_MS: 6_000,
@@ -43,9 +45,16 @@ interface Options {
 
 interface Target {
   accountId: string;
+  leaseKey: string;
   profileDir: string;
   groupId: string;
   groupName: string;
+}
+
+export interface AccountLeaseHandle {
+  leaseKey: string;
+  owner: string;
+  release(): Promise<void>;
 }
 
 class StopRequestedError extends Error {
@@ -57,6 +66,29 @@ class StopRequestedError extends Error {
 
 function createLog(mode: HistoryCrawlerMode): Logger {
   return rootLogger.child({ module: mode === 'full' ? 'history' : 'history-crawl' });
+}
+
+export function historyCrawlerLeaseOwner(mode: HistoryCrawlerMode): string {
+  return `${hostname()}#${process.pid}:history-crawler:${mode}`;
+}
+
+export async function acquireHistoryCrawlerAccountLease(
+  db: ChatDatabase,
+  target: { accountId: string; leaseKey: string },
+  mode: HistoryCrawlerMode,
+): Promise<AccountLeaseHandle> {
+  const owner = historyCrawlerLeaseOwner(mode);
+  const acquired = await db.accounts.acquireAccountLease(target.leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
+  if (!acquired) {
+    throw new Error(
+      `Account ${target.accountId} is currently leased by the collector; stop the collector or wait for the lease to expire before running the history crawler.`,
+    );
+  }
+  return {
+    leaseKey: target.leaseKey,
+    owner,
+    release: () => db.accounts.releaseAccountLease(target.leaseKey, owner),
+  };
 }
 
 function getArg(argv: string[], name: string): string | undefined {
@@ -159,6 +191,7 @@ async function resolveTarget(db: ChatDatabase, opts: Options, mode: HistoryCrawl
 
   return {
     accountId,
+    leaseKey: String(account.configId || account.accountId),
     profileDir: String(account.profileDir || `.weibo-profile-${accountId}`),
     groupId: group.groupId,
     groupName: group.name,
@@ -282,6 +315,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
   process.on('SIGTERM', () => onSignal('SIGTERM'));
 
   let context: BrowserContext | undefined;
+  let accountLease: AccountLeaseHandle | undefined;
   let totalSaved = 0;
   let totalFetched = 0;
   let pageNo = 0;
@@ -291,6 +325,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
   let lastLoggedDate: string | undefined;
 
   try {
+    accountLease = await acquireHistoryCrawlerAccountLease(db, target, mode);
     context = await launchWeiboContext(config, target.profileDir);
     const page = context.pages()[0] ?? (await context.newPage());
     if (mode === 'simple') await prepareSimpleSession(db, config, target, context, page, log);
@@ -386,6 +421,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
   } finally {
     log.info({ pageNo, totalSaved, totalFetched, cursorMid: maxMid }, mode === 'simple' ? 'history crawl finished' : 'history crawl done');
     await context?.close().catch(() => undefined);
+    await accountLease?.release().catch(() => undefined);
     await db.close();
   }
 }

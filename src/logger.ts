@@ -1,4 +1,4 @@
-import { createWriteStream, mkdirSync } from 'node:fs';
+import { closeSync, createWriteStream, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import pino from 'pino';
 
@@ -9,18 +9,30 @@ let _rootLogger: Logger | undefined;
 function createRootLogger(): Logger {
   const logDir = process.env.LOG_DIR || './logs';
   const serviceName = process.env.SERVICE_NAME || 'default';
-
-  mkdirSync(logDir, { recursive: true });
-
-  const logFile = join(logDir, `${serviceName}.log`);
-  const fileStream = createWriteStream(logFile, { flags: 'a' });
-
   const logLevel = (process.env.LOG_LEVEL ?? 'info') as pino.Level;
 
   const streams: pino.StreamEntry[] = [
     { level: logLevel, stream: process.stdout },
-    { level: logLevel, stream: fileStream },
   ];
+
+  // Validate the destination synchronously before handing it to a WriteStream.
+  // Otherwise an unwritable bind mount emits an unhandled asynchronous `error`
+  // event and terminates the whole service. Container stdout remains the
+  // canonical fallback and is still collected by Docker.
+  try {
+    mkdirSync(logDir, { recursive: true });
+    const logFile = join(logDir, `${serviceName}.log`);
+    const fd = openSync(logFile, 'a');
+    closeSync(fd);
+    const fileStream = createWriteStream(logFile, { flags: 'a' });
+    fileStream.on('error', (error) => {
+      process.stderr.write(`[logger] file output disabled: ${error.message}\n`);
+    });
+    streams.push({ level: logLevel, stream: fileStream });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`[logger] file output unavailable; using stdout only: ${message}\n`);
+  }
 
   _rootLogger = pino({
     level: logLevel,

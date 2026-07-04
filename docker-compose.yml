@@ -19,7 +19,20 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - "300"
+      - "100"
+      - --save
+      - "60"
+      - "10000"
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -144,5 +157,6 @@ services:
 
 volumes:
   postgres-data:
+  redis-data:
   logs-nginx:
   weibo-profiles:

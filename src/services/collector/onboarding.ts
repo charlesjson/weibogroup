@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { rename, rm } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrowserContext, Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
@@ -19,6 +20,13 @@ const CODE_SELECTOR = 'input[placeholder="验证码"]';
 const OVERALL_TIMEOUT_MS = 4 * 60 * 1000;
 const POLL_INTERVAL_MS = 2500;
 const QR_REFRESH_MS = 90 * 1000;
+const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+
+interface AccountLeaseHandle {
+  leaseKey: string;
+  owner: string;
+  release(): Promise<void>;
+}
 
 /**
  * Base directory that holds one persistent Chromium profile per account.
@@ -35,6 +43,31 @@ interface DriveDeps {
   db: ChatDatabase;
   config: AppConfig;
   onReady: OnAccountReady;
+}
+
+export async function acquireOnboardingProfileSwapLease(
+  db: ChatDatabase,
+  uid: string,
+  finalDir: string,
+  sessionId: number,
+): Promise<AccountLeaseHandle | undefined> {
+  const existingAccount = await db.accounts.getAccount(uid);
+  if (!existingAccount && !existsSync(finalDir)) return undefined;
+
+  const leaseKey = String(existingAccount?.configId || uid);
+  const owner = `${hostname()}#${process.pid}:onboarding:${sessionId}`;
+  const acquired = await db.accounts.acquireAccountLease(leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
+  if (!acquired) {
+    throw new Error(
+      `Cannot replace profile for account ${uid}: a collector worker currently holds the account lease. Disable or stop that worker, then retry onboarding.`,
+    );
+  }
+
+  return {
+    leaseKey,
+    owner,
+    release: () => db.accounts.releaseAccountLease(leaseKey, owner),
+  };
 }
 
 /**
@@ -87,6 +120,7 @@ async function driveOnboarding(
   const tempDir = join(base, `onboard-${session.id}-${Date.now()}`);
 
   let context: BrowserContext | undefined;
+  let profileSwapLease: AccountLeaseHandle | undefined;
   try {
     context = await launchWeiboContext(config, tempDir, log);
     const page = context.pages()[0] || await context.newPage();
@@ -111,6 +145,7 @@ async function driveOnboarding(
 
     // Move the freshly-authenticated profile to its permanent, uid-named home.
     const finalDir = join(base, uid);
+    profileSwapLease = await acquireOnboardingProfileSwapLease(db, uid, finalDir, session.id);
     if (existsSync(finalDir)) await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
     await rename(tempDir, finalDir);
 
@@ -130,9 +165,14 @@ async function driveOnboarding(
     });
     log.info({ id: session.id, uid, screenName: profile?.screen_name }, 'onboarding succeeded');
 
+    if (profileSwapLease) {
+      await profileSwapLease.release().catch(() => undefined);
+      profileSwapLease = undefined;
+    }
     await deps.onReady(uid);
   } finally {
     if (context) await context.close().catch(() => undefined);
+    await profileSwapLease?.release().catch(() => undefined);
     // Clean up the temp dir if login never completed (success path renamed it away).
     if (existsSync(tempDir)) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
   }
