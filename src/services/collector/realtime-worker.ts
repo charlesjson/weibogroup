@@ -16,6 +16,11 @@ export async function runRealtimeWorker(
 ): Promise<void> {
   let startupFailures = 0;
 
+  // Ownership split:
+  // - runRealtimeListener owns Bayeux reconnects and in-page recovery for an
+  //   already-open realtime page.
+  // - this outer loop only restarts the whole listener/page session when the
+  //   inner loop exits or the initial navigation/setup throws.
   while (!shouldStop()) {
     try {
       await gotoWithRetry(page, config.chatUrl, 6, 'collector-realtime-init', shouldStop);

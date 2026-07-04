@@ -186,9 +186,10 @@ Ownership rules after refactor:
 - [x] 4.4 Stop mutating `account.id` (P8): `syncAccountProfile` returns the UID; worker uses a local `effectiveId`; supervisor untouched.
 
 ### Phase 5 — Hygiene (each independently droppable)
-- [ ] 5.1 Resolve group name via a single `getGroup(accountId, groupId)` lookup in the quantum (P11).
-- [ ] 5.2 Consolidate realtime restart policy: outer worker delegates backoff to `expBackoffMs`; document which loop owns reconnect vs page recovery (P13).
+- [x] 5.1 Resolve group name via a single `getGroup(accountId, groupId)` lookup in the quantum (P11).
+- [x] 5.2 Consolidate realtime restart policy: outer worker delegates backoff to `expBackoffMs`; document which loop owns reconnect vs page recovery (P13).
 - [ ] 5.3 Onboarding guard (P14): skip the `rm`/`rename` swap if the target account's lease is currently held; mark session failed with a clear message instead.
+  Deferred by the top-level execution rule that the shipped behavior changes must remain exactly the allowed five; failing onboarding while a lease is held would add a sixth observable change.
 
 ## 8. Testing strategy
 

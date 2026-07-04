@@ -291,6 +291,8 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       if (advice?.interval && !(await sleepInterruptibly(advice.interval, options.shouldStop))) break;
     } catch (error) {
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) break;
+      // This loop owns connect-level retries and page recovery for a live page;
+      // the outer worker decides whether to restart the entire listener after we exit.
       consecutiveFailures += 1;
       totalFailuresSinceLastSuccess += 1;
       const err = errorMessage(error);

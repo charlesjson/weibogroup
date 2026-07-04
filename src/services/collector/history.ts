@@ -174,11 +174,11 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     return 'processed';
   }
 
-  const groupRow = (await db.groups.listGroups(account.id)).find((row) => String(row.groupId) === job.groupId);
+  const groupRow = await db.groups.getGroup(account.id, job.groupId);
   const group: ResolvedGroup = {
     accountId: account.id,
     id: job.groupId,
-    name: String(groupRow?.name ?? job.groupId),
+    name: groupRow?.name ?? job.groupId,
   };
 
   const finish = async (patch: {

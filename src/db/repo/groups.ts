@@ -151,6 +151,20 @@ export class GroupsRepo {
       .execute();
   }
 
+  async getGroup(accountId: string, groupId: string): Promise<{ accountId: string; groupId: string; name: string } | undefined> {
+    const rows = await this.db
+      .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
+      .from(groups)
+      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .limit(1)
+      .execute();
+    return rows[0] ? {
+      accountId: String(rows[0].accountId),
+      groupId: String(rows[0].groupId),
+      name: String(rows[0].name),
+    } : undefined;
+  }
+
   // ── Crawl Sessions ─────────────────────────────────────────────────────────
 
   async latestSession(accountId: string, groupId: string): Promise<CrawlSessionRecord | undefined> {
