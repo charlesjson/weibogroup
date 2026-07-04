@@ -1,11 +1,23 @@
-# Deferred admin modal refactor plan
+# Admin modal refactor plan
 
-> Status updated 2026-07-05: this is a deferred design note, not an approved
-> active checklist. Current implementation intentionally keeps the notification
-> center forms inline. As part of the cleanup, shared notification-center row
-> types were moved from `NotifyPhase1.vue` into
-> `frontend/src/admin/telegram/model.ts`; the modal conversion below remains
-> postponed until explicitly resumed.
+> Status updated 2026-07-05: implementation resumed by user request. The
+> checklist below is now active again; shared notification-center row types
+> remain in `frontend/src/admin/telegram/model.ts`.
+
+## Implementation progress
+
+- [x] Phase 1 — shared `ModalDialog.vue` added; `npm run typecheck` and
+  `npx playwright test e2e/notify-center.spec.ts` pass.
+- [x] Phase 2 — channels form → modal; `npm run typecheck` and
+  `npx playwright test e2e/notify-center.spec.ts` pass.
+- [x] Phase 3 — rules form + import → modals; `npm run typecheck` and
+  `npx playwright test e2e/notify-center.spec.ts` pass.
+- [x] Phase 4 — whitelist grant + auth-code → modals; `npm run typecheck` and
+  `npx playwright test e2e/notify-center.spec.ts` pass.
+- [x] Scope addendum — push-target add input → modal by latest user request;
+  same checks pass.
+- [x] Final checks — `npm run typecheck`, `npm run build`, `npm test`, and
+  `npx playwright test e2e/notify-center.spec.ts` pass.
 
 ## Background understanding
 
@@ -82,8 +94,10 @@ two form styles today:
   `applyImport`, …) beyond adding modal open/close state around them.
 - `BackfillForm.vue` stays an inline toolbar (it is a one-row launcher, not a
   crowding form).
-- The tiny single-input forms stay inline: targets add input, keyword-alert add
-  (KeywordStats), export panel.
+- The tiny single-input forms stay inline: keyword-alert add (KeywordStats),
+  export panel. Push-target add was originally in this bucket, but the latest
+  user request explicitly broadened the notification-center scope, so it is now
+  converted to a modal too.
 - No redesign of `AddAccountModal.vue`'s multi-step onboarding flow. Migrating it
   and `UserProfileModal.vue` onto the shared component is an optional final phase,
   skippable if diffs get large.

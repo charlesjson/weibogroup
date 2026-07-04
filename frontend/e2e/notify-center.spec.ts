@@ -20,7 +20,8 @@ test.describe('notification center', () => {
       await expect(page.locator('main')).not.toBeEmpty();
     }
     await page.getByRole('tab', { name: '推送目标' }).click();
-    await expect(page.getByPlaceholder(/@name/)).toBeVisible();
+    await page.getByRole('button', { name: '添加推送目标' }).click();
+    await expect(page.getByRole('dialog', { name: '添加推送目标' }).getByPlaceholder(/@name/)).toBeVisible();
 
     expect(errors, `browser errors: ${errors.join('; ')}`).toEqual([]);
   });
@@ -49,6 +50,22 @@ test.describe('notification center', () => {
     await expect.poll(() => api.requestsFor('DELETE', '/api/admin/targets/11').length).toBe(1);
   });
 
+  test('target add parses and posts from the modal', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '推送目标' }).click();
+    await page.getByRole('button', { name: '添加推送目标' }).click();
+    const dialog = page.getByRole('dialog', { name: '添加推送目标' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByPlaceholder(/@name/).fill('@tester');
+    await dialog.getByRole('button', { name: '添加' }).click();
+
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/targets/parse').length).toBe(1);
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/targets').length).toBe(1);
+    expect(api.requestsFor('POST', '/api/admin/targets')[0].postDataJSON().chatId).toBe('8258536521');
+    await expect(dialog).toBeHidden();
+  });
+
   test('rule deletion asks for confirmation and shows the rule name', async ({ page }) => {
     const api = await openAdminTab(page, '通知系统');
     await page.getByRole('tab', { name: '监控规则' }).click();
@@ -60,6 +77,92 @@ test.describe('notification center', () => {
     });
     await ruleRow.getByRole('button', { name: '删除' }).click();
     await expect.poll(() => api.requestsFor('DELETE', '/api/admin/rules/31').length).toBe(1);
+  });
+
+  test('rule create posts from the modal form', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '监控规则' }).click();
+    await page.getByRole('button', { name: '创建规则' }).click();
+    const dialog = page.getByRole('dialog', { name: '创建规则' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByPlaceholder('规则名').fill('新告警');
+    await dialog.getByPlaceholder('关键词，逗号或换行分隔').fill('新故障');
+    await dialog.getByRole('button', { name: '创建规则' }).click();
+
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
+    const payload = api.requestsFor('POST', '/api/admin/rules')[0].postDataJSON();
+    expect(payload.name).toBe('新告警');
+    expect(payload.keywords).toEqual(['新故障']);
+    expect(payload.targetId).toBe(11);
+  });
+
+  test('rule edit patches from the modal form', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '监控规则' }).click();
+    await page.locator('.route-row', { hasText: '故障告警' }).getByRole('button', { name: '编辑' }).click();
+    const dialog = page.getByRole('dialog', { name: '编辑规则' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByPlaceholder('规则名')).toHaveValue('故障告警');
+
+    await dialog.getByPlaceholder('规则名').fill('改名告警');
+    await dialog.getByRole('button', { name: '更新规则' }).click();
+
+    await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
+    expect(api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON().name).toBe('改名告警');
+    await expect(dialog).toBeHidden();
+  });
+
+  test('rule import previews and applies from the modal', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '监控规则' }).click();
+    await page.getByRole('button', { name: '导入规则' }).click();
+    const dialog = page.getByRole('dialog', { name: '导入规则' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByPlaceholder('JSON 数组，或 CSV: chatId,name,keywords,matchType').fill('8258536521,导入告警,故障,contains');
+    await dialog.getByRole('button', { name: '预览导入' }).click();
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/rules/import').length).toBe(1);
+    expect(api.requestsFor('POST', '/api/admin/rules/import')[0].postDataJSON()).not.toHaveProperty('apply');
+
+    await dialog.getByRole('button', { name: '确认导入' }).click();
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/rules/import').length).toBe(2);
+    expect(api.requestsFor('POST', '/api/admin/rules/import')[1].postDataJSON().apply).toBe(true);
+    await expect(dialog).toBeHidden();
+  });
+
+  test('grant add posts from the modal and closes', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '白名单' }).click();
+    await page.getByRole('button', { name: '添加白名单' }).click();
+    const dialog = page.getByRole('dialog', { name: '添加白名单' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByPlaceholder('chat_id').fill('8258536521');
+    await dialog.getByPlaceholder('user_id（可选）').fill('999');
+    await dialog.getByRole('button', { name: '添加' }).click();
+
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/whitelist').length).toBe(1);
+    const payload = api.requestsFor('POST', '/api/admin/whitelist')[0].postDataJSON();
+    expect(payload.chatId).toBe('8258536521');
+    expect(payload.userId).toBe('999');
+    await expect(dialog).toBeHidden();
+  });
+
+  test('auth-code modal stays open after generation and shows the code', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '白名单' }).click();
+    await page.getByRole('button', { name: '生成授权码' }).click();
+    const dialog = page.getByRole('dialog', { name: '生成授权码' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByPlaceholder('授权码备注').fill('测试授权');
+    await dialog.getByRole('button', { name: '生成授权码' }).click();
+
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/auth-codes').length).toBe(1);
+    expect(api.requestsFor('POST', '/api/admin/auth-codes')[0].postDataJSON().note).toBe('测试授权');
+    await expect(dialog).toContainText('AUTH-GENERATED');
+    await expect(dialog).toBeVisible();
   });
 
   test('channel edit prefills the form and keeps the token when left blank', async ({ page }) => {
@@ -91,6 +194,24 @@ test.describe('notification center', () => {
     await page.getByRole('button', { name: '更新渠道' }).click();
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/channels/telegram/2').length).toBe(1);
     expect(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0].postDataJSON().botToken).toBe('999:new-token');
+  });
+
+  test('channel modal close discards edit state', async ({ page }) => {
+    await openAdminTab(page, '通知系统');
+    await page.locator('.route-row', { hasText: '通知机器人' }).getByRole('button', { name: '编辑' }).click();
+    const editDialog = page.getByRole('dialog', { name: '编辑渠道' });
+    await expect(editDialog).toBeVisible();
+    await expect(editDialog.getByPlaceholder('渠道名称')).toHaveValue('通知机器人');
+
+    await editDialog.getByRole('button', { name: '关闭' }).click();
+    await expect(editDialog).toBeHidden();
+    await page.getByRole('button', { name: '添加渠道' }).click();
+
+    const createDialog = page.getByRole('dialog', { name: '添加渠道' });
+    await expect(createDialog).toBeVisible();
+    await expect(createDialog.getByPlaceholder('渠道名称')).toHaveValue('');
+    await expect(createDialog.getByPlaceholder('Bot Token')).toBeVisible();
+    await expect(createDialog.getByRole('button', { name: '添加渠道' })).toBeVisible();
   });
 
   test('empty platform shows empty states instead of blank space', async ({ page }) => {

@@ -171,6 +171,27 @@
   min-width: 0;
 }
 
+.tg-config .modal-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.tg-config .modal-feedback {
+  margin-right: auto;
+  align-self: center;
+}
+
+.tg-config .generated-code {
+  display: block;
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-wash);
+  font-family: var(--font-family-mono);
+  overflow-wrap: anywhere;
+}
+
 .tg-config .field-inline {
   justify-content: space-between;
 }

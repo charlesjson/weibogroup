@@ -125,9 +125,11 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       const platform = url.searchParams.get('platform');
       return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel] : [] } });
     }
+    if (path === '/api/admin/targets/parse') return route.fulfill({ json: { targets: ['8258536521'] } });
     if (path === '/api/admin/targets') return route.fulfill({ json: { targets: [notifyTarget] } });
     if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant] } });
     if (path === '/api/admin/rules') return route.fulfill({ json: { rules: [notifyRule] } });
+    if (path === '/api/admin/auth-codes' && request.method() === 'POST') return route.fulfill({ json: { code: 'AUTH-GENERATED' } });
     if (path === '/api/admin/auth-codes') return route.fulfill({ json: { codes: [notifyAuthCode] } });
     if (path === '/api/admin/activity-logs') return route.fulfill({ json: { logs: [] } });
     if (path === '/api/admin/stats/overview') {

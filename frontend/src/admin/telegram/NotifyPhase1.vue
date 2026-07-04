@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import ModalDialog from '../ModalDialog.vue';
 import { fetchJson } from '../../utils/api';
 import {
   formatTime,
@@ -42,6 +43,7 @@ const busy = ref(false);
 const feedback = ref('');
 const feedbackTone = ref<'error' | 'ok'>('error');
 
+const channelModalOpen = ref(false);
 const editingChannelId = ref<number | null>(null);
 const channelLabel = ref('');
 const channelToken = ref('');
@@ -51,7 +53,10 @@ const channelDefaultTarget = ref('');
 const channelRemarks = ref('');
 const channelTestState = ref<Record<string, string>>({});
 
+const targetModalOpen = ref(false);
 const targetInput = ref('');
+const grantModalOpen = ref(false);
+const authCodeModalOpen = ref(false);
 const grantChatId = ref('');
 const grantUserId = ref('');
 const grantLevel = ref('viewer');
@@ -61,6 +66,8 @@ const authExpiresHours = ref(24);
 const authNote = ref('');
 const authCode = ref('');
 
+const ruleModalOpen = ref(false);
+const importModalOpen = ref(false);
 const editingRuleId = ref<number | null>(null);
 const ruleTargetId = ref<number>(0);
 const ruleName = ref('');
@@ -125,6 +132,16 @@ function resetChannelForm(): void {
   channelRemarks.value = '';
 }
 
+function openCreateChannel(): void {
+  resetChannelForm();
+  channelModalOpen.value = true;
+}
+
+function closeChannelModal(): void {
+  channelModalOpen.value = false;
+  resetChannelForm();
+}
+
 function resetRuleForm(): void {
   editingRuleId.value = null;
   ruleName.value = '';
@@ -139,6 +156,49 @@ function resetRuleForm(): void {
   ruleSilentFrom.value = '';
   ruleSilentTo.value = '';
   ruleMaxPerHour.value = '';
+}
+
+function openCreateRule(): void {
+  resetRuleForm();
+  if (!ruleTargetId.value && targets.value[0]) ruleTargetId.value = targets.value[0].id;
+  ruleModalOpen.value = true;
+}
+
+function closeRuleModal(): void {
+  ruleModalOpen.value = false;
+  resetRuleForm();
+}
+
+function openImportModal(): void {
+  importModalOpen.value = true;
+}
+
+function closeImportModal(): void {
+  importModalOpen.value = false;
+}
+
+function openTargetModal(): void {
+  targetModalOpen.value = true;
+}
+
+function closeTargetModal(): void {
+  targetModalOpen.value = false;
+}
+
+function openGrantModal(): void {
+  grantModalOpen.value = true;
+}
+
+function closeGrantModal(): void {
+  grantModalOpen.value = false;
+}
+
+function openAuthCodeModal(): void {
+  authCodeModalOpen.value = true;
+}
+
+function closeAuthCodeModal(): void {
+  authCodeModalOpen.value = false;
 }
 
 function rulePayload(): Record<string, unknown> {
@@ -273,7 +333,10 @@ async function saveChannel(): Promise<void> {
     await loadChannels();
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
-  if (ok) resetChannelForm();
+  if (ok) {
+    channelModalOpen.value = false;
+    resetChannelForm();
+  }
 }
 
 function editChannel(channel: ChannelRow): void {
@@ -284,6 +347,11 @@ function editChannel(channel: ChannelRow): void {
   channelApiBase.value = (channel.platform === 'telegram' ? channel.apiRoot : channel.apiBase) ?? '';
   channelDefaultTarget.value = channel.defaultTarget ?? '';
   channelRemarks.value = channel.remarks ?? '';
+}
+
+function openEditChannel(channel: ChannelRow): void {
+  editChannel(channel);
+  channelModalOpen.value = true;
 }
 
 async function toggleChannel(channel: ChannelRow): Promise<void> {
@@ -337,7 +405,10 @@ async function addTargetsFromInput(): Promise<void> {
     }
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
-  if (ok) targetInput.value = '';
+  if (ok) {
+    targetModalOpen.value = false;
+    targetInput.value = '';
+  }
 }
 
 async function toggleTarget(target: TargetRow): Promise<void> {
@@ -377,6 +448,7 @@ async function addGrant(): Promise<void> {
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
+    grantModalOpen.value = false;
     grantChatId.value = '';
     grantUserId.value = '';
   }
@@ -455,7 +527,10 @@ async function saveRule(): Promise<void> {
     });
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
-  if (ok) resetRuleForm();
+  if (ok) {
+    ruleModalOpen.value = false;
+    resetRuleForm();
+  }
 }
 
 function editRule(rule: RuleRow): void {
@@ -473,6 +548,11 @@ function editRule(rule: RuleRow): void {
   ruleSilentFrom.value = String(rule.pushStrategy.silentFrom || '');
   ruleSilentTo.value = String(rule.pushStrategy.silentTo || '');
   ruleMaxPerHour.value = String(rule.pushStrategy.maxPerHour || '');
+}
+
+function openEditRule(rule: RuleRow): void {
+  editRule(rule);
+  ruleModalOpen.value = true;
 }
 
 async function toggleRule(rule: RuleRow): Promise<void> {
@@ -550,13 +630,23 @@ async function applyImport(): Promise<void> {
     importPreview.value = result.results ?? [];
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
-  if (ok) importInput.value = '';
+  if (ok) {
+    importModalOpen.value = false;
+    importInput.value = '';
+  }
 }
 
 watch(selectedPlatform, async () => {
   selectedChannelId.value = 0;
   whitelistOverview.value = null;
+  channelModalOpen.value = false;
+  targetModalOpen.value = false;
+  ruleModalOpen.value = false;
+  importModalOpen.value = false;
+  grantModalOpen.value = false;
+  authCodeModalOpen.value = false;
   resetChannelForm();
+  resetRuleForm();
   await refreshAll();
 });
 
@@ -596,17 +686,8 @@ onMounted(refreshAll);
     <div v-if="activeSection === 'channels'" class="editor-grid">
       <label class="field-label">{{ $t('admin.ui.telegram.phase1.sections.channels') }}</label>
       <div class="field-body">
-        <div class="row">
-          <input v-model="channelLabel" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelLabel')" />
-          <input v-model="channelToken" class="tg-input" :placeholder="editingChannelId ? $t('admin.ui.telegram.phase1.channelTokenKeep') : $t('admin.ui.telegram.phase1.channelToken')" />
-          <input v-if="selectedPlatform === 'discord'" v-model="channelApplicationId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.discordApplicationId')" />
-        </div>
-        <div class="row">
-          <input v-model="channelApiBase" class="tg-input" :placeholder="selectedPlatform === 'telegram' ? $t('admin.ui.telegram.phase1.telegramApiRoot') : $t('admin.ui.telegram.phase1.discordApiBase')" />
-          <input v-model="channelDefaultTarget" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')" />
-          <input v-model="channelRemarks" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')" />
-          <button class="tg-btn" :disabled="busy" @click="saveChannel">{{ editingChannelId ? $t('admin.ui.telegram.phase1.updateChannel') : $t('admin.ui.telegram.phase1.createChannel') }}</button>
-          <button v-if="editingChannelId" class="tg-btn ghost" @click="resetChannelForm">{{ $t('admin.ui.telegram.phase1.cancelEdit') }}</button>
+        <div class="row actions">
+          <button class="tg-btn" :disabled="busy" @click="openCreateChannel">{{ $t('admin.ui.telegram.phase1.createChannel') }}</button>
         </div>
         <div class="route-list">
           <div v-if="!currentChannels.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noChannels') }}</div>
@@ -618,7 +699,7 @@ onMounted(refreshAll);
               <span v-if="channel.remarks" class="muted">· {{ channel.remarks }}</span>
             </span>
             <div class="row">
-              <button class="tg-btn ghost" @click="editChannel(channel)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
+              <button class="tg-btn ghost" @click="openEditChannel(channel)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
               <button class="tg-btn ghost" @click="testChannel(channel)">{{ $t('admin.ui.telegram.phase1.test') }}</button>
               <button class="tg-btn ghost" @click="toggleChannel(channel)">{{ channel.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
               <button class="tg-btn ghost" @click="deleteChannel(channel)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
@@ -632,7 +713,9 @@ onMounted(refreshAll);
     <div v-else-if="activeSection === 'targets'" class="editor-grid">
       <label class="field-label">{{ $t('admin.ui.telegram.phase1.targets') }}</label>
       <div class="field-body">
-        <input v-model="targetInput" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.targetPlaceholder')" @keyup.enter="addTargetsFromInput" />
+        <div class="row actions">
+          <button class="tg-btn" :disabled="busy" @click="openTargetModal">{{ $t('admin.ui.telegram.phase1.addTargetTitle') }}</button>
+        </div>
         <div class="chip-list">
           <div v-if="!targets.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noTargets') }}</div>
           <span v-for="target in targets" :key="target.id" class="allow-chip">
@@ -648,18 +731,8 @@ onMounted(refreshAll);
       <label class="field-label">{{ $t('admin.ui.telegram.phase1.whitelist') }}</label>
       <div class="field-body">
         <div class="row">
-          <input v-model="grantChatId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantChat')" />
-          <input v-model="grantUserId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantUser')" />
-          <select v-model="grantLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
-          <button class="tg-btn" :disabled="busy" @click="addGrant">{{ $t('admin.ui.telegram.phase1.add') }}</button>
-        </div>
-        <div class="row">
-          <select v-model="authLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
-          <input v-model.number="authMaxUses" class="tg-input short" type="number" min="1" />
-          <input v-model.number="authExpiresHours" class="tg-input short" type="number" min="1" />
-          <input v-model="authNote" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.codeNote')" />
-          <button class="tg-btn ghost" :disabled="busy" @click="createAuthCode">{{ $t('admin.ui.telegram.phase1.generateCode') }}</button>
-          <code v-if="authCode">{{ authCode }}</code>
+          <button class="tg-btn" :disabled="busy" @click="openGrantModal">{{ $t('admin.ui.telegram.phase1.addGrantTitle') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="openAuthCodeModal">{{ $t('admin.ui.telegram.phase1.generateCodeTitle') }}</button>
         </div>
         <div class="route-list">
           <div v-for="code in authCodes" :key="code.id" class="route-row">
@@ -693,43 +766,11 @@ onMounted(refreshAll);
       <label class="field-label">{{ $t('admin.ui.telegram.phase1.rules') }}</label>
       <div class="field-body">
         <div class="row">
-          <select v-model.number="ruleTargetId" class="tg-input">
-            <option v-for="target in targets" :key="target.id" :value="target.id">{{ target.chatId }}</option>
-          </select>
-          <input v-model="ruleName" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.ruleName')" />
-          <select v-model="ruleMatchType" class="tg-input"><option>contains</option><option>exact</option><option>regex</option></select>
-        </div>
-        <textarea v-model="ruleKeywords" class="tg-input wide" rows="3" :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"></textarea>
-        <textarea v-model="ruleTemplate" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
-        <div class="row">
-          <input v-model="ruleAccounts" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')" />
-          <input v-model="ruleGroups" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.groupsPlaceholderNew')" />
-          <input v-model="ruleSenderUids" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.senderUidPlaceholder')" />
-          <input v-model="ruleSenderNames" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.senderNamePlaceholder')" />
-        </div>
-        <div class="row">
-          <input v-model="ruleThrottleSec" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')" />
-          <input v-model="ruleSilentFrom" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')" />
-          <input v-model="ruleSilentTo" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')" />
-          <input v-model="ruleMaxPerHour" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" />
-        </div>
-        <div class="row">
-          <button class="tg-btn" :disabled="busy" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
-          <button v-if="editingRuleId" class="tg-btn ghost" @click="resetRuleForm">{{ $t('admin.ui.telegram.phase1.cancelEdit') }}</button>
+          <button class="tg-btn" :disabled="busy" @click="openCreateRule">{{ $t('admin.ui.telegram.phase1.createRule') }}</button>
+          <button class="tg-btn ghost" :disabled="busy" @click="openImportModal">{{ $t('admin.ui.telegram.phase1.importRules') }}</button>
           <button class="tg-btn ghost" :disabled="busy" @click="batchRules('enable')">{{ $t('admin.ui.telegram.phase1.batchEnable') }}</button>
           <button class="tg-btn ghost" :disabled="busy" @click="batchRules('disable')">{{ $t('admin.ui.telegram.phase1.batchDisable') }}</button>
           <button class="tg-btn ghost danger-text" :disabled="busy" @click="batchRules('delete')">{{ $t('admin.ui.telegram.phase1.batchDelete') }}</button>
-        </div>
-        <textarea v-model="importInput" class="tg-input wide" rows="4" :placeholder="$t('admin.ui.telegram.phase1.importPlaceholder')"></textarea>
-        <div class="row">
-          <button class="tg-btn ghost" :disabled="busy" @click="previewImport">{{ $t('admin.ui.telegram.phase1.previewImport') }}</button>
-          <button class="tg-btn ghost" :disabled="busy" @click="applyImport">{{ $t('admin.ui.telegram.phase1.applyImport') }}</button>
-        </div>
-        <div v-if="importPreview.length" class="route-list">
-          <div v-for="row in importPreview" :key="row.index" class="route-row">
-            <span>#{{ row.index + 1 }} {{ row.chatId }} · {{ row.name || row.keywords.join('、') }}</span>
-            <span>{{ row.ok ? $t('admin.ui.telegram.phase1.previewOk') : (row.error || $t('common.loadFailed', { error: '' })) }}</span>
-          </div>
         </div>
         <div class="route-list">
           <div v-if="!rules.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noRules') }}</div>
@@ -739,7 +780,7 @@ onMounted(refreshAll);
               #{{ rule.id }} {{ rule.enabled ? '✅' : '🔇' }} {{ rule.name || rule.keywords.join('、') }} → {{ rule.targetChat }} · {{ $t('admin.ui.telegram.phase1.hits') }} {{ rule.hitCount }}
             </span>
             <div class="row">
-              <button class="tg-btn ghost" @click.prevent="editRule(rule)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
+              <button class="tg-btn ghost" @click.prevent="openEditRule(rule)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
               <button class="tg-btn ghost" @click.prevent="toggleRule(rule)">{{ rule.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
               <button class="tg-btn ghost" @click.prevent="deleteRule(rule)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
             </div>
@@ -800,5 +841,144 @@ onMounted(refreshAll);
         </div>
       </div>
     </div>
+
+    <ModalDialog
+      :open="channelModalOpen"
+      :title="editingChannelId ? t('admin.ui.telegram.phase1.editChannelTitle') : t('admin.ui.telegram.phase1.createChannelTitle')"
+      @close="closeChannelModal"
+    >
+      <div class="modal-form">
+        <div class="row">
+          <input v-model="channelLabel" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelLabel')" />
+          <input v-model="channelToken" class="tg-input" :placeholder="editingChannelId ? $t('admin.ui.telegram.phase1.channelTokenKeep') : $t('admin.ui.telegram.phase1.channelToken')" />
+          <input v-if="selectedPlatform === 'discord'" v-model="channelApplicationId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.discordApplicationId')" />
+        </div>
+        <div class="row">
+          <input v-model="channelApiBase" class="tg-input" :placeholder="selectedPlatform === 'telegram' ? $t('admin.ui.telegram.phase1.telegramApiRoot') : $t('admin.ui.telegram.phase1.discordApiBase')" />
+          <input v-model="channelDefaultTarget" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')" />
+          <input v-model="channelRemarks" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')" />
+        </div>
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeChannelModal">{{ editingChannelId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="saveChannel">{{ editingChannelId ? $t('admin.ui.telegram.phase1.updateChannel') : $t('admin.ui.telegram.phase1.createChannel') }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="targetModalOpen"
+      :title="t('admin.ui.telegram.phase1.addTargetTitle')"
+      @close="closeTargetModal"
+    >
+      <div class="modal-form">
+        <input v-model="targetInput" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.targetPlaceholder')" @keyup.enter="addTargetsFromInput" />
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeTargetModal">{{ $t('common.close') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="addTargetsFromInput">{{ $t('admin.ui.telegram.phase1.add') }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="ruleModalOpen"
+      :title="editingRuleId ? t('admin.ui.telegram.phase1.editRuleTitle') : t('admin.ui.telegram.phase1.createRuleTitle')"
+      width="min(960px, 100%)"
+      @close="closeRuleModal"
+    >
+      <div class="modal-form">
+        <div class="row">
+          <select v-model.number="ruleTargetId" class="tg-input">
+            <option v-for="target in targets" :key="target.id" :value="target.id">{{ target.chatId }}</option>
+          </select>
+          <input v-model="ruleName" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.ruleName')" />
+          <select v-model="ruleMatchType" class="tg-input"><option>contains</option><option>exact</option><option>regex</option></select>
+        </div>
+        <textarea v-model="ruleKeywords" class="tg-input wide" rows="3" :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"></textarea>
+        <textarea v-model="ruleTemplate" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
+        <div class="row">
+          <input v-model="ruleAccounts" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')" />
+          <input v-model="ruleGroups" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.groupsPlaceholderNew')" />
+          <input v-model="ruleSenderUids" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.senderUidPlaceholder')" />
+          <input v-model="ruleSenderNames" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.senderNamePlaceholder')" />
+        </div>
+        <div class="row">
+          <input v-model="ruleThrottleSec" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')" />
+          <input v-model="ruleSilentFrom" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')" />
+          <input v-model="ruleSilentTo" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')" />
+          <input v-model="ruleMaxPerHour" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" />
+        </div>
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeRuleModal">{{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="importModalOpen"
+      :title="t('admin.ui.telegram.phase1.importRules')"
+      width="min(760px, 100%)"
+      @close="closeImportModal"
+    >
+      <div class="modal-form">
+        <textarea v-model="importInput" class="tg-input wide" rows="5" :placeholder="$t('admin.ui.telegram.phase1.importPlaceholder')"></textarea>
+        <div v-if="importPreview.length" class="route-list">
+          <div v-for="row in importPreview" :key="row.index" class="route-row">
+            <span>#{{ row.index + 1 }} {{ row.chatId }} · {{ row.name || row.keywords.join('、') }}</span>
+            <span>{{ row.ok ? $t('admin.ui.telegram.phase1.previewOk') : (row.error || $t('common.loadFailed', { error: '' })) }}</span>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeImportModal">{{ $t('common.close') }}</button>
+        <button class="tg-btn ghost" type="button" :disabled="busy" @click="previewImport">{{ $t('admin.ui.telegram.phase1.previewImport') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="applyImport">{{ $t('admin.ui.telegram.phase1.applyImport') }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="grantModalOpen"
+      :title="t('admin.ui.telegram.phase1.addGrantTitle')"
+      @close="closeGrantModal"
+    >
+      <div class="modal-form">
+        <div class="row">
+          <input v-model="grantChatId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantChat')" />
+          <input v-model="grantUserId" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.grantUser')" />
+          <select v-model="grantLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
+        </div>
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeGrantModal">{{ $t('common.close') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="addGrant">{{ $t('admin.ui.telegram.phase1.add') }}</button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="authCodeModalOpen"
+      :title="t('admin.ui.telegram.phase1.generateCodeTitle')"
+      width="min(640px, 100%)"
+      @close="closeAuthCodeModal"
+    >
+      <div class="modal-form">
+        <div class="row">
+          <select v-model="authLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select>
+          <input v-model.number="authMaxUses" class="tg-input short" type="number" min="1" />
+          <input v-model.number="authExpiresHours" class="tg-input short" type="number" min="1" />
+        </div>
+        <input v-model="authNote" class="tg-input wide" :placeholder="$t('admin.ui.telegram.phase1.codeNote')" />
+        <code v-if="authCode" class="generated-code">{{ authCode }}</code>
+      </div>
+      <template #footer>
+        <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
+        <button class="tg-btn ghost" type="button" @click="closeAuthCodeModal">{{ $t('common.close') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy" @click="createAuthCode">{{ $t('admin.ui.telegram.phase1.generateCode') }}</button>
+      </template>
+    </ModalDialog>
   </section>
 </template>
