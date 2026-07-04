@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../../db/index.js';
 import { createTestDatabase } from '../../../db/testing.js';
+import { WeiboApiError } from '../../../weibo/api.js';
 import type { ViewerContext } from '../../context.js';
 import { fetchOlderGroupMessages, syncLatestGroupMessages } from './client.js';
 
@@ -29,17 +30,16 @@ describe('viewer Weibo client characterization', () => {
     return { db } as ViewerContext;
   }
 
-  test('syncLatestGroupMessages silently no-ops on malformed auth-expired responses (current bug)', async () => {
+  test('syncLatestGroupMessages surfaces malformed auth-expired responses as errors', async () => {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
 
-    const result = await syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer');
-
-    assert.equal(result.newestMessageId, undefined);
-    const messages = await db.messages.listMessages({ accountId: 'acc-viewer', groupId: 'group-viewer', limit: 10 });
-    assert.equal(messages.length, 0);
+    await assert.rejects(
+      syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer'),
+      (error: unknown) => error instanceof WeiboApiError && error.code === 'malformed',
+    );
   });
 
-  test('fetchOlderGroupMessages treats malformed auth-expired responses as exhausted history (current bug)', async () => {
+  test('fetchOlderGroupMessages surfaces malformed auth-expired responses instead of exhausted history', async () => {
     await db.messages.upsertMessage({
       accountId: 'acc-viewer',
       groupId: 'group-viewer',
@@ -53,13 +53,10 @@ describe('viewer Weibo client characterization', () => {
     await db.groups.updateState('acc-viewer', 'group-viewer', { oldestMid: '100' });
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
 
-    const result = await fetchOlderGroupMessages(context(), 'acc-viewer', 'group-viewer', 20);
-
-    assert.deepEqual(result, {
-      fetched: 0,
-      oldestMid: '100',
-      exhausted: true,
-    });
+    await assert.rejects(
+      fetchOlderGroupMessages(context(), 'acc-viewer', 'group-viewer', 20),
+      (error: unknown) => error instanceof WeiboApiError && error.code === 'malformed',
+    );
     const state = await db.groups.getState('acc-viewer', 'group-viewer');
     assert.equal(state.oldestMid, '100');
   });

@@ -1,6 +1,8 @@
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
-import { queryMessagesUrl, sendMessageUrl } from '../../../weibo/urls.js';
+import { WeiboApiError } from '../../../weibo/api.js';
+import { createCookieWeiboGateway } from '../../../weibo/gateway.js';
+import { sendMessageUrl } from '../../../weibo/urls.js';
 import { persistBatch } from '../../../weibo/persist.js';
 import { cookieHeaderFor } from './cookies.js';
 
@@ -46,9 +48,9 @@ export async function fetchWeiboJson(
 }
 
 export async function syncLatestGroupMessages(context: ViewerContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
-  const url = queryMessagesUrl(groupId, '0', 20);
-  const result = await fetchWeiboJson(context, accountId, url);
-  const messages = Array.isArray(result?.messages) ? result.messages : [];
+  const gateway = createCookieWeiboGateway(context.db, accountId);
+  const result = await gateway.queryMessages(groupId, '0', 20);
+  const messages = result.messages || [];
 
   // Viewer-triggered sync never raises alerts (matches pre-policy behavior:
   // only the collector's live pipelines feed the alert outbox).
@@ -64,9 +66,9 @@ export async function fetchOlderGroupMessages(
 ): Promise<{ fetched: number; oldestMid?: string; exhausted: boolean }> {
   const state = await context.db.groups.getState(accountId, groupId);
   const maxMid = state.oldestMid || await context.db.messages.oldestMessageId(accountId, groupId) || '0';
-  const url = queryMessagesUrl(groupId, maxMid, count);
-  const result = await fetchWeiboJson(context, accountId, url);
-  const messages = Array.isArray(result?.messages) ? result.messages : [];
+  const gateway = createCookieWeiboGateway(context.db, accountId);
+  const result = await gateway.queryMessages(groupId, maxMid, count);
+  const messages = result.messages || [];
 
   if (!messages.length) return { fetched: 0, oldestMid: maxMid, exhausted: true };
 

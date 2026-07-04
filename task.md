@@ -169,9 +169,9 @@ Ownership rules after refactor:
   Phase-1 note: `crawlHistory` now calls the shared helper with its retry count pinned to the existing page size, so startup empty-page behavior remains unchanged until a later explicitly-approved behavior change.
 
 ### Phase 2 — One transport, honest errors
-- [ ] 2.1 `createCookieWeiboGateway(db, accountId)` in `weibo/gateway.ts` reusing the viewer's cookie-header logic; validates like `queryGroupMessages` (throws `WeiboApiError`).
-- [ ] 2.2 Viewer `syncLatest`/`fetchOlder` use it; auth failure → thrown error → HTTP error response, never `exhausted: true`. Update Phase-0 characterization tests to the *fixed* behavior (documented change).
-- [ ] 2.3 Tools: delete dead `!Array.isArray` branches; catch `WeiboApiError('malformed')` → print login instructions and exit(2) immediately.
+- [x] 2.1 `createCookieWeiboGateway(db, accountId)` in `weibo/gateway.ts` reusing the viewer's cookie-header logic; validates like `queryGroupMessages` (throws `WeiboApiError`).
+- [x] 2.2 Viewer `syncLatest`/`fetchOlder` use it; auth failure → thrown error → HTTP error response, never `exhausted: true`. Update Phase-0 characterization tests to the *fixed* behavior (documented change).
+- [x] 2.3 Tools: delete dead `!Array.isArray` branches; catch `WeiboApiError('malformed')` → print login instructions and exit(2) immediately.
 
 ### Phase 3 — One CLI crawler
 - [ ] 3.1 Merge the two tools into `tools/history-crawl.ts` (keep: DB-cookie injection + auth probe from history-crawl, `state.oldestMid` resume + sample logging from history-crawler; build on history-walk).

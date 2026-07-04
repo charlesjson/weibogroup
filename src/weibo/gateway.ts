@@ -1,5 +1,8 @@
 import type { Page } from 'playwright';
-import { queryGroupMessages, type QueryMessagesResult } from './api.js';
+import type { ChatDatabase } from '../db/index.js';
+import { assertQueryMessagesResult, queryGroupMessages, type QueryMessagesResult, WeiboApiError } from './api.js';
+import { cookieHeaderFor } from './cookies.js';
+import { queryMessagesUrl } from './urls.js';
 
 /**
  * Narrow transport boundary between crawler logic and the Weibo web session.
@@ -19,5 +22,62 @@ export interface WeiboGateway {
 export function createPageWeiboGateway(page: Page): WeiboGateway {
   return {
     queryMessages: (groupId, maxMid, count) => queryGroupMessages(page, groupId, maxMid, count),
+  };
+}
+
+const DEFAULT_REQUEST_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
+
+type CookieGatewayDb = Pick<ChatDatabase, 'accounts'>;
+
+export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string): WeiboGateway {
+  return {
+    async queryMessages(groupId, maxMid, count) {
+      const account = await db.accounts.getAccount(accountId);
+      if (!account) throw new Error('Account not found');
+
+      const requestUrl = queryMessagesUrl(groupId, maxMid, count);
+      const cookie = cookieHeaderFor(account, requestUrl);
+      if (!cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), DEFAULT_REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetch(requestUrl, {
+          headers: {
+            cookie,
+            referer: 'https://api.weibo.com/chat',
+            'user-agent': 'Mozilla/5.0',
+            accept: 'application/json, text/plain, */*',
+          },
+          signal: controller.signal,
+        });
+
+        const raw = await response.text();
+        let parsed: unknown = null;
+        try {
+          parsed = raw ? JSON.parse(raw) : null;
+        } catch {
+          throw new WeiboApiError(raw || `HTTP ${response.status} ${response.statusText}`, 'malformed');
+        }
+
+        if (!response.ok) {
+          throw new WeiboApiError(
+            (parsed && typeof parsed === 'object' && 'error' in parsed) ? String((parsed as { error?: unknown }).error) : `HTTP ${response.status} ${response.statusText}`,
+            'http',
+          );
+        }
+
+        assertQueryMessagesResult(groupId, parsed);
+        return parsed;
+      } catch (error) {
+        if (error instanceof WeiboApiError) throw error;
+        if (error instanceof Error && error.name === 'AbortError') {
+          throw new WeiboApiError(`query_messages timed out after ${DEFAULT_REQUEST_TIMEOUT_MS}ms`, 'timeout');
+        }
+        throw error;
+      } finally {
+        clearTimeout(timeout);
+      }
+    },
   };
 }

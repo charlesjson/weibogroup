@@ -64,6 +64,15 @@ export class WeiboApiError extends Error {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = Number(process.env.WEIBO_REQUEST_TIMEOUT_MS || 20_000);
 
+export function assertQueryMessagesResult(groupId: string, result: unknown): asserts result is QueryMessagesResult {
+  if (!isRecord(result) || !Array.isArray(result.messages)) {
+    throw new WeiboApiError(
+      `query_messages for group ${groupId} returned no messages array (likely auth/rate-limit/risk-control)`,
+      'malformed',
+    );
+  }
+}
+
 export async function fetchJsonInPage<T>(page: Page, url: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
   return page.evaluate(async ({ requestUrl, timeout }) => {
     // A hung Weibo request must not block the account loop indefinitely — abort
@@ -96,12 +105,7 @@ export async function queryGroupMessages(page: Page, groupId: string, maxMid: st
   // true end of history). A 200 response *without* it means auth expiry, rate
   // limiting, or a risk-control interstitial — never "history exhausted". Throw
   // so history jobs fail/retry instead of sealing themselves as complete (P0-4).
-  if (!isRecord(result) || !Array.isArray(result.messages)) {
-    throw new WeiboApiError(
-      `query_messages for group ${groupId} returned no messages array (likely auth/rate-limit/risk-control)`,
-      'malformed',
-    );
-  }
+  assertQueryMessagesResult(groupId, result);
   return result;
 }
 

@@ -17,7 +17,7 @@ import { launchWeiboContext } from '../weibo/browser.js';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
-import { queryGroupMessages, type WeiboMessage } from '../weibo/api.js';
+import { queryGroupMessages, type WeiboMessage, WeiboApiError } from '../weibo/api.js';
 import { linearBackoffMs } from '../utils/backoff.js';
 import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
@@ -25,6 +25,7 @@ import { randInt } from '../utils/random.js';
 import { persistBatch } from '../weibo/persist.js';
 
 const log: Logger = rootLogger.child({ module: 'history' });
+const LOGIN_HELP = 'API returned no messages array — the session is likely not logged in. Log in once with: npm run collector:headed -- --once --no-history';
 
 interface Options {
   account?: string;
@@ -202,17 +203,14 @@ async function main(): Promise<void> {
       try {
         const result = await queryGroupMessages(page, target.groupId, maxMid, pageSize);
         messages = result.messages || [];
-        if (!Array.isArray(result.messages)) {
-          log.error({ payload: JSON.stringify(result) }, 'unexpected query_messages payload');
-          // No messages array → almost always not logged in / session expired.
-          if (pageNo === 0) {
-            log.error('API returned no messages array — the session is likely not logged in. Log in once with: npm run collector:headed -- --once --no-history');
-            break;
-          }
-          throw new Error('missing messages array (possible throttle)');
-        }
         consecutiveErrors = 0;
       } catch (error) {
+        if (error instanceof WeiboApiError && error.code === 'malformed') {
+          log.error({ err: error.message }, 'session invalid for history crawl');
+          log.error(LOGIN_HELP);
+          process.exitCode = 2;
+          return;
+        }
         consecutiveErrors += 1;
         const backoff = linearBackoffMs(15_000, consecutiveErrors, 90_000);
         log.warn({ consecutiveErrors, err: error instanceof Error ? error.message : String(error), backoffMs: backoff }, 'fetch error — backing off');
@@ -235,6 +233,12 @@ async function main(): Promise<void> {
           const retryResult = await queryGroupMessages(page, target.groupId, maxMid, 30);
           retryMessages = retryResult.messages || [];
         } catch (retryError) {
+          if (retryError instanceof WeiboApiError && retryError.code === 'malformed') {
+            log.error({ err: retryError.message }, 'session invalid for history crawl');
+            log.error(LOGIN_HELP);
+            process.exitCode = 2;
+            return;
+          }
           log.warn({ err: retryError instanceof Error ? retryError.message : String(retryError) }, 'retry fetch failed');
         }
         if (!retryMessages.length) {
