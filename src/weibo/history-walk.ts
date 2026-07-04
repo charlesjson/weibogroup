@@ -10,6 +10,7 @@ export interface HistoryPageResult {
 
 export interface FetchHistoryPageOptions {
   retryCount?: number;
+  beforeRetry?: () => Promise<void>;
 }
 
 export async function fetchHistoryPage(
@@ -23,6 +24,7 @@ export async function fetchHistoryPage(
   let result = await gateway.queryMessages(groupId, cursorMid, count);
   let messages = result.messages || [];
   if (!messages.length && retryCount !== count) {
+    await options.beforeRetry?.();
     result = await gateway.queryMessages(groupId, cursorMid, retryCount);
     messages = result.messages || [];
   }

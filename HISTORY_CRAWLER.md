@@ -1,11 +1,11 @@
 # 历史记录爬虫
 
-两个历史回爬脚本：
+两个命令，共用同一个历史回爬入口：
 
 | 脚本 | 命令 | 用途 |
 |------|------|------|
 | `src/tools/history-crawl.ts` | `npm run history` | **简单版**：自动选取账号和群，从最老消息向更早方向爬取，Ctrl+C 安全退出 |
-| `src/tools/history-crawler.ts` | `npm run history:full` | **完整版**：支持自定义账号/群/节奏参数，与下方文档一致 |
+| `src/tools/history-crawl.ts` | `npm run history:full` | **完整版**：支持自定义账号/群/节奏参数，与下方文档一致 |
 
 ## 快速开始（简单版）
 
@@ -147,8 +147,8 @@ npm run history:full -- --group 4761715839862414
 
 | 文件 | 说明 |
 |------|------|
-| `src/tools/history-crawl.ts` | 简单版入口，自动选取账号和群 |
-| `src/tools/history-crawler.ts` | 完整版入口，支持自定义参数 |
+| `src/tools/history-crawl.ts` | 统一入口；通过命令名切换简单版 / 完整版默认行为 |
+| `src/tools/history-crawl-core.ts` | 共享的历史回爬实现 |
 | `src/weibo/browser.ts` | Chromium 启动 |
 | `src/weibo/api.ts` | 微博 API 客户端 |
 | `src/weibo/normalizer.ts` | 消息规范化 |

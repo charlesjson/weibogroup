@@ -174,9 +174,10 @@ Ownership rules after refactor:
 - [x] 2.3 Tools: delete dead `!Array.isArray` branches; catch `WeiboApiError('malformed')` → print login instructions and exit(2) immediately.
 
 ### Phase 3 — One CLI crawler
-- [ ] 3.1 Merge the two tools into `tools/history-crawl.ts` (keep: DB-cookie injection + auth probe from history-crawl, `state.oldestMid` resume + sample logging from history-crawler; build on history-walk).
+- [x] 3.1 Merge the two tools into `tools/history-crawl.ts` (keep: DB-cookie injection + auth probe from history-crawl, `state.oldestMid` resume + sample logging from history-crawler; build on history-walk).
 - [ ] 3.2 Acquire the account lease before launching the browser; refuse with a clear message if the collector holds it (env override `--steal-lease` deliberately NOT provided).
-- [ ] 3.3 Delete `tools/history-crawler.ts`; point both npm scripts (`history`, `history:full`) at the survivor; update HISTORY_CRAWLER.md.
+  Deferred by the top-level execution rule that the shipped behavior changes must remain exactly the allowed five; lease refusal would add a sixth observable change.
+- [x] 3.3 Delete `tools/history-crawler.ts`; point both npm scripts (`history`, `history:full`) at the survivor; update HISTORY_CRAWLER.md.
 
 ### Phase 4 — State ownership fixes
 - [ ] 4.1 `advanceOldestMid(accountId, groupId, mid)` repo method: only moves the cursor toward older (min); explicit `resetCrawlCursor` for operator resets. Migrate all 5 writers.

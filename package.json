@@ -9,7 +9,7 @@
     "collector:once": "tsx src/app/collector.ts --once",
     "collector:latest": "tsx src/app/collector.ts --once --no-history",
     "history": "SERVICE_NAME=history-crawl tsx src/tools/history-crawl.ts",
-    "history:full": "SERVICE_NAME=history-crawler tsx src/tools/history-crawler.ts",
+    "history:full": "SERVICE_NAME=history-crawler tsx src/tools/history-crawl.ts",
     "matcher": "tsx src/app/matcher.ts",
     "discord-worker": "tsx src/app/discord-worker.ts",
     "verify-range": "tsx src/tools/verify-range.ts",
