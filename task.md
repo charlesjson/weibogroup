@@ -164,8 +164,9 @@ Ownership rules after refactor:
 - [x] 0.6 Viewer client tests capturing *current* behavior (including the P4 bug, marked as such).
 
 ### Phase 1 — Shared primitives (pure moves, behavior identical)
-- [ ] 1.1 `src/utils/random.ts` (`randInt`), `src/utils/backoff.ts` (`expBackoffMs`); replace the 3 rand copies and 4 inline backoff formulas; delete tool-local sleep loops in favor of `sleepInterruptibly`.
-- [ ] 1.2 `src/weibo/history-walk.ts`: `fetchHistoryPage` with the count-30 retry; adopt in `runHistoryJobQuantum` + `crawlHistory` (assert parity with Phase 0 tests).
+- [x] 1.1 `src/utils/random.ts` (`randInt`), `src/utils/backoff.ts` (`expBackoffMs`); replace the 3 rand copies and 4 inline backoff formulas; delete tool-local sleep loops in favor of `sleepInterruptibly`.
+- [x] 1.2 `src/weibo/history-walk.ts`: `fetchHistoryPage` with the count-30 retry; adopt in `runHistoryJobQuantum` + `crawlHistory` (assert parity with Phase 0 tests).
+  Phase-1 note: `crawlHistory` now calls the shared helper with its retry count pinned to the existing page size, so startup empty-page behavior remains unchanged until a later explicitly-approved behavior change.
 
 ### Phase 2 — One transport, honest errors
 - [ ] 2.1 `createCookieWeiboGateway(db, accountId)` in `weibo/gateway.ts` reusing the viewer's cookie-header logic; validates like `queryGroupMessages` (throws `WeiboApiError`).

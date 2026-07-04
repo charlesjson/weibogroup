@@ -1,5 +1,6 @@
 import type { Page } from 'playwright';
 import type { Logger } from '../logger.js';
+import { expBackoffMs } from '../utils/backoff.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 
 interface BayeuxMessage {
@@ -140,7 +141,7 @@ export function isNavigationTimeoutError(error: unknown): boolean {
 }
 
 export function computeRealtimeBackoffMs(consecutiveFailures: number, error: unknown): number {
-  const exponentialBackoffMs = Math.min(3000 * Math.pow(2, Math.max(0, Math.min(consecutiveFailures - 1, 4))), 60_000);
+  const exponentialBackoffMs = expBackoffMs(3_000, Math.min(consecutiveFailures, 5), 60_000);
   if (isDnsResolutionError(error)) return Math.max(exponentialBackoffMs, 30_000);
   return exponentialBackoffMs;
 }

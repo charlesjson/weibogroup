@@ -2,6 +2,7 @@ import type { Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
 import type { Logger } from '../../logger.js';
 import { runRealtimeListener } from '../../weibo/realtime.js';
+import { expBackoffMs } from '../../utils/backoff.js';
 import { gotoWithRetry, sleepInterruptibly } from '../../utils/navigation.js';
 import type { LatestScheduler } from './latest-scheduler.js';
 
@@ -38,7 +39,7 @@ export async function runRealtimeWorker(
     } catch (error) {
       if (shouldStop() || page.isClosed()) return;
       startupFailures += 1;
-      const backoffMs = Math.min(5000 * Math.pow(2, Math.min(startupFailures - 1, 4)), 60_000);
+      const backoffMs = expBackoffMs(5_000, startupFailures, 60_000);
       log.warn(
         { err: error instanceof Error ? error.message : String(error), startupFailures, backoffMs },
         'realtime worker failed, retrying in background',

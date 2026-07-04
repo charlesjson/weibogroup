@@ -4,6 +4,7 @@ import { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import { queryPrimaryInfo } from '../../weibo/api.js';
 import { gotoWithRetry } from '../../utils/navigation.js';
+import { randInt } from '../../utils/random.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { RuntimeAccount } from './types.js';
 
@@ -11,14 +12,12 @@ const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
 export type CookieEntry = { name?: string; value?: string; domain?: string; expires?: number };
 
-export function randomInt(min: number, max: number): number {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
-}
+export const randomInt = randInt;
 
 function shuffle<T>(items: T[]): T[] {
   const copy = [...items];
   for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = randInt(0, i);
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;

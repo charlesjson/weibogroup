@@ -3,6 +3,8 @@ import type { ChatDatabase } from '../../db/index.js';
 import type { HistoryJobRecord } from '../../db/types.js';
 import type { Logger } from '../../logger.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
+import { fetchHistoryPage } from '../../weibo/history-walk.js';
+import { expBackoffMs } from '../../utils/backoff.js';
 import { compareMessageId } from '../../utils/message-id.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
@@ -28,7 +30,7 @@ export function historyJobDeadlineMs(startedAt: number | undefined, durationSeco
 
 /** Retry backoff for a failed page: 10s, 20s, 40s, 80s… capped at 5 minutes. */
 export function historyJobRetryDelaySeconds(attempts: number): number {
-  return Math.min(300, 10 * 2 ** Math.max(0, attempts - 1));
+  return Math.floor(expBackoffMs(10_000, attempts, 300_000) / 1000);
 }
 
 export async function crawlHistory(
@@ -44,8 +46,8 @@ export async function crawlHistory(
   let max = await db.messages.oldestMessageId(group.accountId, group.id) || '0';
 
   for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
-    const apiResult = await gateway.queryMessages(group.id, max, config.queryCount);
-    const messages = apiResult.messages || [];
+    const page = await fetchHistoryPage(gateway, group.id, max, config.queryCount, { retryCount: config.queryCount });
+    const messages = page.messages;
     if (!messages.length) break;
 
     const p = await persistMessages(db, group, messages, fidQueue, 'startup');
@@ -240,14 +242,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
   ) || oldestStoredMid || '0';
 
   try {
-    let result = await gateway.queryMessages(group.id, cursor, job.requestCount);
-    let messages = result.messages || [];
-    // Some cursors return an empty page for small counts; retry once with the
-    // API's canonical page size before concluding history is exhausted.
-    if (!messages.length && job.requestCount !== 30) {
-      result = await gateway.queryMessages(group.id, cursor, 30);
-      messages = result.messages || [];
-    }
+    const page = await fetchHistoryPage(gateway, group.id, cursor, job.requestCount);
+    const messages = page.messages;
     if (!messages.length) {
       await finish({
         fetchedCount: job.fetchedCount, savedCount: job.savedCount, exhausted: true,

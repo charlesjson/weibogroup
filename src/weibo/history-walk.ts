@@ -1,0 +1,41 @@
+import type { WeiboMessage } from './api.js';
+import type { WeiboGateway } from './gateway.js';
+import { minMessageId } from '../utils/message-id.js';
+
+export interface HistoryPageResult {
+  messages: WeiboMessage[];
+  oldestMid?: string;
+  exhausted: boolean;
+}
+
+export interface FetchHistoryPageOptions {
+  retryCount?: number;
+}
+
+export async function fetchHistoryPage(
+  gateway: WeiboGateway,
+  groupId: string,
+  cursorMid: string,
+  count: number,
+  options: FetchHistoryPageOptions = {},
+): Promise<HistoryPageResult> {
+  const retryCount = options.retryCount ?? 30;
+  let result = await gateway.queryMessages(groupId, cursorMid, count);
+  let messages = result.messages || [];
+  if (!messages.length && retryCount !== count) {
+    result = await gateway.queryMessages(groupId, cursorMid, retryCount);
+    messages = result.messages || [];
+  }
+
+  const oldestMid = minMessageId(
+    messages
+      .map((message) => message.mid ?? message.id)
+      .filter((id): id is string | number => id != null),
+  );
+
+  return {
+    messages,
+    oldestMid,
+    exhausted: messages.length === 0 || !oldestMid || oldestMid === cursorMid,
+  };
+}

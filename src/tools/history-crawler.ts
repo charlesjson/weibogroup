@@ -18,8 +18,10 @@ import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { queryGroupMessages, type WeiboMessage } from '../weibo/api.js';
-import { gotoWithRetry } from '../utils/navigation.js';
+import { linearBackoffMs } from '../utils/backoff.js';
 import { minMessageId } from '../utils/message-id.js';
+import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
+import { randInt } from '../utils/random.js';
 import { persistBatch } from '../weibo/persist.js';
 
 const log: Logger = rootLogger.child({ module: 'history' });
@@ -60,26 +62,6 @@ function parseArgs(argv: string[]): Options {
     restMinMs: num('rest-min', 45) * 1000,
     restMaxMs: num('rest-max', 120) * 1000,
   };
-}
-
-function randInt(min: number, max: number): number {
-  if (max <= min) return min;
-  return Math.floor(min + Math.random() * (max - min + 1));
-}
-
-/** Sleep that resolves early when a stop is requested. */
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    const start = Date.now();
-    const tick = (): void => {
-      if (control.stopping || Date.now() - start >= ms) {
-        resolve();
-        return;
-      }
-      setTimeout(tick, Math.min(250, ms));
-    };
-    tick();
-  });
 }
 
 function fmtTime(seconds: number | undefined): string {
@@ -232,13 +214,13 @@ async function main(): Promise<void> {
         consecutiveErrors = 0;
       } catch (error) {
         consecutiveErrors += 1;
-        const backoff = Math.min(15000 * consecutiveErrors, 90000);
+        const backoff = linearBackoffMs(15_000, consecutiveErrors, 90_000);
         log.warn({ consecutiveErrors, err: error instanceof Error ? error.message : String(error), backoffMs: backoff }, 'fetch error — backing off');
         if (consecutiveErrors >= 5) {
           log.error({ consecutiveErrors }, 'too many consecutive errors — stopping. Re-run later to resume.');
           break;
         }
-        await sleep(backoff);
+        if (!(await sleepInterruptibly(backoff, () => control.stopping))) break;
         continue;
       }
 
@@ -247,7 +229,7 @@ async function main(): Promise<void> {
         // records reachable with a smaller, fixed-size request. Try once more with
         // exactly 30 messages before concluding the history is truly exhausted.
         log.info('empty page — attempting one more fetch of 30 messages');
-        await sleep(randInt(opts.minDelayMs, opts.maxDelayMs));
+        if (!(await sleepInterruptibly(randInt(opts.minDelayMs, opts.maxDelayMs), () => control.stopping))) break;
         let retryMessages: WeiboMessage[] = [];
         try {
           const retryResult = await queryGroupMessages(page, target.groupId, maxMid, 30);
@@ -305,11 +287,11 @@ async function main(): Promise<void> {
       if (pagesSinceRest >= nextRestAt) {
         const rest = randInt(opts.restMinMs, opts.restMaxMs);
         log.info({ restSeconds: Math.round(rest / 1000) }, 'taking a pacing break');
-        await sleep(rest);
+        if (!(await sleepInterruptibly(rest, () => control.stopping))) break;
         pagesSinceRest = 0;
         nextRestAt = randInt(Math.max(3, opts.restEvery - 4), opts.restEvery + 4);
       } else {
-        await sleep(randInt(opts.minDelayMs, opts.maxDelayMs));
+        if (!(await sleepInterruptibly(randInt(opts.minDelayMs, opts.maxDelayMs), () => control.stopping))) break;
       }
     }
   } finally {
