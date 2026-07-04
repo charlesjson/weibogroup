@@ -1,0 +1,79 @@
+import type { ChatStatsRow, KeywordStatsRow, NotifyStatsRow, RuleStatsRow } from '../db/repo/rules.js';
+
+export interface StatsSummary extends NotifyStatsRow {
+  successRate: number;
+}
+
+export interface OverviewTotals extends StatsSummary {
+  channelCount: number;
+  chatCount: number;
+  ruleCount: number;
+  keywordCount: number;
+}
+
+export interface ChannelOverviewRow extends StatsSummary {
+  platform: string;
+  channelConfigId: number;
+  chatCount: number;
+  ruleCount: number;
+}
+
+export function successRate(row: Pick<NotifyStatsRow, 'pushCount' | 'sentCount'>): number {
+  if (row.pushCount <= 0) return 1;
+  return Number((row.sentCount / row.pushCount).toFixed(4));
+}
+
+export function summarizeRows(rows: Array<Pick<NotifyStatsRow, 'platform' | 'channelConfigId' | 'hitCount' | 'pushCount' | 'sentCount' | 'failedCount' | 'deadCount'>>): ChannelOverviewRow[] {
+  const buckets = new Map<string, ChannelOverviewRow>();
+  for (const row of rows) {
+    const key = row.platform + ':' + row.channelConfigId;
+    const bucket = buckets.get(key) || {
+      platform: row.platform,
+      channelConfigId: row.channelConfigId,
+      hitCount: 0,
+      pushCount: 0,
+      sentCount: 0,
+      failedCount: 0,
+      deadCount: 0,
+      successRate: 1,
+      chatCount: 0,
+      ruleCount: 0,
+    };
+    bucket.hitCount += row.hitCount;
+    bucket.pushCount += row.pushCount;
+    bucket.sentCount += row.sentCount;
+    bucket.failedCount += row.failedCount;
+    bucket.deadCount += row.deadCount;
+    buckets.set(key, bucket);
+  }
+  return Array.from(buckets.values())
+    .map((row) => ({ ...row, successRate: successRate(row) }))
+    .sort((a, b) => a.platform.localeCompare(b.platform) || a.channelConfigId - b.channelConfigId);
+}
+
+export function buildOverview(input: {
+  chats: ChatStatsRow[];
+  rules: RuleStatsRow[];
+  keywords: KeywordStatsRow[];
+}): { totals: OverviewTotals; channels: ChannelOverviewRow[] } {
+  const channels = summarizeRows(input.chats).map((row) => ({
+    ...row,
+    chatCount: input.chats.filter((chat) => chat.platform === row.platform && chat.channelConfigId === row.channelConfigId).length,
+    ruleCount: input.rules.filter((rule) => rule.platform === row.platform && rule.channelConfigId === row.channelConfigId).length,
+  }));
+  const totals = {
+    platform: 'all',
+    channelConfigId: 0,
+    hitCount: input.chats.reduce((sum, row) => sum + row.hitCount, 0),
+    pushCount: input.chats.reduce((sum, row) => sum + row.pushCount, 0),
+    sentCount: input.chats.reduce((sum, row) => sum + row.sentCount, 0),
+    failedCount: input.chats.reduce((sum, row) => sum + row.failedCount, 0),
+    deadCount: input.chats.reduce((sum, row) => sum + row.deadCount, 0),
+    successRate: 1,
+    channelCount: channels.length,
+    chatCount: input.chats.length,
+    ruleCount: input.rules.length,
+    keywordCount: input.keywords.length,
+  };
+  return { totals: { ...totals, successRate: successRate(totals) }, channels };
+}
