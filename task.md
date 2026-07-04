@@ -156,12 +156,12 @@ Ownership rules after refactor:
 ## 7. Phased implementation checklist
 
 ### Phase 0 — Characterization tests (no production code changes)
-- [ ] 0.1 Fake `WeiboGateway` test double (scripted pages, malformed responses, errors).
-- [ ] 0.2 `runHistoryJobQuantum` tests via `createTestDatabase()`: claim→page→release, retry backoff, max-attempts failure, cancel, catch-up target-reached + gap seal, count-30 retry, stale-cursor clamp.
-- [ ] 0.3 `LatestScheduler` tests: dedup while running, pending re-run, triggerAll refresh.
-- [ ] 0.4 `fid-queue` tests: dedup/merge, cap shedding, drain deadline.
-- [ ] 0.5 Ingest policy matrix test: every `IngestSource` → expected `alertEligible` + outbox rows.
-- [ ] 0.6 Viewer client tests capturing *current* behavior (including the P4 bug, marked as such).
+- [x] 0.1 Fake `WeiboGateway` test double (scripted pages, malformed responses, errors).
+- [x] 0.2 `runHistoryJobQuantum` tests via `createTestDatabase()`: claim→page→release, retry backoff, max-attempts failure, cancel, catch-up target-reached + gap seal, count-30 retry, stale-cursor clamp.
+- [x] 0.3 `LatestScheduler` tests: dedup while running, pending re-run, triggerAll refresh.
+- [x] 0.4 `fid-queue` tests: dedup/merge, cap shedding, drain deadline.
+- [x] 0.5 Ingest policy matrix test: every `IngestSource` → expected `alertEligible` + outbox rows.
+- [x] 0.6 Viewer client tests capturing *current* behavior (including the P4 bug, marked as such).
 
 ### Phase 1 — Shared primitives (pure moves, behavior identical)
 - [ ] 1.1 `src/utils/random.ts` (`randInt`), `src/utils/backoff.ts` (`expBackoffMs`); replace the 3 rand copies and 4 inline backoff formulas; delete tool-local sleep loops in favor of `sleepInterruptibly`.

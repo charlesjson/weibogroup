@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import pino from 'pino';
+import type { ChatDatabase } from '../../db/index.js';
+import { createTestDatabase } from '../../db/testing.js';
+import { createLatestScheduler } from './latest-scheduler.js';
+import type { RuntimeAccount } from './types.js';
+import { createDeferred, createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
+
+const log = pino({ level: 'silent' });
+const config = { queryCount: 20 } as const;
+const account: RuntimeAccount = {
+  id: 'acc-scheduler',
+  configId: 'cfg-scheduler',
+  label: 'Scheduler Account',
+  profileDir: '/tmp/scheduler-account',
+  enabled: true,
+};
+
+const fidQueue = {
+  enqueue() {},
+  async drain() {},
+};
+
+describe('LatestScheduler characterization', () => {
+  let db: ChatDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await db.accounts.upsertAccount({
+      accountId: account.id,
+      configId: account.configId,
+      profileDir: account.profileDir,
+      label: account.label,
+    });
+    await db.groups.upsertGroup(account.id, 'group-1', 'Group One');
+    await db.groups.setGroupTracked(account.id, 'group-1', true);
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  test('dedups triggers while running and keeps only one queued rerun', async () => {
+    const firstPage = createDeferred<{ messages: ReturnType<typeof rawWeiboMessage>[] }>();
+    const gateway = new ScriptedWeiboGateway([
+      async () => firstPage.promise,
+      { messages: [] },
+    ]);
+    const scheduler = createLatestScheduler(
+      db,
+      {} as never,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account,
+      log,
+    );
+    await scheduler.refreshGroups();
+
+    const first = scheduler.trigger('group-1', 'realtime-1');
+    await Promise.resolve();
+    const second = scheduler.trigger('group-1', 'realtime-2');
+    const third = scheduler.trigger('group-1', 'realtime-3');
+
+    assert.equal(gateway.requests.length, 1);
+    firstPage.resolve({ messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('200', 2000)] });
+    await Promise.all([first, second, third]);
+
+    assert.equal(gateway.requests.length, 2);
+    assert.deepEqual(
+      gateway.requests.map((request) => request.maxMid),
+      ['0', '0'],
+    );
+  });
+
+  test('triggerAll refreshes tracked groups before polling them', async () => {
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000)] },
+      { messages: [rawWeiboMessage('400', 4000)] },
+    ]);
+    const scheduler = createLatestScheduler(
+      db,
+      {} as never,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account,
+      log,
+    );
+    await scheduler.refreshGroups();
+
+    await db.groups.upsertGroup(account.id, 'group-2', 'Group Two');
+    await db.groups.setGroupTracked(account.id, 'group-2', true);
+
+    await scheduler.triggerAll('fallback-timer');
+
+    assert.deepEqual(
+      gateway.requests.map((request) => request.groupId).sort(),
+      ['group-1', 'group-2'],
+    );
+    assert.equal(scheduler.has('group-2'), true);
+    assert.deepEqual(
+      scheduler.groups().map((group) => group.id).sort(),
+      ['group-1', 'group-2'],
+    );
+  });
+});
