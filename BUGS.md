@@ -2,10 +2,12 @@
 
 > 状态更新 2026-07-01：下方原始审查中的多数问题已在 `773efd0` 架构解耦重构中修复。
 > 本文件保留审计轨迹，并标注每项的当前状态。
+> 状态更新 2026-07-05：本文是历史审计日志，不是当前待办清单；部分行号和测试数量
+> 会随重构漂移。当前实现以源码、`README.md`、`task.crawler.md` 为准。
 
 ## Open Findings From the 2026-07-01 Refactor
 
-Validation completed during this review: TypeScript checks passed, the production frontend build passed, all 187 tests passed, and `git diff --check` reported no formatting errors. The findings below concern runtime behavior, concurrency, authorization, and upgrade paths that the current automated tests do not cover.
+Validation completed during the original review: TypeScript checks passed, the production frontend build passed, all 187 tests passed, and `git diff --check` reported no formatting errors. The findings below concern runtime behavior, concurrency, authorization, and upgrade paths that the original automated tests did not cover.
 
 ### Critical
 
@@ -31,9 +33,6 @@ Validation completed during this review: TypeScript checks passed, the productio
 
 7. **Repeated config seeding overwrites runtime account state.**
    Every reconciliation re-runs `seedConfigAccounts()`. Its upsert overwrites `enabled`, `profileDir`, and the label from the YAML configuration, so database-side disable or profile changes cannot remain effective for config-defined accounts. See `src/services/collector/accounts.ts:14` and `src/db/repo/accounts.ts:35`.
-
-8. **Telegram command pollers do not reconcile changed bot configuration.**
-   Existing pollers are kept solely by bot ID, so changes to `adminChatIds`, the token, or proxy settings do not rebuild the poller. Disabling a bot first replaces `botCache`, after which `stopPolling()` can no longer find the old token to remove it from `tokenOwners`; re-enabling the same bot can then be rejected as a duplicate until the worker process restarts. A failed `bot.launch()` is also left in the `pollers` map and is never retried. See `src/services/telegram-worker-service.ts:110` and `src/services/telegram-worker-service.ts:122`.
 
 ### Medium
 
@@ -74,6 +73,8 @@ Validation completed during this review: TypeScript checks passed, the productio
 - **✅ collector-service 热路径阻塞 / “发射后不管”误导注释** — 该段已随 collector 服务模块拆分重写（`src/services/collector/*`），旧逻辑不复存在。
 - **✅ api.ts 每请求动态导入词云** — 现为文件顶部静态导入。
 - **✅ persistMessages 未使用的 config 参数** — 随重构移除。
+- **✅ Telegram/Discord worker 热重载和启动失败恢复** — worker 现在用配置指纹判断 token/proxy/API 配置变化，启动成功后才登记为 running；启动失败不会占住 token owner，下一轮 refresh 会重试。见 `src/services/telegram-worker-service.ts` 与 `src/services/discord-worker-service.ts`。
+- **✅ Docker profile volume 文档漂移** — README 已更新为当前 Compose 的 `weibo-profiles` named volume；Redis 持久化也记录为 `redis-data`。
 
 ## 已加固 / Hardened
 

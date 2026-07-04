@@ -3,6 +3,121 @@
 // unit-testable and shared by the split components.
 import { translate } from '../../i18n';
 
+export type Platform = 'telegram' | 'discord';
+export type SectionId = 'channels' | 'targets' | 'whitelist' | 'rules' | 'stats';
+
+export interface ChannelRow {
+  id: number;
+  platform: Platform;
+  label: string;
+  botToken: string;
+  applicationId?: string;
+  enabled: number;
+  apiRoot?: string;
+  apiBase?: string;
+  defaultTarget?: string;
+  remarks?: string;
+}
+
+export interface TargetRow {
+  id: number;
+  platform: Platform;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  username: string;
+  source: string;
+  enabled: number;
+}
+
+export interface GrantRow {
+  id: number;
+  platform: Platform;
+  channelConfigId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  userId: string;
+  userName: string;
+  level: string;
+  source: string;
+  enabled: number;
+}
+
+export interface AuthCodeRow {
+  id: number;
+  code: string;
+  level: string;
+  note: string;
+  maxUses: number;
+  usedCount: number;
+  expiresAt: number;
+}
+
+export interface RuleRow {
+  id: number;
+  platform: Platform;
+  channelConfigId: number;
+  targetId: number;
+  targetChat: string;
+  name: string;
+  keywords: string[];
+  matchType: string;
+  sourceAccounts: string[];
+  sourceGroups: string[];
+  sourceSenderUids: string[];
+  sourceSenderNames: string[];
+  template: string;
+  pushStrategy: Record<string, unknown>;
+  enabled: number;
+  hitCount: number;
+}
+
+export interface OverviewTotals {
+  pushCount: number;
+  hitCount: number;
+  sentCount: number;
+  failedCount: number;
+  successRate: number;
+}
+
+export interface ChannelOverviewRow extends OverviewTotals {
+  platform: Platform;
+  channelConfigId: number;
+  chatCount: number;
+  ruleCount: number;
+}
+
+export interface StatsRow extends OverviewTotals {
+  chatId?: string;
+  displayName?: string;
+  ruleId?: number;
+  ruleName?: string;
+  keyword?: string;
+  matchType?: string;
+}
+
+export interface LogRow {
+  id: number;
+  kind: string;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  userId: string;
+  action: string;
+  createdAt: number;
+}
+
+export interface ImportPreviewRow {
+  index: number;
+  ok: boolean;
+  chatId: string;
+  name: string;
+  keywords: string[];
+  error?: string;
+}
+
 export interface BotEntry {
   id: number;
   label: string;

@@ -1,10 +1,9 @@
-# Crawler Refactor Plan (planning only — no code changed yet)
+# Crawler Refactor Plan (completed historical checklist)
 
-> **File note:** the previous `task.md` (notification-system plan, all phases
-> completed 2026-07-04) is preserved as `task.notify.md`. Analysis anchors below
-> are against commit `2c96af3`; the notification work sits uncommitted on top of
-> it but touches none of the crawler files referenced here (verified by
-> `git status` over the crawler paths).
+> **Status updated 2026-07-05:** phases 0-5 are implemented and checked off
+> below. The problem statements and anchors are preserved as historical context
+> from the pre-refactor tree; do not treat them as open findings without
+> re-reading the current source.
 
 ## 1. Current architecture summary
 

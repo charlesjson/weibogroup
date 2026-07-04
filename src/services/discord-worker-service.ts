@@ -8,8 +8,16 @@ interface DiscordConfigCacheEntry {
   id: number;
   label: string;
   botToken: string;
+  fingerprint: string;
   provider: DiscordProvider;
 }
+
+interface StartingDiscordClient {
+  botToken: string;
+  fingerprint: string;
+}
+
+type EnabledDiscordConfigRow = Awaited<ReturnType<ChatDatabase['discord']['listEnabledDiscordConfigs']>>[number];
 
 export async function startDiscordWorker(): Promise<void> {
   const config = loadConfig();
@@ -18,35 +26,74 @@ export async function startDiscordWorker(): Promise<void> {
   log.info({ db: config.databaseUrl }, 'discord worker starting');
 
   const clients = new Map<number, DiscordConfigCacheEntry>();
+  // Login is asynchronous. Reserve ids/tokens during login so refresh ticks do
+  // not duplicate clients, then promote the client only after login succeeds.
+  const startingClients = new Map<number, StartingDiscordClient>();
+  const startingTokenOwners = new Map<string, number>();
   const tokenOwners = new Map<string, number>();
   let configCache = new Map<number, DiscordConfigCacheEntry>();
   let shuttingDown = false;
   let sendLoopRunning = false;
 
+  function configFingerprint(row: EnabledDiscordConfigRow): string {
+    return JSON.stringify({
+      botToken: row.botToken,
+      applicationId: row.applicationId || '',
+      proxyType: row.proxyType || '',
+      proxyHost: row.proxyHost || '',
+      proxyPort: row.proxyPort || 0,
+      proxyUsername: row.proxyUsername || '',
+      proxyPassword: row.proxyPassword || '',
+      apiBase: row.apiBase || '',
+      defaultTarget: row.defaultTarget || '',
+    });
+  }
+
   async function refreshConfigCache(): Promise<Awaited<ReturnType<ChatDatabase['discord']['listEnabledDiscordConfigs']>>> {
     const rows = await db.discord.listEnabledDiscordConfigs();
     const next = new Map<number, DiscordConfigCacheEntry>();
     for (const row of rows) {
+      const fingerprint = configFingerprint(row);
       const existing = configCache.get(row.id);
-      next.set(row.id, existing && existing.botToken === row.botToken
-        ? existing
-        : { id: row.id, label: row.label, botToken: row.botToken, provider: discordProviderFromRow(db, row) });
+      next.set(row.id, existing && existing.fingerprint === fingerprint
+        ? { ...existing, label: row.label }
+        : { id: row.id, label: row.label, botToken: row.botToken, fingerprint, provider: discordProviderFromRow(db, row) });
     }
     configCache = next;
     return rows;
   }
 
-  function startClient(row: Awaited<ReturnType<typeof refreshConfigCache>>[number]): void {
-    if (tokenOwners.has(row.botToken)) {
-      log.warn({ configId: row.id, ownerConfigId: tokenOwners.get(row.botToken), label: row.label }, 'duplicate discord token detected; gateway client only started once for this token');
+  async function startClient(row: EnabledDiscordConfigRow): Promise<void> {
+    const fingerprint = configFingerprint(row);
+    const tokenOwner = tokenOwners.get(row.botToken) ?? startingTokenOwners.get(row.botToken);
+    if (tokenOwner != null) {
+      log.warn({ configId: row.id, ownerConfigId: tokenOwner, label: row.label }, 'duplicate discord token detected; gateway client only started once for this token');
       return;
     }
-    const provider = configCache.get(row.id)?.provider || discordProviderFromRow(db, row);
-    clients.set(row.id, { id: row.id, label: row.label, botToken: row.botToken, provider });
-    tokenOwners.set(row.botToken, row.id);
-    provider.start()
-      .then(() => log.info({ configId: row.id, label: row.label }, 'discord worker gateway client started'))
-      .catch((error) => log.error({ err: error, configId: row.id, label: row.label }, 'discord worker gateway client failed to start'));
+    if (startingClients.has(row.id)) return;
+
+    const cached = configCache.get(row.id);
+    const provider = cached?.fingerprint === fingerprint ? cached.provider : discordProviderFromRow(db, row);
+    startingClients.set(row.id, { botToken: row.botToken, fingerprint });
+    startingTokenOwners.set(row.botToken, row.id);
+    try {
+      await provider.start();
+      const current = configCache.get(row.id);
+      const owner = tokenOwners.get(row.botToken);
+      if (shuttingDown || !current || current.fingerprint !== fingerprint || (owner != null && owner !== row.id)) {
+        await provider.stop?.().catch(() => undefined);
+        log.info({ configId: row.id, label: row.label }, 'discord worker gateway client start discarded after config changed');
+        return;
+      }
+      clients.set(row.id, { id: row.id, label: row.label, botToken: row.botToken, fingerprint, provider });
+      tokenOwners.set(row.botToken, row.id);
+      log.info({ configId: row.id, label: row.label }, 'discord worker gateway client started');
+    } catch (error) {
+      log.error({ err: error, configId: row.id, label: row.label }, 'discord worker gateway client failed to start');
+    } finally {
+      startingClients.delete(row.id);
+      if (startingTokenOwners.get(row.botToken) === row.id) startingTokenOwners.delete(row.botToken);
+    }
   }
 
   async function stopClient(configId: number): Promise<void> {
@@ -59,13 +106,13 @@ export async function startDiscordWorker(): Promise<void> {
 
   async function refreshClients(): Promise<void> {
     const rows = await refreshConfigCache();
-    const enabledIds = new Set(rows.map((row) => row.id));
-    for (const [configId] of clients) {
-      if (!enabledIds.has(configId)) await stopClient(configId);
+    const desired = new Map(rows.map((row) => [row.id, configFingerprint(row)]));
+    for (const [configId, entry] of clients) {
+      if (desired.get(configId) !== entry.fingerprint) await stopClient(configId);
     }
     for (const row of rows) {
-      if (clients.has(row.id)) continue;
-      startClient(row);
+      if (clients.has(row.id) || startingClients.has(row.id)) continue;
+      await startClient(row);
     }
   }
 

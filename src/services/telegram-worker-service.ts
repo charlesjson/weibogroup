@@ -3,6 +3,7 @@ import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { getPermission, normalizeAuthCode } from '../notify/auth.js';
+import { botLocale, botText, type BotTextKey } from '../notify/bot-i18n.js';
 import { retryDelaySec } from '../notify/push-worker.js';
 import {
   cmdAddRuleCore,
@@ -29,9 +30,23 @@ interface BotCacheEntry {
   id: number;
   label: string;
   botToken: string;
+  fingerprint: string;
   proxy?: ProxyConfig;
   apiRoot?: string;
 }
+
+interface RunningPoller {
+  bot: Telegraf;
+  botToken: string;
+  fingerprint: string;
+}
+
+interface StartingPoller {
+  botToken: string;
+  fingerprint: string;
+}
+
+type EnabledTelegramBotRow = Awaited<ReturnType<ChatDatabase['telegram']['listEnabledTelegramBots']>>[number];
 
 const COMMAND_DEFS = [
   { command: 'start', description: '开始绑定' },
@@ -55,25 +70,29 @@ export async function startTelegramWorker(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   const log = rootLogger.child({ component: 'telegram-worker' });
   log.info({ db: config.databaseUrl }, 'telegram worker starting');
-  const pollers = new Map<number, Telegraf>();
+  const pollers = new Map<number, RunningPoller>();
+  // Launching a bot is asynchronous. Reserve ids/tokens while launch is in
+  // progress, but only treat the poller as running after launch succeeds.
+  const startingPollers = new Map<number, StartingPoller>();
+  const startingTokenOwners = new Map<string, number>();
   const tokenOwners = new Map<string, number>();
   let botCache = new Map<number, BotCacheEntry>();
   let shuttingDown = false;
   let sendLoopRunning = false;
 
-  async function refreshBotCache(): Promise<Array<{
-    id: number;
-    label: string;
-    botToken: string;
-    proxyType: string;
-    proxyHost: string;
-    proxyPort: number;
-    proxyUsername: string;
-    proxyPassword: string;
-    apiRoot: string;
-    defaultTarget: string;
-    remarks: string;
-  }>> {
+  function botFingerprint(bot: EnabledTelegramBotRow): string {
+    return JSON.stringify({
+      botToken: bot.botToken,
+      proxyType: bot.proxyType || '',
+      proxyHost: bot.proxyHost || '',
+      proxyPort: bot.proxyPort || 0,
+      proxyUsername: bot.proxyUsername || '',
+      proxyPassword: bot.proxyPassword || '',
+      apiRoot: bot.apiRoot || '',
+    });
+  }
+
+  async function refreshBotCache(): Promise<EnabledTelegramBotRow[]> {
     const bots = await db.telegram.listEnabledTelegramBots();
     const next = new Map<number, BotCacheEntry>();
     for (const bot of bots) {
@@ -81,6 +100,7 @@ export async function startTelegramWorker(): Promise<void> {
         id: bot.id,
         label: bot.label,
         botToken: bot.botToken,
+        fingerprint: botFingerprint(bot),
         proxy: toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword),
         apiRoot: bot.apiRoot || undefined,
       });
@@ -89,11 +109,14 @@ export async function startTelegramWorker(): Promise<void> {
     return bots;
   }
 
-  function startPolling(botRow: Awaited<ReturnType<typeof refreshBotCache>>[number]): void {
-    if (tokenOwners.has(botRow.botToken)) {
-      log.warn({ botId: botRow.id, ownerBotId: tokenOwners.get(botRow.botToken), label: botRow.label }, 'duplicate bot token detected; command polling only started once for this token');
+  async function startPolling(botRow: EnabledTelegramBotRow): Promise<void> {
+    const fingerprint = botFingerprint(botRow);
+    const tokenOwner = tokenOwners.get(botRow.botToken) ?? startingTokenOwners.get(botRow.botToken);
+    if (tokenOwner != null) {
+      log.warn({ botId: botRow.id, ownerBotId: tokenOwner, label: botRow.label }, 'duplicate bot token detected; command polling only started once for this token');
       return;
     }
+    if (startingPollers.has(botRow.id)) return;
 
     const proxy = toProxyConfig(botRow.proxyType, botRow.proxyHost, botRow.proxyPort, botRow.proxyUsername, botRow.proxyPassword);
     const telegrafOpts: Record<string, unknown> = {};
@@ -105,12 +128,17 @@ export async function startTelegramWorker(): Promise<void> {
     }
     const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
     const emergencyAllowlist = parseAdminOverride(process.env.TELEGRAM_ADMIN_OVERRIDE || '');
+    startingPollers.set(botRow.id, { botToken: botRow.botToken, fingerprint });
+    startingTokenOwners.set(botRow.botToken, botRow.id);
 
     bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
     });
 
     const arg = (text: string | undefined): string => (text ?? '').replace(/^\/\w+(@\w+)?\s*/, '');
+    const text = (ctx: any, key: BotTextKey, params?: Record<string, unknown>): string => {
+      return botText(botLocale(ctx.from?.language_code), key, params);
+    };
     const keyboardExtra = (buttons: CommandKeyboard['buttons']): Record<string, unknown> | undefined => {
       if (!buttons.length) return undefined;
       return {
@@ -124,7 +152,7 @@ export async function startTelegramWorker(): Promise<void> {
 
     async function scopeFor(ctx: any, write = false): Promise<CommandScope | undefined> {
       if (!ctx.chat?.id) {
-        if (ctx.reply) await ctx.reply('无法识别当前会话。');
+        if (ctx.reply) await ctx.reply(text(ctx, 'telegram.missingChat'));
         return undefined;
       }
       const chatId = String(ctx.chat.id);
@@ -177,7 +205,7 @@ export async function startTelegramWorker(): Promise<void> {
     async function bindCurrentChat(ctx: any, rawCode: string): Promise<void> {
       const code = normalizeAuthCode(rawCode);
       if (!code) {
-        await ctx.reply('用法：/bind <授权码>');
+        await ctx.reply(text(ctx, 'telegram.bind.usage'));
         return;
       }
       if (ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup' || ctx.chat?.type === 'channel') {
@@ -191,17 +219,22 @@ export async function startTelegramWorker(): Promise<void> {
         actor: ctx.from,
       });
       if (!result.ok) {
-        await ctx.reply('⚠️ 授权码无效或已过期。请在后台重新生成。');
+        await ctx.reply(text(ctx, 'telegram.bind.invalid'));
         return;
       }
-      if (ctx.chat?.type === 'private') await ctx.reply('✅ 绑定成功，当前权限：' + result.level);
-      else if (ctx.chat?.type === 'channel') await ctx.reply('✅ 本频道已加入白名单');
-      else await ctx.reply('✅ 本群已加入白名单（操作者：' + (ctx.from?.username ? '@' + ctx.from.username : String(ctx.from?.id || '未知')) + '，权限：' + result.level + '）');
+      if (ctx.chat?.type === 'private') await ctx.reply(text(ctx, 'telegram.bind.successPrivate', { level: result.level }));
+      else if (ctx.chat?.type === 'channel') await ctx.reply(text(ctx, 'telegram.bind.successChannel'));
+      else {
+        await ctx.reply(text(ctx, 'telegram.bind.successGroup', {
+          actor: ctx.from?.username ? '@' + ctx.from.username : String(ctx.from?.id || '未知'),
+          level: result.level,
+        }));
+      }
     }
 
     bot.start(async (ctx) => {
       await upsertCurrentTarget(ctx);
-      await ctx.reply('请发送后台生成的授权码完成绑定。群组/频道请使用 /bind <授权码>，并确保 Bot 有权限删除包含授权码的消息。');
+      await ctx.reply(text(ctx, 'telegram.bind.startPrompt'));
     });
 
     bot.help(async (ctx) => {
@@ -321,25 +354,32 @@ export async function startTelegramWorker(): Promise<void> {
       log.error({ err: error, botId: botRow.id, updateType: ctx.updateType }, 'telegraf command error');
     });
 
-    bot.launch({ dropPendingUpdates: true })
-      .then(() => {
-        log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller started');
-      })
-      .catch((error) => {
-        log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller failed to start');
-      });
-
-    pollers.set(botRow.id, bot);
-    tokenOwners.set(botRow.botToken, botRow.id);
+    try {
+      await bot.launch({ dropPendingUpdates: true });
+      const current = botCache.get(botRow.id);
+      const owner = tokenOwners.get(botRow.botToken);
+      if (shuttingDown || !current || current.fingerprint !== fingerprint || (owner != null && owner !== botRow.id)) {
+        bot.stop('config-changed');
+        log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller start discarded after config changed');
+        return;
+      }
+      pollers.set(botRow.id, { bot, botToken: botRow.botToken, fingerprint });
+      tokenOwners.set(botRow.botToken, botRow.id);
+      log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller started');
+    } catch (error) {
+      log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller failed to start');
+    } finally {
+      startingPollers.delete(botRow.id);
+      if (startingTokenOwners.get(botRow.botToken) === botRow.id) startingTokenOwners.delete(botRow.botToken);
+    }
   }
 
   async function stopPolling(botId: number): Promise<void> {
-    const bot = pollers.get(botId);
-    if (!bot) return;
-    const botEntry = botCache.get(botId);
-    if (botEntry) tokenOwners.delete(botEntry.botToken);
+    const entry = pollers.get(botId);
+    if (!entry) return;
+    if (tokenOwners.get(entry.botToken) === botId) tokenOwners.delete(entry.botToken);
     try {
-      bot.stop('shutdown');
+      entry.bot.stop('shutdown');
     } catch {
       // ignore stop errors
     }
@@ -348,13 +388,13 @@ export async function startTelegramWorker(): Promise<void> {
 
   async function refreshPollers(): Promise<void> {
     const bots = await refreshBotCache();
-    const enabledIds = new Set(bots.map((bot) => bot.id));
-    for (const [botId] of pollers) {
-      if (!enabledIds.has(botId)) await stopPolling(botId);
+    const desired = new Map(bots.map((bot) => [bot.id, botFingerprint(bot)]));
+    for (const [botId, entry] of pollers) {
+      if (desired.get(botId) !== entry.fingerprint) await stopPolling(botId);
     }
     for (const bot of bots) {
-      if (pollers.has(bot.id)) continue;
-      startPolling(bot);
+      if (pollers.has(bot.id) || startingPollers.has(bot.id)) continue;
+      await startPolling(bot);
     }
   }
 

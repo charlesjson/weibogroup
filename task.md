@@ -1,7 +1,11 @@
-# Convert admin data-entry forms to pop-up (modal) forms
+# Deferred admin modal refactor plan
 
-> Plan only — no implementation yet. The crawler refactor plan (still has open
-> items) lives in `task.crawler.md`; completed plans have been removed.
+> Status updated 2026-07-05: this is a deferred design note, not an approved
+> active checklist. Current implementation intentionally keeps the notification
+> center forms inline. As part of the cleanup, shared notification-center row
+> types were moved from `NotifyPhase1.vue` into
+> `frontend/src/admin/telegram/model.ts`; the modal conversion below remains
+> postponed until explicitly resumed.
 
 ## Background understanding
 

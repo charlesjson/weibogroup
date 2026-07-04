@@ -2,122 +2,21 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { fetchJson } from '../../utils/api';
-import { formatTime } from './model';
-
-type Platform = 'telegram' | 'discord';
-type SectionId = 'channels' | 'targets' | 'whitelist' | 'rules' | 'stats';
-
-interface ChannelRow {
-  id: number;
-  platform: Platform;
-  label: string;
-  botToken: string;
-  applicationId?: string;
-  enabled: number;
-  apiRoot?: string;
-  apiBase?: string;
-  defaultTarget?: string;
-  remarks?: string;
-}
-
-interface TargetRow {
-  id: number;
-  platform: Platform;
-  channelConfigId: number;
-  chatId: string;
-  chatType: string;
-  displayName: string;
-  username: string;
-  source: string;
-  enabled: number;
-}
-
-interface GrantRow {
-  id: number;
-  platform: Platform;
-  channelConfigId: number;
-  chatId: string;
-  chatType: string;
-  displayName: string;
-  userId: string;
-  userName: string;
-  level: string;
-  source: string;
-  enabled: number;
-}
-
-interface AuthCodeRow {
-  id: number;
-  code: string;
-  level: string;
-  note: string;
-  maxUses: number;
-  usedCount: number;
-  expiresAt: number;
-}
-
-interface RuleRow {
-  id: number;
-  platform: Platform;
-  channelConfigId: number;
-  targetId: number;
-  targetChat: string;
-  name: string;
-  keywords: string[];
-  matchType: string;
-  sourceAccounts: string[];
-  sourceGroups: string[];
-  sourceSenderUids: string[];
-  sourceSenderNames: string[];
-  template: string;
-  pushStrategy: Record<string, unknown>;
-  enabled: number;
-  hitCount: number;
-}
-
-interface OverviewTotals {
-  pushCount: number;
-  hitCount: number;
-  sentCount: number;
-  failedCount: number;
-  successRate: number;
-}
-
-interface ChannelOverviewRow extends OverviewTotals {
-  platform: Platform;
-  channelConfigId: number;
-  chatCount: number;
-  ruleCount: number;
-}
-
-interface StatsRow extends OverviewTotals {
-  chatId?: string;
-  displayName?: string;
-  ruleId?: number;
-  ruleName?: string;
-  keyword?: string;
-  matchType?: string;
-}
-
-interface LogRow {
-  id: number;
-  kind: string;
-  platform: string;
-  channelConfigId: number;
-  chatId: string;
-  userId: string;
-  action: string;
-  createdAt: number;
-}
-
-interface ImportPreviewRow {
-  index: number;
-  ok: boolean;
-  chatId: string;
-  name: string;
-  keywords: string[];
-  error?: string;
-}
+import {
+  formatTime,
+  type AuthCodeRow,
+  type ChannelOverviewRow,
+  type ChannelRow,
+  type GrantRow,
+  type ImportPreviewRow,
+  type LogRow,
+  type OverviewTotals,
+  type Platform,
+  type RuleRow,
+  type SectionId,
+  type StatsRow,
+  type TargetRow,
+} from './model';
 
 const { t } = useI18n({ useScope: 'global' });
 const sections: Array<{ id: SectionId; labelKey: string }> = [

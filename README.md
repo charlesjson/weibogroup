@@ -4,7 +4,7 @@ TypeScript + Playwright + PostgreSQL platform for archiving and browsing Weibo g
 
 ## Architecture
 
-The project runs as five main services, with PostgreSQL as the system of record and Redis as an optional realtime event bus:
+The project runs as five main services, with PostgreSQL as the system of record and Redis as a persisted-but-rebuildable realtime/cache helper:
 
 | Service | Description |
 |---------|-------------|
@@ -13,7 +13,7 @@ The project runs as five main services, with PostgreSQL as the system of record 
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
 | `discord-worker` | Maintains Discord gateway clients, registers slash commands, and consumes Discord `push_jobs` for delivery |
 | `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push |
-| `redis` | Optional event bus between collector and viewer. Falls back to DB polling when not configured. |
+| `redis` | Rebuildable event/cache helper between collector and viewer. Docker enables AOF/RDB persistence; viewer still falls back to DB polling when Redis is not configured. |
 | `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
 
 ```mermaid
@@ -84,11 +84,12 @@ src/
 ├── db/                     # Database layer (Drizzle + node-postgres)
 │   ├── schema.ts           #   PG table definitions
 │   ├── index.ts            #   ChatDatabase class
-│   ├── base.ts / accounts.ts / users.ts / records.ts
-│   ├── types.ts / shared.ts / testing.ts
+│   ├── repo/               #   account/group/message/notify repositories
+│   ├── types.ts / shared.ts / testing.ts / utils.ts
 ├── weibo/                  # Weibo domain logic
 │   ├── api.ts              #   API client (fetchJsonInPage)
 │   ├── gateway.ts          #   WeiboGateway — narrow transport boundary for crawler logic
+│   ├── history-walk.ts     #   Shared backward-crawl page helper
 │   ├── urls.ts             #   URL builders
 │   ├── normalizer.ts       #   Message normalisation
 │   ├── persist.ts          #   Batch persistence
@@ -98,20 +99,23 @@ src/
 ├── services/               # Long-running services
 │   ├── collector-service.ts
 │   ├── viewer-service.ts
+│   ├── matcher-service.ts
+│   ├── telegram-worker-service.ts / discord-worker-service.ts
+│   ├── collector/          #   account runtime, history jobs, onboarding, schedulers
+│   ├── telegram/ / discord/
 │   ├── profile-scraper.ts  #   User profile scraping (weibo.com AJAX)
-│   └── group-tracking.ts
 ├── viewer/                 # Web layer (Fastify)
 │   ├── context.ts
-│   ├── routes/api.ts / static.ts
-│   ├── services/asset-cache.ts / weibo-client.ts / common.ts
+│   ├── routes/             #   API route modules
+│   ├── services/           #   export, media/cache, Weibo client helpers
 │   └── ws/realtime.ts
 ├── utils/                  # Pure utilities
+│   ├── backoff.ts / random.ts / sleep.ts
 │   ├── helpers.ts          #   isRecord, asStr, asInt, parseLimit
 │   ├── message-id.ts       #   BigInt-safe ID comparison
 │   └── navigation.ts       #   page.goto with retry
 └── tools/                  # One-shot CLI scripts
-    ├── history-crawl.ts    #   Slow history backfill
-    ├── history-crawler.ts  #   Full-featured history crawler (many options)
+    ├── history-crawl.ts    #   Lease-aware history backfill
     ├── probe-history.ts    #   API diagnostic
     └── research.ts         #   Traffic capture
 ```
@@ -149,7 +153,7 @@ chromiumArgs:
   - --no-sandbox
   - --disable-dev-shm-usage
 
-# Redis (optional — collector ↔ viewer event bus)
+# Redis (optional for local runs; Compose enables AOF/RDB persistence in redis-data)
 # redisUrl: redis://localhost:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
@@ -170,7 +174,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `pollIntervalMs` | 15000 | Fallback poll when realtime is unavailable |
 | `realtimeEnabled` | true | Bayeux long-poll push |
 | `realtimeConnectTimeoutMs` | 30000 | Minimum Bayeux request timeout. Runtime waits at least the server advice timeout plus a 5s grace period. |
-| `redisUrl` | — | If unset, viewer polls DB for changes |
+| `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
 
@@ -296,7 +300,8 @@ docker compose up -d --build
 | `postgres` | `127.0.0.1:5432` |
 | `redis` | Internal only |
 
-Mounted volumes: `./config → /app/config`, `./data → /app/data`, `./profiles → /app/profiles`.
+Mounted volumes: `./config → /app/config`, `./data → /app/data`, `./logs/* → /app/logs`.
+Named volumes hold durable service state: `postgres-data`, `redis-data`, and `weibo-profiles`.
 
 Docker services start TypeScript entry points directly with `node --import tsx`, so they do not rely on `npm run` script wrappers inside the containers.
 
