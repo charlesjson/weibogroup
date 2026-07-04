@@ -29,9 +29,11 @@ describe('persistMessages ingest policy characterization', () => {
 
   test('maps every collector ingest source to the expected alert outbox behavior', async () => {
     for (const [index, entry] of SOURCES.entries()) {
+      const groupId = `group-policy-${index + 1}`;
+      await db.groups.upsertGroup('acc-policy', groupId, `Policy Group ${index + 1}`);
       const result = await persistMessages(
         db,
-        { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' },
+        { accountId: 'acc-policy', id: groupId, name: `Policy Group ${index + 1}` },
         [rawWeiboMessage(`mid-${index + 1}`, 1_000 + index)],
         undefined,
         entry.source,
@@ -47,6 +49,8 @@ describe('persistMessages ingest policy characterization', () => {
       if (entry.alertEligible) {
         assert.equal(claimed[0]?.messageId, `mid-${index + 1}`);
       }
+      const state = await db.groups.getState('acc-policy', groupId);
+      assert.equal(Boolean(state.lastPollAt), entry.alertEligible, `lastPollAt for ${entry.source}`);
     }
   });
 });

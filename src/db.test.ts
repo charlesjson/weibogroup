@@ -760,6 +760,29 @@ describe('listGroups', () => {
     await db.close();
   });
 
+  test('advanceOldestMid only moves the stored cursor toward older messages', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.groups.createSession('acc1', 'g1', '500', '300');
+
+    await db.groups.advanceOldestMid('acc1', 'g1', '400');
+    assert.equal((await db.groups.getState('acc1', 'g1')).oldestMid, '300');
+
+    await db.groups.advanceOldestMid('acc1', 'g1', '200');
+    assert.equal((await db.groups.getState('acc1', 'g1')).oldestMid, '200');
+    await db.close();
+  });
+
+  test('resetCrawlCursor explicitly overrides the monotonic guard', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.groups.createSession('acc1', 'g1', '500', '300');
+
+    await db.groups.resetCrawlCursor('acc1', 'g1', '450');
+    assert.equal((await db.groups.getState('acc1', 'g1')).oldestMid, '450');
+    await db.close();
+  });
+
   test('without accountId returns all accounts\' groups', async () => {
     const db = await makeDb();
     await db.accounts.upsertAccount({ accountId: 'a1', profileDir: '/tmp/a' });

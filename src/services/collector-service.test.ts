@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import pino from 'pino';
+import type { ChatDatabase } from '../db/index.js';
+import { createTestDatabase } from '../db/testing.js';
+import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../testing/fake-weibo.js';
+import { runOneShotCollectionPass } from './collector-service.js';
+
+const log = pino({ level: 'silent' });
+const fidQueue = { enqueue() {}, async drain() {} };
+const config = {
+  historyScrollPages: 1,
+  queryCount: 20,
+} as const;
+
+describe('collector --once regression', () => {
+  let db: ChatDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await db.accounts.upsertAccount({ accountId: 'acc-once', profileDir: '/tmp/acc-once' });
+    await db.groups.upsertGroup('acc-once', 'group-once', 'Once Group');
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  test('one-shot collection performs startup history and one latest poll', async () => {
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('250', 2500)] },
+      { messages: [rawWeiboMessage('200', 2000), rawWeiboMessage('150', 1500)] },
+      { messages: [rawWeiboMessage('350', 3500), rawWeiboMessage('300', 3000)] },
+    ]);
+    const publisher = createPublisherStub();
+
+    await runOneShotCollectionPass({
+      db,
+      gateway,
+      config: config as never,
+      publisher,
+      groups: [{ accountId: 'acc-once', id: 'group-once', name: 'Once Group' }],
+      fidQueue: fidQueue as never,
+      log: log.child({ test: 'once' }) as never,
+    });
+
+    assert.deepEqual(
+      gateway.requests.map((request) => request.maxMid),
+      ['0', '250', '0'],
+    );
+    const state = await db.groups.getState('acc-once', 'group-once');
+    assert.equal(state.oldestMid, '150');
+    assert.ok(state.lastPollAt);
+    assert.equal(await db.messages.newestMessageId('acc-once', 'group-once'), '350');
+  });
+});

@@ -3,10 +3,10 @@ import type { BrowserContext, Page } from 'playwright';
 import { loadConfig, type AppConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { createEventPublisher, type EventPublisher } from '../event-bus.js';
-import { childLogger, rootLogger } from '../logger.js';
+import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 import { launchWeiboContext } from '../weibo/browser.js';
-import { createPageWeiboGateway } from '../weibo/gateway.js';
+import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
 import { runGroupProfileSync } from './profile-scraper.js';
 import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js';
 import { createFidWorkQueue, type FidWorkQueue } from './collector/fid-queue.js';
@@ -14,9 +14,10 @@ import { crawlHistory, initSessionAndQueueGapFills, runHistoryJobQuantum } from 
 import { createLatestScheduler } from './collector/latest-scheduler.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { runRealtimeWorker } from './collector/realtime-worker.js';
+import { pollLatest } from './collector/messages.js';
 import { refreshSessionViaWeibo, syncAccountCookies, syncAccountProfile, waitForLogin } from './collector/session.js';
 import { createAccountSupervisor } from './collector/supervisor.js';
-import type { RuntimeAccount } from './collector/types.js';
+import type { ResolvedGroup, RuntimeAccount } from './collector/types.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -30,6 +31,7 @@ async function runAccountWorker(
   publisher: EventPublisher,
   account: RuntimeAccount,
   shouldStop: () => boolean,
+  options: { runOnce?: boolean } = {},
 ): Promise<void> {
   const log = childLogger({ account: account.label || account.id });
   let context: BrowserContext | undefined;
@@ -37,6 +39,7 @@ async function runAccountWorker(
   let realtimeDone: Promise<void> | undefined;
   let stopRealtime = false;
   let fidQueue: FidWorkQueue | undefined;
+  let effectiveAccountId = account.id;
 
   // Exclusive ownership before touching the browser profile (F1): a second
   // collector process — or a not-yet-dead predecessor during a rolling deploy —
@@ -58,13 +61,14 @@ async function runAccountWorker(
     log.info('login confirmed');
     await syncAccountCookies(db, context, account.id, log);
     const userId = await syncAccountProfile(db, page, account, log);
-    if (userId && userId !== account.id) {
-      log.info({ oldId: account.id, newId: userId }, 'account id updated from profile');
-      await db.accounts.renameAccount(account.id, userId);
-      account.id = userId;
+    if (userId && userId !== effectiveAccountId) {
+      log.info({ oldId: effectiveAccountId, newId: userId }, 'account id updated from profile');
+      await db.accounts.renameAccount(effectiveAccountId, userId);
+      effectiveAccountId = userId;
     }
-    await syncContactGroups(db, page, account, log);
-    await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true });
+    const runtimeAccount = effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
+    await syncContactGroups(db, page, runtimeAccount, log);
+    await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: true });
     log.info('session online');
 
     // Bounded fid-metadata queue — shared across all groups under this account so
@@ -74,29 +78,22 @@ async function runAccountWorker(
     // Crawler logic talks to Weibo through this narrow gateway, not the raw page.
     const gateway = createPageWeiboGateway(page);
 
-    const scheduler = createLatestScheduler(db, page, gateway, config, publisher, fidQueue, account, log);
+    const scheduler = createLatestScheduler(db, page, gateway, config, publisher, fidQueue, runtimeAccount, log);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
-
-    // initSession first: creates session row and queues gap-fill jobs before crawlHistory
-    // modifies session_oldest, so findGaps() sees the correct cursor (oldest1) at queue time.
-    for (const group of groups) {
-      if (shouldStop()) return;
-      const gLog = log.child({ group: group.name });
-      await initSessionAndQueueGapFills(db, gateway, config, publisher, group, fidQueue, gLog);
-    }
-    for (const group of groups) {
-      if (shouldStop()) return;
-      const gLog = log.child({ group: group.name });
-      await crawlHistory(db, gateway, config, group, fidQueue, gLog);
-    }
+    await runStartupCollectionPass({ db, gateway, config, publisher, groups, fidQueue, log, shouldStop });
 
     // Initial member profile sync (runs once at startup, non-blocking for polling loop)
     for (const group of groups) {
-      await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
+      await runGroupProfileSync(db, page, effectiveAccountId, { id: group.id, name: group.name }).catch(
         (err) => log.warn({ group: group.name, err: err instanceof Error ? err.message : String(err) }, 'profile sync failed'),
       );
+    }
+
+    if (options.runOnce) {
+      await runLatestPollPass({ db, gateway, config, publisher, groups, fidQueue, log, shouldStop });
+      return;
     }
 
     if (config.realtimeEnabled && userId) {
@@ -124,14 +121,14 @@ async function runAccountWorker(
       if (now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
         log.info('fallback poll triggered');
-        await syncAccountCookies(db, ctx, account.id).catch(() => undefined);
-        await syncContactGroups(db, page, account, log).catch(() => undefined);
+        await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
+        await syncContactGroups(db, page, runtimeAccount, log).catch(() => undefined);
         await scheduler.triggerAll('fallback-timer').catch(() => undefined);
       }
 
       if (now >= nextHeartbeatAt) {
         nextHeartbeatAt = now + HEARTBEAT_INTERVAL_MS;
-        await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: true }).catch(() => undefined);
+        await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: true }).catch(() => undefined);
         // Renew the account lease on the heartbeat cadence. If another process
         // stole it (we were presumed dead), stop driving this account.
         leaseHeld = await db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
@@ -141,7 +138,7 @@ async function runAccountWorker(
 
       if (now >= nextSessionRefreshAt) {
         nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
-        await refreshSessionViaWeibo(ctx, db, account.id, log, SESSION_REFRESH_INTERVAL_MS).catch(() => undefined);
+        await refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS).catch(() => undefined);
       }
 
       if (now >= nextProfileSyncAt) {
@@ -149,7 +146,7 @@ async function runAccountWorker(
         log.info('periodic profile sync triggered');
         const currentGroups = scheduler.groups();
         for (const group of currentGroups) {
-          await runGroupProfileSync(db, page, account.id, { id: group.id, name: group.name }).catch(
+          await runGroupProfileSync(db, page, effectiveAccountId, { id: group.id, name: group.name }).catch(
             (err) => log.warn({ group: group.name, err: err instanceof Error ? err.message : String(err) }, 'profile sync failed'),
           );
           if (shouldStop()) break;
@@ -161,7 +158,7 @@ async function runAccountWorker(
     // sleep. History pacing lives in the job queue (next_run_at), not in worker
     // sleeps, so every concern gets a timely turn regardless of backfill depth.
     const historyCtx = {
-      db, gateway, publisher, account, fidQueue, owner: WORKER_OWNER, log,
+      db, gateway, publisher, account: runtimeAccount, fidQueue, owner: WORKER_OWNER, log,
     };
     while (!shouldStop() && leaseHeld) {
       const quantum = await runHistoryJobQuantum(historyCtx).catch((error) => {
@@ -180,10 +177,47 @@ async function runAccountWorker(
     await realtimeDone?.catch(() => undefined);
     await realtimePage?.close().catch(() => undefined);
     await context?.close().catch(() => undefined);
-    await publisher.publishAccountStatus({ type: 'account-status', accountId: account.id, online: false }).catch(() => undefined);
+    await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: false }).catch(() => undefined);
     if (leaseHeld) await db.accounts.releaseAccountLease(leaseKey, WORKER_OWNER).catch(() => undefined);
     log.info('session offline');
   }
+}
+
+interface CollectionPassContext {
+  db: ChatDatabase;
+  gateway: WeiboGateway;
+  config: AppConfig;
+  publisher: EventPublisher;
+  groups: ResolvedGroup[];
+  fidQueue: FidWorkQueue;
+  log: Logger;
+  shouldStop?: () => boolean;
+}
+
+export async function runStartupCollectionPass(ctx: CollectionPassContext): Promise<void> {
+  for (const group of ctx.groups) {
+    if (ctx.shouldStop?.()) return;
+    const gLog = ctx.log.child({ group: group.name });
+    await initSessionAndQueueGapFills(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, ctx.fidQueue, gLog);
+  }
+  for (const group of ctx.groups) {
+    if (ctx.shouldStop?.()) return;
+    const gLog = ctx.log.child({ group: group.name });
+    await crawlHistory(ctx.db, ctx.gateway, ctx.config, group, ctx.fidQueue, gLog);
+  }
+}
+
+export async function runLatestPollPass(ctx: CollectionPassContext): Promise<void> {
+  for (const group of ctx.groups) {
+    if (ctx.shouldStop?.()) return;
+    const gLog = ctx.log.child({ group: group.name });
+    await pollLatest(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, 'once', ctx.fidQueue, gLog);
+  }
+}
+
+export async function runOneShotCollectionPass(ctx: CollectionPassContext): Promise<void> {
+  await runStartupCollectionPass(ctx);
+  await runLatestPollPass(ctx);
 }
 
 export async function startCollector(argv = process.argv.slice(2)): Promise<void> {
@@ -226,7 +260,10 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
         rootLogger.warn('No enabled accounts found in the database; nothing to collect in --once mode.');
         return;
       }
-      for (const account of accounts) await runAccountWorker(db, config, publisher, account, () => true);
+      for (const account of accounts) {
+        if (shuttingDown) break;
+        await runAccountWorker(db, config, publisher, account, () => shuttingDown, { runOnce: true });
+      }
       return;
     }
 

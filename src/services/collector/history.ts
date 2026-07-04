@@ -55,7 +55,7 @@ export async function crawlHistory(
 
     if (!p.oldestMid || p.oldestMid === max) break;
     max = p.oldestMid;
-    await db.groups.updateState(group.accountId, group.id, { oldestMid: p.oldestMid, lastHistoryAt: Math.floor(Date.now() / 1000) });
+    await db.groups.advanceOldestMid(group.accountId, group.id, p.oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
   }
 }
 
@@ -281,10 +281,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     if (job.jobKind === 'catchup') {
       if (job.sessionId != null) await db.groups.updateSessionOldest(job.sessionId, p.oldestMid);
     } else {
-      await db.groups.updateState(group.accountId, group.id, {
-        oldestMid: p.oldestMid,
-        lastHistoryAt: Math.floor(Date.now() / 1000),
-      });
+      await db.groups.advanceOldestMid(group.accountId, group.id, p.oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
     }
 
     // Manual jobs honor their page budget.

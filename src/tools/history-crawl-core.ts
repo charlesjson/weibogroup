@@ -364,18 +364,12 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
 
       if (!oldestMid || oldestMid === maxMid) {
         log.info(mode === 'simple' ? 'reached the earliest available message — history fully crawled' : 'reached the earliest available message — history fully crawled');
-        await db.groups.updateState(target.accountId, target.groupId, {
-          oldestMid: oldestMid ?? maxMid,
-          lastHistoryAt: Math.floor(Date.now() / 1000),
-        });
+        await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid ?? maxMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
         break;
       }
 
       maxMid = oldestMid;
-      await db.groups.updateState(target.accountId, target.groupId, {
-        oldestMid,
-        lastHistoryAt: Math.floor(Date.now() / 1000),
-      });
+      await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
 
       if (shouldStop.value) break;
 

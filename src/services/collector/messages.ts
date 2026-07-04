@@ -48,9 +48,11 @@ export async function persistMessages(
     }
   }
 
-  await db.groups.updateState(group.accountId, group.id, {
-    lastPollAt: Math.floor(Date.now() / 1000),
-  });
+  if (notify) {
+    await db.groups.updateState(group.accountId, group.id, {
+      lastPollAt: Math.floor(Date.now() / 1000),
+    });
+  }
 
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.

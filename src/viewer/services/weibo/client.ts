@@ -75,10 +75,7 @@ export async function fetchOlderGroupMessages(
   const p = await persistBatch(context.db, accountId, groupId, messages, { source: 'viewer-older', alertEligible: false });
 
   if (p.oldestMid && p.oldestMid !== maxMid) {
-    await context.db.groups.updateState(accountId, groupId, {
-      oldestMid: p.oldestMid,
-      lastHistoryAt: Math.floor(Date.now() / 1000),
-    });
+    await context.db.groups.advanceOldestMid(accountId, groupId, p.oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
   }
 
   return {

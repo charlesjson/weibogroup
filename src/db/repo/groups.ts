@@ -242,13 +242,50 @@ export class GroupsRepo {
     };
   }
 
+  private async ensureStateSession(accountId: string, groupId: string, oldestMidHint?: string): Promise<CrawlSessionRecord> {
+    const existing = await this.latestSession(accountId, groupId);
+    if (existing) return existing;
+    const newestMid = await this.messagesRepo.newestMessageId(accountId, groupId);
+    const oldestMid = oldestMidHint ?? (await this.messagesRepo.oldestMessageId(accountId, groupId));
+    return this.createSession(accountId, groupId, newestMid ?? '0', oldestMid ?? newestMid ?? '0');
+  }
+
+  async advanceOldestMid(
+    accountId: string,
+    groupId: string,
+    oldestMid: string,
+    patch: { lastHistoryAt?: number } = {},
+  ): Promise<void> {
+    const session = await this.ensureStateSession(accountId, groupId, oldestMid);
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(crawlSessions)
+      .set({
+        sessionOldest: sql`CASE
+          WHEN ${messageIdOrderExpr(oldestMid)} < ${messageIdOrderExpr(crawlSessions.sessionOldest)}
+          THEN ${oldestMid}
+          ELSE ${crawlSessions.sessionOldest}
+        END`,
+        ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
+        updatedAt: now,
+      })
+      .where(eq(crawlSessions.id, session.id))
+      .execute();
+  }
+
+  async resetCrawlCursor(accountId: string, groupId: string, oldestMid?: string): Promise<void> {
+    const session = await this.ensureStateSession(accountId, groupId, oldestMid);
+    const now = Math.floor(Date.now() / 1000);
+    const resetTo = oldestMid ?? await this.messagesRepo.oldestMessageId(accountId, groupId) ?? session.sessionNewest;
+    await this.db
+      .update(crawlSessions)
+      .set({ sessionOldest: resetTo, updatedAt: now })
+      .where(eq(crawlSessions.id, session.id))
+      .execute();
+  }
+
   async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
-    let session = await this.latestSession(accountId, groupId);
-    if (!session) {
-      const newestMid = await this.messagesRepo.newestMessageId(accountId, groupId);
-      const oldestMid = patch.oldestMid ?? (await this.messagesRepo.oldestMessageId(accountId, groupId));
-      session = await this.createSession(accountId, groupId, newestMid ?? '0', oldestMid ?? newestMid ?? '0');
-    }
+    const session = await this.ensureStateSession(accountId, groupId, patch.oldestMid);
     const now = Math.floor(Date.now() / 1000);
 
     if (patch.oldestMid == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;

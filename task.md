@@ -180,10 +180,10 @@ Ownership rules after refactor:
 - [x] 3.3 Delete `tools/history-crawler.ts`; point both npm scripts (`history`, `history:full`) at the survivor; update HISTORY_CRAWLER.md.
 
 ### Phase 4 — State ownership fixes
-- [ ] 4.1 `advanceOldestMid(accountId, groupId, mid)` repo method: only moves the cursor toward older (min); explicit `resetCrawlCursor` for operator resets. Migrate all 5 writers.
-- [ ] 4.2 `lastPollAt` stamped only for `realtime`/`latest-poll` sources (P9).
-- [ ] 4.3 Fix `--once` (P1): pass a real stop signal; one full pass = startup sync + gap-fill init + history crawl (bounded by `historyScrollPages`) + one `pollLatest` per group, then return. Add a regression test with fake gateway.
-- [ ] 4.4 Stop mutating `account.id` (P8): `syncAccountProfile` returns the UID; worker uses a local `effectiveId`; supervisor untouched.
+- [x] 4.1 `advanceOldestMid(accountId, groupId, mid)` repo method: only moves the cursor toward older (min); explicit `resetCrawlCursor` for operator resets. Migrate all 5 writers.
+- [x] 4.2 `lastPollAt` stamped only for `realtime`/`latest-poll` sources (P9).
+- [x] 4.3 Fix `--once` (P1): pass a real stop signal; one full pass = startup sync + gap-fill init + history crawl (bounded by `historyScrollPages`) + one `pollLatest` per group, then return. Add a regression test with fake gateway.
+- [x] 4.4 Stop mutating `account.id` (P8): `syncAccountProfile` returns the UID; worker uses a local `effectiveId`; supervisor untouched.
 
 ### Phase 5 — Hygiene (each independently droppable)
 - [ ] 5.1 Resolve group name via a single `getGroup(accountId, groupId)` lookup in the quantum (P11).
