@@ -40,6 +40,34 @@ describe('viewer API + OpenAPI', () => {
     await db.close();
   });
 
+  async function createAlertEvent(suffix: string): Promise<number> {
+    const accountId = `api-acc-${suffix}`;
+    const groupId = `api-grp-${suffix}`;
+    const messageId = `api-msg-${suffix}`;
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, `Group ${suffix}`);
+    await db.messages.upsertMessage({
+      accountId,
+      groupId,
+      messageId,
+      messageTime: 100,
+      senderUid: `sender-${suffix}`,
+      senderName: `Sender ${suffix}`,
+      content: 'apple banana',
+      rawJson: {},
+    });
+    await db.alerts.insertAlertEvent({
+      accountId,
+      groupId,
+      messageId,
+      source: 'api-test',
+      payloadJson: JSON.stringify({ content: 'apple banana', messageTime: 100 }),
+    });
+    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    assert.ok(event);
+    return event.id;
+  }
+
   test('OpenAPI spec exposes v1 and legacy routes', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
     const paths = Object.keys(spec.paths);
@@ -161,5 +189,143 @@ describe('viewer API + OpenAPI', () => {
     const grants = await app.inject({ method: 'GET', url: `/api/admin/whitelist?platform=discord&channelId=${channelId}` });
     assert.equal(grants.statusCode, 200);
     assert.ok(grants.json().grants.some((row: { chatId: string; userId: string; level: string }) => row.chatId === '222' && row.userId === '333' && row.level === 'owner'));
+  });
+
+  test('admin notification stats, whitelist overview, and import preview/apply work through notify API', async () => {
+    const channel = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: {
+        platform: 'telegram',
+        label: 'Stats bot',
+        botToken: '12345678:ABCDEF-token',
+      },
+    });
+    assert.equal(channel.statusCode, 200);
+    const channelId = channel.json().id as number;
+
+    const target = await app.inject({
+      method: 'POST',
+      url: '/api/admin/targets',
+      payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100777', source: 'manual' },
+    });
+    assert.equal(target.statusCode, 200);
+    const targetId = target.json().id as number;
+
+    const grant = await app.inject({
+      method: 'POST',
+      url: '/api/admin/whitelist',
+      payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100777', userId: '42', level: 'owner' },
+    });
+    assert.equal(grant.statusCode, 200);
+    const grantId = grant.json().id as number;
+
+    const preview = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules/import',
+      payload: {
+        rows: [
+          {
+            platform: 'telegram',
+            channelConfigId: channelId,
+            chatId: '-100777',
+            name: 'Imported rule',
+            keywords: ['apple', 'banana'],
+            matchType: 'contains',
+          },
+        ],
+      },
+    });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.json().results[0].ok, true);
+
+    const applied = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules/import',
+      payload: {
+        apply: true,
+        rows: [
+          {
+            platform: 'telegram',
+            channelConfigId: channelId,
+            targetId,
+            name: 'Imported rule',
+            keywords: ['apple', 'banana'],
+            matchType: 'contains',
+          },
+        ],
+      },
+    });
+    assert.equal(applied.statusCode, 200);
+    assert.equal(applied.json().applied, true);
+
+    const [rule] = await db.rules.listRules({ platform: 'telegram', channelConfigId: channelId });
+    assert.ok(rule);
+    await db.accounts.upsertAccount({ accountId: 'api-acc-stats', profileDir: '/tmp/api-acc-stats' });
+    await db.groups.upsertGroup('api-acc-stats', 'api-grp-stats', 'API Stats Group');
+    await db.messages.upsertMessage({
+      accountId: 'api-acc-stats',
+      groupId: 'api-grp-stats',
+      messageId: 'api-msg-stats',
+      messageTime: 100,
+      senderUid: 'api-user',
+      senderName: 'API User',
+      content: 'apple banana',
+      rawJson: {},
+    });
+    await db.rules.recordRuleHits([
+      {
+        ruleId: rule.id,
+        accountId: 'api-acc-stats',
+        groupId: 'api-grp-stats',
+        messageId: 'api-msg-stats',
+        matchedKeyword: 'apple',
+        messageTime: 100,
+      },
+    ]);
+    const alertEventId = await createAlertEvent('stats');
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'telegram',
+        channelConfigId: channelId,
+        ruleId: rule.id,
+        targetChat: '-100777',
+        ruleHitIds: [],
+        alertJson: JSON.stringify({ content: 'apple banana' }),
+      },
+    ]);
+    const [job] = await db.rules.claimPushJobs('telegram', 1);
+    assert.ok(job);
+    await db.rules.markPushJobDead(job.id, 'network');
+
+    const overview = await app.inject({ method: 'GET', url: `/api/admin/stats/overview?platform=telegram&channelId=${channelId}` });
+    assert.equal(overview.statusCode, 200);
+    assert.equal(overview.json().totals.pushCount, 1);
+    assert.equal(overview.json().totals.failedCount, 1);
+    assert.equal(overview.json().channels.length, 1);
+    assert.equal(overview.json().failures.length, 1);
+
+    const byChat = await app.inject({ method: 'GET', url: `/api/admin/stats/by-chat?platform=telegram&channelId=${channelId}` });
+    assert.equal(byChat.statusCode, 200);
+    assert.equal(byChat.json().buckets[0].chatId, '-100777');
+
+    const byRule = await app.inject({ method: 'GET', url: `/api/admin/stats/by-rule?platform=telegram&channelId=${channelId}` });
+    assert.equal(byRule.statusCode, 200);
+    assert.equal(byRule.json().buckets[0].ruleId, rule.id);
+
+    const byKeyword = await app.inject({ method: 'GET', url: `/api/admin/stats/by-keyword?platform=telegram&channelId=${channelId}` });
+    assert.equal(byKeyword.statusCode, 200);
+    assert.equal(byKeyword.json().buckets[0].keyword, 'apple');
+
+    const hits = await app.inject({ method: 'GET', url: `/api/admin/rules/${rule.id}/hits?limit=5` });
+    assert.equal(hits.statusCode, 200);
+    assert.equal(hits.json().hits.length, 1);
+
+    const grantOverview = await app.inject({ method: 'GET', url: `/api/admin/whitelist/${grantId}/overview` });
+    assert.equal(grantOverview.statusCode, 200);
+    assert.equal(grantOverview.json().grant.chatId, '-100777');
+    assert.equal(grantOverview.json().rules.length, 1);
+    assert.equal(grantOverview.json().pushes.length, 1);
   });
 });

@@ -6,7 +6,6 @@ import {
   crawlSessions,
   groups,
   historyJobs,
-  keywordHits,
   messageAssets,
   messages,
   users,
@@ -198,7 +197,6 @@ export class AccountsRepo {
       await tx.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).execute();
       await tx.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).execute();
       await tx.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).execute();
-      await tx.update(keywordHits).set({ accountId: newId }).where(eq(keywordHits.accountId, oldId)).execute();
       await tx.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).execute();
     });
   }

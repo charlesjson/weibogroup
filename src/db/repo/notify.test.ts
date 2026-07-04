@@ -337,6 +337,70 @@ describe('notify db repos', () => {
     assert.equal((await db.rules.listRules({ targetId: deleteTarget.id })).length, 0);
   });
 
+  test('rules repo reports phase-3 stats buckets and recent failures', async () => {
+    const alertEventId = await createAlertFixture(db, 'stats');
+    const target = await db.targets.upsertTarget({
+      platform: 'discord',
+      channelConfigId: 31,
+      chatId: 'chan-stats',
+      displayName: 'stats-room',
+    });
+    const rule = await db.rules.createRule({
+      platform: 'discord',
+      channelConfigId: 31,
+      targetId: target.id,
+      name: 'Stats rule',
+      keywords: ['apple'],
+    });
+    const hits = await db.rules.recordRuleHits([
+      {
+        ruleId: rule.id,
+        accountId: 'acc-stats',
+        groupId: 'grp-stats',
+        messageId: 'msg-stats',
+        matchedKeyword: 'apple',
+        messageTime: 123,
+      },
+    ]);
+    await db.rules.insertPushJobs([
+      {
+        alertEventId,
+        platform: 'discord',
+        channelConfigId: 31,
+        ruleId: rule.id,
+        targetChat: 'chan-stats',
+        ruleHitIds: [hits.get(`${rule.id}\0msg-stats\0apple`) as number],
+        alertJson: '{}',
+      },
+    ]);
+    const [job] = await db.rules.claimPushJobs('discord', 1);
+    assert.ok(job);
+    await db.rules.markPushJobDead(job.id, 'discord 403');
+
+    const chats = await db.rules.listChatStats({ platform: 'discord', channelConfigId: 31 });
+    assert.equal(chats.length, 1);
+    assert.equal(chats[0].hitCount, 1);
+    assert.equal(chats[0].failedCount, 1);
+
+    const rules = await db.rules.listRuleStats({ platform: 'discord', channelConfigId: 31 });
+    assert.equal(rules.length, 1);
+    assert.equal(rules[0].ruleId, rule.id);
+    assert.equal(rules[0].pushCount, 1);
+
+    const keywords = await db.rules.listKeywordStats({ platform: 'discord', channelConfigId: 31 });
+    assert.equal(keywords.length, 1);
+    assert.equal(keywords[0].keyword, 'apple');
+    assert.equal(keywords[0].pushCount, 1);
+
+    const failures = await db.rules.listRecentPushFailures({ platform: 'discord', channelConfigId: 31, limit: 5 });
+    assert.equal(failures.length, 1);
+    assert.match(failures[0].lastError || '', /403/);
+
+    const recentHits = await db.rules.listRuleHitsForAdmin(rule.id, 5);
+    assert.equal(recentHits.length, 1);
+    assert.equal(recentHits[0].matchedKeyword, 'apple');
+  });
+
   test('activity repo logs, filters and prunes entries', async () => {
     await db.activity.log({
       kind: 'command',

@@ -1,600 +1,262 @@
-# Task: Multi-platform monitoring & notification system upgrade — design + refactor plan
+# Crawler Refactor Plan (planning only — no code changed yet)
 
-> Status: **DESIGN APPROVED FOR IMPLEMENTATION — do not start until a phase is explicitly kicked off.**
-> This document is the hand-off brief for implementing AIs. Work phase by phase, checking
-> items off as you go. Read "Guardrails" before touching anything.
+> **File note:** the previous `task.md` (notification-system plan, all phases
+> completed 2026-07-04) is preserved as `task.notify.md`. Analysis anchors below
+> are against commit `2c96af3`; the notification work sits uncommitted on top of
+> it but touches none of the crawler files referenced here (verified by
+> `git status` over the crawler paths).
 
----
+## 1. Current architecture summary
 
-## 0. Executive summary
-
-**1. Is refactoring recommended?** Yes — but an **incremental extension**, not a rewrite.
-The existing DB-outbox pipeline (`alert_events` → matcher → `telegram_jobs` → telegram-worker)
-is the right architecture and stays. What must change is the *data model* (free-text route
-strings → first-class targets/rules/whitelist tables) and the *service boundaries*
-(platform-specific delivery behind a `NotificationProvider` interface).
-
-**11. Rewrite Telegram service in Go?** **No.** See §11 for the full analysis. The Telegram
-worker is already an independent process, already runs multiple bots with per-bot proxies
-concurrently, and the workload is low-volume I/O. A Go rewrite would duplicate the DB layer
-and shared types for zero operational gain. No message queue is needed either — the PG
-outbox with claim/lease already is the queue.
-
-**Biggest pre-existing gap discovered during review:** `/api/admin/*` endpoints have **no
-authentication** (`src/viewer/routes/telegram.ts:8` and siblings register handlers with no
-preHandler). Any network peer can read bot tokens (masked) and rewrite rules. Fixing this is
-a Phase 1 blocker — a permission system managed through an unauthenticated API is theater.
-
----
-
-## 1. Current state assessment (with anchors)
-
-### What exists and is sound (keep)
-
-| Piece | Anchor | Notes |
-|---|---|---|
-| 4-service split: collector / matcher / telegram-worker / viewer | `src/app/*.ts` | Processes already independent; deploy topology unchanged |
-| Outbox pattern: `alert_events` claimed by matcher | `src/db/schema.ts:398`, `src/services/matcher-service.ts:43` | Idempotent (unique per message), crash-safe via claim timeout |
-| Job queue with retry/backoff/dead states | `src/db/schema.ts:419`, `src/services/telegram-worker-service.ts:151` | 429-aware backoff, drain-on-shutdown |
-| Multi-bot with per-bot proxy | `src/db/schema.ts:309` (`telegram_bots.proxy*`), `src/services/telegram/proxy.ts` | http/socks5 per bot already works |
-| Pure command core, Telegraf-free | `src/services/telegram/commands.ts:44` | The pattern to generalize for Discord |
-| Free-form target parsing (`@name` / t.me link / numeric id) | `src/services/telegram/targets.ts:39` | Reuse as the *input* parser for the new target registry |
-| Per-route filters (account/group/sender) + template | `src/services/telegram-routing.ts:71` | Matching semantics carry over into the rule engine |
-| Delivery stats (partial) | `keyword_hit_deliveries` `src/db/schema.ts:364`, `telegram_jobs` rows | Base for statistics |
-
-### Why the current model cannot satisfy the requirements
-
-1. **Targets are strings, not entities.** `telegram_routes.targetChats` is a newline/comma
-   blob resolved at match time (`telegram-routing.ts:105`). There is no chat_id registry, no
-   chat type, no display name, no source (manual vs bot-discovered), no per-target
-   enable/disable, no timestamps — all required fields.
-2. **No per-chat rule isolation.** A route belongs to a *bot* and fans out to N targets with
-   one shared keyword list. Requirement: different chats under the same bot need different
-   keywords, different Weibo sources, different push strategies. Modeling that with routes
-   forces one route per chat anyway — so make the rule chat-scoped and first-class.
-3. **Flat, binary permissions.** `admin_chat_ids` CSV per bot (`schema.ts:329`,
-   `commands.ts:15`) is admin-or-nothing. No owner/admin/viewer levels, no per-chat
-   verification state, no verified-user record, no verification timestamps.
-4. **No authentication flow.** `/start` replies with static text
-   (`telegram-worker-service.ts:97`). No auth codes, no binding, no whitelist writes.
-5. **Keyword matching is substring-only** (`telegram-routing.ts:56`). Requirement: exact /
-   fuzzy / regex per rule.
-6. **Global keywords leak across tenants.** `keyword_alerts` applies to every route
-   (`matcher-service.ts:71` passes the global set into every match). With isolated per-chat
-   rules, a global list violates isolation — it must become per-rule (with an optional
-   explicit "inherit" flag if we want shared lists later).
-7. **No Discord**, and delivery/commands are welded to Telegraf types at the wiring layer
-   (fine) but also at the job schema level (`telegram_jobs` hardcodes Telegram) — needs a
-   platform-tagged job table.
-8. **No custom Bot API server.** `telegram-notifier.ts:1` and the Telegraf constructors
-   never pass `apiRoot`; requirement says each bot can point at its own connection server.
-9. **No audit trail.** Auth attempts, command executions, config changes are only pino logs.
-10. **Admin API unauthenticated** (see §0).
-
----
-
-## 2. Recommended architecture
-
-### 2.1 Process topology (unchanged count, one rename, one addition)
+Process entry: `src/app/collector.ts` → `startCollector()` in
+`src/services/collector-service.ts`.
 
 ```
-collector ──▶ PG(alert_events) ──▶ matcher ──▶ PG(push_jobs, rule_hits)
-                                                 │
-                              ┌──────────────────┴──────────────────┐
-                              ▼                                     ▼
-                    telegram-worker (poll + push)        discord-worker (gateway + push)
-                              │                                     │
-                              └────────── PG(whitelist, auth, activity_logs) ──────────┘
-                                                 ▲
-                                       viewer (admin API + UI, now authenticated)
+startCollector (collector-service.ts:189)
+ ├─ --once: sequential runAccountWorker per account (collector-service.ts:222)
+ └─ persistent: AccountSupervisor (collector/supervisor.ts)
+     ├─ reconcile every 15 s against enabled accounts in DB
+     ├─ per-account crash-recovery restart loop (keyed by immutable configId)
+     └─ onboarding loop (collector/onboarding.ts) drives QR/SMS login sessions
+
+runAccountWorker (collector-service.ts:27)
+ ├─ account lease (F1) — acquire/renew/release via db.accounts, TTL 120 s
+ ├─ launch persistent Chromium profile (weibo/browser.ts), waitForLogin (collector/session.ts:130)
+ ├─ cookie sync + profile sync + contact-group sync (session.ts / accounts.ts)
+ ├─ WeiboGateway = narrow transport over in-page fetch (weibo/gateway.ts, weibo/api.ts)
+ ├─ LatestScheduler (collector/latest-scheduler.ts) — per-group dedup (running/pending sets)
+ ├─ startup: initSessionAndQueueGapFills + crawlHistory per group (collector/history.ts:34,60)
+ ├─ realtime page: runRealtimeWorker (collector/realtime-worker.ts) → Bayeux long-poll
+ │   (weibo/realtime.ts) → scheduler.trigger(groupId)
+ └─ flat fair loop: one history-job page quantum (history.ts:153) + maintenance pass
+     (fallback poll / heartbeat+lease renew / session refresh / profile sync) + short sleep
 ```
 
-- **matcher** becomes platform-agnostic: it evaluates `monitor_rules` (all platforms) and
-  emits `push_jobs` tagged with `platform`.
-- **telegram-worker** keeps: per-bot Telegraf pollers (commands + auth flow) and a send loop
-  claiming `push_jobs WHERE platform='telegram'`.
-- **discord-worker** (new process, Phase 2): discord.js client per config (slash commands +
-  auth flow) and a send loop claiming `push_jobs WHERE platform='discord'`.
-- **viewer** gains admin auth middleware + new admin routes/pages.
-- Redis stays optional; no MQ added (PG claim/lease is the queue and is proven here).
+**Data flow (ingest):** every write path funnels into
+`persistBatch` (`weibo/persist.ts:52`): normalize (`weibo/normalizer.ts`) →
+classify → upsert user/message/assets → collect fids → ID aggregates.
+`persistMessages` (`collector/messages.ts:32`) wraps it with the ingest-source →
+alert-eligibility policy (only `realtime` / `latest-poll` may raise alerts) and
+writes `alert_events` outbox rows consumed by the matcher service.
 
-### 2.2 Module split — common vs per-platform
+**History/backfill:** DB-backed job queue (`claimDueHistoryJob` with lease +
+`next_run_at` pacing, retry backoff 10 s·2ⁿ capped 300 s, max 5 attempts,
+operator cancel, duration budget). Sessions + gap detection
+(`createSession`/`findGaps`/`sealGap`) drive catch-up jobs.
 
-Create `src/notify/` for platform-agnostic code; platform code stays under
-`src/services/telegram/` and new `src/services/discord/`.
+**fid enrichment:** bounded load-shedding queue, concurrency 2
+(`collector/fid-queue.ts`).
 
-**Common (`src/notify/`):**
+**Other ingest paths (outside the collector):**
+- Viewer: `viewer/services/weibo/client.ts` — its own raw `fetch` transport
+  using cookies stored in DB (`syncLatestGroupMessages`, `fetchOlderGroupMessages`,
+  send-message).
+- CLI tools: `tools/history-crawl.ts` (npm `history`) and
+  `tools/history-crawler.ts` (npm `history:full`) — two standalone slow
+  backfill crawlers launching their own browser on the account's profile dir.
 
-| Module | Responsibility |
-|---|---|
-| `provider.ts` | `NotificationProvider` interface: `validateCredentials()`, `sendMessage(target, text/blocks)`, `resolveChatInput(raw)`, `start()/stop()` |
-| `rules.ts` | Rule matching engine: keyword match (contains/exact/regex, with regex compile cache + timeout guard), source filters (weibo account/group/sender), pure functions |
-| `auth.ts` | Auth-code issue/verify, whitelist upsert, permission lookup (`getPermission(platform, channelId, chatId, userId) → level`) |
-| `commands-core.ts` | Pure command implementations shared across platforms (list/add/del/edit rules, status, stats, recent pushes) — takes `(db, scope {platform, channelConfigId, chatId, actorLevel}, args)`, returns plain text/keyboard data. Grown out of today's `telegram/commands.ts` pure layer |
-| `render.ts` | Template rendering (`{{keywords}} {{sender}} {{group}} {{time}} {{content}}`) + per-platform escaping hooks (HTML for TG, markdown/embed for Discord) |
-| `stats.ts` | Aggregation queries for admin + in-chat `/stats` |
+**Error handling:** `weibo/api.ts:56` defines typed `WeiboApiError`;
+`queryGroupMessages` (api.ts:93) throws `malformed` when a 200 response lacks a
+`messages` array (auth expiry / rate limit / risk control) so job paths retry
+instead of self-sealing as "exhausted" (the P0-4 fix). Long-running loops
+swallow maintenance errors with `.catch(() => undefined)` by design.
 
-**Per-platform (thin wiring only):**
+**Logging/notification:** pino child loggers per module/account/group; events
+published on the event bus (`account-status`, `group-updated`,
+`history-job-updated`); Telegram/Discord alerting is downstream via
+`alert_events` (not part of the crawler).
 
-| Concern | Telegram | Discord |
-|---|---|---|
-| Transport | Telegraf long-poll, `apiRoot` + proxy agent | discord.js v14 gateway (ws proxy agent) + REST (undici ProxyAgent) |
-| Command surface | `/command` text + inline keyboards (existing stateless pattern, `task history: sr:` callbacks) | Slash commands + buttons (interactions) |
-| Auth trigger | `/start` (DM), `/start`/`/bind` in group, channel-post binding (see §4) | `/bind` slash command in guild channel or DM |
-| Target input formats | `@name`, `t.me/...`, numeric id (`targets.ts` reused) | channel id, `https://discord.com/channels/<guild>/<channel>`, user id |
-| Message limits/format | 4096 chars, HTML | 2000 chars / embeds |
-| Chat type taxonomy | `private` / `group` / `supergroup` / `channel` | `dm` / `guild_text` / `guild_announcement` … |
+## 2. Identified problems
 
-### 2.3 Service call relationships
+Severity: 🔴 bug / correctness · 🟠 duplication & drift · 🟡 hygiene.
 
-- viewer → DB only (never calls workers directly). Worker config changes propagate via the
-  existing poll-refresh pattern (`telegram-worker-service.ts:252`, 10 s cadence) — keep it.
-- matcher → DB only.
-- workers → DB + platform APIs.
-- All writes to whitelist/rules/auth funnel through repo functions in `src/db/repo/` so the
-  in-chat command path and the admin API path share one implementation and one audit hook.
+| # | Problem | Anchors |
+|---|---------|---------|
+| P1 🔴 | **`--once` mode is dead.** `startCollector` passes `() => true` as `shouldStop` (`collector-service.ts:229`), so `runAccountWorker` returns at the first `if (shouldStop()) return` (`collector-service.ts:85`) — before any history crawl, latest poll, or profile sync. `npm run collector:once` / `collector:latest` / `scrape:once` only log in and sync the group list. | collector-service.ts:85,229 |
+| P2 🟠 | **Two ~330-line near-duplicate CLI crawlers.** `tools/history-crawl.ts` and `tools/history-crawler.ts` are diverged copies: different cursor-resume semantics (oldest message vs `state.oldestMid`), different session bootstrap (chat SPA + DB-cookie injection + auth probe vs `robots.txt` origin only), duplicated arg parsing, pacing, empty-page-retry, backoff. Both are wired in `package.json` (`history`, `history:full`). Fixes land in one and not the other. | tools/history-crawl.ts, tools/history-crawler.ts, package.json:11-12 |
+| P3 🔴 | **Dead error-handling branches in both tools.** Each checks `if (!Array.isArray(result.messages))` *after* `queryGroupMessages`, but api.ts:99 now throws `WeiboApiError` in exactly that case — the branch is unreachable. The intended "session expired — log in and stop" fast path never runs; auth failures instead burn 5 generic retries (up to ~90 s each) before dying with a misleading message. | history-crawl.ts:236-242, history-crawler.ts:223-231, api.ts:93-106 |
+| P4 🔴 | **Viewer ingest still has the pre-P0-4 bug.** `viewer/services/weibo/client.ts` bypasses `WeiboGateway`/`queryGroupMessages` with its own fetch: a missing `messages` array (auth expiry) is coerced to `[]` (client.ts:51,69), so `fetchOlderGroupMessages` returns `exhausted: true` on auth failure and `syncLatest` silently no-ops. It also writes `crawl_state.oldestMid` (client.ts:76) — state the collector's jobs treat as theirs. | viewer/services/weibo/client.ts:48-87 |
+| P5 🟠 | **Four backward-crawl implementations.** Startup `crawlHistory` (history.ts:34), job quantum (history.ts:153), the two CLI tools, and viewer `fetchOlderGroupMessages` each reimplement the walk-back loop. The "empty page → retry once with count=30" heuristic exists in three places (history.ts:247, history-crawl.ts:256, history-crawler.ts:245) with different pacing; the stale-cursor clamp exists only in the quantum (history.ts:233). | see anchors |
+| P6 🔴 | **CLI tools bypass the account lease (F1).** Both launch a Chromium context on the same `profileDir` a running collector may hold (history-crawl.ts:164, history-crawler.ts:211) — precisely the profile-corruption / double-crawl scenario the lease was introduced to prevent (collector-service.ts:41-49). | history-crawl.ts:164, history-crawler.ts:211 |
+| P7 🟠 | **`crawl_state.oldestMid` has five writers and no owner.** Startup crawl, job quantum, viewer, and both tools all write it; concurrent writers can move the cursor in opposite directions (viewer "fetch older" clicked during a backfill job, or a CLI run beside the collector). There is no monotonicity guard in `updateState`. | history.ts:56,288; client.ts:76; history-crawl.ts:294-298; history-crawler.ts:293-299 |
+| P8 🟡 | **`account.id` mutated in place after login.** The supervisor/lease already work around it by keying on `configId` (supervisor.ts:37-42), but the mutable shared `RuntimeAccount` remains a trap (restart loop reuses the mutated object). | collector-service.ts:61-64 |
+| P9 🟡 | **`lastPollAt` written by non-poll paths.** `persistMessages` stamps `lastPollAt` on every batch, including backfill/catch-up pages (messages.ts:51-53), so a deep backfill masquerades as recent polling in state/UI. | collector/messages.ts:51 |
+| P10 🟡 | **Scattered micro-duplication.** `randomInt`/`randInt` ×3 (session.ts:14, history-crawl.ts:41, history-crawler.ts:65); two hand-rolled interruptible sleeps in the tools duplicating `sleepInterruptibly`; four unrelated backoff formulas (realtime-worker.ts:41, realtime.ts:143, history.ts:30, tools' `15_000·n`). | see anchors |
+| P11 🟡 | **N+1 in the hot loop.** Every job quantum loads *all* groups to resolve one group name (history.ts:175). | history.ts:175 |
+| P12 🟠 | **Test coverage stops at pure helpers.** Tested: message-id, persistBatch, urls, realtime backoff math, session text predicates, 6 history helpers. Untested: `runHistoryJobQuantum` end-to-end (claim → page → release/fail), LatestScheduler dedup/pending semantics, fid-queue shedding/drain, supervisor reconcile/restart, ingest alert-policy matrix, viewer sync/older, both CLI tools, realtime-worker restart loop. The riskiest code has no safety net. | src/**/*.test.ts |
+| P13 🟡 | **Realtime retry logic split across two loops.** `runRealtimeWorker` (outer restart + its own failure counter/backoff) and `runRealtimeListener` (inner reconnect + separate counters + page recovery) overlap; behavior on "recovery failed" vs "listener exited" is easy to change in one place and not the other. | realtime-worker.ts:16-48, realtime.ts:246-332 |
+| P14 🟡 | **Onboarding can delete a live profile dir.** Re-onboarding an existing account `rm -rf`s and renames over `profiles/<uid>` (onboarding.ts:113-115) while a worker may hold that Chromium profile open (lease is keyed per account but onboarding doesn't check it). | collector/onboarding.ts:113-115 |
 
----
+## 3. Refactor goals
 
-## 3. Database design
+1. **One history-walk core** shared by startup crawl, job quantum, CLI tool,
+   and viewer "fetch older" — the count-30 retry, exhaustion detection, and
+   cursor advance live in exactly one place.
+2. **One transport contract**: everything that talks to `query_messages` goes
+   through `WeiboGateway` (page-backed or cookie-backed) and sees
+   `WeiboApiError` — auth expiry is never "exhausted".
+3. **Single cursor owner**: `crawl_state.oldestMid` writes go through one repo
+   function with a monotonic-min guard and an explicit-reset escape hatch.
+4. **One CLI crawler**, lease-aware, replacing the duplicate pair.
+5. **Fix `--once`** to actually perform one collection pass.
+6. **Characterization tests first** so every consolidation step is provably
+   behavior-preserving.
 
-Field-name conventions follow the existing schema (snake_case columns, camelCase Drizzle
-keys, integer 0/1 flags, unix-seconds timestamps). Next migration number: **0017**.
+## 4. Non-goals
 
-### 3.1 Extended: `telegram_bots` (migration, additive)
+- No redesign of the supervisor / lease / job-queue architecture — it is sound
+  and recently hardened; we build on it.
+- No change to the DB schema or the notify/matcher pipeline (a separate plan is
+  mid-flight in `task.md`).
+- No new alerting behavior: the `IngestSource` → alert-eligibility policy stays
+  byte-identical.
+- No anti-bot pacing changes (delays, rest breaks, session-refresh browsing).
+- No frontend/viewer UI changes beyond error propagation.
 
-```
-ADD COLUMN api_root        text NOT NULL DEFAULT ''   -- custom Bot API server, '' = api.telegram.org
-ADD COLUMN default_target  text NOT NULL DEFAULT ''   -- default push chat_id when a rule has none
-ADD COLUMN remarks         text NOT NULL DEFAULT ''
--- keep: label, bot_token, enabled, proxy_* (already match requirements)
--- deprecate (keep until Phase 3 cleanup): chat_id, target_chats, keywords,
---   message_template, filter_accounts, filter_groups, admin_chat_ids
-```
-
-### 3.2 New: `discord_configs`
-
-```
-id serial PK, label text NOT NULL, bot_token text NOT NULL,
-application_id text NOT NULL DEFAULT '', enabled int NOT NULL DEFAULT 1,
-proxy_type/proxy_host/proxy_port/proxy_username/proxy_password (same shape as telegram_bots),
-api_base text NOT NULL DEFAULT '',          -- custom REST base, '' = discord.com/api
-default_target text NOT NULL DEFAULT '',    -- channel_id
-remarks text NOT NULL DEFAULT '',
-created_at int NOT NULL, updated_at int NOT NULL
-```
-
-### 3.3 New: `push_targets` — the target registry
-
-```
-id serial PK,
-platform text NOT NULL,                 -- 'telegram' | 'discord'
-channel_config_id int NOT NULL,         -- telegram_bots.id or discord_configs.id (per platform)
-chat_id text NOT NULL,                  -- resolved id: '-100…', '@name' pending resolution, discord channel id
-chat_type text NOT NULL DEFAULT '',     -- 'user'|'group'|'channel' (tg) ; 'dm'|'guild_text'|… (dc)
-display_name text NOT NULL DEFAULT '',
-username text NOT NULL DEFAULT '',      -- @handle when known
-source text NOT NULL DEFAULT 'manual',  -- 'manual' (admin UI) | 'bot' (discovered via /start etc.)
-enabled int NOT NULL DEFAULT 1,
-created_at int NOT NULL, updated_at int NOT NULL,
-UNIQUE (platform, channel_config_id, chat_id)
-```
-
-Note: `chat_type`/`display_name` for manually-entered `@name` targets are back-filled by the
-worker on first successful `getChat`/send (source stays 'manual').
-
-### 3.4 New: `whitelist_grants` — whitelist + permission in one table
-
-A chat is **whitelisted** iff it has ≥1 enabled row. Backend-added chat-level entries use
-`user_id = ''` (grants nothing user-specific, just allows the chat + sets a default level
-for queries). Bot-verified entries carry the verified user.
+## 5. Proposed target architecture (incremental, not a rewrite)
 
 ```
-id serial PK,
-platform text NOT NULL, channel_config_id int NOT NULL,
-chat_id text NOT NULL, chat_type text NOT NULL DEFAULT '',
-display_name text NOT NULL DEFAULT '',
-user_id text NOT NULL DEFAULT '',       -- verified platform user id ('' = chat-level entry)
-user_name text NOT NULL DEFAULT '',
-level text NOT NULL DEFAULT 'viewer',   -- 'owner' | 'admin' | 'viewer'
-source text NOT NULL DEFAULT 'backend', -- 'backend' | 'bot'
-auth_code_id int,                       -- which code verified this grant (nullable)
-enabled int NOT NULL DEFAULT 1,
-verified_at int, created_at int NOT NULL, updated_at int NOT NULL,
-UNIQUE (platform, channel_config_id, chat_id, user_id)
+src/weibo/
+  gateway.ts        WeiboGateway + createPageWeiboGateway + NEW createCookieWeiboGateway
+  history-walk.ts   NEW: fetchHistoryPage(gateway, groupId, cursor, count)
+                    → { messages, oldestMid, exhausted } with the count-30 retry inside
+  api.ts, persist.ts, normalizer.ts, realtime.ts   (unchanged shape)
+src/services/collector/
+  history.ts        crawlHistory + quantum now call history-walk; cursor writes via
+                    db.groups.advanceOldestMid (monotonic)
+  ...               (unchanged shape)
+src/tools/
+  history-crawl.ts  the ONE CLI crawler (lease-aware, gateway-based);
+                    history-crawler.ts deleted, npm alias kept
+src/viewer/services/weibo/
+  client.ts         uses createCookieWeiboGateway for reads; WeiboApiError surfaces
+                    as 401-style errors, never "exhausted"
+src/utils/
+  backoff.ts        NEW: expBackoffMs(base, attempt, cap) — used by realtime,
+                    history retry, tools
+  random.ts         NEW: randInt (single copy)
 ```
 
-### 3.5 New: `auth_codes`
+Ownership rules after refactor:
+- `crawl_state.oldestMid`: written only via `advanceOldestMid` (min-guarded);
+  callers: history-walk consumers. Viewer keeps *reading* it.
+- `lastPollAt`: written only by poll-source ingests (P9).
+- Account identity: `RuntimeAccount.id` becomes read-mostly; the post-login UID
+  is returned, not mutated in (P8) — supervisor API unchanged.
+
+## 6. Affected files
+
+| Area | Files |
+|------|-------|
+| New | `src/weibo/history-walk.ts`, `src/utils/backoff.ts`, `src/utils/random.ts`, tests |
+| Modified | `src/weibo/gateway.ts`, `src/services/collector/history.ts`, `src/services/collector/messages.ts`, `src/services/collector-service.ts`, `src/services/collector/session.ts`, `src/viewer/services/weibo/client.ts`, `src/tools/history-crawl.ts`, `src/db/repo/*groups*` (advanceOldestMid), `package.json` |
+| Deleted | `src/tools/history-crawler.ts` |
+| Untouched | supervisor, fid-queue, onboarding (except P14 guard), realtime internals, normalizer/classifier/persist, notify/matcher pipeline |
+
+## 7. Phased implementation checklist
+
+### Phase 0 — Characterization tests (no production code changes)
+- [ ] 0.1 Fake `WeiboGateway` test double (scripted pages, malformed responses, errors).
+- [ ] 0.2 `runHistoryJobQuantum` tests via `createTestDatabase()`: claim→page→release, retry backoff, max-attempts failure, cancel, catch-up target-reached + gap seal, count-30 retry, stale-cursor clamp.
+- [ ] 0.3 `LatestScheduler` tests: dedup while running, pending re-run, triggerAll refresh.
+- [ ] 0.4 `fid-queue` tests: dedup/merge, cap shedding, drain deadline.
+- [ ] 0.5 Ingest policy matrix test: every `IngestSource` → expected `alertEligible` + outbox rows.
+- [ ] 0.6 Viewer client tests capturing *current* behavior (including the P4 bug, marked as such).
+
+### Phase 1 — Shared primitives (pure moves, behavior identical)
+- [ ] 1.1 `src/utils/random.ts` (`randInt`), `src/utils/backoff.ts` (`expBackoffMs`); replace the 3 rand copies and 4 inline backoff formulas; delete tool-local sleep loops in favor of `sleepInterruptibly`.
+- [ ] 1.2 `src/weibo/history-walk.ts`: `fetchHistoryPage` with the count-30 retry; adopt in `runHistoryJobQuantum` + `crawlHistory` (assert parity with Phase 0 tests).
+
+### Phase 2 — One transport, honest errors
+- [ ] 2.1 `createCookieWeiboGateway(db, accountId)` in `weibo/gateway.ts` reusing the viewer's cookie-header logic; validates like `queryGroupMessages` (throws `WeiboApiError`).
+- [ ] 2.2 Viewer `syncLatest`/`fetchOlder` use it; auth failure → thrown error → HTTP error response, never `exhausted: true`. Update Phase-0 characterization tests to the *fixed* behavior (documented change).
+- [ ] 2.3 Tools: delete dead `!Array.isArray` branches; catch `WeiboApiError('malformed')` → print login instructions and exit(2) immediately.
+
+### Phase 3 — One CLI crawler
+- [ ] 3.1 Merge the two tools into `tools/history-crawl.ts` (keep: DB-cookie injection + auth probe from history-crawl, `state.oldestMid` resume + sample logging from history-crawler; build on history-walk).
+- [ ] 3.2 Acquire the account lease before launching the browser; refuse with a clear message if the collector holds it (env override `--steal-lease` deliberately NOT provided).
+- [ ] 3.3 Delete `tools/history-crawler.ts`; point both npm scripts (`history`, `history:full`) at the survivor; update HISTORY_CRAWLER.md.
+
+### Phase 4 — State ownership fixes
+- [ ] 4.1 `advanceOldestMid(accountId, groupId, mid)` repo method: only moves the cursor toward older (min); explicit `resetCrawlCursor` for operator resets. Migrate all 5 writers.
+- [ ] 4.2 `lastPollAt` stamped only for `realtime`/`latest-poll` sources (P9).
+- [ ] 4.3 Fix `--once` (P1): pass a real stop signal; one full pass = startup sync + gap-fill init + history crawl (bounded by `historyScrollPages`) + one `pollLatest` per group, then return. Add a regression test with fake gateway.
+- [ ] 4.4 Stop mutating `account.id` (P8): `syncAccountProfile` returns the UID; worker uses a local `effectiveId`; supervisor untouched.
+
+### Phase 5 — Hygiene (each independently droppable)
+- [ ] 5.1 Resolve group name via a single `getGroup(accountId, groupId)` lookup in the quantum (P11).
+- [ ] 5.2 Consolidate realtime restart policy: outer worker delegates backoff to `expBackoffMs`; document which loop owns reconnect vs page recovery (P13).
+- [ ] 5.3 Onboarding guard (P14): skip the `rm`/`rename` swap if the target account's lease is currently held; mark session failed with a clear message instead.
+
+## 8. Testing strategy
+
+- Framework: `node:test` + `createTestDatabase()` (existing house pattern),
+  `npm test` (serial, dot reporter) + `npm run typecheck` after every phase.
+- Phase 0 tests are the contract: Phases 1–3 must pass them **unchanged**
+  (except the two explicitly documented behavior fixes: P3 fast-exit and P4
+  viewer auth errors, whose tests are updated in the same commit as the fix).
+- New seams (history-walk, cookie gateway, backoff) get direct unit tests with
+  the fake gateway; no Playwright/browser needed anywhere in the suite.
+- Manual smoke after Phase 3/4 (operator step, documented in PR): `npm run
+  collector:once` against a scratch DB; one CLI crawl page against a test
+  group; viewer "load older" with expired cookies shows an auth error.
+
+## 9. Rollback / risk notes
+
+- Every phase is an independent, behavior-preserving commit; revert any single
+  phase without touching the others. Phases 0–1 are pure additions/moves.
+- **Riskiest items:** 4.1 (a min-guard could block a legitimate operator cursor
+  reset — mitigated by the explicit `resetCrawlCursor` path) and 4.3 (`--once`
+  is currently a no-op, so *any* fix changes observable behavior; the chosen
+  semantics are an assumption, see below).
+- Tool deletion (3.3) keeps both npm script names, so operator muscle memory
+  and cron entries keep working.
+- The Weibo API itself is unversioned/undocumented; the fake-gateway tests
+  encode our current assumptions, and `WeiboApiError('malformed')` remains the
+  tripwire when Weibo changes shape.
+- The notification-system changes (see `task.notify.md`) are complete but
+  uncommitted in the working tree; commit or land them before starting this
+  plan, and re-run the ingest policy matrix test after any merge — 
+  `src/services/collector/messages.ts` (alert outbox) is shared ground.
+
+## 10. Assumptions (made per instruction, flag if wrong)
+
+1. **`--once` is supposed to collect** (login → sync → history pages →one
+   latest poll → exit); the script names `collector:latest`/`scrape:once`
+   support this. If it was intentionally reduced to "login/session refresh
+   only", change 4.3 to just document that and rename the scripts.
+2. **`tools/history-crawl.ts` is the keeper** (it has the newer DB-cookie
+   bootstrap and auth probe); `history-crawler.ts`'s better resume semantics
+   and sample logging are folded in rather than kept as a second binary.
+3. Viewer "fetch older" returning an HTTP error (instead of a silent
+   `exhausted`) on expired cookies is acceptable UX — the frontend already
+   displays thrown route errors.
+4. No second consumer of `crawl_state.lastPollAt` depends on backfills
+   refreshing it (grep found only UI/status readers).
+
+## 11. Codex/GPT execution prompt
 
 ```
-id serial PK,
-code text NOT NULL UNIQUE,              -- 8-char A-Z2-9, generated server-side only
-level text NOT NULL DEFAULT 'admin',    -- level granted on redemption
-note text NOT NULL DEFAULT '',
-max_uses int NOT NULL DEFAULT 1, used_count int NOT NULL DEFAULT 0,
-expires_at int NOT NULL,                -- default now + 24h
-created_by text NOT NULL DEFAULT 'admin',
-created_at int NOT NULL
+Read task.md in the repo root (this crawler refactor plan). Execute Phases 0–5
+in order. The design decisions are final — do not re-evaluate them.
+
+Rules:
+- Phase 0 (characterization tests) must be committed and fully green before any
+  production code changes. Run: npm test && npm run typecheck.
+- Phases 1–3 must not change observable behavior except the two documented
+  fixes (§7 items 2.2 and 2.3); the Phase 0 tests are the contract — if one
+  must change outside those two items, stop and report instead of adapting it.
+- Follow house conventions: node:test + createTestDatabase(), pino child
+  loggers, no Playwright types in pure logic modules (keep the WeiboGateway
+  boundary), .js import suffixes, existing schema style for any repo methods.
+- Never log cookies, tokens, or auth material (mind syncAccountCookies paths).
+- Preserve all anti-bot pacing values exactly.
+- Check off items in task.md as you complete them; if you must deviate, amend
+  the plan section and note why.
+- Commit per phase with a summary of tests run and their pass/fail counts.
+
+Report at the end: completed/incomplete items per phase, files
+created/modified/deleted per item, final test output, behavior changes shipped
+(must be exactly: --once fix, viewer auth errors, tool fast-exit, cursor
+monotonic guard, lastPollAt sources), and any deviations.
 ```
-
-Redemptions are recorded as `activity_logs` rows (kind='auth') + the `auth_code_id` on the
-grant; no separate redemption table.
-
-### 3.6 New: `monitor_rules` — replaces `telegram_routes`
-
-**Design decision: one rule = one target chat.** Isolation, per-chat command editing, and
-per-chat stats all fall out naturally. "Same rule in 10 chats" is handled by batch-create in
-the admin UI, not by fan-out lists.
-
-```
-id serial PK,
-platform text NOT NULL, channel_config_id int NOT NULL,
-target_id int NOT NULL REFERENCES push_targets(id) ON DELETE CASCADE,
-name text NOT NULL DEFAULT '',
-keywords jsonb NOT NULL DEFAULT '[]',       -- string[]
-match_type text NOT NULL DEFAULT 'contains',-- 'contains' | 'exact' | 'regex'
-source_accounts jsonb NOT NULL DEFAULT '[]',-- weibo account_ids ([] = all)
-source_groups jsonb NOT NULL DEFAULT '[]',  -- weibo group_ids ([] = all)  ← ids, not names (fixes name-match fragility in telegram-routing.ts:85)
-source_sender_uids jsonb NOT NULL DEFAULT '[]',
-source_sender_names jsonb NOT NULL DEFAULT '[]',
-template text NOT NULL DEFAULT '',
-push_strategy jsonb NOT NULL DEFAULT '{}',  -- { throttleSec?, silentFrom?, silentTo?, maxPerHour? }
-enabled int NOT NULL DEFAULT 1,
-created_by text NOT NULL DEFAULT 'admin',   -- 'admin' | 'tg:<user_id>' | 'dc:<user_id>'
-created_at int NOT NULL, updated_at int NOT NULL
-INDEX (platform, channel_config_id, enabled), INDEX (target_id)
-```
-
-### 3.7 New: `rule_hits` (successor of `keyword_hits`, rule-scoped)
-
-```
-id serial PK, rule_id int NOT NULL REFERENCES monitor_rules(id) ON DELETE CASCADE,
-account_id/group_id/message_id text NOT NULL (FK → messages, cascade like keyword_hits),
-matched_keyword text NOT NULL DEFAULT '',   -- '' for sender-only rules
-message_time int, sender_uid text, sender_name text, created_at int NOT NULL,
-UNIQUE (rule_id, account_id, group_id, message_id, matched_keyword)
-```
-
-### 3.8 New: `push_jobs` (successor of `telegram_jobs`, platform-tagged)
-
-Same lifecycle columns as `telegram_jobs` (`status/attempts/next_retry_at/last_error/
-claimed_at/sent_at`, claim query pattern from `src/db/repo/telegram.ts`), plus:
-
-```
-platform text NOT NULL, channel_config_id int NOT NULL,
-rule_id int REFERENCES monitor_rules(id) ON DELETE SET NULL,
-target_chat text NOT NULL, rule_hit_ids int[] NOT NULL DEFAULT [],
-alert_json text NOT NULL, template text,
-UNIQUE (alert_event_id, rule_id, target_chat)
-```
-
-### 3.9 New: `activity_logs`
-
-```
-id serial PK,
-kind text NOT NULL,        -- 'auth' | 'command' | 'config' | 'delivery'
-platform text NOT NULL DEFAULT '', channel_config_id int NOT NULL DEFAULT 0,
-chat_id text NOT NULL DEFAULT '', user_id text NOT NULL DEFAULT '',
-action text NOT NULL,      -- e.g. 'auth.redeem.ok', 'cmd./addkeyword', 'rule.update', 'push.failed'
-detail_json jsonb NOT NULL DEFAULT '{}',
-created_at int NOT NULL,
-INDEX (kind, created_at DESC), INDEX (chat_id, created_at DESC)
-```
-
-Retention: prune > 90 days in the matcher's reconcile loop (cheap, no new process).
-
-### 3.10 Legacy data migration (part of migration 0017 + a script)
-
-Script `scripts/migrate-routes-to-rules.ts` (idempotent, dry-run flag):
-
-1. For each `telegram_routes` row × each resolved line of `target_chats`
-   (via `resolveTargets`, `src/services/telegram/targets.ts:74`): upsert `push_targets`
-   (source='manual'), create one `monitor_rules` row copying keywords/filters/template.
-   `filter_groups` names are mapped to group ids via the `groups` table; unmappable names go
-   to a report file for manual fixup, and the rule is still created with that filter kept
-   empty + flagged in `name` (`[需检查]` prefix).
-2. Global `keyword_alerts` are **appended into every migrated rule's** keyword list
-   (preserves behavior — union semantics — while ending global leakage).
-3. `telegram_bots.admin_chat_ids` entries → `whitelist_grants` rows: numeric ids become
-   chat-level entries with level 'admin', `@usernames` become user grants with
-   `chat_id=''`→ skipped + reported (usernames can't be resolved offline; admin re-adds or
-   the user re-verifies via /start).
-4. Old tables (`telegram_routes`, `keyword_alerts`, `keyword_hits`,
-   `keyword_hit_deliveries`, `telegram_jobs`) are **kept read-only** until Phase 3 cleanup;
-   matcher/worker simply stop writing to them after cutover.
-
----
-
-## 4. Authentication flows
-
-### 4.1 Telegram
-
-**Private chat:** user sends `/start` → bot registers/updates `push_targets`
-(source='bot', chat_type='user') → replies asking for an auth code (「请发送后台生成的授权码
-完成绑定」) → user sends the 8-char code as a plain message → `notify/auth.ts` verifies
-(exists, not expired, used_count < max_uses, atomically increments) → creates
-`whitelist_grants` (chat=user DM, user_id=sender, level=code.level, source='bot',
-verified_at=now) → replies 「✅ 绑定成功，当前权限：admin」。
-
-**Group:** bot added to group; a member sends `/start` (or `/bind`) → same flow, but the
-code must be sent **in DM to the bot** (never in the group — codes are secrets); the DM
-verify handler detects a pending group-bind session… **No sessions** (house rule): instead
-the code message in DM is `/bind <code> <group指示>`? — Simpler, stateless design used here:
-member runs `/bind <code>` **directly in the group**, and the bot immediately deletes the
-member's message (`deleteMessage`, requires the bot to be group admin; if deletion fails,
-warn that the code is now burned and it counts as used). On success: grant row for
-(chat=group, user=sender), reply 「✅ 本群已加入白名单（操作者：@user，权限：admin）」.
-Document both in `/help`; DM `/bind <code>` binds the DM itself.
-
-**Channel:** bots can't read channel DMs and channel posts have no sender. Flow: admin adds
-bot as channel admin → posts `/bind <code>` **as a channel post** → bot (channel admins'
-posts arrive as `channel_post` updates) verifies and grants (chat=channel,
-user_id='', chat-level entry) → posts 「✅ 本频道已加入白名单」 and deletes the code post.
-
-**Unverified chats:** commands other than `/start`, `/bind`, `/help`, `/status` (sanitized)
-get 「⛔ 本会话未验证，发送 /start 开始绑定」.
-
-### 4.2 Discord
-
-`/bind code:<code>` slash command (options are not echoed to the channel — inherently
-safer than Telegram group flow). In DM → binds the user DM; in guild channel (requires the
-invoker to have Manage Server or Administrator permission in that guild) → binds that
-channel. Grant rows identical in shape (`platform='discord'`).
-
-### 4.3 Permission model (single source of truth: `notify/auth.ts`)
-
-| Level | Capabilities |
-|---|---|
-| `owner` | everything admin can + manage grants in this chat (`/grant`, `/revoke`), delete rules created by others |
-| `admin` | create/edit/delete/enable/disable this chat's monitor rules, edit push strategy |
-| `viewer` | read-only queries: `/rules`, `/stats`, `/recent` (sanitized) |
-| unauthorized (no row) | `/start`, `/bind`, `/help`, `/status` (counts only, no config values) |
-
-Resolution: `getPermission(platform, channelConfigId, chatId, userId)` = max(user grant in
-this chat, chat-level entry's default level *for read-only capabilities only* — a chat-level
-'admin' entry does **not** make every group member an admin; write actions always require a
-user-specific grant). Admin-UI actions run as implicit `owner`.
-
-Sensitive-data rule: in-chat replies never include bot tokens, proxy credentials, other
-chats' rules, or auth codes. Command handlers only ever query scoped to their own
-`(platform, channelConfigId, chatId)`.
-
----
-
-## 5. Command interaction (both platforms, shared core)
-
-Commands (Telegram `/x`, Discord slash `/x`), all funneling through `commands-core.ts`:
-
-| Command | Min level | Behavior |
-|---|---|---|
-| `/start`, `/help` | — | onboarding / command list per current level |
-| `/bind <code>` | — | §4 auth flow |
-| `/status` | — | counts only (rules on/off, today's pushes for THIS chat) |
-| `/rules` | viewer | list this chat's rules (inline keyboard cards — reuse the stateless `sr:<id>:<field>` pattern already shipped in `commands.ts`) |
-| `/addrule <keywords…>` | admin | create rule for this chat (defaults: contains, all sources) |
-| `/delrule <id>` | admin | delete (only rules belonging to this chat) |
-| `/setrule <id> <field> <value>` | admin | edit keywords/matchtype/sources/template/strategy — port of existing `/setroute` incl. `-` clear sentinel and previous-value echo |
-| `/mute <id>` / `/unmute <id>` | admin | toggle rule |
-| `/stats [7d]` | viewer | hit/push counts for this chat |
-| `/recent [n]` | viewer | last n pushes to this chat (content snippets only) |
-| `/grant @user <level>` / `/revoke @user` | owner | manage this chat's grants |
-
-Every executed command writes an `activity_logs` row (kind='command'). Keep the existing
-hard rules: **no session middleware / Scenes** — callback data + ForceReply prompt text
-carry all state; callback handlers re-check permission (`ctx.from` is present).
-
----
-
-## 6. Backend admin pages (viewer UI)
-
-Follow the existing admin design language (Reading Room 方案 D paper/ink/cinnabar) and
-current component conventions in `frontend/src/admin/telegram/`. New/expanded tabs under
-the admin app:
-
-1. **通知渠道 (Channels)** — two sections, Telegram bots & Discord configs. Card per
-   channel: label, masked token, enabled toggle, proxy, api_root/api_base, default target,
-   remarks, "测试连接" (existing `/test` pattern, `viewer/routes/telegram.ts:93`),
-   live poller status.
-2. **推送目标 (Targets)** — table of `push_targets` filtered by platform/channel. The
-   requirement's Enter-to-add input: a single text field accepting `@name` / `t.me/...` /
-   numeric id / discord link, Enter appends a chip-row (client-side parse via the shared
-   `targets.ts` resolver for instant warnings — it's already imported by the UI today);
-   rows editable/deletable/toggleable, columns per §3.3 incl. source badge (手动/自动).
-3. **白名单 (Whitelist)** — `whitelist_grants` CRUD: filter by platform/channel/chat,
-   change level, enable/disable, delete; "生成授权码" dialog (level, note, expiry,
-   max uses) with one-time display of the code; drill-down panel per chat showing its
-   rules, recent pushes, recent auth/command logs (links into tabs 4/5).
-4. **监控规则 (Rules)** — `monitor_rules` table: filters (platform, channel, chat, keyword
-   substring, enabled), hit count column (from `rule_hits`), batch enable/disable/delete
-   (checkbox rows), batch import (CSV/JSON textarea → preview → create), edit drawer with
-   keyword chips, match-type select, weibo source pickers (accounts/groups from existing
-   admin data), template editor with preview, push-strategy fields.
-5. **统计与日志 (Stats & Logs)** — per-bot / per-chat / per-rule / per-keyword push & hit
-   counts, success rate (from `push_jobs` statuses), failure list, and three log streams
-   from `activity_logs` (推送 / 认证 / 命令), each with time-range + chat filters.
-
----
-
-## 7. API design (all under authenticated `/api/admin/*`)
-
-Admin auth (Phase 1, deliberately minimal): `ADMIN_TOKEN` in config; viewer adds a global
-`onRequest` hook on `/api/admin/*` checking `Authorization: Bearer` or a signed session
-cookie set by `POST /api/admin/login`. UI gets a login screen. (Full user accounts are out
-of scope; single-operator tool.)
-
-```
-POST   /api/admin/login                       {token} → session cookie
-GET|POST /api/admin/channels?platform=        list/create telegram bot or discord config
-PATCH|DELETE /api/admin/channels/:platform/:id
-POST   /api/admin/channels/:platform/:id/test
-
-GET|POST /api/admin/targets?platform&channelId&enabled&q
-PATCH|DELETE /api/admin/targets/:id
-POST   /api/admin/targets/parse               {lines[]} → resolved preview (shared resolver)
-
-GET|POST /api/admin/whitelist?platform&channelId&chatId&level
-PATCH|DELETE /api/admin/whitelist/:id
-GET    /api/admin/whitelist/:id/overview      linked rules + recent pushes + recent logs
-
-GET|POST /api/admin/auth-codes                list (code masked after creation) / create
-DELETE /api/admin/auth-codes/:id              revoke (sets expires_at=now)
-
-GET|POST /api/admin/rules?platform&channelId&targetId&q&enabled&page
-PATCH|DELETE /api/admin/rules/:id
-POST   /api/admin/rules/batch                 {action:'enable'|'disable'|'delete', ids[]}
-POST   /api/admin/rules/import                {rows[]} → per-row result
-GET    /api/admin/rules/:id/hits?limit
-
-GET    /api/admin/stats/overview?from&to      totals per platform/channel
-GET    /api/admin/stats/by-chat | by-rule | by-keyword ?from&to&platform&channelId
-GET    /api/admin/push-jobs?status&platform&channelId&limit   (replaces telegram-jobs)
-GET    /api/admin/activity-logs?kind&chatId&from&to&limit
-```
-
-Existing `/api/admin/telegram-*` endpoints stay as thin aliases until the frontend is
-migrated, then are removed (Phase 3).
-
----
-
-## 8. Push, statistics & logging design
-
-- **Matcher change** (`matcher-service.ts`): route cache → rule cache keyed by
-  `(platform, channelConfigId)`; for each claimed `alert_event`, evaluate all enabled rules
-  via `notify/rules.ts`; per match: insert `rule_hits`, insert one `push_jobs` row
-  (unique-on-conflict-ignore keeps idempotency); apply `push_strategy` throttling at job
-  creation (check last sent time per rule via a small in-memory map + `push_jobs` query).
-- **Regex safety:** compile once per cache refresh; reject patterns > 200 chars at write
-  time; wrap execution and auto-disable a rule (+ activity log) after 3 evaluation errors.
-- **Workers**: claim `push_jobs` by platform; on send, update job status (existing
-  sent/dead/retry logic ports over 1:1) and write `activity_logs` kind='delivery' only on
-  failure (successes are queryable from `push_jobs`, don't double-store).
-- **Stats**: computed live from `push_jobs` + `rule_hits` with indexed queries; if volume
-  grows, Phase 3 adds a `stats_daily` rollup filled by the matcher reconcile loop —
-  don't build it before it's needed.
-
----
-
-## 9. What is deliberately NOT changing
-
-- Collector, Weibo ingestion, messages/groups/users schema, history jobs: untouched.
-- `alert_events` outbox contract: unchanged (matcher stays the only consumer).
-- Stateless command UX (no Scenes), Chinese house style for bot replies.
-- Deploy story: same `npm run <service>` entries; discord-worker added as
-  `src/app/discord-worker.ts` + docker-compose service in Phase 2.
-
----
-
-## 10. Guardrails for implementing AIs
-
-- **Never log or echo bot tokens, proxy passwords, or auth codes** (mask like
-  `viewer/routes/telegram.ts:15`). Auth codes are displayed exactly once at creation.
-- Migrations are **additive only** until Phase 3; legacy tables are frozen, not dropped.
-  Every phase must leave the system runnable with the *previous* frontend.
-- The migration script must be idempotent and support `--dry-run` printing a diff report.
-- All new command handlers: permission check FIRST, scoped queries ONLY
-  (`platform + channelConfigId + chatId` in every WHERE), audit log LAST.
-- Keep command cores pure (no Telegraf/discord.js types) — mirror `telegram/commands.ts`.
-- Tests: `node:test` + `createTestDatabase()` (`src/db/testing.ts`); every new repo
-  function and every pure command/rule/auth function gets coverage; port the existing
-  routing tests (`telegram-routing.test.ts`) to the rule engine.
-- Frontend: follow existing i18n coverage (commit `0f1d5c9` completed admin i18n — new
-  strings must land in both locales), e2e specs live in `frontend/e2e/`.
-
----
-
-## 11. Go rewrite evaluation — recommendation: NO
-
-| Perspective | Assessment |
-|---|---|
-| Current language sufficiency | Node/TS handles the load: alerts are low-QPS (Weibo group chat volume), delivery is I/O-bound. No CPU-bound work in the worker. |
-| Long-poll stability | Telegraf pollers have run per-bot with isolated failure domains (`bot.catch`, per-bot start/stop at `telegram-worker-service.ts:110-133`); webhook mode isn't needed for this deployment (no public ingress requirement). |
-| Multi-bot concurrency | Already concurrent: N pollers + shared send loop in one event loop; tens of bots is trivial for Node. Go's concurrency advantage is irrelevant at this scale. |
-| Proxy support | Per-bot http/socks5 agents already work (`telegram/proxy.ts`); Discord equally solvable in Node (undici ProxyAgent + ws agent). |
-| Deployment | A Go service adds a second toolchain, second CI path, second config loader, and duplicates the Drizzle schema as hand-written SQL — the single biggest ongoing cost. |
-| Backend integration | Everything integrates through PG today; a Go worker could too, but shared TypeScript types (`src/types.ts`) between worker/viewer/frontend would be lost. |
-| Process split | Already split — telegram-worker is an independent process. Independence goals are met without changing language. |
-| Message queue | Not needed: `alert_events`/`push_jobs` with claim + lease + retry IS a durable queue with exactly the delivery semantics required. Adding Kafka/RabbitMQ adds ops burden for zero functional gain. |
-| When to revisit | Only if bot count grows to hundreds with webhook fan-in, or if a Bot-API-server self-host requires long-lived high-throughput connections Node can't sustain — neither is on the horizon. |
-
----
-
-## 12. Phased implementation plan
-
-### Phase 1 — Minimum available version (Telegram-only, new model live)
-
-Goal: per-chat rules, target registry, whitelist + `/start` auth, authenticated admin API.
-
-- [x] 1.1 Migration 0017: extend `telegram_bots` (§3.1); create `push_targets`,
-      `whitelist_grants`, `auth_codes`, `monitor_rules`, `rule_hits`, `push_jobs`,
-      `activity_logs` (§3.3–3.9). Drizzle schema + generated SQL.
-- [x] 1.2 Repos: `src/db/repo/targets.ts`, `whitelist.ts`, `rules.ts`, `activity.ts`;
-      extend `telegram.ts` for new bot columns. Unit tests per repo.
-- [x] 1.3 `src/notify/` core: `rules.ts` (match engine w/ contains/exact/regex + source
-      filters; port + extend `telegram-routing.ts` logic and tests), `auth.ts`
-      (codes, grants, `getPermission`), `render.ts` (move from `telegram-notifier.ts`).
-- [x] 1.4 Migration script `scripts/migrate-routes-to-rules.ts` (§3.10) + dry-run report.
-- [x] 1.5 Matcher cutover: evaluate `monitor_rules` → `push_jobs` (+`rule_hits`);
-      stop writing legacy tables. Feature flag `MATCHER_LEGACY_ROUTES=1` to fall back.
-- [x] 1.6 Telegram worker: claim `push_jobs` (platform='telegram'); pass `apiRoot` into
-      Telegraf + notifier `Telegram` client; back-fill target metadata on send.
-- [x] 1.7 Auth flow in worker: `/start`, `/bind <code>` (DM/group/channel per §4.1),
-      group code-message deletion, activity logging.
-- [x] 1.8 Command surface rebase: existing commands re-scoped from bot-level to chat-level
-      rules via `commands-core.ts`; permission gating by `getPermission` replaces
-      `parseAdminAllowlist` (allowlist kept as emergency override via env only).
-- [x] 1.9 Viewer: admin auth (`ADMIN_TOKEN` + login route + onRequest hook + UI login);
-      new routes: targets (+parse preview), whitelist, auth-codes, rules (CRUD only),
-      push-jobs list.
-- [x] 1.10 Frontend: 通知渠道 (extend TelegramConfig with api_root/remarks/default target),
-      推送目标 (Enter-to-add chips), 白名单, 监控规则 (list/create/edit/toggle/delete).
-- [x] 1.11 Run migration on staging data; verify parity: replay N recent alert_events
-      through old & new matcher, diff produced (bot, target, content) tuples.
-- [x] 1.12 Update README architecture section + this file's checkboxes.
-
-Phase 1 implementation note: verification used `config.example.yaml` against the local
-PostgreSQL instance because the Docker config hostname `postgres` was not resolvable from
-this execution environment. The route-to-rule migration was first run with `--dry-run`,
-then applied idempotently to that local database, and parity was verified with
-`scripts/verify-matcher-parity.ts --limit=20` (`diffs=0`).
-
-### Phase 2 — Discord + full permission/rule parity
-
-- [x] 2.1 `discord_configs` migration + repo + channels API/UI section.
-- [x] 2.2 `src/services/discord/` provider: discord.js v14, REST + gateway proxy agents,
-      custom `api_base`; `src/app/discord-worker.ts` + docker-compose entry.
-- [x] 2.3 Slash-command registration per config; `/bind`, `/rules`, `/addrule`, `/setrule`,
-      `/mute`, `/stats`, `/recent`, `/grant` wired to `commands-core.ts`.
-- [x] 2.4 Discord targets in registry/UI (channel links, guild metadata back-fill).
-- [x] 2.5 Matcher: no change needed (platform-tagged rules/jobs already) — verify with
-      discord rules end-to-end.
-- [x] 2.6 Owner-level commands + `/grant`/`/revoke` on both platforms; push_strategy
-      (throttle/silent hours) enforcement in matcher.
-- [x] 2.7 e2e: admin flows for discord config + whitelist; command-core tests for
-      permission matrix (owner/admin/viewer/unauthorized × each command).
-
-Phase 2 implementation note: `discord.js` was added to `package.json`, but
-`npm install --package-lock-only --ignore-scripts` could not update
-`package-lock.json` in this environment because registry access was denied
-(`connect EPERM` to registry.npmjs.org). The worker imports `discord.js`
-dynamically so local tests can still run without the package present; deployment
-must refresh the lockfile in a network-enabled environment before `npm ci`.
-
-### Phase 3 — Stats, batch ops, cleanup
-
-- [ ] 3.1 Stats API + 统计与日志 tab (per-bot/chat/rule/keyword, success rate, failures).
-- [ ] 3.2 Activity log streams UI (push/auth/command) + retention pruning.
-- [ ] 3.3 Rules batch enable/disable/delete + CSV/JSON import with preview.
-- [ ] 3.4 Whitelist drill-down overview endpoint + panel.
-- [ ] 3.5 `stats_daily` rollup **only if** live queries measurably slow (>500 ms).
-- [ ] 3.6 Cleanup migration: drop `telegram_routes`, `keyword_alerts`, `keyword_hits`,
-      `keyword_hit_deliveries`, `telegram_jobs`, deprecated `telegram_bots` columns;
-      remove legacy API aliases + `MATCHER_LEGACY_ROUTES` flag; delete dead code.
-- [ ] 3.7 Docs: README service table + mermaid update, CHANGELOG.
-
-### Verification (every phase)
-
-- `npm test` green; new pure modules covered.
-- Manual: create bot → generate code → `/start` + bind in a real group → add rule via
-  command AND via UI → post matching Weibo message → alert arrives → `/stats` and admin
-  stats agree → unauthorized user's `/addrule` rejected + logged.
-- Migration dry-run diff reviewed before live run; legacy fallback flag verified once.

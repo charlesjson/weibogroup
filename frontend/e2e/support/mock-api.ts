@@ -94,8 +94,6 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       }], total: 1 } });
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
-    if (path === '/api/admin/telegram-routes') return route.fulfill({ json: { routes: [] } });
-    if (path === '/api/admin/telegram-jobs') return route.fulfill({ json: { jobs: [] } });
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
       const mode = request.postDataJSON().mode as 'qr' | 'sms';
       return route.fulfill({ json: { session: {

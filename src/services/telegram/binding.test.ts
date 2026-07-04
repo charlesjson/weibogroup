@@ -12,7 +12,7 @@ describe('telegram auth-code binding', () => {
 
   before(async () => {
     db = await createTestDatabase();
-    const bot = await db.telegram.upsertTelegramBot({ label: 'bind-bot', botToken: 'token', chatId: '' });
+    const bot = await db.telegram.upsertTelegramBot({ label: 'bind-bot', botToken: 'token' });
     botId = bot.id;
   });
 

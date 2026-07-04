@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
+import { buildOverview, successRate } from '../../notify/stats.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
 import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
 import { toProxyConfig } from '../../services/telegram/proxy.js';
@@ -16,10 +17,116 @@ function boolQuery(value: unknown): boolean | undefined {
   return undefined;
 }
 
+function intQuery(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 function normalizeStringArray(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
   if (typeof value === 'string') return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
   return [];
+}
+
+interface RuleImportRowInput {
+  platform?: unknown;
+  channelConfigId?: unknown;
+  channelId?: unknown;
+  targetId?: unknown;
+  chatId?: unknown;
+  name?: unknown;
+  keywords?: unknown;
+  matchType?: unknown;
+  sourceAccounts?: unknown;
+  sourceGroups?: unknown;
+  sourceSenderUids?: unknown;
+  sourceSenderNames?: unknown;
+  template?: unknown;
+  pushStrategy?: unknown;
+  enabled?: unknown;
+}
+
+async function validateImportRows(context: ViewerContext, rows: RuleImportRowInput[]): Promise<Array<{
+  index: number;
+  ok: boolean;
+  platform: string;
+  channelConfigId: number;
+  chatId: string;
+  targetId?: number;
+  name: string;
+  keywords: string[];
+  matchType: string;
+  sourceAccounts: string[];
+  sourceGroups: string[];
+  sourceSenderUids: string[];
+  sourceSenderNames: string[];
+  template: string;
+  pushStrategy: Record<string, unknown>;
+  enabled: boolean;
+  error?: string;
+}>> {
+  const results: Array<{
+    index: number;
+    ok: boolean;
+    platform: string;
+    channelConfigId: number;
+    chatId: string;
+    targetId?: number;
+    name: string;
+    keywords: string[];
+    matchType: string;
+    sourceAccounts: string[];
+    sourceGroups: string[];
+    sourceSenderUids: string[];
+    sourceSenderNames: string[];
+    template: string;
+    pushStrategy: Record<string, unknown>;
+    enabled: boolean;
+    error?: string;
+  }> = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index] || {};
+    const platform = String(row.platform || 'telegram');
+    const channelConfigId = Number(row.channelConfigId ?? row.channelId ?? 0);
+    const requestedTargetId = Number(row.targetId ?? 0);
+    const chatId = String(row.chatId || '').trim();
+    const keywords = normalizeStringArray(row.keywords);
+    const matchType = String(row.matchType || 'contains');
+    const result = {
+      index,
+      ok: false,
+      platform,
+      channelConfigId,
+      chatId,
+      targetId: requestedTargetId > 0 ? requestedTargetId : undefined,
+      name: String(row.name || '').trim(),
+      keywords,
+      matchType,
+      sourceAccounts: normalizeStringArray(row.sourceAccounts),
+      sourceGroups: normalizeStringArray(row.sourceGroups),
+      sourceSenderUids: normalizeStringArray(row.sourceSenderUids),
+      sourceSenderNames: normalizeStringArray(row.sourceSenderNames),
+      template: String(row.template || ''),
+      pushStrategy: typeof row.pushStrategy === 'object' && row.pushStrategy ? row.pushStrategy as Record<string, unknown> : {},
+      enabled: row.enabled !== false && row.enabled !== 0 && row.enabled !== '0',
+      error: undefined as string | undefined,
+    };
+    if (!['telegram', 'discord'].includes(platform)) result.error = '不支持的平台';
+    else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0) result.error = '缺少 channelConfigId';
+    else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
+    else if (keywords.length === 0) result.error = '至少需要一个关键词';
+    else if (!['contains', 'exact', 'regex'].includes(matchType)) result.error = 'matchType 只能是 contains / exact / regex';
+    if (!result.error && !result.targetId) {
+      const targets = await context.db.targets.listTargets({ platform, channelConfigId, q: chatId });
+      const target = targets.find((entry) => entry.chatId === chatId);
+      if (!target) result.error = '未找到匹配的推送目标';
+      else result.targetId = target.id;
+    }
+    result.ok = !result.error;
+    results.push(result);
+  }
+  return results;
 }
 
 function maskSecret(value: string): string {
@@ -100,7 +207,6 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const result = await context.db.telegram.upsertTelegramBot({
       label: String(body.label || 'Bot'),
       botToken: String(body.botToken || ''),
-      chatId: String(body.chatId || ''),
       enabled: body.enabled !== false,
       proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
       proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
@@ -144,7 +250,6 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       id,
       label: body.label !== undefined ? String(body.label) : 'Bot',
       botToken: body.botToken !== undefined ? String(body.botToken) : '',
-      chatId: body.chatId !== undefined ? String(body.chatId) : undefined,
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
       proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
       proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
@@ -354,8 +459,96 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.post('/api/admin/rules/import', async () => ({ ok: true, results: [] }));
-  app.get('/api/admin/rules/:id/hits', async (request) => ({ hits: [], ruleId: Number((request.params as Record<string, string>).id) }));
+  app.post('/api/admin/rules/import', async (request, reply) => {
+    const body = request.body as { rows?: RuleImportRowInput[]; apply?: boolean };
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    const results = await validateImportRows(context, rows);
+    if (body.apply) {
+      const invalid = results.find((row) => !row.ok || !row.targetId);
+      if (invalid) return reply.code(400).send({ ok: false, error: '导入预检失败', results });
+      for (const row of results) {
+        await context.db.rules.createRule({
+          platform: row.platform,
+          channelConfigId: row.channelConfigId,
+          targetId: row.targetId!,
+          name: row.name,
+          keywords: row.keywords,
+          matchType: row.matchType as any,
+          sourceAccounts: row.sourceAccounts,
+          sourceGroups: row.sourceGroups,
+          sourceSenderUids: row.sourceSenderUids,
+          sourceSenderNames: row.sourceSenderNames,
+          template: row.template,
+          pushStrategy: row.pushStrategy,
+          enabled: row.enabled,
+          createdBy: 'admin',
+        });
+      }
+    }
+    return { ok: true, applied: Boolean(body.apply), results };
+  });
+  app.get('/api/admin/rules/:id/hits', async (request) => {
+    const q = (request.query || {}) as Record<string, unknown>;
+    const limit = Math.min(100, Math.max(1, Number(q.limit || 20)));
+    return {
+      hits: await context.db.rules.listRuleHitsForAdmin(Number((request.params as Record<string, string>).id), limit),
+      ruleId: Number((request.params as Record<string, string>).id),
+    };
+  });
+
+  app.get('/api/admin/stats/overview', async (request) => {
+    const q = (request.query || {}) as Record<string, unknown>;
+    const filters = {
+      from: intQuery(q.from),
+      to: intQuery(q.to),
+      platform: q.platform ? String(q.platform) : undefined,
+      channelConfigId: intQuery(q.channelId),
+      chatId: q.chatId ? String(q.chatId) : undefined,
+    };
+    const [chats, rules, keywords, failures] = await Promise.all([
+      context.db.rules.listChatStats(filters),
+      context.db.rules.listRuleStats(filters),
+      context.db.rules.listKeywordStats(filters),
+      context.db.rules.listRecentPushFailures({ ...filters, limit: 20 }),
+    ]);
+    return { ...buildOverview({ chats, rules, keywords }), failures };
+  });
+
+  app.get('/api/admin/stats/by-chat', async (request) => {
+    const q = (request.query || {}) as Record<string, unknown>;
+    const rows = await context.db.rules.listChatStats({
+      from: intQuery(q.from),
+      to: intQuery(q.to),
+      platform: q.platform ? String(q.platform) : undefined,
+      channelConfigId: intQuery(q.channelId),
+      chatId: q.chatId ? String(q.chatId) : undefined,
+    });
+    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+  });
+
+  app.get('/api/admin/stats/by-rule', async (request) => {
+    const q = (request.query || {}) as Record<string, unknown>;
+    const rows = await context.db.rules.listRuleStats({
+      from: intQuery(q.from),
+      to: intQuery(q.to),
+      platform: q.platform ? String(q.platform) : undefined,
+      channelConfigId: intQuery(q.channelId),
+      chatId: q.chatId ? String(q.chatId) : undefined,
+    });
+    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+  });
+
+  app.get('/api/admin/stats/by-keyword', async (request) => {
+    const q = (request.query || {}) as Record<string, unknown>;
+    const rows = await context.db.rules.listKeywordStats({
+      from: intQuery(q.from),
+      to: intQuery(q.to),
+      platform: q.platform ? String(q.platform) : undefined,
+      channelConfigId: intQuery(q.channelId),
+      chatId: q.chatId ? String(q.chatId) : undefined,
+    });
+    return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
+  });
 
   app.get('/api/admin/push-jobs', async (request) => {
     const q = (request.query || {}) as Record<string, unknown>;

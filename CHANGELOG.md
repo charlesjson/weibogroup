@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-04]
+
+### Added
+
+- **Discord notification worker and shared command parity.** Discord now mirrors the
+  Telegram worker structure: shared `src/notify/` command/auth core, slash-command
+  registration, scoped permission checks, target metadata backfill, and `push_jobs`
+  delivery with the same retry/dead handling.
+- **Notification stats + logs center.** The admin notification panel now exposes
+  per-channel / per-chat / per-rule / per-keyword stats, success-rate summaries,
+  failure lists, whitelist drill-downs, and activity log streams backed by live
+  `push_jobs` + `rule_hits` queries.
+- **Rule batch operations and import preview.** Admins can batch enable/disable/delete
+  rules and preview/apply CSV or JSON imports before rows are created.
+- **Cleanup migration `0019_notify_cleanup_phase3.sql`.** The irreversible Phase 3
+  migration drops legacy notification tables and deprecated `telegram_bots` columns
+  after the new model is fully in use.
+
+### Changed
+
+- **Legacy notification paths removed.** The matcher no longer has a
+  `MATCHER_LEGACY_ROUTES` fallback, the Telegram worker no longer drains
+  `telegram_jobs`, and the legacy `/api/admin/telegram-*` notification aliases were
+  removed in favor of `/api/admin/channels|targets|whitelist|rules|stats|push-jobs`.
+- **Keyword trend stats no longer depend on legacy hit tables.** Admin keyword trend
+  queries now compute directly from stored messages, so the analytics tab stays intact
+  after the legacy notification tables are dropped.
+
+### Notes
+
+- **Phase 3.5 rollup decision:** measured on July 4, 2026 against the local PostgreSQL
+  database: `listChatStats=21.80ms`, `listRuleStats=2.06ms`, `listKeywordStats=1.38ms`.
+  Because all were well below the 500ms threshold, no `stats_daily` rollup was added.
+
 ## [2026-07-01]
 
 ### Added

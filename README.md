@@ -4,13 +4,14 @@ TypeScript + Playwright + PostgreSQL platform for archiving and browsing Weibo g
 
 ## Architecture
 
-The project runs as four main services, with PostgreSQL as the system of record and Redis as an optional realtime event bus:
+The project runs as five main services, with PostgreSQL as the system of record and Redis as an optional realtime event bus:
 
 | Service | Description |
 |---------|-------------|
 | `collector` | Playwright ingestion — logs into Weibo, listens for realtime group updates, backfills history, normalizes messages, writes PostgreSQL |
 | `matcher` | Consumes `alert_events`, evaluates chat-scoped `monitor_rules`, writes `rule_hits` and `push_jobs` |
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
+| `discord-worker` | Maintains Discord gateway clients, registers slash commands, and consumes Discord `push_jobs` for delivery |
 | `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push |
 | `redis` | Optional event bus between collector and viewer. Falls back to DB polling when not configured. |
 | `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
@@ -27,6 +28,7 @@ flowchart LR
         COL["collector<br/>Playwright + ingestion"]
         MAT["matcher<br/>monitor_rules matching"]
         TGW["telegram-worker<br/>Telegram auth + delivery"]
+        DCW["discord-worker<br/>Discord auth + delivery"]
     end
 
     subgraph Storage["Storage"]
@@ -41,6 +43,7 @@ flowchart LR
 
     subgraph Notify["Notification"]
         TG["Telegram"]
+        DC["Discord"]
     end
 
     WB --> COL
@@ -54,7 +57,9 @@ flowchart LR
     MAT -->|"push_jobs / rule_hits"| PG
 
     PG -->|"claim push_jobs where platform=telegram"| TGW
+    PG -->|"claim push_jobs where platform=discord"| DCW
     TGW --> TG
+    DCW --> DC
 
     VIEW -->|"authenticated admin API + read messages / groups / users / jobs / config"| PG
     RD -->|"subscribe realtime events"| VIEW
@@ -69,6 +74,7 @@ src/
 ├── app/                    # Entry points
 │   ├── collector.ts        #   npm run collector
 │   ├── matcher.ts          #   npm run matcher
+│   ├── discord-worker.ts   #   npm run discord-worker
 │   ├── telegram-worker.ts  #   npm run telegram-worker
 │   └── viewer.ts           #   npm run viewer / dev
 ├── config.ts               # Config loading (YAML / JSON)

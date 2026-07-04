@@ -10,7 +10,6 @@ import ExportPanel from './ExportPanel.vue';
 import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
-import KeywordAlertForm from './KeywordAlertForm.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
@@ -25,7 +24,7 @@ const needsLogin = ref(false);
 const adminTokenInput = ref('');
 const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'alerts' | 'telegram';
+type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'telegram';
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'accounts', label: t('admin.tabs.accounts') },
   { id: 'users', label: t('admin.tabs.users') },
@@ -35,7 +34,6 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'wordcloud', label: t('admin.tabs.wordcloud') },
   { id: 'export', label: t('admin.tabs.export') },
   { id: 'jobs', label: t('admin.tabs.jobs') },
-  { id: 'alerts', label: t('admin.tabs.alerts') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
 ]);
 const activeTab = ref<TabId>('accounts');
@@ -338,10 +336,6 @@ watchEffect(() => { document.title = t('admin.title'); });
 
         <div v-else-if="activeTab === 'jobs'" class="users-panel">
           <JobsLog :accounts="accounts" />
-        </div>
-
-        <div v-else-if="activeTab === 'alerts'" class="users-panel">
-          <KeywordAlertForm />
         </div>
 
         <div v-else-if="activeTab === 'telegram'" class="users-panel">

@@ -46,12 +46,66 @@ export interface RuleWithTarget {
   hitCount: number;
 }
 
+export interface NotifyStatsRow {
+  platform: string;
+  channelConfigId: number;
+  hitCount: number;
+  pushCount: number;
+  sentCount: number;
+  failedCount: number;
+  deadCount: number;
+}
+
+export interface ChatStatsRow extends NotifyStatsRow {
+  targetId: number;
+  chatId: string;
+  chatType: string;
+  displayName: string;
+  targetEnabled: number;
+  ruleCount: number;
+}
+
+export interface RuleStatsRow extends NotifyStatsRow {
+  ruleId: number;
+  targetId: number;
+  chatId: string;
+  ruleName: string;
+  matchType: string;
+  enabled: number;
+  keywords: string[];
+}
+
+export interface KeywordStatsRow extends NotifyStatsRow {
+  keyword: string;
+  ruleCount: number;
+}
+
 function assertRuleKeywords(keywords: string[] | undefined, matchType: string | undefined): void {
   if (matchType === 'regex') {
     for (const keyword of keywords ?? []) {
       if (keyword.length > 200) throw new Error('正则规则不能超过 200 个字符');
     }
   }
+}
+
+function pushJobTimeFilters(filters: {
+  from?: number;
+  to?: number;
+}): SQL[] {
+  const where: SQL[] = [sql`${pushJobs.status} <> 'cancelled'`];
+  if (filters.from != null) where.push(sql`${pushJobs.createdAt} >= ${filters.from}`);
+  if (filters.to != null) where.push(sql`${pushJobs.createdAt} <= ${filters.to}`);
+  return where;
+}
+
+function ruleHitTimeFilters(filters: {
+  from?: number;
+  to?: number;
+}): SQL[] {
+  const where: SQL[] = [];
+  if (filters.from != null) where.push(sql`${ruleHits.createdAt} >= ${filters.from}`);
+  if (filters.to != null) where.push(sql`${ruleHits.createdAt} <= ${filters.to}`);
+  return where;
 }
 
 export class RulesRepo {
@@ -355,5 +409,278 @@ export class RulesRepo {
       ))
       .execute();
     return Number(rows[0]?.count ?? 0);
+  }
+
+  async listChatStats(filters: {
+    from?: number;
+    to?: number;
+    platform?: string;
+    channelConfigId?: number;
+    chatId?: string;
+  } = {}): Promise<ChatStatsRow[]> {
+    const targetWhere: SQL[] = [];
+    if (filters.platform) targetWhere.push(eq(pushTargets.platform, filters.platform));
+    if (filters.channelConfigId != null) targetWhere.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) targetWhere.push(eq(pushTargets.chatId, filters.chatId));
+
+    const hitWhere = ruleHitTimeFilters(filters);
+    if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) hitWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) hitWhere.push(eq(pushTargets.chatId, filters.chatId));
+    const hitsSubquery = this.db
+      .select({
+        targetId: monitorRules.targetId,
+        hitCount: sql<number>`count(${ruleHits.id})::int`.as('hit_count'),
+      })
+      .from(ruleHits)
+      .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .where(hitWhere.length ? and(...hitWhere) : undefined)
+      .groupBy(monitorRules.targetId)
+      .as('chat_hits');
+
+    const pushWhere = pushJobTimeFilters(filters);
+    if (filters.platform) pushWhere.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) pushWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) pushWhere.push(eq(pushTargets.chatId, filters.chatId));
+    const pushesSubquery = this.db
+      .select({
+        targetId: monitorRules.targetId,
+        pushCount: sql<number>`count(${pushJobs.id})::int`.as('push_count'),
+        sentCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'sent')::int`.as('sent_count'),
+        failedCount: sql<number>`count(*) filter (where ${pushJobs.status} in ('failed', 'dead'))::int`.as('failed_count'),
+        deadCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'dead')::int`.as('dead_count'),
+      })
+      .from(pushJobs)
+      .innerJoin(monitorRules, eq(monitorRules.id, pushJobs.ruleId))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .where(pushWhere.length ? and(...pushWhere) : undefined)
+      .groupBy(monitorRules.targetId)
+      .as('chat_pushes');
+
+    const rows = await this.db
+      .select({
+        targetId: pushTargets.id,
+        platform: pushTargets.platform,
+        channelConfigId: pushTargets.channelConfigId,
+        chatId: pushTargets.chatId,
+        chatType: pushTargets.chatType,
+        displayName: pushTargets.displayName,
+        targetEnabled: pushTargets.enabled,
+        ruleCount: sql<number>`count(distinct ${monitorRules.id})::int`,
+        hitCount: sql<number>`coalesce(${hitsSubquery.hitCount}, 0)::int`,
+        pushCount: sql<number>`coalesce(${pushesSubquery.pushCount}, 0)::int`,
+        sentCount: sql<number>`coalesce(${pushesSubquery.sentCount}, 0)::int`,
+        failedCount: sql<number>`coalesce(${pushesSubquery.failedCount}, 0)::int`,
+        deadCount: sql<number>`coalesce(${pushesSubquery.deadCount}, 0)::int`,
+      })
+      .from(pushTargets)
+      .leftJoin(monitorRules, eq(monitorRules.targetId, pushTargets.id))
+      .leftJoin(hitsSubquery, eq(hitsSubquery.targetId, pushTargets.id))
+      .leftJoin(pushesSubquery, eq(pushesSubquery.targetId, pushTargets.id))
+      .where(targetWhere.length ? and(...targetWhere) : undefined)
+      .groupBy(
+        pushTargets.id,
+        pushTargets.platform,
+        pushTargets.channelConfigId,
+        pushTargets.chatId,
+        pushTargets.chatType,
+        pushTargets.displayName,
+        pushTargets.enabled,
+        hitsSubquery.hitCount,
+        pushesSubquery.pushCount,
+        pushesSubquery.sentCount,
+        pushesSubquery.failedCount,
+        pushesSubquery.deadCount,
+      )
+      .orderBy(asc(pushTargets.platform), asc(pushTargets.channelConfigId), asc(pushTargets.chatId))
+      .execute();
+    return rows as ChatStatsRow[];
+  }
+
+  async listRuleStats(filters: {
+    from?: number;
+    to?: number;
+    platform?: string;
+    channelConfigId?: number;
+    chatId?: string;
+  } = {}): Promise<RuleStatsRow[]> {
+    const where: SQL[] = [];
+    if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) where.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
+
+    const hitWhere = ruleHitTimeFilters(filters);
+    if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) hitWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) hitWhere.push(eq(pushTargets.chatId, filters.chatId));
+    const hitsSubquery = this.db
+      .select({
+        ruleId: ruleHits.ruleId,
+        hitCount: sql<number>`count(${ruleHits.id})::int`.as('hit_count'),
+      })
+      .from(ruleHits)
+      .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .where(hitWhere.length ? and(...hitWhere) : undefined)
+      .groupBy(ruleHits.ruleId)
+      .as('rule_hits_stats');
+
+    const pushWhere = pushJobTimeFilters(filters);
+    if (filters.platform) pushWhere.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) pushWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) pushWhere.push(eq(pushTargets.chatId, filters.chatId));
+    const pushesSubquery = this.db
+      .select({
+        ruleId: pushJobs.ruleId,
+        pushCount: sql<number>`count(${pushJobs.id})::int`.as('push_count'),
+        sentCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'sent')::int`.as('sent_count'),
+        failedCount: sql<number>`count(*) filter (where ${pushJobs.status} in ('failed', 'dead'))::int`.as('failed_count'),
+        deadCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'dead')::int`.as('dead_count'),
+      })
+      .from(pushJobs)
+      .innerJoin(monitorRules, eq(monitorRules.id, pushJobs.ruleId))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .where(pushWhere.length ? and(...pushWhere) : undefined)
+      .groupBy(pushJobs.ruleId)
+      .as('rule_push_stats');
+
+    const rows = await this.db
+      .select({
+        ruleId: monitorRules.id,
+        targetId: monitorRules.targetId,
+        platform: monitorRules.platform,
+        channelConfigId: monitorRules.channelConfigId,
+        chatId: pushTargets.chatId,
+        ruleName: monitorRules.name,
+        matchType: monitorRules.matchType,
+        enabled: monitorRules.enabled,
+        keywords: monitorRules.keywords,
+        hitCount: sql<number>`coalesce(${hitsSubquery.hitCount}, 0)::int`,
+        pushCount: sql<number>`coalesce(${pushesSubquery.pushCount}, 0)::int`,
+        sentCount: sql<number>`coalesce(${pushesSubquery.sentCount}, 0)::int`,
+        failedCount: sql<number>`coalesce(${pushesSubquery.failedCount}, 0)::int`,
+        deadCount: sql<number>`coalesce(${pushesSubquery.deadCount}, 0)::int`,
+      })
+      .from(monitorRules)
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .leftJoin(hitsSubquery, eq(hitsSubquery.ruleId, monitorRules.id))
+      .leftJoin(pushesSubquery, eq(pushesSubquery.ruleId, monitorRules.id))
+      .where(where.length ? and(...where) : undefined)
+      .orderBy(desc(monitorRules.createdAt), desc(monitorRules.id))
+      .execute();
+    return rows as RuleStatsRow[];
+  }
+
+  async listKeywordStats(filters: {
+    from?: number;
+    to?: number;
+    platform?: string;
+    channelConfigId?: number;
+    chatId?: string;
+  } = {}): Promise<KeywordStatsRow[]> {
+    const where: SQL[] = [sql`${ruleHits.matchedKeyword} <> ''`];
+    if (filters.from != null) where.push(sql`${ruleHits.createdAt} >= ${filters.from}`);
+    if (filters.to != null) where.push(sql`${ruleHits.createdAt} <= ${filters.to}`);
+    if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
+    if (filters.channelConfigId != null) where.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
+
+    const rows = await this.db
+      .select({
+        keyword: ruleHits.matchedKeyword,
+        platform: monitorRules.platform,
+        channelConfigId: monitorRules.channelConfigId,
+        ruleCount: sql<number>`count(distinct ${ruleHits.ruleId})::int`,
+        hitCount: sql<number>`count(distinct ${ruleHits.id})::int`,
+        pushCount: sql<number>`count(distinct case when ${pushJobs.status} <> 'cancelled' then ${pushJobs.id} end)::int`,
+        sentCount: sql<number>`count(distinct case when ${pushJobs.status} = 'sent' then ${pushJobs.id} end)::int`,
+        failedCount: sql<number>`count(distinct case when ${pushJobs.status} in ('failed', 'dead') then ${pushJobs.id} end)::int`,
+        deadCount: sql<number>`count(distinct case when ${pushJobs.status} = 'dead' then ${pushJobs.id} end)::int`,
+      })
+      .from(ruleHits)
+      .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .leftJoin(pushJobs, and(eq(pushJobs.ruleId, ruleHits.ruleId), sql`${ruleHits.id} = any(${pushJobs.ruleHitIds})`))
+      .where(where.length ? and(...where) : undefined)
+      .groupBy(ruleHits.matchedKeyword, monitorRules.platform, monitorRules.channelConfigId)
+      .orderBy(desc(sql`count(distinct ${ruleHits.id})`), asc(ruleHits.matchedKeyword))
+      .execute();
+    return rows as KeywordStatsRow[];
+  }
+
+  async listRecentPushFailures(filters: {
+    from?: number;
+    to?: number;
+    platform?: string;
+    channelConfigId?: number;
+    chatId?: string;
+    limit?: number;
+  } = {}): Promise<Array<{
+    id: number;
+    ruleId: number | null;
+    platform: string;
+    channelConfigId: number;
+    targetChat: string;
+    status: string;
+    attempts: number;
+    lastError: string | null;
+    createdAt: number;
+    updatedAt: number;
+  }>> {
+    const where: SQL[] = [sql`${pushJobs.status} in ('failed', 'dead')`];
+    if (filters.from != null) where.push(sql`${pushJobs.createdAt} >= ${filters.from}`);
+    if (filters.to != null) where.push(sql`${pushJobs.createdAt} <= ${filters.to}`);
+    if (filters.platform) where.push(eq(pushJobs.platform, filters.platform));
+    if (filters.channelConfigId != null) where.push(eq(pushJobs.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) where.push(eq(pushJobs.targetChat, filters.chatId));
+    return this.db
+      .select({
+        id: pushJobs.id,
+        ruleId: pushJobs.ruleId,
+        platform: pushJobs.platform,
+        channelConfigId: pushJobs.channelConfigId,
+        targetChat: pushJobs.targetChat,
+        status: pushJobs.status,
+        attempts: pushJobs.attempts,
+        lastError: pushJobs.lastError,
+        createdAt: pushJobs.createdAt,
+        updatedAt: pushJobs.updatedAt,
+      })
+      .from(pushJobs)
+      .where(where.length ? and(...where) : undefined)
+      .orderBy(desc(pushJobs.updatedAt), desc(pushJobs.id))
+      .limit(filters.limit ?? 50)
+      .execute();
+  }
+
+  async listRuleHitsForAdmin(ruleId: number, limit = 20): Promise<Array<{
+    id: number;
+    accountId: string;
+    groupId: string;
+    messageId: string;
+    matchedKeyword: string;
+    messageTime: number | null;
+    senderUid: string | null;
+    senderName: string | null;
+    createdAt: number;
+  }>> {
+    return this.db
+      .select({
+        id: ruleHits.id,
+        accountId: ruleHits.accountId,
+        groupId: ruleHits.groupId,
+        messageId: ruleHits.messageId,
+        matchedKeyword: ruleHits.matchedKeyword,
+        messageTime: ruleHits.messageTime,
+        senderUid: ruleHits.senderUid,
+        senderName: ruleHits.senderName,
+        createdAt: ruleHits.createdAt,
+      })
+      .from(ruleHits)
+      .where(eq(ruleHits.ruleId, ruleId))
+      .orderBy(desc(ruleHits.createdAt), desc(ruleHits.id))
+      .limit(limit)
+      .execute();
   }
 }

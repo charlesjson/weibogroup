@@ -22,7 +22,7 @@ import {
 } from '../notify/commands-core.js';
 import { fetchTelegramChatMetadata, sendTelegramAlert, type ProxyConfig } from './telegram-notifier.js';
 import { bindTelegramChat, telegramBindingChatType, telegramBindingDisplayName } from './telegram/binding.js';
-import { isAdminSender, parseAdminAllowlist } from './telegram/commands.js';
+import { matchesAdminOverride, parseAdminOverride } from './telegram/admin-override.js';
 import { createAgent, toProxyConfig } from './telegram/proxy.js';
 
 interface BotCacheEntry {
@@ -65,8 +65,6 @@ export async function startTelegramWorker(): Promise<void> {
     id: number;
     label: string;
     botToken: string;
-    chatId: string;
-    adminChatIds: string;
     proxyType: string;
     proxyHost: string;
     proxyPort: number;
@@ -106,7 +104,7 @@ export async function startTelegramWorker(): Promise<void> {
       };
     }
     const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
-    const emergencyAllowlist = parseAdminAllowlist(process.env.TELEGRAM_ADMIN_OVERRIDE || '');
+    const emergencyAllowlist = parseAdminOverride(process.env.TELEGRAM_ADMIN_OVERRIDE || '');
 
     bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
@@ -138,7 +136,7 @@ export async function startTelegramWorker(): Promise<void> {
         userId,
         write,
       });
-      if (!actorLevel && isAdminSender({ chatId, userId, username: ctx.from?.username }, emergencyAllowlist)) {
+      if (!actorLevel && matchesAdminOverride({ chatId, userId, username: ctx.from?.username }, emergencyAllowlist)) {
         actorLevel = 'owner';
       }
       return {
@@ -424,49 +422,6 @@ export async function startTelegramWorker(): Promise<void> {
     }
   }
 
-  async function sendLegacyJob(job: Awaited<ReturnType<ChatDatabase['telegram']['claimTelegramJobs']>>[number]): Promise<void> {
-    const bot = botCache.get(job.botId);
-    if (!bot) {
-      await db.telegram.markTelegramJobDead(job.id, 'bot not found or disabled');
-      return;
-    }
-    try {
-      const alert = JSON.parse(job.alertJson) as {
-        matchedKeywords?: string[];
-        senderName?: string;
-        content?: string;
-        groupName?: string;
-        messageTime?: number;
-      };
-      const result = await sendTelegramAlert(
-        bot.botToken,
-        job.targetChat,
-        {
-          matchedKeywords: alert.matchedKeywords || job.keywords,
-          senderName: alert.senderName || '',
-          content: alert.content || '',
-          groupName: alert.groupName || '',
-          messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
-        },
-        bot.proxy,
-        job.template || undefined,
-        { botLabel: bot.label, target: job.targetChat, messageId: 'job-' + job.id },
-        bot.apiRoot,
-      );
-      if (result.ok) {
-        await db.telegram.markTelegramJobSent(job.id);
-        return;
-      }
-      if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
-        await db.telegram.markTelegramJobDead(job.id, result.description || 'telegram ' + result.errorCode);
-        return;
-      }
-      await db.telegram.markTelegramJobFailed(job.id, result.description || 'telegram send failed', retryDelaySec(job.attempts, result.errorCode));
-    } catch (error) {
-      await db.telegram.markTelegramJobFailed(job.id, error instanceof Error ? error.message : String(error), retryDelaySec(job.attempts));
-    }
-  }
-
   async function runSendLoop(final = false): Promise<void> {
     if (sendLoopRunning || (shuttingDown && !final)) return;
     sendLoopRunning = true;
@@ -477,15 +432,6 @@ export async function startTelegramWorker(): Promise<void> {
       for (const job of pushJobs) {
         if (shuttingDown && !final) break;
         await sendPushJob(job);
-      }
-
-      if (process.env.TELEGRAM_LEGACY_JOBS === '1') {
-        const jobs = await db.telegram.claimTelegramJobs(50);
-        if (jobs.length > 0) log.info({ count: jobs.length }, 'telegram worker claimed legacy telegram_jobs');
-        for (const job of jobs) {
-          if (shuttingDown && !final) break;
-          await sendLegacyJob(job);
-        }
       }
     } finally {
       sendLoopRunning = false;
