@@ -147,13 +147,19 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { session: {
         id: 55, mode, status: mode === 'sms' ? 'awaiting_code' : 'awaiting_scan',
         qrImage: mode === 'qr' ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' : null,
-        qrExpiresAt: null, accountId: null, error: null, codeRequestedAt: null,
+        qrExpiresAt: null, accountId: null, error: null, codeRequestedAt: 1_700_000_000, smsResendRequestedAt: null,
       } } });
     }
     if (path === '/api/admin/onboarding/55' && request.method() === 'GET') {
       return route.fulfill({ json: { session: {
         id: 55, mode: 'sms', status: 'awaiting_code', qrImage: null, qrExpiresAt: null,
-        accountId: null, error: null, codeRequestedAt: null,
+        accountId: null, error: null, codeRequestedAt: 1_700_000_000, smsResendRequestedAt: null,
+      } } });
+    }
+    if (path === '/api/admin/onboarding/55/resend-code' && request.method() === 'POST') {
+      return route.fulfill({ json: { session: {
+        id: 55, mode: 'sms', status: 'awaiting_code', qrImage: null, qrExpiresAt: null,
+        accountId: null, error: null, codeRequestedAt: 1_700_000_100, smsResendRequestedAt: 1_700_000_100,
       } } });
     }
     if (path === '/api/admin/export') {

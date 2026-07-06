@@ -44,6 +44,7 @@ export const accountOnboardingSessions = pgTable(
     // SMS code relayed from the operator's phone into the modal.
     codeInput: text('code_input'),
     codeRequestedAt: integer('code_requested_at'),
+    smsResendRequestedAt: integer('sms_resend_requested_at'),
     // Base64 PNG data URL of the QR image, refreshed by the collector.
     qrImage: text('qr_image'),
     qrExpiresAt: integer('qr_expires_at'),

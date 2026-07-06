@@ -37,6 +37,7 @@ export interface OnboardingSession {
   phone?: string;
   codeInput?: string;
   codeRequestedAt?: number;
+  smsResendRequestedAt?: number;
   qrImage?: string;
   qrExpiresAt?: number;
   accountId?: string;

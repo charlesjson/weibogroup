@@ -2,7 +2,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { rename, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext, Locator, Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { OnboardingSession } from '../../db/types.js';
@@ -13,8 +13,20 @@ import { sleepInterruptibly } from '../../utils/navigation.js';
 
 const SIGNIN_URL = 'https://passport.weibo.com/sso/signin';
 const QR_SELECTOR = 'img[src*="qr.weibo"]';
-const PHONE_SELECTOR = 'input[placeholder="手机号"]';
-const CODE_SELECTOR = 'input[placeholder="验证码"]';
+const PHONE_INPUT_SELECTORS = [
+  'input[placeholder*="手机号"]',
+  'input[placeholder*="手机"]',
+  'input[type="tel"]',
+  'input[name*="phone" i]',
+  'input[name*="mobile" i]',
+  'input[node-type*="username" i]',
+];
+const CODE_INPUT_SELECTORS = [
+  'input[placeholder*="验证码"]',
+  'input[name*="code" i]',
+  'input[node-type*="code" i]',
+];
+const SEND_CODE_RE = /获取验证码|发送验证码|获取短信验证码|重新发送|重发验证码/;
 
 // Session lifecycle bounds (ms).
 const OVERALL_TIMEOUT_MS = 4 * 60 * 1000;
@@ -218,15 +230,8 @@ async function driveSmsLogin(
   log: Logger,
 ): Promise<void> {
   if (!session.phone) throw new Error('SMS onboarding requires a phone number');
-  await page.locator(PHONE_SELECTOR).first().fill(session.phone);
-  // The "send code" control appears next to the code input; match by text at runtime.
-  await page.getByText(/获取验证码|发送验证码/).first().click({ timeout: 8000 }).catch(() => {
-    log.warn({ id: session.id }, 'could not find send-code button; user may need to trigger it');
-  });
-  await db.onboarding.update(session.id, {
-    status: 'awaiting_code',
-    codeRequestedAt: Math.floor(Date.now() / 1000),
-  });
+  await fillFirstAvailable(page, PHONE_INPUT_SELECTORS, session.phone, 'phone number');
+  let lastCodeRequestedAt = await requestSmsCode(db, session.id, page);
   log.info({ id: session.id }, 'SMS code requested, awaiting relay');
 
   // Wait for the operator to relay the code via the viewer, then submit.
@@ -234,8 +239,12 @@ async function driveSmsLogin(
   while (Date.now() < deadline && !shouldStop()) {
     const fresh = await db.onboarding.getSession(session.id);
     if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
+    if (fresh.smsResendRequestedAt && fresh.smsResendRequestedAt > lastCodeRequestedAt) {
+      lastCodeRequestedAt = await requestSmsCode(db, session.id, page);
+      log.info({ id: session.id }, 'SMS code resent, awaiting relay');
+    }
     if (fresh.codeInput) {
-      await page.locator(CODE_SELECTOR).first().fill(fresh.codeInput);
+      await fillFirstAvailable(page, CODE_INPUT_SELECTORS, fresh.codeInput, 'SMS code');
       await page.getByText('登录/注册').first().click({ timeout: 8000 }).catch(() => undefined);
       await db.onboarding.update(session.id, { codeInput: null });
       return;
@@ -243,6 +252,51 @@ async function driveSmsLogin(
     await sleepInterruptibly(POLL_INTERVAL_MS, shouldStop);
   }
   throw new Error('SMS code not relayed before timeout');
+}
+
+async function requestSmsCode(db: ChatDatabase, sessionId: number, page: Page): Promise<number> {
+  await clickSendCode(page);
+  const now = Math.floor(Date.now() / 1000);
+  await db.onboarding.update(sessionId, {
+    status: 'awaiting_code',
+    codeRequestedAt: now,
+    error: null,
+  });
+  return now;
+}
+
+async function fillFirstAvailable(page: Page, selectors: string[], value: string, fieldName: string): Promise<void> {
+  for (const selector of selectors) {
+    const input = page.locator(selector).first();
+    if (await isUsable(input)) {
+      await input.fill(value, { timeout: 5000 });
+      return;
+    }
+  }
+  throw new Error(`could not find Weibo ${fieldName} input`);
+}
+
+async function clickSendCode(page: Page): Promise<void> {
+  const candidates: Locator[] = [
+    page.getByRole('button', { name: SEND_CODE_RE }).first(),
+    page.getByText(SEND_CODE_RE).first(),
+  ];
+  for (const candidate of candidates) {
+    if (await isUsable(candidate)) {
+      await candidate.click({ timeout: 5000 });
+      return;
+    }
+  }
+  throw new Error('could not find Weibo SMS verification-code button');
+}
+
+async function isUsable(locator: Locator): Promise<boolean> {
+  try {
+    await locator.waitFor({ state: 'visible', timeout: 3000 });
+    return await locator.isEnabled({ timeout: 1000 }).catch(() => true);
+  } catch {
+    return false;
+  }
 }
 
 /**

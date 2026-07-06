@@ -124,6 +124,23 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(missing.statusCode, 404);
   });
 
+  test('onboarding SMS resend is accepted only while awaiting a code', async () => {
+    const created = await app.inject({
+      method: 'POST', url: '/api/admin/onboarding',
+      payload: { mode: 'sms', phone: '13800138000' },
+    });
+    assert.equal(created.statusCode, 200);
+    const id = created.json().session.id as number;
+
+    const tooEarly = await app.inject({ method: 'POST', url: `/api/admin/onboarding/${id}/resend-code` });
+    assert.equal(tooEarly.statusCode, 409);
+
+    await db.onboarding.update(id, { status: 'awaiting_code' });
+    const resent = await app.inject({ method: 'POST', url: `/api/admin/onboarding/${id}/resend-code` });
+    assert.equal(resent.statusCode, 200);
+    assert.ok(resent.json().session.smsResendRequestedAt);
+  });
+
   test('admin auth-code endpoints create, mask, and revoke binding codes', async () => {
     const created = await app.inject({
       method: 'POST',

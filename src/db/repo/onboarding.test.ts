@@ -44,6 +44,20 @@ describe('OnboardingRepo', () => {
     assert.equal((await db.onboarding.getSession(s.id))?.codeInput, undefined);
   });
 
+  test('SMS resend can be requested only while awaiting a code', async () => {
+    const sms = await db.onboarding.createSession({ mode: 'sms', phone: '13800000000' });
+    const qr = await db.onboarding.createSession({ mode: 'qr' });
+
+    assert.equal(await db.onboarding.requestSmsResend(sms.id), undefined);
+    await db.onboarding.update(sms.id, { status: 'awaiting_code' });
+    await db.onboarding.update(qr.id, { status: 'awaiting_scan' });
+
+    const requested = await db.onboarding.requestSmsResend(sms.id);
+    assert.ok(requested?.smsResendRequestedAt);
+    assert.equal(requested.status, 'awaiting_code');
+    assert.equal(await db.onboarding.requestSmsResend(qr.id), undefined);
+  });
+
   test('success update records the resolved account', async () => {
     const s = await db.onboarding.createSession({ mode: 'qr' });
     await db.onboarding.update(s.id, { status: 'success', accountId: '999', profileDir: '/p/999' });

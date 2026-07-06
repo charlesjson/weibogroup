@@ -18,6 +18,7 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
     phone: row.phone == null ? undefined : String(row.phone),
     codeInput: row.codeInput == null ? undefined : String(row.codeInput),
     codeRequestedAt: row.codeRequestedAt == null ? undefined : Number(row.codeRequestedAt),
+    smsResendRequestedAt: row.smsResendRequestedAt == null ? undefined : Number(row.smsResendRequestedAt),
     qrImage: row.qrImage == null ? undefined : String(row.qrImage),
     qrExpiresAt: row.qrExpiresAt == null ? undefined : Number(row.qrExpiresAt),
     accountId: row.accountId == null ? undefined : String(row.accountId),
@@ -37,6 +38,7 @@ const COLUMNS = {
   phone: accountOnboardingSessions.phone,
   codeInput: accountOnboardingSessions.codeInput,
   codeRequestedAt: accountOnboardingSessions.codeRequestedAt,
+  smsResendRequestedAt: accountOnboardingSessions.smsResendRequestedAt,
   qrImage: accountOnboardingSessions.qrImage,
   qrExpiresAt: accountOnboardingSessions.qrExpiresAt,
   accountId: accountOnboardingSessions.accountId,
@@ -55,6 +57,7 @@ export interface OnboardingUpdate {
   profileDir?: string | null;
   error?: string | null;
   codeRequestedAt?: number | null;
+  smsResendRequestedAt?: number | null;
   /** Clears the relayed code after the collector consumes it. */
   codeInput?: string | null;
 }
@@ -118,6 +121,7 @@ export class OnboardingRepo {
     if (patch.profileDir !== undefined) set.profileDir = patch.profileDir;
     if (patch.error !== undefined) set.error = patch.error;
     if (patch.codeRequestedAt !== undefined) set.codeRequestedAt = patch.codeRequestedAt;
+    if (patch.smsResendRequestedAt !== undefined) set.smsResendRequestedAt = patch.smsResendRequestedAt;
     if (patch.codeInput !== undefined) set.codeInput = patch.codeInput;
     await this.db.update(accountOnboardingSessions).set(set)
       .where(eq(accountOnboardingSessions.id, id)).execute();
@@ -128,6 +132,18 @@ export class OnboardingRepo {
     await this.db.update(accountOnboardingSessions)
       .set({ codeInput: code, updatedAt: nowEpochSql })
       .where(eq(accountOnboardingSessions.id, id)).execute();
+  }
+
+  async requestSmsResend(id: number): Promise<OnboardingSession | undefined> {
+    const rows = await this.db.update(accountOnboardingSessions)
+      .set({ smsResendRequestedAt: nowEpochSql, updatedAt: nowEpochSql })
+      .where(and(
+        eq(accountOnboardingSessions.id, id),
+        eq(accountOnboardingSessions.mode, 'sms'),
+        eq(accountOnboardingSessions.status, 'awaiting_code'),
+      ))
+      .returning(COLUMNS);
+    return mapRow(rows[0]);
   }
 
   async cancel(id: number): Promise<void> {

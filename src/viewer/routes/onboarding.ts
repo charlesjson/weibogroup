@@ -14,6 +14,7 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
     accountId: s.accountId ?? null,
     error: s.error ?? null,
     codeRequestedAt: s.codeRequestedAt ?? null,
+    smsResendRequestedAt: s.smsResendRequestedAt ?? null,
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
@@ -65,6 +66,21 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     if (!session) { reply.code(404); return { error: 'session not found' }; }
     await context.db.onboarding.setCode(Number(id), code);
     return { ok: true };
+  });
+
+  // Ask the collector-owned browser to click Weibo's SMS-code button again.
+  app.post('/api/admin/onboarding/:id/resend-code', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const session = await context.db.onboarding.requestSmsResend(Number(id));
+    if (!session) {
+      reply.code(409);
+      return { error: 'SMS code can only be resent while the session is awaiting a code' };
+    }
+    return { session: toDto(session) };
   });
 
   // Cancel an in-flight onboarding session.

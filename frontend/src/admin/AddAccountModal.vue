@@ -16,6 +16,7 @@ interface Session {
   accountId: string | null;
   error: string | null;
   codeRequestedAt: number | null;
+  smsResendRequestedAt: number | null;
 }
 
 type Step = 'choose' | 'sms-phone' | 'progress';
@@ -35,6 +36,18 @@ const statusText = computed((): Record<string, string> => ({
   success: t('admin.ui.onboarding.success'), failed: t('admin.ui.onboarding.failed'),
   expired: t('admin.ui.onboarding.expired'), canceled: t('admin.ui.onboarding.canceled'),
 }));
+
+const resendCooldownSeconds = computed(() => {
+  const requestedAt = session.value?.codeRequestedAt ?? 0;
+  if (!requestedAt) return 0;
+  return Math.max(0, requestedAt + 60 - Math.floor(Date.now() / 1000));
+});
+
+const resendLabel = computed(() => (
+  resendCooldownSeconds.value > 0
+    ? t('admin.ui.onboarding.resendIn', { count: resendCooldownSeconds.value })
+    : t('admin.ui.onboarding.resendCode')
+));
 
 function stopPolling(): void {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -121,6 +134,21 @@ async function submitCode(): Promise<void> {
   }
 }
 
+async function resendCode(): Promise<void> {
+  if (!session.value || session.value.status !== 'awaiting_code') return;
+  busy.value = true; errorMsg.value = '';
+  try {
+    const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${session.value.id}/resend-code`, {
+      method: 'POST',
+    });
+    session.value = data.session;
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
 async function close(): Promise<void> {
   if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
     await fetchJson(`/api/admin/onboarding/${session.value.id}/cancel`, { method: 'POST' }).catch(() => undefined);
@@ -191,7 +219,10 @@ onBeforeUnmount(stopPolling);
                 <span class="field-label">{{ $t('admin.ui.onboarding.code') }}</span>
                 <input v-model="code" inputmode="numeric" :placeholder="$t('admin.ui.onboarding.codePlaceholder')" />
               </label>
-              <button class="primary-btn" :disabled="busy" @click="submitCode">{{ $t('admin.ui.onboarding.submitCode') }}</button>
+              <div class="code-actions">
+                <button class="primary-btn" :disabled="busy" @click="submitCode">{{ $t('admin.ui.onboarding.submitCode') }}</button>
+                <button class="ghost-btn" :disabled="busy || resendCooldownSeconds > 0" @click="resendCode">{{ resendLabel }}</button>
+              </div>
             </div>
 
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
@@ -267,6 +298,8 @@ input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix
 .qr-img { width: 200px; height: 200px; border: 1px solid var(--color-line); border-radius: 10px; background: #fff; }
 .qr-hint { font-size: 12px; color: var(--color-muted); }
 .code-wrap { display: grid; gap: 12px; width: 100%; max-width: 260px; }
+.code-actions { display: flex; gap: 10px; justify-content: space-between; }
+.code-actions > button { flex: 1; }
 .success-mark {
   width: 64px; height: 64px; border-radius: 50%; background: var(--color-accent-soft, #dcefe8);
   color: var(--color-accent); font-size: 32px; display: grid; place-items: center;

@@ -83,6 +83,8 @@ test('validates SMS onboarding and submits the verification code', async ({ page
   await page.getByPlaceholder('11 位手机号').fill('13800138000');
   await page.getByRole('button', { name: '发送验证码' }).click();
   await expect(page.getByText('请输入短信验证码')).toBeVisible();
+  await page.getByRole('button', { name: '重新发送' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/onboarding/55/resend-code').length).toBe(1);
   await page.getByRole('button', { name: '提交验证码' }).click();
   await expect(page.getByText('请输入验证码')).toBeVisible();
   await page.getByPlaceholder('收到的验证码').fill('123456');

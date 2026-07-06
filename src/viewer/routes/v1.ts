@@ -279,4 +279,16 @@ export function registerV1Routes(
     if (!session) { reply.code(404); return { error: 'session not found' }; }
     return { session };
   });
+
+  app.post('/api/v1/onboarding/:id/resend-code', {
+    schema: {
+      tags: ['onboarding'], summary: 'Request another SMS onboarding code',
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      response: { 200: { type: 'object', properties: { session: openObject } }, 409: errorObject },
+    },
+  }, async (request, reply) => {
+    const session = await db.onboarding.requestSmsResend(Number((request.params as { id: string }).id));
+    if (!session) { reply.code(409); return { error: 'SMS code can only be resent while the session is awaiting a code' }; }
+    return { session };
+  });
 }

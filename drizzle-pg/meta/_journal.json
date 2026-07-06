@@ -148,6 +148,13 @@
       "when": 1790300800000,
       "tag": "0020_crawler_governor",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1790300900000,
+      "tag": "0021_onboarding_sms_resend",
+      "breakpoints": true
     }
   ]
 }
