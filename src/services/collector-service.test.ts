@@ -26,10 +26,9 @@ describe('collector --once regression', () => {
     await db.close();
   });
 
-  test('one-shot collection performs startup history and one latest poll', async () => {
+  test('one-shot collection queues deferred startup work and performs one latest poll', async () => {
     const gateway = new ScriptedWeiboGateway([
       { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('250', 2500)] },
-      { messages: [rawWeiboMessage('200', 2000), rawWeiboMessage('150', 1500)] },
       { messages: [rawWeiboMessage('350', 3500), rawWeiboMessage('300', 3000)] },
     ]);
     const publisher = createPublisherStub();
@@ -46,11 +45,16 @@ describe('collector --once regression', () => {
 
     assert.deepEqual(
       gateway.requests.map((request) => request.maxMid),
-      ['0', '250', '0'],
+      ['0', '0'],
     );
     const state = await db.groups.getState('acc-once', 'group-once');
-    assert.equal(state.oldestMid, '150');
+    assert.equal(state.oldestMid, '250');
     assert.ok(state.lastPollAt);
     assert.equal(await db.messages.newestMessageId('acc-once', 'group-once'), '350');
+    const initial = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'initial-backfill');
+    assert.equal(initial?.requestedPages, 1);
+    assert.equal(initial?.cursorMid, '250');
+    const profile = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'profile-sync');
+    assert.equal(profile?.status, 'queued');
   });
 });

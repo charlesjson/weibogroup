@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, test } from 'node:test';
+import pino from 'pino';
+import type { ChatDatabase } from '../../db/index.js';
+import { createTestDatabase } from '../../db/testing.js';
+import { rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
+import type { RuntimeAccount } from './types.js';
+import { runCommandQuantum } from './commands.js';
+
+const log = pino({ level: 'silent' });
+const fidQueue = { enqueue() {}, async drain() {} };
+const account: RuntimeAccount = {
+  id: 'acc-command',
+  configId: 'cfg-command',
+  label: 'Command Account',
+  profileDir: '/tmp/command-account',
+  enabled: true,
+};
+
+describe('runCommandQuantum', () => {
+  let db: ChatDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await db.accounts.upsertAccount({ accountId: account.id, configId: account.configId, profileDir: account.profileDir });
+    await db.groups.upsertGroup(account.id, 'group-command', 'Command Group');
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  test('executes sync-latest commands and stores a result', async () => {
+    const command = await db.commands.enqueueCommand({ accountId: account.id, groupId: 'group-command', kind: 'sync-latest' });
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000)] },
+    ]);
+
+    const result = await runCommandQuantum({
+      db,
+      gateway,
+      account,
+      fidQueue,
+      owner: 'worker#command',
+      log,
+      defaultCount: 20,
+    });
+
+    assert.equal(result, 'processed');
+    const updated = await db.commands.getCommand(command.id);
+    assert.equal(updated?.status, 'succeeded');
+    assert.deepEqual(updated?.resultJson, { newestMessageId: '300', lastMessageTime: 3000 });
+    assert.equal(await db.messages.newestMessageId(account.id, 'group-command'), '300');
+  });
+
+  test('executes fetch-older commands and advances the oldest cursor', async () => {
+    await db.messages.upsertMessage({
+      accountId: account.id,
+      groupId: 'group-command',
+      messageId: '100',
+      messageTime: 1000,
+      senderUid: 'sender-1',
+      senderName: 'Sender 1',
+      content: 'existing',
+      rawJson: {},
+    });
+    await db.groups.updateState(account.id, 'group-command', { oldestMid: '100' });
+    const command = await db.commands.enqueueCommand({
+      accountId: account.id,
+      groupId: 'group-command',
+      kind: 'fetch-older',
+      payloadJson: { count: 20 },
+    });
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('050', 500)] },
+    ]);
+
+    await runCommandQuantum({
+      db,
+      gateway,
+      account,
+      fidQueue,
+      owner: 'worker#command',
+      log,
+      defaultCount: 20,
+    });
+
+    const updated = await db.commands.getCommand(command.id);
+    assert.equal(updated?.status, 'succeeded');
+    assert.deepEqual(updated?.resultJson, { fetched: 1, oldestMid: '050', exhausted: false });
+    assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '050');
+    assert.deepEqual(gateway.requests.map((request) => request.maxMid), ['100']);
+  });
+});

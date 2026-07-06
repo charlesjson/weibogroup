@@ -3,21 +3,27 @@ import type { ChatDatabase } from '../../db/index.js';
 import type { HistoryJobRecord } from '../../db/types.js';
 import type { Logger } from '../../logger.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
+import { WeiboApiError } from '../../weibo/api.js';
 import { fetchHistoryPage } from '../../weibo/history-walk.js';
 import { expBackoffMs } from '../../utils/backoff.js';
 import { compareMessageId } from '../../utils/message-id.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
-import { persistMessages, publishLatestUpdate, type IngestSource } from './messages.js';
+import type { AccountSessionGovernor } from './governor.js';
+import { persistMessagesAtomically, publishLatestUpdate, type IngestSource } from './messages.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
 
 /** How long one claimed page may take before another worker may reclaim the job. */
 const HISTORY_JOB_LEASE_SECONDS = Number(process.env.HISTORY_JOB_LEASE_SEC || 120);
 /** Transient errors are retried with backoff; only this many consecutive failures kill a job. */
 const HISTORY_JOB_MAX_ATTEMPTS = Number(process.env.HISTORY_JOB_MAX_ATTEMPTS || 5);
+/** Phase-1 account-class failures pause the job without burning attempts until the governor owns cooldowns. */
+const SESSION_FAILURE_COOLDOWN_SECONDS = Number(process.env.WEIBO_SESSION_FAILURE_COOLDOWN_SEC || 300);
 
 /** Capability the history pipeline actually needs from the database. */
-type HistoryDb = Pick<ChatDatabase, 'groups' | 'messages' | 'alerts'>;
+type HistoryDb = Pick<ChatDatabase, 'groups' | 'messages' | 'alerts' | 'withTransaction'>;
+
+const DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS = 60 * 60;
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
   return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);
@@ -31,32 +37,6 @@ export function historyJobDeadlineMs(startedAt: number | undefined, durationSeco
 /** Retry backoff for a failed page: 10s, 20s, 40s, 80s… capped at 5 minutes. */
 export function historyJobRetryDelaySeconds(attempts: number): number {
   return Math.floor(expBackoffMs(10_000, attempts, 300_000) / 1000);
-}
-
-export async function crawlHistory(
-  db: HistoryDb,
-  gateway: WeiboGateway,
-  config: AppConfig,
-  group: ResolvedGroup,
-  fidQueue: FidWorkQueue,
-  log: Logger,
-): Promise<void> {
-  // Always start from the actual oldest message in the DB (not a cached value), so
-  // every restart continues exactly where the previous history crawl left off.
-  let max = await db.messages.oldestMessageId(group.accountId, group.id) || '0';
-
-  for (let pageNo = 0; pageNo < config.historyScrollPages; pageNo += 1) {
-    const page = await fetchHistoryPage(gateway, group.id, max, config.queryCount, { retryCount: config.queryCount });
-    const messages = page.messages;
-    if (!messages.length) break;
-
-    const p = await persistMessages(db, group, messages, fidQueue, 'startup');
-    log.info({ page: pageNo + 1, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history page');
-
-    if (!p.oldestMid || p.oldestMid === max) break;
-    max = p.oldestMid;
-    await db.groups.advanceOldestMid(group.accountId, group.id, p.oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
-  }
 }
 
 export async function initSessionAndQueueGapFills(
@@ -73,7 +53,7 @@ export async function initSessionAndQueueGapFills(
   if (!messages.length) return;
 
   // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const p = await persistMessages(db, group, messages, fidQueue, 'startup');
+  const p = await persistMessagesAtomically(db, group, messages, fidQueue, 'startup');
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
 
   if (!p.newestMid || !p.oldestMid) return;
@@ -131,14 +111,31 @@ export interface HistoryQuantumContext {
   /** Stable worker identity for job leases, e.g. `host#pid`. */
   owner: string;
   log: Logger;
+  governor?: AccountSessionGovernor;
+  catchupIntervalMsRange?: readonly [number, number];
+  profileSync?: (group: ResolvedGroup) => Promise<void>;
+  profileSyncIntervalSeconds?: number;
 }
 
 export type HistoryQuantumResult = 'processed' | 'idle';
 
 function ingestSourceForJob(jobKind: string): IngestSource {
+  if (jobKind === 'initial-backfill') return 'startup';
   if (jobKind === 'backfill') return 'backfill';
   if (jobKind === 'catchup') return 'catchup';
   return 'manual-history';
+}
+
+function isBackfillLike(jobKind: string): boolean {
+  return jobKind === 'backfill' || jobKind === 'initial-backfill';
+}
+
+function catchupDelaySeconds(range: readonly [number, number] | undefined): number {
+  const [minMs, maxMs] = range ?? [3000, 8000];
+  const lo = Math.max(0, Math.min(minMs, maxMs));
+  const hi = Math.max(lo, maxMs);
+  const delayMs = lo === hi ? lo : lo + Math.random() * (hi - lo);
+  return Math.max(1, Math.ceil(delayMs / 1000));
 }
 
 /**
@@ -154,6 +151,7 @@ function ingestSourceForJob(jobKind: string): IngestSource {
  */
 export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<HistoryQuantumResult> {
   const { db, gateway, publisher, account, fidQueue, owner } = ctx;
+  if (ctx.governor?.shouldPauseBackgroundWork()) return 'idle';
   const job = await db.groups.claimDueHistoryJob(account.id, owner, HISTORY_JOB_LEASE_SECONDS);
   if (!job) return 'idle';
 
@@ -180,6 +178,45 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     id: job.groupId,
     name: groupRow?.name ?? job.groupId,
   };
+
+  if (job.jobKind === 'profile-sync') {
+    try {
+      if (!ctx.profileSync) throw new Error('profile-sync job has no profileSync handler');
+      await ctx.profileSync(group);
+      const completed = await db.groups.completeHistoryJob(job.id, {
+        fetchedCount: job.fetchedCount,
+        savedCount: job.savedCount,
+        exhausted: false,
+        cursorMid: job.cursorMid,
+        pagesDone: job.pagesDone + 1,
+        completionReason: 'page-limit',
+      });
+      if (completed) await publishHistoryJobUpdate(publisher, completed);
+      const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
+      const nextRunAt = Math.floor(Date.now() / 1000) + intervalSeconds;
+      const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunAt });
+      await publishHistoryJobUpdate(publisher, next);
+      jobLog.info({ nextRunAt }, 'profile-sync job completed and re-enqueued');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const attempts = job.attempts + 1;
+      if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
+        const failed = await db.groups.failHistoryJob(job.id, message);
+        if (failed) await publishHistoryJobUpdate(publisher, failed);
+        const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
+        const nextRunAt = Math.floor(Date.now() / 1000) + intervalSeconds;
+        const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunAt });
+        await publishHistoryJobUpdate(publisher, next);
+        jobLog.warn({ nextRunAt }, 'profile-sync job failed permanently; next periodic sync queued');
+      } else {
+        await db.groups.releaseHistoryJob(job.id, owner, {
+          nextRunAt: Math.floor(Date.now() / 1000) + historyJobRetryDelaySeconds(attempts),
+          attempts,
+        });
+      }
+    }
+    return 'processed';
+  }
 
   const finish = async (patch: {
     fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string;
@@ -236,7 +273,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     ? (compareMessageId(job.cursorMid, state.oldestMid) <= 0 ? job.cursorMid : state.oldestMid)
     : state.oldestMid || job.cursorMid;
   const cursor = (
-    job.jobKind === 'backfill'
+    isBackfillLike(job.jobKind)
       ? backfillCursor
       : job.cursorMid || state.oldestMid
   ) || oldestStoredMid || '0';
@@ -252,7 +289,28 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       return 'processed';
     }
 
-    const p = await persistMessages(db, group, messages, fidQueue, ingestSourceForJob(job.jobKind));
+    const p = await persistMessagesAtomically(
+      db,
+      group,
+      messages,
+      fidQueue,
+      ingestSourceForJob(job.jobKind),
+      async (tx, persisted) => {
+        if (!persisted.oldestMid || persisted.oldestMid === cursor) return;
+        if (job.jobKind === 'catchup') {
+          if (job.sessionId != null) {
+            await tx.groups.updateSessionOldest(
+              job.sessionId,
+              shouldStopCatchupAt(persisted.oldestMid, job.targetMid) ? job.targetMid! : persisted.oldestMid,
+            );
+          }
+        } else {
+          await tx.groups.advanceOldestMid(group.accountId, group.id, persisted.oldestMid, {
+            lastHistoryAt: Math.floor(Date.now() / 1000),
+          });
+        }
+      },
+    );
     const fetchedCount = job.fetchedCount + messages.length;
     const savedCount = job.savedCount + p.saved;
     const pagesDone = job.pagesDone + 1;
@@ -277,14 +335,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       return 'processed';
     }
 
-    // Advance durable progress: session bookkeeping + job cursor.
-    if (job.jobKind === 'catchup') {
-      if (job.sessionId != null) await db.groups.updateSessionOldest(job.sessionId, p.oldestMid);
-    } else {
-      await db.groups.advanceOldestMid(group.accountId, group.id, p.oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
-    }
-
-    // Manual jobs honor their page budget.
+    // Manual and initial-backfill jobs honor their page budget.
     if (job.jobKind !== 'catchup' && job.jobKind !== 'backfill' && pagesDone >= job.requestedPages) {
       await finish({
         fetchedCount, savedCount, exhausted: false, cursorMid: p.oldestMid,
@@ -293,10 +344,15 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       return 'processed';
     }
 
-    // Otherwise: release with the next due time. Backfills pace via their
-    // configured interval; catch-up/manual pages re-run on the next loop tick.
+    // Otherwise: release with the next due time. Backfill-like jobs pace via
+    // their configured interval; catch-up jobs use a jittered floor; manual pages
+    // keep the existing next-loop behavior.
     const now = Math.floor(Date.now() / 1000);
-    const nextRunAt = job.jobKind === 'backfill' ? now + Math.max(1, job.intervalSeconds) : now;
+    const nextRunAt = isBackfillLike(job.jobKind)
+      ? now + Math.max(1, job.intervalSeconds)
+      : job.jobKind === 'catchup'
+        ? now + catchupDelaySeconds(ctx.catchupIntervalMsRange)
+        : now;
     const released = await db.groups.releaseHistoryJob(job.id, owner, {
       nextRunAt, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
     });
@@ -311,6 +367,16 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
     const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
     const errorText = causeMsg ? `${message} | cause: ${causeMsg}` : message;
+    if (error instanceof WeiboApiError && (error.code === 'auth' || error.code === 'risk-control')) {
+      const cooldownSeconds = Math.max(1, SESSION_FAILURE_COOLDOWN_SECONDS);
+      jobLog.warn({ err: message, code: error.code, cooldownSeconds }, 'history job paused for account session failure');
+      await db.groups.releaseHistoryJob(job.id, owner, {
+        nextRunAt: Math.floor(Date.now() / 1000) + cooldownSeconds,
+        attempts: job.attempts,
+      });
+      return 'processed';
+    }
+
     const attempts = job.attempts + 1;
 
     if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {

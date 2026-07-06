@@ -12,7 +12,7 @@ import {
 } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import type { StoredAccount } from '../types.js';
+import type { AccountSessionStatus, StoredAccount } from '../types.js';
 
 export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -27,11 +27,11 @@ export class AccountsRepo {
         profileDir: account.profileDir,
         uid: account.uid ?? null,
         screenName: account.screenName ?? null,
-        avatarUrl: account.avatarUrl ?? null,
-        enabled: account.enabled === false ? 0 : 1,
-        rawJson: account.rawJson ?? null,
-        updatedAt: nowEpochSql,
-      })
+          avatarUrl: account.avatarUrl ?? null,
+          enabled: account.enabled === false ? 0 : 1,
+          rawJson: account.rawJson ?? null,
+          updatedAt: nowEpochSql,
+        })
       .onConflictDoUpdate({
         target: accounts.accountId,
         set: {
@@ -47,6 +47,56 @@ export class AccountsRepo {
         },
       })
       .execute();
+  }
+
+  async updateSessionStatus(accountId: string, status: AccountSessionStatus, checkedAt = Math.floor(Date.now() / 1000)): Promise<void> {
+    await this.db
+      .update(accounts)
+      .set({ sessionStatus: status, sessionCheckedAt: checkedAt, updatedAt: nowEpochSql })
+      .where(eq(accounts.accountId, accountId))
+      .execute();
+  }
+
+  async getSessionStatus(accountId: string): Promise<AccountSessionStatus> {
+    const rows = await this.db
+      .select({ sessionStatus: accounts.sessionStatus })
+      .from(accounts)
+      .where(eq(accounts.accountId, accountId))
+      .limit(1);
+    return String(rows[0]?.sessionStatus || 'unknown') as AccountSessionStatus;
+  }
+
+  async listCrawlerAccounts(): Promise<Array<{
+    accountId: string;
+    configId: string | null;
+    label: string | null;
+    screenName: string | null;
+    enabled: number;
+    sessionStatus: AccountSessionStatus;
+    sessionCheckedAt: number | null;
+  }>> {
+    const rows = await this.db
+      .select({
+        accountId: accounts.accountId,
+        configId: accounts.configId,
+        label: accounts.label,
+        screenName: accounts.screenName,
+        enabled: accounts.enabled,
+        sessionStatus: accounts.sessionStatus,
+        sessionCheckedAt: accounts.sessionCheckedAt,
+      })
+      .from(accounts)
+      .orderBy(asc(accounts.accountId))
+      .execute();
+    return rows.map((row) => ({
+      accountId: String(row.accountId),
+      configId: row.configId == null ? null : String(row.configId),
+      label: row.label == null ? null : String(row.label),
+      screenName: row.screenName == null ? null : String(row.screenName),
+      enabled: Number(row.enabled || 0),
+      sessionStatus: String(row.sessionStatus || 'unknown') as AccountSessionStatus,
+      sessionCheckedAt: row.sessionCheckedAt == null ? null : Number(row.sessionCheckedAt),
+    }));
   }
 
   async updateAccountCookies(accountId: string, cookies: unknown): Promise<void> {
@@ -186,6 +236,33 @@ export class AccountsRepo {
       .delete(accountLeases)
       .where(and(eq(accountLeases.accountId, leaseKey), eq(accountLeases.owner, owner)))
       .execute();
+  }
+
+  async listAccountLeases(): Promise<Array<{
+    leaseKey: string;
+    owner: string;
+    expiresAt: number;
+    acquiredAt: number;
+    updatedAt: number;
+  }>> {
+    const rows = await this.db
+      .select({
+        leaseKey: accountLeases.accountId,
+        owner: accountLeases.owner,
+        expiresAt: accountLeases.expiresAt,
+        acquiredAt: accountLeases.acquiredAt,
+        updatedAt: accountLeases.updatedAt,
+      })
+      .from(accountLeases)
+      .orderBy(asc(accountLeases.accountId))
+      .execute();
+    return rows.map((row) => ({
+      leaseKey: String(row.leaseKey),
+      owner: String(row.owner),
+      expiresAt: Number(row.expiresAt || 0),
+      acquiredAt: Number(row.acquiredAt || 0),
+      updatedAt: Number(row.updatedAt || 0),
+    }));
   }
 
   async renameAccount(oldId: string, newId: string): Promise<void> {

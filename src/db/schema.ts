@@ -20,10 +20,12 @@ export const accounts = pgTable('accounts', {
   avatarUrl: text('avatar_url'),
   enabled: integer('enabled').notNull().default(1),
   rawJson: jsonb('raw_json'),
-  cookiesJson: text('cookies_json'),
-  configId: text('config_id'),
-  updatedAt: integer('updated_at').notNull(),
-});
+    cookiesJson: text('cookies_json'),
+    configId: text('config_id'),
+    sessionStatus: text('session_status').notNull().default('unknown'),
+    sessionCheckedAt: integer('session_checked_at'),
+    updatedAt: integer('updated_at').notNull(),
+  });
 
 // Onboarding hand-off between the viewer (creates a request) and the collector
 // (drives the browser login). The collector owns Playwright + the profiles
@@ -157,6 +159,7 @@ export const historyJobs = pgTable(
     cursorMid: text('cursor_mid'),
     targetMid: text('target_mid'),
     sessionId: integer('session_id'),
+    payloadJson: jsonb('payload_json'),
     error: text('error'),
     // Single-page-quantum scheduling: a worker claims a due job (next_run_at <= now,
     // lease free or expired), processes ONE page, and releases with the next due time.
@@ -186,6 +189,42 @@ export const accountLeases = pgTable('account_leases', {
   owner: text('owner').notNull(),
   expiresAt: integer('expires_at').notNull(),
   acquiredAt: integer('acquired_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+// Viewer-to-collector acquisition handoff. Partial active-command uniqueness is
+// defined in migration 0020 because Drizzle schema indexes do not model it here.
+export const crawlCommands = pgTable(
+  'crawl_commands',
+  {
+    id: serial('id').primaryKey(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    kind: text('kind').notNull(),
+    payloadJson: jsonb('payload_json'),
+    status: text('status').notNull().default('pending'),
+    resultJson: jsonb('result_json'),
+    error: text('error'),
+    claimedBy: text('claimed_by'),
+    claimedAt: integer('claimed_at'),
+    expiresAt: integer('expires_at').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [index('idx_crawl_commands_claim').on(t.status, t.accountId, t.createdAt)],
+);
+
+export const workerHeartbeats = pgTable('worker_heartbeats', {
+  workerKey: text('worker_key').primaryKey(),
+  owner: text('owner').notNull(),
+  sessionStatus: text('session_status').notNull().default('unknown'),
+  breakerState: text('breaker_state').notNull().default('closed'),
+  lastBeatAt: integer('last_beat_at').notNull(),
+  lastRealtimeAt: integer('last_realtime_at'),
+  lastPollOkAt: integer('last_poll_ok_at'),
+  requestsLastMin: integer('requests_last_min').notNull().default(0),
+  externalRequestsPending: integer('external_requests_pending').notNull().default(0),
+  countersJson: jsonb('counters_json'),
   updatedAt: integer('updated_at').notNull(),
 });
 

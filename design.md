@@ -669,8 +669,8 @@ Unchanged mechanisms, restated as invariants the new work must preserve:
 - **WS/Redis event shapes unchanged**; only additive fields.
 - **Config:** `historyScrollPages` deprecated but honored (maps to the
   `initial-backfill` page budget); `--no-history` a warning no-op; all new
-  keys optional with safe defaults; `viewerAcquisition` defaults to
-  `'direct'` until Phase 5.
+  keys optional with safe defaults; `viewerAcquisition` default flipped to
+  `'commands'` in Phase 5.
 - **DB:** additive-only; an old collector binary still runs against the new
   schema (defaults), enabling stop-old-start-new deploys.
 - **CLI:** `npm run history` / `history:full` names and behavior unchanged.
@@ -715,34 +715,50 @@ Unchanged mechanisms, restated as invariants the new work must preserve:
 Six phases; each is one commit/PR, independently revertable, with
 `npm test && npm run typecheck` green at every boundary.
 
-- **Phase 0 — Characterization + fixtures (no production changes).** Pin
+- **Phase 0 — Characterization + fixtures (no production changes).** ✅ Landed
+  in worktree 2026-07-06; tests/typecheck green, phase commit deferred because
+  `.git` is read-only in this sandbox. Pin
   current behavior with tests: catch-up releases `next_run_at = now`;
   startup-pass side effects (incl. `--once`); viewer fetch-older direct
   behavior. Add captured/synthesized Weibo failure fixtures (auth expiry,
   rate-limit, risk-control, genuine empty page) to `src/testing/fake-weibo.ts`.
-- **Phase 1 — Migration `0020` + error taxonomy.** Ship schema (§11). Extend
+- **Phase 1 — Migration `0020` + error taxonomy.** ✅ Landed in worktree
+  2026-07-06; tests/typecheck green, phase commit deferred because `.git` is
+  read-only in this sandbox. Ship schema (§11). Extend
   `WeiboApiError` with the classifier; both gateways route failures through
   it; the quantum treats `auth|risk-control` as non-attempt-burning (release
   with cooldown). No governor yet.
 - **Phase 2 — Governor (observe mode) + session state machine +
   heartbeats.** `governor.ts` (bucket + breaker + probe, clock-injected),
-  wired under the gateway **log-only**; `accounts.session_status`
+  ✅ Landed in worktree 2026-07-06; tests/typecheck green, phase commit
+  deferred because `.git` is read-only in this sandbox. Wired under the gateway
+  **log-only**; `accounts.session_status`
   persistence; `needs-login` stops job/command claiming and emits
   `account-status`; heartbeat-row writes on the 30 s cadence.
-- **Phase 3 — Enforcement + pacing floors + job generalization.** Governor
+- **Phase 3 — Enforcement + pacing floors + job generalization.** ✅ Landed in
+  worktree 2026-07-06; tests/typecheck/compose config green, phase commit
+  deferred because `.git` is read-only in this sandbox. Governor
   enforcement on by default; catch-up jittered floor; `initial-backfill` +
   `profile-sync` job kinds with quantum dispatch; **delete** inline startup
   `crawlHistory` and inline profile-sync loops; startup enqueues jobs;
   deprecate `historyScrollPages`/`--no-history`; update compose command.
-- **Phase 4 — Crawl commands (flagged) + transactional persist.**
+- **Phase 4 — Crawl commands (flagged) + transactional persist.** ✅ Landed in
+  worktree 2026-07-06; tests/typecheck green, phase commit deferred because
+  `.git` is read-only in this sandbox.
   `crawl_commands` repo + collector command quantum + viewer routes issue
   commands behind `viewerAcquisition` (default `direct`);
   `persistPageAtomically` adopted by all collector persist paths.
-- **Phase 5 — Observability surface + cutover + cleanup.** `/health/live`,
-  `/health/ready`, `GET /api/admin/crawler/status`; compose healthchecks;
-  flip `viewerAcquisition` default to `commands` and delete the direct viewer
-  fetch path; update `README.md`/`HISTORY_CRAWLER.md`; mark superseded items
-  in the old review docs.
+- **Phase 5 — Observability surface + cutover + cleanup.** ✅ Landed in
+  worktree 2026-07-06; tests/typecheck/compose config/grep checks green,
+  phase commit deferred because `.git` is read-only in this sandbox.
+  `/health/live`, `/health/ready`, `GET /api/admin/crawler/status`; compose
+  healthchecks; `viewerAcquisition` default flipped to `commands`; direct
+  viewer fetch path deleted; direct viewer sends now report external request
+  usage for governor accounting; `README.md`/`HISTORY_CRAWLER.md` updated;
+  old review docs marked where this work supersedes findings.
+  **Post-review note 2026-07-06:** after the direct viewer fetch path was
+  removed, the commands-only `viewerAcquisition` config key was also removed
+  rather than retained as a dead rollback switch.
 
 ## 24. Acceptance criteria for each phase
 

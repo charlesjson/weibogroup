@@ -3,6 +3,32 @@ import type { Logger } from '../logger.js';
 import type { QueryMessagesResult, WeiboMessage } from '../weibo/api.js';
 import type { WeiboGateway } from '../weibo/gateway.js';
 
+export const weiboFailureFixtures = {
+  authExpired: {
+    error: 'login required',
+    error_code: 100002,
+    msg: '请先登录',
+  },
+  rateLimited: {
+    error: 'rate limit exceeded',
+    error_code: 10023,
+    msg: '操作太频繁，请稍后再试',
+  },
+  riskControl: {
+    ok: 0,
+    msg: '系统检测到您的帐号存在异常，请完成安全验证',
+    redirect: 'https://passport.weibo.com/visitor/visitor',
+  },
+  malformedUnknown: {
+    ok: 1,
+    data: { unexpected: true },
+  },
+  genuineEmptyPage: {
+    result: true,
+    messages: [],
+  } satisfies QueryMessagesResult,
+} as const;
+
 export interface GatewayRequest {
   groupId: string;
   maxMid: string;

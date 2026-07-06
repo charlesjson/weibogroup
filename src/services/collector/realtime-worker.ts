@@ -13,6 +13,7 @@ export async function runRealtimeWorker(
   scheduler: LatestScheduler,
   shouldStop: () => boolean,
   log: Logger,
+  onRealtimeEvent?: (seenAt: number) => void,
 ): Promise<void> {
   let startupFailures = 0;
 
@@ -36,6 +37,7 @@ export async function runRealtimeWorker(
         log,
         onGroupEvent: async (event) => {
           log.info({ groupId: event.groupId, version: event.currentVersion }, 'realtime group event');
+          onRealtimeEvent?.(Math.floor(Date.now() / 1000));
           await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
         },
       });

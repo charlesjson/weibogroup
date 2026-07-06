@@ -19,6 +19,12 @@ export interface AppConfig {
   redisChannel: string;
   redisConnectTimeoutMs: number;
   adminToken?: string;
+  governorMode: 'observe' | 'enforce';
+  weiboRateLimit: {
+    burst: number;
+    intervalMs: number;
+  };
+  catchupIntervalMsRange: [number, number];
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -51,6 +57,11 @@ export function loadConfig(path?: string): AppConfig {
     );
   }
 
+  const rawCatchupRange = raw.catchupIntervalMsRange;
+  const catchupIntervalMsRange: [number, number] = Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
+    ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
+    : [3000, 8000];
+
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
     profileDir: raw.profileDir || '.weibo-profile',
@@ -70,6 +81,12 @@ export function loadConfig(path?: string): AppConfig {
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
       ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
+    governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
+    weiboRateLimit: {
+      burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),
+      intervalMs: Number((raw.weiboRateLimit as { intervalMs?: unknown } | undefined)?.intervalMs ?? 2000),
+    },
+    catchupIntervalMsRange,
   };
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -86,6 +103,20 @@ export function loadConfig(path?: string): AppConfig {
   }
   if (result.realtimeConnectTimeoutMs < 1000) {
     throw new Error(`realtimeConnectTimeoutMs must be >= 1000, got ${result.realtimeConnectTimeoutMs}`);
+  }
+  if (!Number.isFinite(result.weiboRateLimit.burst) || result.weiboRateLimit.burst < 1) {
+    throw new Error(`weiboRateLimit.burst must be >= 1, got ${result.weiboRateLimit.burst}`);
+  }
+  if (!Number.isFinite(result.weiboRateLimit.intervalMs) || result.weiboRateLimit.intervalMs < 100) {
+    throw new Error(`weiboRateLimit.intervalMs must be >= 100, got ${result.weiboRateLimit.intervalMs}`);
+  }
+  if (
+    !Number.isFinite(result.catchupIntervalMsRange[0])
+    || !Number.isFinite(result.catchupIntervalMsRange[1])
+    || result.catchupIntervalMsRange[0] < 0
+    || result.catchupIntervalMsRange[1] < result.catchupIntervalMsRange[0]
+  ) {
+    throw new Error(`catchupIntervalMsRange must be [min,max] with 0 <= min <= max, got ${result.catchupIntervalMsRange.join(',')}`);
   }
 
   // chatUrl must be a valid URL

@@ -16,6 +16,8 @@ import { TargetsRepo } from './repo/targets.js';
 import { WhitelistRepo } from './repo/whitelist.js';
 import { RulesRepo } from './repo/rules.js';
 import { ActivityRepo } from './repo/activity.js';
+import { HeartbeatsRepo } from './repo/heartbeats.js';
+import { CommandsRepo } from './repo/commands.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -62,6 +64,8 @@ export class ChatDatabase {
   readonly rules: RulesRepo;
   readonly activity: ActivityRepo;
   readonly users: UsersRepo;
+  readonly heartbeats: HeartbeatsRepo;
+  readonly commands: CommandsRepo;
 
   private readonly pool: Pool;
 
@@ -83,6 +87,8 @@ export class ChatDatabase {
     this.activity = new ActivityRepo(db);
     this.onboarding = new OnboardingRepo(db);
     this.alerts = new AlertRepo(db, this.pool);
+    this.heartbeats = new HeartbeatsRepo(db);
+    this.commands = new CommandsRepo(db);
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
@@ -122,5 +128,21 @@ export class ChatDatabase {
 
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  async ping(): Promise<void> {
+    await this.pool.query('select 1');
+  }
+
+  async withTransaction<T>(
+    fn: (repos: Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>) => Promise<T>,
+  ): Promise<T> {
+    const db = createDb(this.pool);
+    return db.transaction(async (tx) => {
+      const messages = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
+      const groups = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
+      const alerts = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
+      return fn({ messages, groups, alerts } as Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>);
+    });
   }
 }

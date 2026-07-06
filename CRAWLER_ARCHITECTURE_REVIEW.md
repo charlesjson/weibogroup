@@ -157,8 +157,8 @@ The only Fastify hook registered is `onClose` (`viewer-service.ts:90`), yet ~23 
 **F-A — Alert eligibility is not durably recorded** *(P0-5 residual)*
 Persist the ingestion source/eligibility on the message row and filter both the inline `alert_events` insert and `backfillAlertEventsFromMessages` on it. Removes the recency heuristic entirely.
 
-**F1 — No account lease / not horizontally scalable**
-Nothing stops a second collector process from launching a worker for the same account. Profiles are exclusive (Chromium single-instance lock), the supervisor has no DB lease, and `resetRunningJobs(accountId)` has no owner check (`groups.ts:516-523`). Short term: pin collector `replicas=1` + stop-old-before-start-new. Long term: an `account_leases` table (or advisory lock) with fencing tokens validated on every job claim and write. *(P0-3 removed the intra-process duplicate; this is the inter-process case.)*
+**F1 — No account lease / not horizontally scalable** *(resolved in current tree)*
+Superseded by `account_leases` plus owner-checked history-job leases. A second collector process now skips an actively leased account instead of launching another browser profile.
 
 **F5 — Redis failover decided only at startup** *(resolved in current tree)*
 The reviewed code only started the DB polling fallback when Redis was unavailable at boot. Current `viewer-service.ts` now always runs a low-rate DB reconcile even when Redis is connected, so Redis remains the low-latency hint path while the offline watchdog keeps working after a post-startup Redis drop.
@@ -189,7 +189,7 @@ Concurrency is capped at 3, but upstream fetches have no timeout and each respon
 - **F-STATIC — Nginx static build chain is broken.** The viewer/telegram images build the Vite bundle, but Nginx mounts host `./public` (`docker-compose.yml:120`), which is git/docker-ignored. A clean `docker compose up --build` can serve a blank UI. Either `COPY --from` a dedicated frontend stage into the Nginx image, or serve all static through the viewer.
 - **F-SEED — Supervisor hot path is heavy and clobbers config.** Every 15 s, `loadRuntimeAccounts` calls `seedConfigAccounts` + the management-oriented `listAccounts` (join over groups+messages with distinct counts, `accounts.ts:37-55`, `repo/accounts.ts:60-79`), and re-lets YAML overwrite DB `enabled`/`profileDir`/`label` — so disabling an account in the UI can be undone on the next reconcile. Add a lightweight `listEnabledRuntimeAccounts()`; seed only at startup; define YAML-vs-DB precedence.
 - **F-CREDS — Secrets in plaintext.** Cookies, bot tokens, proxy passwords stored plaintext in PG; Compose uses the default `postgres/postgres` (`docker-compose.yml:7-8`); `config/config.yaml` is tracked in git. Use env/secret injection for the DB password; envelope-encrypt sensitive columns; ignore all runtime config variants.
-- **F-HEALTH — No app health checks or resource limits.** Only PG/Redis have healthchecks; collector/viewer/matcher/telegram-worker/nginx have none; no CPU/mem limits; pino writes to unrotated files; no backup job. Add `/health/live` + `/health/ready`, a worker-heartbeat table, log rotation, and limits.
+- **F-HEALTH — No app health checks or resource limits.** *(health/heartbeat portion resolved in current tree)* Viewer now exposes `/health/live` and `/health/ready`, Compose healthchecks the viewer, and collector health is surfaced through `worker_heartbeats` plus `/api/admin/crawler/status`. Resource limits, log rotation, and backup jobs remain separate deployment hardening work.
 - **F-WATERMARK — Same-second polling gap.** History-job fallback and realtime state polling compare on second-resolution `updated_at`; an update in the same second after the read is skipped. Use a composite `(updated_at, id)` cursor.
 
 ### Low priority / maintainability
@@ -201,7 +201,7 @@ Concurrency is capped at 3, but upstream fetches have no timeout and each respon
 - `history_jobs` has no `completion_reason` (exhausted vs duration vs page-limit vs operator), so the UI can't explain why a job stopped.
 - Delivery is at-least-once (crash after Telegram 200 but before `markSent` re-sends on stale claim); document it, don't imply exactly-once.
 - Nginx defines `$csp_header` but never `add_header`s it, and it includes `unsafe-inline` (`nginx/nginx.conf:8-11`).
-- README/Compose drift: README still documents `./profiles` bind mount vs. the `weibo-profiles` named volume; the collector command force-passes `--no-history` (`docker-compose.yml:46`).
+- README/Compose drift: profile volume and `--no-history` drift are resolved in current README/Compose. Keep checking docs when service commands change.
 
 ---
 

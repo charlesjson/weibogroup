@@ -26,7 +26,7 @@ npm run history -- --headed
 
 ```bash
 # 第一次运行：先确保已经登录（会打开真实浏览器窗口）
-npm run collector:headed -- --once --no-history
+npm run collector:headed -- --once
 
 # 开始爬取（之后每次运行都会自动续传）
 npm run history:full -- --account <id-or-label> --group <id-or-name>
@@ -36,7 +36,7 @@ npm run history:full -- --account <id-or-label> --group <id-or-name>
 
 1. 使用已保存的登录配置，在无头浏览器中打开微博聊天来源页面，以确保 API 调用所需的会话 Cookie 有效。
 2. 调用 `query_messages.json?max_mid=<cursor>`，抓取比当前游标更早的一页消息。
-3. 将这一页写入 PostgreSQL，并推进游标（`crawl_state.oldest_mid`）。
+3. 将这一页写入 PostgreSQL，并通过会话游标（`crawl_sessions.session_oldest`）推进续传位置。
 4. 在抓取下一页之前随机休眠一段时间。
 5. 当 API 返回空页（表示历史已抓完）或你按下 `Ctrl+C` 时停止。
 
@@ -88,7 +88,7 @@ npm run history:full -- --group 4761715839862414
 ## 停止与续传
 
 - **Ctrl+C**（或 `kill <pid>`）：当前页会先处理完，游标会被保存，随后程序干净退出，不会丢数据。
-- **重新运行**：程序会从数据库中的 `crawl_state.oldest_mid` 读取游标，并自动继续爬取。
+- **重新运行**：程序会从数据库中的 `crawl_sessions.session_oldest` 读取游标，并自动继续爬取。
 - **历史已抓完**：当 API 返回空页时，爬虫会打印完成信息并退出。游标会停留在当前已知的最早消息 id。
 
 ## 前置条件
@@ -96,7 +96,7 @@ npm run history:full -- --group 4761715839862414
 1. **先登录**：爬虫会复用 `collector` 的 Playwright 浏览器配置。如果你还没有登录，或者会话已经过期，请运行：
 
    ```bash
-   npm run collector:headed -- --once --no-history
+   npm run collector:headed -- --once
    ```
 
    在弹出的 Chromium 窗口中完成微博登录。浏览器配置会保存到配置中的 `profileDir`，之后所有无头运行都会复用它。
@@ -124,9 +124,9 @@ npm run history:full -- --group 4761715839862414
 
 ## 同时运行 collector
 
-**不需要暂停 collector 容器。** 原因：
+**不需要暂停整个 collector 容器，但目标账号不能正被 collector 持有。** history-crawl 会先尝试获取该账号的 `account_leases` 租约；如果 collector 正在驱动同一账号，命令会拒绝运行，避免两个 Chromium 实例同时使用同一登录配置。
 
-- history-crawl 打开独立的 Chromium 实例，和 collector 的浏览器无关
+- history-crawl 只在拿到账号租约后打开独立的 Chromium 实例
 - 写入方向相反：collector 从最新向更早抓取（`max_mid=0`），history-crawl 从最老向更早抓取
 - `upsertMessage` 幂等，即使偶有重叠也不会产生重复行
 
@@ -139,7 +139,7 @@ npm run history:full -- --group 4761715839862414
 | `messages` | 规范化后的消息行，以及完整的 `raw_json` |
 | `users` | 从 `from_user` 提取出的发送者资料 |
 | `message_assets` | 链接、图片、fid 引用、嵌套状态等 |
-| `crawl_state.oldest_mid` | 续传游标（每页更新一次） |
+| `crawl_sessions.session_oldest` | 续传游标（每页更新一次） |
 
 历史爬取过程中**不会**抓取文件元数据（fid/图片 URL），因为那会让每个附件都额外请求一次上传 API。查看器会在真正需要时再懒加载并缓存这些资源 URL。
 

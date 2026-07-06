@@ -1,6 +1,6 @@
 import type { Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
-import { assertQueryMessagesResult, queryGroupMessages, type QueryMessagesResult, WeiboApiError } from './api.js';
+import { assertQueryMessagesResult, classifyWeiboFailure, queryGroupMessages, type QueryMessagesResult, WeiboApiError } from './api.js';
 import { cookieHeaderFor } from './cookies.js';
 import { queryMessagesUrl } from './urls.js';
 
@@ -57,13 +57,17 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
         try {
           parsed = raw ? JSON.parse(raw) : null;
         } catch {
-          throw new WeiboApiError(raw || `HTTP ${response.status} ${response.statusText}`, 'malformed');
+          throw new WeiboApiError(
+            raw || `HTTP ${response.status} ${response.statusText}`,
+            classifyWeiboFailure({ status: response.status, rawText: raw }),
+          );
         }
 
         if (!response.ok) {
+          const code = classifyWeiboFailure({ status: response.status, body: parsed, rawText: raw });
           throw new WeiboApiError(
             (parsed && typeof parsed === 'object' && 'error' in parsed) ? String((parsed as { error?: unknown }).error) : `HTTP ${response.status} ${response.statusText}`,
-            'http',
+            code,
           );
         }
 

@@ -2,9 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../../db/index.js';
 import { createTestDatabase } from '../../../db/testing.js';
-import { WeiboApiError } from '../../../weibo/api.js';
 import type { ViewerContext } from '../../context.js';
-import { fetchOlderGroupMessages, syncLatestGroupMessages } from './client.js';
+import {
+  CrawlCommandTimeoutError,
+  fetchOlderGroupMessages,
+  sendGroupTextMessage,
+  syncLatestGroupMessages,
+} from './client.js';
 
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
@@ -30,34 +34,118 @@ describe('viewer Weibo client characterization', () => {
     return { db } as ViewerContext;
   }
 
-  test('syncLatestGroupMessages surfaces malformed auth-expired responses as errors', async () => {
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
+  test('viewer sync waits for collector command completion', async () => {
+    const pending = syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer');
+    await new Promise((resolve) => setImmediate(resolve));
 
-    await assert.rejects(
-      syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer'),
-      (error: unknown) => error instanceof WeiboApiError && error.code === 'malformed',
-    );
+    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    for (let i = 0; !claimed && i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    }
+    assert.equal(claimed?.kind, 'sync-latest');
+    assert.deepEqual(claimed?.payloadJson, { count: 20 });
+    await db.commands.completeCommand(claimed!.id, 'collector#test', {
+      newestMessageId: '900',
+      lastMessageTime: 9000,
+    });
+
+    assert.deepEqual(await pending, { newestMessageId: '900', lastMessageTime: 9000 });
   });
 
-  test('fetchOlderGroupMessages surfaces malformed auth-expired responses instead of exhausted history', async () => {
-    await db.messages.upsertMessage({
-      accountId: 'acc-viewer',
-      groupId: 'group-viewer',
-      messageId: '100',
-      messageTime: 1000,
-      senderUid: 'sender-1',
-      senderName: 'Sender 1',
-      content: 'existing',
-      rawJson: {},
-    });
-    await db.groups.updateState('acc-viewer', 'group-viewer', { oldestMid: '100' });
-    globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
+  test('viewer fetch older waits for collector command completion', async () => {
+    const pending = fetchOlderGroupMessages(context(), 'acc-viewer', 'group-viewer', 50);
+    await new Promise((resolve) => setImmediate(resolve));
 
-    await assert.rejects(
-      fetchOlderGroupMessages(context(), 'acc-viewer', 'group-viewer', 20),
-      (error: unknown) => error instanceof WeiboApiError && error.code === 'malformed',
-    );
-    const state = await db.groups.getState('acc-viewer', 'group-viewer');
-    assert.equal(state.oldestMid, '100');
+    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    for (let i = 0; !claimed && i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    }
+    assert.equal(claimed?.kind, 'fetch-older');
+    assert.deepEqual(claimed?.payloadJson, { count: 50 });
+    await db.commands.completeCommand(claimed!.id, 'collector#test', {
+      fetched: 2,
+      oldestMid: '050',
+      exhausted: false,
+    });
+
+    assert.deepEqual(await pending, { fetched: 2, oldestMid: '050', exhausted: false });
+  });
+
+  test('direct viewer send reports external request usage and refreshes through a command', async () => {
+    globalThis.fetch = async () => new Response(JSON.stringify({ mid: '777' }), { status: 200 }) as never;
+
+    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', 'hello');
+    await new Promise((resolve) => setImmediate(resolve));
+
+    let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    for (let i = 0; !claimed && i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+    }
+    assert.equal(claimed?.kind, 'sync-latest');
+    await db.commands.completeCommand(claimed!.id, 'collector#test', {
+      newestMessageId: '777',
+      lastMessageTime: 7770,
+    });
+
+    const event = await pending;
+    assert.equal(event.source, 'viewer-send');
+    assert.equal(event.newestMessageId, '777');
+    const heartbeat = await db.heartbeats.getHeartbeat('acc-viewer');
+    assert.equal(heartbeat?.externalRequestsPending, 1);
+  });
+
+  test('viewer command timeout is a 504 with collector heartbeat context', async () => {
+    const previousTimeout = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+    process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = '20';
+    try {
+      const now = Math.floor(Date.now() / 1000);
+      await db.heartbeats.upsertHeartbeat({
+        workerKey: 'acc-viewer',
+        owner: 'collector#stale',
+        sessionStatus: 'degraded',
+        breakerState: 'open',
+        lastBeatAt: now - 120,
+      });
+
+      await assert.rejects(
+        syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer'),
+        (error: unknown) => (
+          error instanceof CrawlCommandTimeoutError
+          && error.statusCode === 504
+          && /stale/.test(error.message)
+        ),
+      );
+    } finally {
+      if (previousTimeout == null) delete process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+      else process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = previousTimeout;
+    }
+  });
+
+  test('expired collector commands are reported as 504 timeouts', async () => {
+    const previousTimeout = process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+    process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = '1000';
+    try {
+      const pending = syncLatestGroupMessages(context(), 'acc-viewer', 'group-viewer');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+      for (let i = 0; !claimed && i < 100; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+      }
+      assert.equal(claimed?.kind, 'sync-latest');
+      await db.commands.expireStale(Math.floor(Date.now() / 1000) + 10);
+
+      await assert.rejects(
+        pending,
+        (error: unknown) => error instanceof CrawlCommandTimeoutError && error.statusCode === 504,
+      );
+    } finally {
+      if (previousTimeout == null) delete process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS;
+      else process.env.CRAWL_COMMAND_WAIT_TIMEOUT_MS = previousTimeout;
+    }
   });
 });

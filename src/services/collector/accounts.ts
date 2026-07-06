@@ -3,6 +3,7 @@ import { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import { queryContacts } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
+import type { AccountSessionGovernor } from './governor.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
 
 export async function loadRuntimeAccounts(
@@ -24,9 +25,17 @@ export async function loadRuntimeAccounts(
   return accounts;
 }
 
-export async function syncContactGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<void> {
+export async function syncContactGroups(
+  db: ChatDatabase,
+  page: Page,
+  account: RuntimeAccount,
+  log: Logger,
+  governor?: AccountSessionGovernor,
+): Promise<void> {
   log.info('syncing contact groups');
-  const contacts = await queryContacts(page, 200);
+  const contacts = governor
+    ? await governor.execute('job', () => queryContacts(page, 200))
+    : await queryContacts(page, 200);
   if (!isRecord(contacts) || !Array.isArray(contacts.contacts)) {
     log.warn('contacts response missing or malformed');
     return;

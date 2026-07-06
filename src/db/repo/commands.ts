@@ -1,0 +1,168 @@
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { crawlCommands } from '../schema.js';
+import type * as schema from '../schema.js';
+import type { CrawlCommandKind, CrawlCommandRecord, CrawlCommandStatus } from '../types.js';
+
+function mapCommand(row: Record<string, unknown> | undefined): CrawlCommandRecord | undefined {
+  if (!row) return undefined;
+  return {
+    id: Number(row.id),
+    accountId: String(row.accountId),
+    groupId: String(row.groupId),
+    kind: String(row.kind) as CrawlCommandKind,
+    payloadJson: row.payloadJson == null ? undefined : row.payloadJson,
+    status: String(row.status) as CrawlCommandStatus,
+    resultJson: row.resultJson == null ? undefined : row.resultJson,
+    error: row.error == null ? undefined : String(row.error),
+    claimedBy: row.claimedBy == null ? undefined : String(row.claimedBy),
+    claimedAt: row.claimedAt == null ? undefined : Number(row.claimedAt),
+    expiresAt: Number(row.expiresAt || 0),
+    createdAt: Number(row.createdAt || 0),
+    updatedAt: Number(row.updatedAt || 0),
+  };
+}
+
+export class CommandsRepo {
+  constructor(private db: NodePgDatabase<typeof schema>) {}
+
+  async enqueueCommand(opts: {
+    accountId: string;
+    groupId: string;
+    kind: CrawlCommandKind;
+    payloadJson?: unknown;
+    ttlSeconds?: number;
+  }): Promise<CrawlCommandRecord> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.expireStale(now);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const existing = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
+      if (existing) return existing;
+
+      const [inserted] = await this.db
+        .insert(crawlCommands)
+        .values({
+          accountId: opts.accountId,
+          groupId: opts.groupId,
+          kind: opts.kind,
+          payloadJson: opts.payloadJson ?? null,
+          status: 'pending',
+          expiresAt: now + Math.max(1, opts.ttlSeconds ?? 15),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoNothing()
+        .returning({ id: crawlCommands.id });
+
+      if (inserted) {
+        const command = await this.getCommand(Number(inserted.id));
+        if (command) return command;
+      }
+
+      // A competing command may have completed or expired between the conflict
+      // and the active re-read. Re-check once instead of returning undefined.
+      await this.expireStale(now);
+    }
+
+    const active = await this.getActiveCommand(opts.accountId, opts.groupId, opts.kind);
+    if (active) return active;
+    throw new Error(`failed to enqueue crawl command ${opts.kind} for ${opts.accountId}/${opts.groupId}`);
+  }
+
+  async getActiveCommand(accountId: string, groupId: string, kind: CrawlCommandKind): Promise<CrawlCommandRecord | undefined> {
+    const rows = await this.db
+      .select()
+      .from(crawlCommands)
+      .where(and(
+        eq(crawlCommands.accountId, accountId),
+        eq(crawlCommands.groupId, groupId),
+        eq(crawlCommands.kind, kind),
+        inArray(crawlCommands.status, ['pending', 'running']),
+      ))
+      .orderBy(asc(crawlCommands.createdAt), asc(crawlCommands.id))
+      .limit(1);
+    return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async claimDueCommand(accountId: string, owner: string): Promise<CrawlCommandRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.expireStale(now);
+    const result = await this.db.execute(sql`
+      UPDATE crawl_commands
+      SET status = 'running',
+          claimed_by = ${owner},
+          claimed_at = ${now},
+          updated_at = ${now}
+      WHERE id = (
+        SELECT id FROM crawl_commands
+        WHERE account_id = ${accountId}
+          AND status = 'pending'
+          AND expires_at > ${now}
+        ORDER BY created_at ASC, id ASC
+        FOR UPDATE SKIP LOCKED LIMIT 1
+      )
+      RETURNING id
+    `);
+    const id = (result.rows[0] as { id?: number } | undefined)?.id;
+    return id == null ? undefined : this.getCommand(Number(id));
+  }
+
+  async completeCommand(id: number, owner: string, resultJson: unknown): Promise<CrawlCommandRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(crawlCommands)
+      .set({ status: 'succeeded', resultJson, error: null, updatedAt: now })
+      .where(and(eq(crawlCommands.id, id), eq(crawlCommands.claimedBy, owner), eq(crawlCommands.status, 'running')))
+      .execute();
+    return this.getCommand(id);
+  }
+
+  async failCommand(id: number, owner: string, error: string): Promise<CrawlCommandRecord | undefined> {
+    const now = Math.floor(Date.now() / 1000);
+    await this.db
+      .update(crawlCommands)
+      .set({ status: 'failed', error, updatedAt: now })
+      .where(and(eq(crawlCommands.id, id), eq(crawlCommands.claimedBy, owner), eq(crawlCommands.status, 'running')))
+      .execute();
+    return this.getCommand(id);
+  }
+
+  async expireStale(now = Math.floor(Date.now() / 1000)): Promise<number> {
+    const rows = await this.db
+      .update(crawlCommands)
+      .set({
+        status: 'expired',
+        error: sql`CASE
+          WHEN ${crawlCommands.status} = 'running' THEN 'command expired before collector completed it'
+          ELSE 'command expired before collector claimed it'
+        END`,
+        updatedAt: now,
+      })
+      .where(and(inArray(crawlCommands.status, ['pending', 'running']), sql`${crawlCommands.expiresAt} <= ${now}`))
+      .returning({ id: crawlCommands.id });
+    return rows.length;
+  }
+
+  async getCommand(id: number): Promise<CrawlCommandRecord | undefined> {
+    const rows = await this.db.select().from(crawlCommands).where(eq(crawlCommands.id, id)).limit(1);
+    return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
+  async getCommandBacklogAggregates(): Promise<Array<{
+    accountId: string;
+    pendingCommands: number;
+  }>> {
+    const result = await this.db.execute(sql`
+      SELECT
+        account_id AS "accountId",
+        count(*) FILTER (WHERE status = 'pending') AS "pendingCommands"
+      FROM crawl_commands
+      GROUP BY account_id
+    `);
+    return result.rows.map((row) => ({
+      accountId: String((row as { accountId?: unknown }).accountId),
+      pendingCommands: Number((row as { pendingCommands?: unknown }).pendingCommands || 0),
+    }));
+  }
+}

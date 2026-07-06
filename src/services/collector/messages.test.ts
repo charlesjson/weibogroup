@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { persistMessages, type IngestSource } from './messages.js';
+import { persistMessages, persistMessagesAtomically, type IngestSource } from './messages.js';
 import { rawWeiboMessage } from '../../testing/fake-weibo.js';
 
 const SOURCES: Array<{ source: IngestSource; alertEligible: boolean }> = [
@@ -12,6 +12,8 @@ const SOURCES: Array<{ source: IngestSource; alertEligible: boolean }> = [
   { source: 'catchup', alertEligible: false },
   { source: 'backfill', alertEligible: false },
   { source: 'manual-history', alertEligible: false },
+  { source: 'viewer-sync', alertEligible: false },
+  { source: 'viewer-older', alertEligible: false },
 ];
 
 describe('persistMessages ingest policy characterization', () => {
@@ -52,5 +54,28 @@ describe('persistMessages ingest policy characterization', () => {
       const state = await db.groups.getState('acc-policy', groupId);
       assert.equal(Boolean(state.lastPollAt), entry.alertEligible, `lastPollAt for ${entry.source}`);
     }
+  });
+
+  test('atomic persist rolls back messages, alerts and cursor updates on failure', async () => {
+    await assert.rejects(
+      persistMessagesAtomically(
+        db,
+        { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' },
+        [rawWeiboMessage('atomic-1', 1000)],
+        undefined,
+        'realtime',
+        async (tx, result) => {
+          if (result.oldestMid) {
+            await tx.groups.advanceOldestMid('acc-policy', 'group-policy', result.oldestMid, { lastHistoryAt: 1_700_000_000 });
+          }
+          throw new Error('crash after page persist');
+        },
+      ),
+      /crash after page persist/,
+    );
+
+    assert.equal(await db.messages.newestMessageId('acc-policy', 'group-policy'), undefined);
+    assert.equal((await db.alerts.claimPendingAlertEvents(10)).length, 0);
+    assert.deepEqual(await db.groups.getState('acc-policy', 'group-policy'), {});
   });
 });

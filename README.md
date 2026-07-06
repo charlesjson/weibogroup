@@ -8,11 +8,11 @@ The project runs as five main services, with PostgreSQL as the system of record 
 
 | Service | Description |
 |---------|-------------|
-| `collector` | Playwright ingestion — logs into Weibo, listens for realtime group updates, backfills history, normalizes messages, writes PostgreSQL |
+| `collector` | Playwright ingestion — owns leased Weibo sessions, executes paced crawl jobs/commands, normalizes messages, writes PostgreSQL |
 | `matcher` | Consumes `alert_events`, evaluates chat-scoped `monitor_rules`, writes `rule_hits` and `push_jobs` |
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
 | `discord-worker` | Maintains Discord gateway clients, registers slash commands, and consumes Discord `push_jobs` for delivery |
-| `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push |
+| `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push, crawler health/status |
 | `redis` | Rebuildable event/cache helper between collector and viewer. Docker enables AOF/RDB persistence; viewer still falls back to DB polling when Redis is not configured. |
 | `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
 
@@ -50,7 +50,7 @@ flowchart LR
     API --> COL
     RT --> COL
 
-    COL -->|"messages / users / groups / assets / history_jobs / crawl_sessions / alert_events"| PG
+    COL -->|"messages / users / groups / assets / history_jobs / crawl_sessions / crawl_commands / worker_heartbeats / alert_events"| PG
     COL -->|"group-updated / history-job-updated / account-status"| RD
 
     PG -->|"claim alert_events"| MAT
@@ -61,7 +61,7 @@ flowchart LR
     TGW --> TG
     DCW --> DC
 
-    VIEW -->|"authenticated admin API + read messages / groups / users / jobs / config"| PG
+    VIEW -->|"authenticated admin API + read messages / groups / users / jobs / config / crawl_commands"| PG
     RD -->|"subscribe realtime events"| VIEW
     PG -.->|"polling fallback when Redis is disabled"| VIEW
 
@@ -143,8 +143,14 @@ captureDir: captures
 pollIntervalMs: 15000              # fallback poll interval
 realtimeEnabled: true               # Bayeux long-poll push
 realtimeConnectTimeoutMs: 30000     # minimum Bayeux request timeout
-historyScrollPages: 300             # startup history pages per group
+historyScrollPages: 300             # initial-backfill job page budget per group
 queryCount: 20                      # messages per API request
+
+governorMode: enforce               # observe | enforce
+weiboRateLimit:
+  burst: 3
+  intervalMs: 2000
+catchupIntervalMsRange: [3000, 8000]
 
 webPort: 8787
 headless: true
@@ -169,11 +175,14 @@ from the admin UI and enable group tracking there; `accounts` and
 | Field | Default | Notes |
 |-------|---------|-------|
 | `databaseUrl` | `postgres://postgres:postgres@localhost:5432/weibogroup` | Also `WEIBO_CHAT_DB_URL` env |
-| `historyScrollPages` | 30 | Pages to crawl backward at startup |
+| `historyScrollPages` | 30 | Page budget for the first `initial-backfill` job queued for a group |
 | `queryCount` | 20 | Messages per page |
 | `pollIntervalMs` | 15000 | Fallback poll when realtime is unavailable |
 | `realtimeEnabled` | true | Bayeux long-poll push |
 | `realtimeConnectTimeoutMs` | 30000 | Minimum Bayeux request timeout. Runtime waits at least the server advice timeout plus a 5s grace period. |
+| `governorMode` | `enforce` | `observe` records governor decisions without delaying requests; `enforce` applies token bucket and breaker decisions |
+| `weiboRateLimit` | `{ burst: 3, intervalMs: 2000 }` | Per-account request budget shared by latest polls, commands, jobs, profile sync and fid metadata |
+| `catchupIntervalMsRange` | `[3000, 8000]` | Jittered floor for catch-up history jobs |
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
@@ -193,7 +202,7 @@ required.
 <summary>Legacy manual login (optional)</summary>
 
 ```bash
-npm run collector:headed -- --once --no-history
+npm run collector:headed -- --once
 ```
 
 Complete login in the browser window. Cookies are saved to the profile directory.
@@ -203,11 +212,11 @@ Complete login in the browser window. Cookies are saved to the profile directory
 
 ```bash
 npm run collector              # run forever with realtime + polling
-npm run collector:once         # one shot with history backfill, then exit
-npm run collector:latest       # only fetch latest page, no history
+npm run collector:once         # one startup pass, queue deferred jobs, one latest poll, then exit
+npm run collector:latest       # compatibility alias for the one-shot latest pass
 ```
 
-Periodic profile sync (group members → Weibo user profiles) runs at startup and then every hour, controlled by the collector.
+Profile sync and initial backfill are durable `history_jobs` kinds. Startup enqueues them; the collector executes them through the same lease/retry/pacing machinery as manual history jobs.
 
 ### Web UI
 
@@ -220,7 +229,8 @@ Open `http://localhost:8787`.
 
 ### History job scheduling (single-page quantum)
 
-History work (manual pages, deep backfills, gap catch-ups) runs as durable
+History work (manual pages, deep backfills, initial backfills, profile syncs,
+gap catch-ups) runs as durable
 `history_jobs` rows scheduled by `next_run_at`. A collector worker claims a due
 job under a **lease**, fetches **one page**, persists it, and releases the job
 with its next due time — so heartbeats, realtime, and polling always get a turn
@@ -238,6 +248,34 @@ history backfills and re-crawls are index-only, permanently.
 Each account is additionally guarded by an **account lease** (`account_leases`),
 so a second collector process (or a stale one during a rolling deploy) skips a
 leased account instead of double-driving its browser profile.
+
+Viewer-triggered reads use the same acquisition plane: "sync latest" and "load
+older" create `crawl_commands` rows, and the collector executes them through the
+leased browser session and governor. The viewer still sends interactive group
+messages directly, records that direct Weibo usage for approximate governor
+accounting, then asks the collector to refresh the latest page.
+
+### Crawler governor and health
+
+Each account worker wraps Weibo requests in an account-scoped governor:
+
+- token bucket defaults to burst 3 and one token per 2 seconds;
+- latest polls, viewer commands, and background jobs share that budget;
+- auth/risk-control failures open a breaker and persist `accounts.session_status`;
+- the worker writes `worker_heartbeats` every 30 seconds.
+
+Health and status endpoints:
+
+```bash
+curl http://localhost:8787/health/live
+curl http://localhost:8787/health/ready
+curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8787/api/admin/crawler/status
+```
+
+`/health/ready` checks PostgreSQL. `/api/admin/crawler/status` reports per-account
+session status, breaker state, lease owner, heartbeat freshness, job queue depth,
+oldest due job, 24h failures, and pending commands. A heartbeat older than 90s is
+reported as offline.
 
 ### Slow history backfill
 
@@ -307,7 +345,7 @@ Docker services start TypeScript entry points directly with `node --import tsx`,
 
 ## Database
 
-Tables: `accounts`, `groups`, `users`, `messages`, `message_assets`, `user_profiles`, `group_members`, `proxy_cache`, `history_jobs`, `crawl_sessions`.
+Tables: `accounts`, `account_leases`, `groups`, `users`, `messages`, `message_assets`, `user_profiles`, `group_members`, `proxy_cache`, `history_jobs`, `crawl_sessions`, `crawl_commands`, `worker_heartbeats`.
 
 The primary message key is `(account_id, group_id, message_id)`. Every message stores its full `raw_json`, so unknown future Weibo message types are preserved.
 
@@ -324,7 +362,7 @@ Never run `drizzle-kit push` against a populated database.
 ## Validation
 
 ```bash
-npm test                       # 95 integration tests (needs PostgreSQL)
+npm test                       # node:test suite (needs PostgreSQL)
 npm run typecheck              # TypeScript + frontend TS
 ```
 

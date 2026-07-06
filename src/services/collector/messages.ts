@@ -10,6 +10,7 @@ import type { ResolvedGroup } from './types.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
 type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>;
+type TransactionalIngestDb = IngestDb & Pick<ChatDatabase, 'withTransaction'>;
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
@@ -25,7 +26,9 @@ export type IngestSource =
   | 'startup'
   | 'catchup'
   | 'backfill'
-  | 'manual-history';
+  | 'manual-history'
+  | 'viewer-sync'
+  | 'viewer-older';
 
 const ALERT_ELIGIBLE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
 
@@ -95,6 +98,29 @@ export async function persistMessages(
   return result;
 }
 
+export async function persistMessagesAtomically(
+  db: TransactionalIngestDb,
+  group: ResolvedGroup,
+  messages: WeiboMessage[],
+  fidQueue: FidWorkQueue | undefined,
+  source: IngestSource,
+  afterPersist?: (tx: IngestDb, result: PersistBatchResult) => Promise<void>,
+): Promise<PersistBatchResult> {
+  const result = await db.withTransaction(async (tx) => {
+    const persisted = await persistMessages(tx, group, messages, undefined, source);
+    await afterPersist?.(tx, persisted);
+    return persisted;
+  });
+
+  if (fidQueue && result.fidOwners.size > 0) {
+    for (const [fid, messageIds] of result.fidOwners) {
+      fidQueue.enqueue(group.accountId, group.id, fid, messageIds);
+    }
+  }
+
+  return result;
+}
+
 export async function publishLatestUpdate(publisher: EventPublisher, group: ResolvedGroup, p: PersistBatchResult, source: string): Promise<void> {
   if (!p.newestMid) return;
 
@@ -109,7 +135,7 @@ export async function publishLatestUpdate(publisher: EventPublisher, group: Reso
 }
 
 export async function pollLatest(
-  db: IngestDb,
+  db: TransactionalIngestDb,
   gateway: WeiboGateway,
   config: AppConfig,
   publisher: EventPublisher,
@@ -122,7 +148,7 @@ export async function pollLatest(
   const messages = result.messages || [];
   // Realtime push and fallback-timer polling are the only alert-raising paths.
   const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
-  const p = await persistMessages(db, group, messages, fidQueue, ingestSource);
+  const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource);
   log.info({
     source,
     fetched: messages.length,

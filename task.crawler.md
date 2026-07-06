@@ -4,6 +4,11 @@
 > below. The problem statements and anchors are preserved as historical context
 > from the pre-refactor tree; do not treat them as open findings without
 > re-reading the current source.
+>
+> **Crawler-governor update 2026-07-06:** the later single-acquisition-plane
+> refactor supersedes the old P4 viewer-ingest finding below. Viewer "sync
+> latest" and "load older" now enqueue `crawl_commands` for the collector;
+> the direct cookie-gateway read path has been removed.
 
 ## 1. Current architecture summary
 

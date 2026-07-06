@@ -344,6 +344,21 @@ export class GroupsRepo {
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
+  async getActiveHistoryJobForKind(accountId: string, groupId: string, jobKind: string): Promise<HistoryJobRecord | undefined> {
+    const rows = await this.db
+      .select()
+      .from(historyJobs)
+      .where(and(
+        eq(historyJobs.accountId, accountId),
+        eq(historyJobs.groupId, groupId),
+        eq(historyJobs.jobKind, jobKind),
+        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
+      ))
+      .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
+      .limit(1);
+    return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  }
+
   async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
     const now = Math.floor(Date.now() / 1000);
     const existing = await this.getActiveHistoryJob(accountId, groupId);
@@ -399,6 +414,76 @@ export class GroupsRepo {
       .returning({ id: historyJobs.id });
 
     if (!inserted) return await this.getActiveHistoryJob(accountId, groupId) as HistoryJobRecord;
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  }
+
+  async hasCompletedInitialBackfillJob(accountId: string, groupId: string): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: historyJobs.id })
+      .from(historyJobs)
+      .where(and(
+        eq(historyJobs.accountId, accountId),
+        eq(historyJobs.groupId, groupId),
+        eq(historyJobs.jobKind, 'initial-backfill'),
+        inArray(historyJobs.status, ['succeeded', 'running', 'queued', 'canceling']),
+      ))
+      .limit(1);
+    return rows.length > 0;
+  }
+
+  async enqueueInitialBackfillJob(
+    accountId: string,
+    groupId: string,
+    options: { requestCount?: number; requestedPages?: number; intervalSeconds?: number } = {},
+  ): Promise<HistoryJobRecord> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'initial-backfill');
+    if (existing) return existing;
+
+    const now = Math.floor(Date.now() / 1000);
+    const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
+    const requestedPages = Math.max(1, Math.min(Math.floor(options.requestedPages ?? 30), 10_000));
+    const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 6), 3600));
+    const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId, groupId, status: 'queued', jobKind: 'initial-backfill',
+        requestCount, requestedPages, intervalSeconds,
+        fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
+        payloadJson: { pageBudget: requestedPages },
+        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: historyJobs.id });
+
+    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'initial-backfill') as HistoryJobRecord;
+    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  }
+
+  async enqueueProfileSyncJob(
+    accountId: string,
+    groupId: string,
+    options: { intervalSeconds?: number; nextRunAt?: number; payloadJson?: unknown } = {},
+  ): Promise<HistoryJobRecord> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
+    if (existing) return existing;
+
+    const now = Math.floor(Date.now() / 1000);
+    const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 3600), 86_400));
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId, groupId, status: 'queued', jobKind: 'profile-sync',
+        requestCount: 0, requestedPages: 1, intervalSeconds,
+        fetchedCount: 0, savedCount: 0, exhausted: 0,
+        cursorMid: null, payloadJson: options.payloadJson ?? { intervalSeconds },
+        nextRunAt: options.nextRunAt ?? now,
+        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+      })
+      .onConflictDoNothing()
+      .returning({ id: historyJobs.id });
+
+    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync') as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
@@ -623,6 +708,35 @@ export class GroupsRepo {
       .filter((row): row is HistoryJobRecord => Boolean(row));
   }
 
+  async getHistoryJobAggregates(now = Math.floor(Date.now() / 1000)): Promise<Array<{
+    accountId: string;
+    queueDepth: number;
+    oldestDueAt: number | null;
+    failedJobs24h: number;
+  }>> {
+    const since = now - 24 * 60 * 60;
+    const result = await this.db.execute(sql`
+      SELECT
+        account_id AS "accountId",
+        count(*) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS "queueDepth",
+        min(next_run_at) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS "oldestDueAt",
+        count(*) FILTER (
+          WHERE status = 'failed'
+            AND coalesce(finished_at, updated_at, 0) >= ${since}
+        ) AS "failedJobs24h"
+      FROM history_jobs
+      GROUP BY account_id
+    `);
+    return result.rows.map((row) => ({
+      accountId: String((row as { accountId?: unknown }).accountId),
+      queueDepth: Number((row as { queueDepth?: unknown }).queueDepth || 0),
+      oldestDueAt: (row as { oldestDueAt?: unknown }).oldestDueAt == null
+        ? null
+        : Number((row as { oldestDueAt?: unknown }).oldestDueAt),
+      failedJobs24h: Number((row as { failedJobs24h?: unknown }).failedJobs24h || 0),
+    }));
+  }
+
   async updateHistoryJobProgress(
     id: number,
     patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
@@ -663,7 +777,7 @@ export class GroupsRepo {
         fetchedCount: historyJobs.fetchedCount, savedCount: historyJobs.savedCount,
         exhausted: historyJobs.exhausted, cursorMid: historyJobs.cursorMid,
         targetMid: historyJobs.targetMid, sessionId: historyJobs.sessionId,
-        error: historyJobs.error,
+        payloadJson: historyJobs.payloadJson, error: historyJobs.error,
         leaseOwner: historyJobs.leaseOwner, leaseExpiresAt: historyJobs.leaseExpiresAt,
         nextRunAt: historyJobs.nextRunAt, attempts: historyJobs.attempts,
         pagesDone: historyJobs.pagesDone, completionReason: historyJobs.completionReason,

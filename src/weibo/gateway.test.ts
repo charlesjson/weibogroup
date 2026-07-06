@@ -37,14 +37,14 @@ describe('createCookieWeiboGateway', () => {
     assert.equal(result.messages?.length, 1);
   });
 
-  test('throws WeiboApiError(malformed) when the cookie-backed response has no messages array', async () => {
+  test('throws WeiboApiError(auth) when the cookie-backed response is an auth failure', async () => {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: 'login required' }), { status: 200 }) as never;
 
     const gateway = createCookieWeiboGateway(db, 'acc-gateway');
 
     await assert.rejects(
       gateway.queryMessages('group-1', '0', 20),
-      (error: unknown) => error instanceof WeiboApiError && error.code === 'malformed',
+      (error: unknown) => error instanceof WeiboApiError && error.code === 'auth',
     );
   });
 });

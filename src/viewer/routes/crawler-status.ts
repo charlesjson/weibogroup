@@ -1,0 +1,69 @@
+import type { FastifyInstance } from 'fastify';
+import type { ViewerContext } from '../context.js';
+
+const HEARTBEAT_STALE_SECONDS = 90;
+
+export function registerCrawlerStatusRoutes(app: FastifyInstance, context: ViewerContext): void {
+  app.get('/health/live', async () => ({ ok: true }));
+
+  app.get('/health/ready', async (_request, reply) => {
+    try {
+      await context.db.ping();
+      return { ok: true };
+    } catch {
+      return reply.code(503).send({ ok: false, error: 'database unavailable' });
+    }
+  });
+
+  app.get('/api/admin/crawler/status', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const [accounts, leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
+      context.db.accounts.listCrawlerAccounts(),
+      context.db.accounts.listAccountLeases(),
+      context.db.heartbeats.listHeartbeats(),
+      context.db.groups.getHistoryJobAggregates(now),
+      context.db.commands.getCommandBacklogAggregates(),
+    ]);
+
+    const leasesByKey = new Map(leases.map((lease) => [lease.leaseKey, lease]));
+    const heartbeatsByKey = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
+    const jobsByAccount = new Map(jobAggregates.map((stats) => [stats.accountId, stats]));
+    const commandsByAccount = new Map(commandAggregates.map((stats) => [stats.accountId, stats]));
+
+    return {
+      now,
+      staleAfterSeconds: HEARTBEAT_STALE_SECONDS,
+      accounts: accounts.map((account) => {
+        const workerKey = account.configId || account.accountId;
+        const lease = leasesByKey.get(workerKey);
+        const heartbeat = heartbeatsByKey.get(workerKey);
+        const jobs = jobsByAccount.get(account.accountId);
+        const commands = commandsByAccount.get(account.accountId);
+        const leaseActive = Boolean(lease && lease.expiresAt > now);
+        const online = Boolean(heartbeat && now - heartbeat.lastBeatAt <= HEARTBEAT_STALE_SECONDS);
+
+        return {
+          accountId: account.accountId,
+          label: account.label,
+          screenName: account.screenName,
+          enabled: account.enabled === 1,
+          sessionStatus: account.sessionStatus,
+          sessionCheckedAt: account.sessionCheckedAt,
+          breakerState: heartbeat?.breakerState ?? 'unknown',
+          workerKey,
+          online,
+          leaseOwner: leaseActive ? lease?.owner ?? null : null,
+          leaseExpiresAt: lease?.expiresAt ?? null,
+          lastBeatAt: heartbeat?.lastBeatAt ?? null,
+          lastRealtimeAt: heartbeat?.lastRealtimeAt ?? null,
+          lastPollOkAt: heartbeat?.lastPollOkAt ?? null,
+          requestsLastMin: heartbeat?.requestsLastMin ?? 0,
+          queueDepth: jobs?.queueDepth ?? 0,
+          oldestDueAt: jobs?.oldestDueAt ?? null,
+          failedJobs24h: jobs?.failedJobs24h ?? 0,
+          pendingCommands: commands?.pendingCommands ?? 0,
+        };
+      }),
+    };
+  });
+}

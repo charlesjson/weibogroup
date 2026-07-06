@@ -12,7 +12,11 @@ export interface StoredAccount {
   enabled?: boolean;
   rawJson?: unknown;
   cookiesJson?: unknown;
+  sessionStatus?: AccountSessionStatus;
+  sessionCheckedAt?: number;
 }
+
+export type AccountSessionStatus = 'unknown' | 'active' | 'degraded' | 'needs-login';
 
 export type OnboardingMode = 'qr' | 'sms';
 export type OnboardingStatus =
@@ -181,6 +185,7 @@ export interface HistoryJobRecord {
   cursorMid?: string;
   targetMid?: string;
   sessionId?: number;
+  payloadJson?: unknown;
   error?: string;
   leaseOwner?: string;
   leaseExpiresAt?: number;
@@ -191,6 +196,39 @@ export interface HistoryJobRecord {
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
+  updatedAt: number;
+}
+
+export interface WorkerHeartbeatRecord {
+  workerKey: string;
+  owner: string;
+  sessionStatus: AccountSessionStatus;
+  breakerState: 'closed' | 'open' | 'half-open';
+  lastBeatAt: number;
+  lastRealtimeAt?: number;
+  lastPollOkAt?: number;
+  requestsLastMin: number;
+  externalRequestsPending: number;
+  countersJson?: unknown;
+  updatedAt: number;
+}
+
+export type CrawlCommandKind = 'sync-latest' | 'fetch-older';
+export type CrawlCommandStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'expired';
+
+export interface CrawlCommandRecord {
+  id: number;
+  accountId: string;
+  groupId: string;
+  kind: CrawlCommandKind;
+  payloadJson?: unknown;
+  status: CrawlCommandStatus;
+  resultJson?: unknown;
+  error?: string;
+  claimedBy?: string;
+  claimedAt?: number;
+  expiresAt: number;
+  createdAt: number;
   updatedAt: number;
 }
 
@@ -252,6 +290,7 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     cursorMid: row.cursorMid == null ? undefined : String(row.cursorMid),
     targetMid: row.targetMid == null ? undefined : String(row.targetMid),
     sessionId: row.sessionId == null ? undefined : Number(row.sessionId),
+    payloadJson: row.payloadJson == null ? undefined : row.payloadJson,
     error: row.error == null ? undefined : String(row.error),
     leaseOwner: row.leaseOwner == null ? undefined : String(row.leaseOwner),
     leaseExpiresAt: row.leaseExpiresAt == null ? undefined : Number(row.leaseExpiresAt),

@@ -12,11 +12,18 @@ pollIntervalMs: 15000
 realtimeEnabled: true
 realtimeConnectTimeoutMs: 30000
 
-# 每次启动向历史翻的最大页数（每页 queryCount 条）
+# 首次回填任务的页数预算（启动时只入队，实际抓取由 durable job 执行）
 historyScrollPages: 300
 
 # 每次 API 请求拉取的消息数
 queryCount: 20
+
+# 采集会话治理：统一限速、风险控制熔断和后台任务节奏
+governorMode: enforce
+weiboRateLimit:
+  burst: 3
+  intervalMs: 2000
+catchupIntervalMsRange: [3000, 8000]
 
 webPort: 8787
 headless: true

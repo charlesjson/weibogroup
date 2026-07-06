@@ -3,6 +3,7 @@ import { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import { queryFileMeta } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
+import type { AccountSessionGovernor } from './governor.js';
 
 export interface FidWorkQueue {
   enqueue(accountId: string, groupId: string, fid: string, messageIds: Set<string>): void;
@@ -30,6 +31,7 @@ export function createFidWorkQueue(
   db: ChatDatabase,
   page: Page,
   log: Logger,
+  governor?: AccountSessionGovernor,
 ): FidWorkQueue {
   const MAX_CONCURRENT = 2;
   const MAX_PENDING = Number(process.env.FID_QUEUE_MAX_PENDING || 500);
@@ -41,7 +43,9 @@ export function createFidWorkQueue(
 
   async function runOne(task: FidTask): Promise<void> {
     try {
-      const meta = await queryFileMeta(page, task.fid);
+      const meta = governor
+        ? await governor.execute('job', () => queryFileMeta(page, task.fid))
+        : await queryFileMeta(page, task.fid);
       const metaRecord = isRecord(meta) ? meta : {};
       // Prefer msget (original file) over msget_thumbnail — the thumbnail
       // endpoint caps at 600px regardless of imageType=origin.

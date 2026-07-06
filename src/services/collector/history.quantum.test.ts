@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
+import { WeiboApiError } from '../../weibo/api.js';
+import type { WeiboGateway } from '../../weibo/gateway.js';
 import type { RuntimeAccount } from './types.js';
+import { AccountSessionGovernor, withGovernor } from './governor.js';
 import { runHistoryJobQuantum } from './history.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 
@@ -39,7 +42,7 @@ describe('runHistoryJobQuantum characterization', () => {
     await db.close();
   });
 
-  function ctx(gateway: ScriptedWeiboGateway) {
+  function ctx(gateway: WeiboGateway) {
     return {
       db,
       gateway,
@@ -93,6 +96,61 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(updated?.attempts, 1);
       assert.equal(updated?.nextRunAt, 1_700_000_010);
       assert.equal(updated?.error, undefined);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('pauses auth failures without incrementing attempts or failing the job', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway = new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]);
+
+      const result = await runHistoryJobQuantum(ctx(gateway));
+
+      assert.equal(result, 'processed');
+      const updated = await db.groups.getHistoryJob(job.id);
+      assert.equal(updated?.status, 'running');
+      assert.equal(updated?.attempts, 0);
+      assert.equal(updated?.completionReason, undefined);
+      assert.equal(updated?.error, undefined);
+      assert.equal(updated?.nextRunAt, 1_700_000_300);
+      assert.equal(updated?.leaseOwner, undefined);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('needs-login governor state stops job claiming until a successful probe resumes it', async () => {
+    const realNow = Date.now;
+    let nowMs = 1_700_000_000_000;
+    Date.now = () => nowMs;
+    try {
+      const governor = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 1, cooldownMaxMs: 300_000 });
+      const authJob = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const authGateway = withGovernor(
+        new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]),
+        governor,
+        'job',
+      );
+
+      await runHistoryJobQuantum({ ...ctx(authGateway), governor });
+      assert.equal(governor.sessionStatus, 'degraded');
+      assert.equal(governor.recordProbeResult(false), 'needs-login');
+      await db.accounts.updateSessionStatus(account.id, governor.sessionStatus);
+      assert.equal(await db.accounts.getSessionStatus(account.id), 'needs-login');
+
+      const pausedGateway = new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('500', 5000)] }]);
+      assert.equal(await runHistoryJobQuantum({ ...ctx(pausedGateway), governor }), 'idle');
+      assert.equal(pausedGateway.requests.length, 0);
+      assert.equal((await db.groups.getHistoryJob(authJob.id))?.status, 'running');
+
+      assert.equal(governor.recordProbeResult(true), 'degraded');
+      nowMs += 301_000;
+      assert.equal(await runHistoryJobQuantum({ ...ctx(pausedGateway), governor }), 'processed');
+      assert.equal(pausedGateway.requests.length, 1);
     } finally {
       Date.now = realNow;
     }
@@ -190,6 +248,121 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.ok(latest?.gapFilledAt);
     assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
     assert.equal(publisher.groupUpdates.length, 1);
+  });
+
+  test('releases unfinished catch-up jobs with the configured pacing floor', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      await db.groups.createSession(account.id, 'group-1', '150', '100');
+      await db.groups.createSession(account.id, 'group-1', '300', '250');
+      const [gap] = await db.groups.findGaps(account.id, 'group-1');
+      assert.ok(gap);
+      const job = await db.groups.enqueueCatchupJob({
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: gap.cursorMid,
+        targetMid: gap.targetMid,
+        sessionId: gap.sessionId,
+        requestCount: 20,
+      });
+      const gateway = new ScriptedWeiboGateway([
+        { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
+      ]);
+
+      await runHistoryJobQuantum({ ...ctx(gateway), catchupIntervalMsRange: [3000, 3000] });
+
+      const updated = await db.groups.getHistoryJob(job.id);
+      assert.equal(updated?.status, 'running');
+      assert.equal(updated?.attempts, 0);
+      assert.equal(updated?.cursorMid, '200');
+      assert.equal(updated?.nextRunAt, 1_700_000_003);
+      assert.equal(updated?.leaseOwner, undefined);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('initial-backfill jobs honor their page budget', async () => {
+    const job = await db.groups.enqueueInitialBackfillJob(account.id, 'group-1', {
+      requestCount: 20,
+      requestedPages: 1,
+    });
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('300', 3000), rawWeiboMessage('200', 2000)] },
+    ]);
+
+    await runHistoryJobQuantum(ctx(gateway));
+
+    const updated = await db.groups.getHistoryJob(job.id);
+    assert.equal(updated?.status, 'succeeded');
+    assert.equal(updated?.jobKind, 'initial-backfill');
+    assert.equal(updated?.completionReason, 'page-limit');
+    assert.equal(updated?.pagesDone, 1);
+    assert.equal(updated?.cursorMid, '200');
+  });
+
+  test('profile-sync jobs run through the quantum and re-enqueue for the future', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+      const gateway = new ScriptedWeiboGateway([]);
+      const synced: string[] = [];
+
+      await runHistoryJobQuantum({
+        ...ctx(gateway),
+        profileSyncIntervalSeconds: 60,
+        profileSync: async (group) => {
+          synced.push(group.id);
+        },
+      });
+
+      assert.deepEqual(synced, ['group-1']);
+      assert.equal(gateway.requests.length, 0);
+      const completed = await db.groups.getHistoryJob(job.id);
+      assert.equal(completed?.status, 'succeeded');
+      assert.equal(completed?.completionReason, 'page-limit');
+      const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
+      assert.equal(next?.status, 'queued');
+      assert.equal(next?.nextRunAt, 1_700_000_060);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('profile-sync permanent failure still queues the next periodic sync', async () => {
+    const realNow = Date.now;
+    const timeline = [
+      1_700_000_000_000,
+      1_700_000_011_000,
+      1_700_000_032_000,
+      1_700_000_073_000,
+      1_700_000_154_000,
+    ];
+    try {
+      Date.now = () => timeline[0]!;
+      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+      for (const now of timeline) {
+        Date.now = () => now;
+        await runHistoryJobQuantum({
+          ...ctx(new ScriptedWeiboGateway([])),
+          profileSyncIntervalSeconds: 60,
+          profileSync: async () => {
+            throw new Error('profile temporarily unavailable');
+          },
+        });
+      }
+
+      const failed = await db.groups.getHistoryJob(job.id);
+      assert.equal(failed?.status, 'failed');
+      assert.equal(failed?.completionReason, 'error');
+      const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
+      assert.equal(next?.status, 'queued');
+      assert.equal(next?.nextRunAt, 1_700_000_214);
+    } finally {
+      Date.now = realNow;
+    }
   });
 
   test('retries one empty page with count=30 before declaring history exhausted', async () => {

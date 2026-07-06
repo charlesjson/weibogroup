@@ -10,8 +10,9 @@ import type { Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { queryGroupMembers } from '../weibo/api.js';
-import { asInt, asStr } from '../utils/helpers.js';
+import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { sleep } from '../utils/navigation.js';
+import type { AccountSessionGovernor } from './collector/governor.js';
 
 const log: Logger = rootLogger.child({ module: 'profile-scraper' });
 
@@ -55,6 +56,13 @@ interface WeiboAjaxCareer {
   sunshine_credit?: { level?: string };
 }
 
+class ProfileNotFoundError extends Error {
+  constructor(uid: string) {
+    super(`profile ${uid} returned no meaningful profile data`);
+    this.name = 'ProfileNotFoundError';
+  }
+}
+
 /**
  * Call weibo.com internal AJAX endpoints from the given page (must be on the
  * weibo.com domain).  Returns {user, career} — each may be empty on failure.
@@ -66,32 +74,54 @@ async function fetchProfileFromWeibo(
   return weiboPage.evaluate(async (u) => {
     const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
 
-    const [infoRes, detailRes] = await Promise.allSettled([
-      fetch(`/ajax/profile/info?uid=${u}`, { headers }),
-      fetch(`/ajax/profile/detail?uid=${u}`, { headers }),
+    function isNotFoundBody(body: unknown): boolean {
+      const text = JSON.stringify(body).toLowerCase();
+      return /not.?found|deleted|banned|不存在|已注销|用户不存在|该用户/.test(text);
+    }
+
+    async function fetchJson(path: string): Promise<{ json: Record<string, unknown>; notFound: boolean }> {
+      const response = await fetch(path, { headers });
+      const text = await response.text();
+      let json: unknown;
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        throw new Error(`${path} returned malformed JSON`);
+      }
+      if (!response.ok) {
+        throw new Error(`${path} returned HTTP ${response.status}: ${text.slice(0, 200)}`);
+      }
+      if (!json || typeof json !== 'object') {
+        throw new Error(`${path} returned a non-object response`);
+      }
+      return { json: json as Record<string, unknown>, notFound: isNotFoundBody(json) };
+    }
+
+    const [infoResult, detailResult] = await Promise.all([
+      fetchJson(`/ajax/profile/info?uid=${u}`),
+      fetchJson(`/ajax/profile/detail?uid=${u}`),
     ]);
+    const infoJson = infoResult.json;
+    const detailJson = detailResult.json;
 
-    let user: Record<string, unknown> = {};
-    let career: Record<string, unknown> = {};
-
-    if (infoRes.status === 'fulfilled' && infoRes.value.ok) {
-      try {
-        const json = await infoRes.value.json() as Record<string, unknown>;
-        if (json.ok && json.data && typeof json.data === 'object') {
-          user = (json.data as Record<string, unknown>).user as Record<string, unknown> || {};
-        }
-      } catch { /* malformed response */ }
+    if ((infoJson.ok === 0 || infoJson.ok === false) && infoResult.notFound) {
+      return { user: {}, career: { _notFound: true } };
     }
-
-    if (detailRes.status === 'fulfilled' && detailRes.value.ok) {
-      try {
-        const json = await detailRes.value.json() as Record<string, unknown>;
-        if (json.ok && json.data && typeof json.data === 'object') {
-          career = json.data as Record<string, unknown>;
-        }
-      } catch { /* malformed response */ }
+    if ((detailJson.ok === 0 || detailJson.ok === false) && detailResult.notFound) {
+      return { user: {}, career: { _notFound: true } };
     }
+    if (infoJson.ok === 0 || infoJson.ok === false) throw new Error(`/ajax/profile/info?uid=${u} returned ok=false`);
+    if (detailJson.ok === 0 || detailJson.ok === false) throw new Error(`/ajax/profile/detail?uid=${u} returned ok=false`);
 
+    const infoData = infoJson.data && typeof infoJson.data === 'object'
+      ? infoJson.data as Record<string, unknown>
+      : {};
+    const user = infoData.user && typeof infoData.user === 'object'
+      ? infoData.user as Record<string, unknown>
+      : {};
+    const career = detailJson.data && typeof detailJson.data === 'object'
+      ? detailJson.data as Record<string, unknown>
+      : {};
     return { user, career };
   }, uid) as Promise<{ user: WeiboAjaxUser; career: WeiboAjaxCareer }>;
 }
@@ -147,8 +177,11 @@ export async function syncGroupMemberList(
   page: Page,
   accountId: string,
   groupId: string,
+  governor?: AccountSessionGovernor,
 ): Promise<SyncMembersResult> {
-  const result = await queryGroupMembers(page, groupId);
+  const result = governor
+    ? await governor.execute('job', () => queryGroupMembers(page, groupId))
+    : await queryGroupMembers(page, groupId);
 
   const seeded = new Set<string>();
   for (const member of result.members) {
@@ -205,6 +238,7 @@ export async function scrapeUserProfiles(
   weiboPage: Page,
   uids: string[],
   onProgress?: (done: number, total: number) => void,
+  governor?: AccountSessionGovernor,
 ): Promise<ScrapeProfilesResult> {
   let updated = 0;
   let failed = 0;
@@ -213,10 +247,15 @@ export async function scrapeUserProfiles(
   for (let i = 0; i < uids.length; i++) {
     const uid = uids[i];
     try {
-      const { user, career } = await fetchProfileFromWeibo(weiboPage, uid);
+      const { user, career } = governor
+        ? await governor.execute('job', () => fetchProfileFromWeibo(weiboPage, uid))
+        : await fetchProfileFromWeibo(weiboPage, uid);
       const profile = mapProfile(uid, user, career);
 
       if (Object.keys(profile).length <= 1) {
+        if (!isRecord(career) || career._notFound !== true) {
+          throw new ProfileNotFoundError(uid);
+        }
         // No meaningful profile data — the account is likely banned or deleted.
         // Write a sentinel so listUidsNeedingProfileScrape doesn't keep retrying.
         await db.users.upsertUserProfile({
@@ -249,11 +288,12 @@ export async function runGroupProfileSync(
   page: Page,
   accountId: string,
   group: { id: string; name: string },
+  governor?: AccountSessionGovernor,
 ): Promise<void> {
   // 1. Sync member list via IM chat page
   let syncResult: SyncMembersResult;
   try {
-    syncResult = await syncGroupMemberList(db, page, accountId, group.id);
+    syncResult = await syncGroupMemberList(db, page, accountId, group.id, governor);
   } catch (err) {
     log.warn({ accountId, group: group.name, err: err instanceof Error ? err.message : String(err) }, 'member list sync failed');
     return;
@@ -275,11 +315,17 @@ export async function runGroupProfileSync(
     await weiboPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded' });
     await weiboPage.waitForTimeout(1000);
 
-    const result = await scrapeUserProfiles(db, weiboPage, uidsNeedingScrape, (done, total) => {
-      if (done % 20 === 0 || done === total) {
-        log.info({ accountId, group: group.name, done, total }, 'profile scrape progress');
-      }
-    });
+    const result = await scrapeUserProfiles(
+      db,
+      weiboPage,
+      uidsNeedingScrape,
+      (done, total) => {
+        if (done % 20 === 0 || done === total) {
+          log.info({ accountId, group: group.name, done, total }, 'profile scrape progress');
+        }
+      },
+      governor,
+    );
 
     log.info({ accountId, group: group.name, updated: result.updated, failed: result.failed, skipped: result.skipped }, 'profile sync done');
   } finally {

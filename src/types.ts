@@ -32,6 +32,7 @@ export interface AccountStatusEvent {
   type: 'account-status';
   accountId: string;
   online: boolean;
+  sessionStatus?: 'unknown' | 'active' | 'degraded' | 'needs-login';
 }
 
 export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountStatusEvent;
