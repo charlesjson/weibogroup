@@ -361,7 +361,7 @@ export class GroupsRepo {
 
   async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
     const now = Math.floor(Date.now() / 1000);
-    const existing = await this.getActiveHistoryJob(accountId, groupId);
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'manual');
     if (existing) return existing;
 
     const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
@@ -370,14 +370,14 @@ export class GroupsRepo {
     const [inserted] = await this.db
       .insert(historyJobs)
       .values({
-        accountId, groupId, status: 'queued', requestCount, requestedPages,
+        accountId, groupId, status: 'queued', jobKind: 'manual', requestCount, requestedPages,
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
         error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
 
-    if (!inserted) return await this.getActiveHistoryJob(accountId, groupId) as HistoryJobRecord;
+    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'manual') as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 
@@ -393,7 +393,7 @@ export class GroupsRepo {
     options: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number } = {},
   ): Promise<HistoryJobRecord> {
     const now = Math.floor(Date.now() / 1000);
-    const existing = await this.getActiveHistoryJob(accountId, groupId);
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill');
     if (existing) return existing;
 
     const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
@@ -413,7 +413,7 @@ export class GroupsRepo {
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
 
-    if (!inserted) return await this.getActiveHistoryJob(accountId, groupId) as HistoryJobRecord;
+    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill') as HistoryJobRecord;
     return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
   }
 

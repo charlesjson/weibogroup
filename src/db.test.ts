@@ -485,6 +485,18 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('enqueueHistoryJob is not deduped by an active profile sync job', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const profileSync = await db.groups.enqueueProfileSyncJob('acc1', 'g1');
+
+    const manual = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+
+    assert.notEqual(manual.id, profileSync.id);
+    assert.equal(manual.jobKind, 'manual');
+    await db.close();
+  });
+
   test('claimNextHistoryJob returns undefined when queue is empty', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
@@ -538,6 +550,18 @@ describe('history jobs', () => {
     // A second request while active returns the same job (no duplicate crawl).
     const again = await db.groups.enqueueBackfillJob('acc1', 'g1');
     assert.equal(again.id, job.id);
+    await db.close();
+  });
+
+  test('enqueueBackfillJob is not deduped by an active profile sync job', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const profileSync = await db.groups.enqueueProfileSyncJob('acc1', 'g1');
+
+    const backfill = await db.groups.enqueueBackfillJob('acc1', 'g1');
+
+    assert.notEqual(backfill.id, profileSync.id);
+    assert.equal(backfill.jobKind, 'backfill');
     await db.close();
   });
 
