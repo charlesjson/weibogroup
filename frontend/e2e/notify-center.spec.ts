@@ -112,12 +112,15 @@ test.describe('notification center', () => {
     await dialog.getByPlaceholder('规则名').fill('改名告警');
     await dialog.getByLabel('最新页轮询').uncheck();
     await dialog.getByLabel('停机断档补爬').check();
+    // Reassign the push target — regression: the target change used to be dropped.
+    await dialog.locator('select').first().selectOption('12');
     await dialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
     const payload = api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON();
     expect(payload.name).toBe('改名告警');
     expect(payload.ingestSources).toEqual(['realtime', 'catchup']);
+    expect(payload.targetId).toBe(12);
     await expect(dialog).toBeHidden();
   });
 
@@ -155,6 +158,29 @@ test.describe('notification center', () => {
     expect(payload.chatId).toBe('8258536521');
     expect(payload.userId).toBe('999');
     await expect(dialog).toBeHidden();
+  });
+
+  test('whitelist grants show names and typed fallbacks instead of bare ids', async ({ page }) => {
+    await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '白名单' }).click();
+
+    // Named private grant: display name + nickname, ids kept in parens.
+    await expect(page.locator('.allow-chip', { hasText: '测试目标 (8258536521)' })).toContainText('tester (999)');
+    // Nameless group grant: typed id fallback, chat-wide scope.
+    await expect(page.locator('.allow-chip', { hasText: '群组 -1004326684077' })).toContainText('整个会话');
+  });
+
+  test('whitelist overview shows concrete rule details', async ({ page }) => {
+    await openAdminTab(page, '通知系统');
+    await page.getByRole('tab', { name: '白名单' }).click();
+    await page.locator('.allow-chip', { hasText: '测试目标' }).getByRole('button', { name: '概览' }).click();
+
+    const overview = page.locator('.route-list', { hasText: '白名单概览' });
+    await expect(overview).toContainText('测试目标 (8258536521)');
+    await expect(overview).toContainText('#31 故障告警');
+    await expect(overview).toContainText('关键词：故障');
+    await expect(overview).toContainText('消息来源：realtime · latest-poll');
+    await expect(overview).toContainText('账号：全部 · 群组：全部');
   });
 
   test('auth-code modal stays open after generation and shows the code', async ({ page }) => {

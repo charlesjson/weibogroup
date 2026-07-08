@@ -134,8 +134,36 @@
   border-radius: 10px;
   padding: 10px 12px;
   min-width: 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font: inherit;
+  line-height: 1.4;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.tg-config .tg-input::placeholder { color: var(--color-muted); opacity: 0.85; }
+
+.tg-config .tg-input:hover:not(:disabled) { border-color: var(--color-muted); }
+
+.tg-config .tg-input:focus,
+.tg-config .tg-input:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
   background: var(--color-panel);
 }
+
+.tg-config .tg-input:disabled {
+  background: var(--color-wash);
+  color: var(--color-muted);
+  cursor: not-allowed;
+}
+
+/* selects share the input skin but need room for the caret + a pointer cursor */
+.tg-config select.tg-input { cursor: pointer; padding-right: 12px; }
+
+/* textareas keep a comfortable min height and only resize vertically */
+.tg-config textarea.tg-input { resize: vertical; min-height: 64px; }
 
 .tg-config .tg-input.wide { flex: 1 1 320px; }
 .tg-config .tg-input.short { width: 84px; }
@@ -204,6 +232,14 @@
   padding: 10px 14px;
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+
+.tg-config .tg-btn:hover:not(:disabled) { background: var(--color-accent); }
+
+.tg-config .tg-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
 .tg-config .tg-btn.ghost {
@@ -212,7 +248,13 @@
   box-shadow: inset 0 0 0 1px var(--color-line);
 }
 
+.tg-config .tg-btn.ghost:hover:not(:disabled) {
+  background: var(--color-wash);
+  box-shadow: inset 0 0 0 1px var(--color-muted);
+}
+
 .tg-config .tg-btn.danger { background: var(--color-warn); }
+.tg-config .tg-btn.danger:hover:not(:disabled) { background: var(--color-danger-h); }
 
 .tg-config .muted {
   color: var(--color-muted);
@@ -365,15 +407,24 @@
   align-items: center;
   gap: 8px;
   color: var(--color-ink);
+  cursor: pointer;
+}
+
+/* Brand the native checkboxes/radios so ticks read as cinnabar, not OS blue. */
+.tg-config input[type="checkbox"],
+.tg-config input[type="radio"] {
+  accent-color: var(--color-accent);
+  cursor: pointer;
 }
 
 .tg-config .source-picker {
   display: flex;
   flex-wrap: wrap;
   gap: 10px 16px;
-  padding: 10px 12px 12px;
+  padding: 12px 14px 14px;
   border: 1px solid var(--color-line);
   border-radius: 10px;
+  background: var(--color-wash);
 }
 
 .tg-config .source-picker legend {
@@ -384,6 +435,19 @@
 
 .tg-config .source-error { width: 100%; color: var(--color-danger); }
 .tg-config .rule-sources { display: block; margin: 4px 0 0 24px; color: var(--color-muted); }
+
+.tg-config .rule-detail-card {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.tg-config .rule-detail-card strong { color: var(--color-ink); }
 
 /* Notification-center section tabs — same ink-on-paper idiom as the sidebar nav. */
 .tg-config .section-tabs {

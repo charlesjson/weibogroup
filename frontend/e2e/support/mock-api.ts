@@ -49,10 +49,23 @@ export const notifyTarget = {
   chatType: 'private', displayName: '测试目标', username: 'tester', source: 'manual', enabled: 1,
 };
 
+export const notifyTargetB = {
+  id: 12, platform: 'telegram', channelConfigId: 2, chatId: '-1009900',
+  chatType: 'group', displayName: '备用群', username: '', source: 'manual', enabled: 1,
+};
+
 export const notifyGrant = {
   id: 21, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
   chatType: 'private', displayName: '测试目标', userId: '999', userName: 'tester',
   level: 'viewer', source: 'manual', enabled: 1,
+};
+
+// Manually-added group grant without any name metadata — exercises the
+// typed-id fallback (群组 -100…) in the whitelist display.
+export const notifyGrantGroup = {
+  id: 22, platform: 'telegram', channelConfigId: 2, chatId: '-1004326684077',
+  chatType: '', displayName: '', userId: '', userName: '',
+  level: 'owner', source: 'manual', enabled: 1,
 };
 
 export const notifyRule = {
@@ -127,8 +140,14 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel] : [] } });
     }
     if (path === '/api/admin/targets/parse') return route.fulfill({ json: { targets: ['8258536521'] } });
-    if (path === '/api/admin/targets') return route.fulfill({ json: { targets: [notifyTarget] } });
-    if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant] } });
+    if (path === '/api/admin/targets') return route.fulfill({ json: { targets: [notifyTarget, notifyTargetB] } });
+    if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant, notifyGrantGroup] } });
+    if (path === '/api/admin/whitelist/21/overview') return route.fulfill({ json: {
+      grant: notifyGrant,
+      rules: [notifyRule],
+      pushes: [],
+      logs: [],
+    } });
     if (path === '/api/admin/rules') return route.fulfill({ json: { rules: [notifyRule] } });
     if (path === '/api/admin/auth-codes' && request.method() === 'POST') return route.fulfill({ json: { code: 'AUTH-GENERATED' } });
     if (path === '/api/admin/auth-codes') return route.fulfill({ json: { codes: [notifyAuthCode] } });

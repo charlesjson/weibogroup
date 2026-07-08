@@ -1,5 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue';
+// Built on the native <dialog> element: showModal() gives us top-layer
+// stacking, focus trapping, ESC handling and ::backdrop from the platform —
+// the previous hand-rolled overlay had a window-level key listener and no
+// focus trap at all. The dialog stays fully controlled: native close attempts
+// (ESC) are cancelled and surfaced as a `close` emit for the parent to act on.
+import { onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
 const props = withDefaults(defineProps<{
@@ -12,62 +17,67 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ (event: 'close'): void }>();
 const { t } = useI18n({ useScope: 'global' });
 
+const dialogRef = ref<HTMLDialogElement | null>(null);
+
 function close(): void {
   emit('close');
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && props.open) close();
+function syncOpenState(open: boolean): void {
+  const dialog = dialogRef.value;
+  if (!dialog) return;
+  if (open && !dialog.open) dialog.showModal();
+  else if (!open && dialog.open) dialog.close();
 }
 
-watch(() => props.open, (open) => {
-  if (typeof window === 'undefined') return;
-  if (open) window.addEventListener('keydown', onKeydown);
-  else window.removeEventListener('keydown', onKeydown);
-}, { immediate: true });
-
-onBeforeUnmount(() => {
-  if (typeof window !== 'undefined') window.removeEventListener('keydown', onKeydown);
-});
+watch(() => props.open, syncOpenState, { flush: 'post' });
+onMounted(() => syncOpenState(props.open));
 </script>
 
 <template>
-  <div v-if="open" class="modal-overlay" @click.self="close">
-    <div class="modal" role="dialog" aria-modal="true" :aria-label="title" :style="{ width }">
-      <header class="modal-head">
-        <h2>{{ title }}</h2>
-        <button class="icon-btn" type="button" :aria-label="t('common.close')" @click="close">&times;</button>
-      </header>
-      <section class="modal-body">
-        <slot />
-      </section>
-      <footer v-if="$slots.footer" class="modal-foot">
-        <slot name="footer" />
-      </footer>
-    </div>
-  </div>
+  <dialog
+    ref="dialogRef"
+    class="modal"
+    :aria-label="title"
+    :style="{ width }"
+    @cancel.prevent="close"
+    @click.self="close"
+  >
+    <header class="modal-head">
+      <h2>{{ title }}</h2>
+      <button class="icon-btn" type="button" :aria-label="t('common.close')" @click="close">&times;</button>
+    </header>
+    <section class="modal-body">
+      <slot />
+    </section>
+    <footer v-if="$slots.footer" class="modal-foot">
+      <slot name="footer" />
+    </footer>
+  </dialog>
 </template>
 
 <style scoped>
-.modal-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 100;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: rgb(15 32 25 / 45%);
-}
-
 .modal {
+  /* padding 0 so a click that reaches the <dialog> itself can only be the
+     backdrop — header/body/footer cover the entire content box. */
+  padding: 0;
+  margin: auto;
   max-height: min(84vh, 780px);
   overflow: hidden;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
   background: var(--color-panel, #fff);
   border: 1px solid var(--color-line);
   border-radius: 18px;
   box-shadow: 0 20px 60px rgb(0 0 0 / 25%);
+  color: inherit;
+}
+
+.modal[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.modal::backdrop {
+  background: rgb(15 32 25 / 45%);
 }
 
 .modal-head {

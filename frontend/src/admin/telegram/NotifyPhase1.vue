@@ -5,6 +5,8 @@ import ModalDialog from '../ModalDialog.vue';
 import { fetchJson } from '../../utils/api';
 import {
   formatTime,
+  grantChatLabel,
+  grantScopeLabel,
   type AuthCodeRow,
   type ChannelOverviewRow,
   type ChannelRow,
@@ -106,8 +108,29 @@ const keywordStats = ref<StatsRow[]>([]);
 const failures = ref<Array<{ id: number; targetChat: string; status: string; lastError: string; updatedAt: number }>>([]);
 const whitelistOverview = ref<{ grant?: GrantRow; rules?: RuleRow[]; pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>; logs?: LogRow[] } | null>(null);
 
+// A rule needs at least one match condition (keyword or sender filter);
+// the backend rejects condition-less rules, so block them client-side too.
+const ruleHasCondition = computed(() =>
+  normalizeList(ruleKeywords.value).length > 0
+  || normalizeList(ruleSenderUids.value).length > 0
+  || normalizeList(ruleSenderNames.value).length > 0);
+
 const currentChannels = computed(() => selectedPlatform.value === 'telegram' ? telegramChannels.value : discordChannels.value);
 const selectedChannel = computed(() => currentChannels.value.find((row) => row.id === selectedChannelId.value) ?? currentChannels.value[0] ?? null);
+
+// Grants added manually lack a display name; push targets for the same chat
+// often have one (backfilled from the platform), so reuse it for display.
+const targetNameByChatId = computed(() => {
+  const map = new Map<string, string>();
+  for (const target of targets.value) {
+    if (target.displayName) map.set(target.chatId, target.displayName);
+  }
+  return map;
+});
+
+function grantChatDisplay(grant: GrantRow): string {
+  return grantChatLabel(grant, targetNameByChatId.value.get(grant.chatId));
+}
 
 function jsonHeaders(): HeadersInit {
   return { 'content-type': 'application/json' };
@@ -491,7 +514,7 @@ async function toggleGrant(grant: GrantRow): Promise<void> {
 }
 
 async function deleteGrant(grant: GrantRow): Promise<void> {
-  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grant.chatId }))) return;
+  if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grantChatDisplay(grant) }))) return;
   await run(async () => {
     await fetchJson(`/api/admin/whitelist/${grant.id}`, { method: 'DELETE' });
     await loadScopedData();
@@ -758,7 +781,7 @@ onMounted(refreshAll);
         <div class="chip-list">
           <div v-if="!grants.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noGrants') }}</div>
           <span v-for="grant in grants" :key="grant.id" class="allow-chip">
-            {{ grant.chatId }} / {{ grant.userId || 'chat' }}
+            {{ grantChatDisplay(grant) }} · {{ grantScopeLabel(grant) }}
             <select :value="grant.level" class="mini-select" @change="updateGrantLevel(grant, ($event.target as HTMLSelectElement).value)">
               <option>viewer</option><option>admin</option><option>owner</option>
             </select>
@@ -769,8 +792,21 @@ onMounted(refreshAll);
         </div>
         <div v-if="whitelistOverview" class="route-list" style="margin-top: 12px;">
           <div class="panel-title">{{ $t('admin.ui.telegram.phase1.whitelistOverview') }}</div>
-          <div class="muted">{{ whitelistOverview.grant?.chatId }}</div>
+          <div class="muted">{{ whitelistOverview.grant ? grantChatDisplay(whitelistOverview.grant) + ' · ' + grantScopeLabel(whitelistOverview.grant) : '' }}</div>
           <div class="muted">{{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: whitelistOverview.rules?.length ?? 0 }) }}</div>
+          <div v-if="!whitelistOverview.rules?.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noRulesForGrant') }}</div>
+          <div v-for="rule in whitelistOverview.rules" :key="rule.id" class="rule-detail-card">
+            <div><strong>#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</strong> {{ rule.enabled ? '✅' : '🔇' }}</div>
+            <div>{{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') }} · {{ rule.matchType }}</div>
+            <div>{{ $t('admin.ui.telegram.phase1.ruleSourcesLabel') }}{{ rule.ingestSources.join(' · ') }}</div>
+            <div>
+              {{ $t('admin.ui.telegram.phase1.ruleAccountsLabel') }}{{ rule.sourceAccounts.length ? rule.sourceAccounts.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
+              · {{ $t('admin.ui.telegram.phase1.ruleGroupsLabel') }}{{ rule.sourceGroups.length ? rule.sourceGroups.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
+            </div>
+            <div v-if="rule.sourceSenderUids.length || rule.sourceSenderNames.length">
+              {{ $t('admin.ui.telegram.phase1.ruleSendersLabel') }}{{ [...rule.sourceSenderUids, ...rule.sourceSenderNames].join(', ') }}
+            </div>
+          </div>
           <div class="muted">{{ $t('admin.ui.telegram.phase1.pushCountSummary', { count: whitelistOverview.pushes?.length ?? 0 }) }}</div>
           <div class="muted">{{ $t('admin.ui.telegram.phase1.logCountSummary', { count: whitelistOverview.logs?.length ?? 0 }) }}</div>
         </div>
@@ -912,6 +948,7 @@ onMounted(refreshAll);
           <select v-model="ruleMatchType" class="tg-input"><option>contains</option><option>exact</option><option>regex</option></select>
         </div>
         <textarea v-model="ruleKeywords" class="tg-input wide" rows="3" :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"></textarea>
+        <small v-if="!ruleHasCondition" class="source-error">{{ $t('admin.ui.telegram.phase1.ruleConditionRequired') }}</small>
         <fieldset class="source-picker">
           <legend>{{ $t('admin.ui.telegram.phase1.ingestSourcesTitle') }}</legend>
           <label v-for="option in ingestSourceOptions" :key="option.value" class="checkbox">
@@ -937,7 +974,7 @@ onMounted(refreshAll);
       <template #footer>
         <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
         <button class="tg-btn ghost" type="button" @click="closeRuleModal">{{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
-        <button class="tg-btn" type="button" :disabled="busy || ruleIngestSources.length === 0" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy || ruleIngestSources.length === 0 || !ruleHasCondition" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
       </template>
     </ModalDialog>
 

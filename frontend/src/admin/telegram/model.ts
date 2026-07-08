@@ -261,6 +261,31 @@ export function normalizeAllowlistEntry(entry: string): string {
   return `@${t.replace(/^@/, '')}`;
 }
 
+/**
+ * Human-readable chat label for a whitelist grant. Bot-paired grants carry a
+ * display name; manual ones don't, so a push-target name for the same chat can
+ * be passed as fallback. Without any name, type the raw id (群组/私聊 + id) so
+ * `-1004326684077` at least reads as a group.
+ */
+export function grantChatLabel(grant: GrantRow, fallbackName?: string): string {
+  const name = grant.displayName?.trim() || fallbackName?.trim();
+  if (name) return `${name} (${grant.chatId})`;
+  const isGroup = grant.chatType
+    ? grant.chatType !== 'private'
+    : grant.chatId.startsWith('-');
+  const kind = translate(isGroup ? 'admin.ui.telegram.phase1.grantKindGroup' : 'admin.ui.telegram.phase1.grantKindPrivate');
+  return `${kind} ${grant.chatId}`;
+}
+
+/** Who the grant applies to: a named user, a bare user id, or the whole chat. */
+export function grantScopeLabel(grant: GrantRow): string {
+  if (!grant.userId) return translate('admin.ui.telegram.phase1.grantScopeChat');
+  const name = grant.userName?.trim();
+  // Bot /grant stores the id as the name too — treat that as unnamed.
+  if (name && name !== grant.userId) return `${name} (${grant.userId})`;
+  return translate('admin.ui.telegram.phase1.grantScopeUser', { id: grant.userId });
+}
+
 export function formatTime(epoch: number): string {
   const d = new Date(epoch * 1000);
   const pad = (value: number) => String(value).padStart(2, '0');
