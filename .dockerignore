@@ -6,6 +6,7 @@ node_modules
 data
 profiles
 captures
+logs
 public
 config/config.json
 config/config.yaml
