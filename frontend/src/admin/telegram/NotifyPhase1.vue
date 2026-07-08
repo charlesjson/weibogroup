@@ -78,6 +78,7 @@ const ruleAccounts = ref('');
 const ruleGroups = ref('');
 const ruleSenderUids = ref('');
 const ruleSenderNames = ref('');
+const ruleIngestSources = ref<string[]>(['realtime', 'latest-poll']);
 const ruleThrottleSec = ref('');
 const ruleSilentFrom = ref('');
 const ruleSilentTo = ref('');
@@ -85,6 +86,17 @@ const ruleMaxPerHour = ref('');
 const selectedRuleIds = ref<number[]>([]);
 const importInput = ref('');
 const importPreview = ref<ImportPreviewRow[]>([]);
+
+const ingestSourceOptions = [
+  { value: 'realtime', labelKey: 'admin.ui.telegram.phase1.ingestRealtime' },
+  { value: 'latest-poll', labelKey: 'admin.ui.telegram.phase1.ingestLatestPoll' },
+  { value: 'startup', labelKey: 'admin.ui.telegram.phase1.ingestStartup' },
+  { value: 'catchup', labelKey: 'admin.ui.telegram.phase1.ingestCatchup' },
+  { value: 'backfill', labelKey: 'admin.ui.telegram.phase1.ingestBackfill' },
+  { value: 'manual-history', labelKey: 'admin.ui.telegram.phase1.ingestManualHistory' },
+  { value: 'viewer-sync', labelKey: 'admin.ui.telegram.phase1.ingestViewerSync' },
+  { value: 'viewer-older', labelKey: 'admin.ui.telegram.phase1.ingestViewerOlder' },
+];
 
 const overviewTotals = ref<OverviewTotals>({ pushCount: 0, hitCount: 0, sentCount: 0, failedCount: 0, successRate: 1 });
 const channelOverview = ref<ChannelOverviewRow[]>([]);
@@ -152,6 +164,7 @@ function resetRuleForm(): void {
   ruleGroups.value = '';
   ruleSenderUids.value = '';
   ruleSenderNames.value = '';
+  ruleIngestSources.value = ['realtime', 'latest-poll'];
   ruleThrottleSec.value = '';
   ruleSilentFrom.value = '';
   ruleSilentTo.value = '';
@@ -218,6 +231,7 @@ function rulePayload(): Record<string, unknown> {
     sourceGroups: normalizeList(ruleGroups.value),
     sourceSenderUids: normalizeList(ruleSenderUids.value),
     sourceSenderNames: normalizeList(ruleSenderNames.value),
+    ingestSources: ruleIngestSources.value,
     template: ruleTemplate.value,
     pushStrategy,
   };
@@ -544,6 +558,7 @@ function editRule(rule: RuleRow): void {
   ruleGroups.value = rule.sourceGroups.join('\n');
   ruleSenderUids.value = rule.sourceSenderUids.join('\n');
   ruleSenderNames.value = rule.sourceSenderNames.join('\n');
+  ruleIngestSources.value = [...rule.ingestSources];
   ruleThrottleSec.value = String(rule.pushStrategy.throttleSec || '');
   ruleSilentFrom.value = String(rule.pushStrategy.silentFrom || '');
   ruleSilentTo.value = String(rule.pushStrategy.silentTo || '');
@@ -778,6 +793,7 @@ onMounted(refreshAll);
             <span>
               <input v-model="selectedRuleIds" type="checkbox" :value="rule.id" />
               #{{ rule.id }} {{ rule.enabled ? '✅' : '🔇' }} {{ rule.name || rule.keywords.join('、') }} → {{ rule.targetChat }} · {{ $t('admin.ui.telegram.phase1.hits') }} {{ rule.hitCount }}
+              <small class="rule-sources">{{ rule.ingestSources.join(' · ') }}</small>
             </span>
             <div class="row">
               <button class="tg-btn ghost" @click.prevent="openEditRule(rule)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
@@ -896,6 +912,14 @@ onMounted(refreshAll);
           <select v-model="ruleMatchType" class="tg-input"><option>contains</option><option>exact</option><option>regex</option></select>
         </div>
         <textarea v-model="ruleKeywords" class="tg-input wide" rows="3" :placeholder="$t('admin.ui.telegram.phase1.keywordsPlaceholder')"></textarea>
+        <fieldset class="source-picker">
+          <legend>{{ $t('admin.ui.telegram.phase1.ingestSourcesTitle') }}</legend>
+          <label v-for="option in ingestSourceOptions" :key="option.value" class="checkbox">
+            <input v-model="ruleIngestSources" type="checkbox" :value="option.value" />
+            <span>{{ $t(option.labelKey) }}</span>
+          </label>
+          <small v-if="ruleIngestSources.length === 0" class="source-error">{{ $t('admin.ui.telegram.phase1.ingestSourcesRequired') }}</small>
+        </fieldset>
         <textarea v-model="ruleTemplate" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
         <div class="row">
           <input v-model="ruleAccounts" class="tg-input" :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')" />
@@ -913,7 +937,7 @@ onMounted(refreshAll);
       <template #footer>
         <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone">{{ feedback }}</div>
         <button class="tg-btn ghost" type="button" @click="closeRuleModal">{{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
-        <button class="tg-btn" type="button" :disabled="busy" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+        <button class="tg-btn" type="button" :disabled="busy || ruleIngestSources.length === 0" @click="saveRule">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
       </template>
     </ModalDialog>
 

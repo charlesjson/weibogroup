@@ -367,6 +367,24 @@
   color: var(--color-ink);
 }
 
+.tg-config .source-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+}
+
+.tg-config .source-picker legend {
+  padding: 0 6px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.tg-config .source-error { width: 100%; color: var(--color-danger); }
+.tg-config .rule-sources { display: block; margin: 4px 0 0 24px; color: var(--color-muted); }
+
 /* Notification-center section tabs — same ink-on-paper idiom as the sidebar nav. */
 .tg-config .section-tabs {
   display: flex;

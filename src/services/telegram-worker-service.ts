@@ -48,6 +48,27 @@ interface StartingPoller {
 
 type EnabledTelegramBotRow = Awaited<ReturnType<ChatDatabase['telegram']['listEnabledTelegramBots']>>[number];
 
+const POLLER_START_TIMEOUT_MS = 15_000;
+
+type SettledWithin<T> =
+  | { status: 'fulfilled'; value: T }
+  | { status: 'rejected'; reason: unknown }
+  | { status: 'timeout' };
+
+export async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): Promise<SettledWithin<T>> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<SettledWithin<T>>((resolve) => {
+    timer = setTimeout(() => resolve({ status: 'timeout' }), timeoutMs);
+  });
+  const settled = promise.then<SettledWithin<T>, SettledWithin<T>>(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason) => ({ status: 'rejected', reason }),
+  );
+  const result = await Promise.race([settled, timeout]);
+  if (timer) clearTimeout(timer);
+  return result;
+}
+
 const COMMAND_DEFS = [
   { command: 'start', description: '开始绑定' },
   { command: 'bind', description: '绑定授权码' },
@@ -355,7 +376,15 @@ export async function startTelegramWorker(): Promise<void> {
     });
 
     try {
-      await bot.launch({ dropPendingUpdates: true });
+      // Telegraf's launch promise remains pending for the lifetime of long
+      // polling. Bound the actual startup probe instead of awaiting launch.
+      const probe = await settleWithin(bot.telegram.getMe(), POLLER_START_TIMEOUT_MS);
+      if (probe.status === 'timeout') {
+        log.error({ botId: botRow.id, label: botRow.label, timeoutMs: POLLER_START_TIMEOUT_MS }, 'telegram worker poller startup probe timed out');
+        return;
+      }
+      if (probe.status === 'rejected') throw probe.reason;
+      bot.botInfo = probe.value;
       const current = botCache.get(botRow.id);
       const owner = tokenOwners.get(botRow.botToken);
       if (shuttingDown || !current || current.fingerprint !== fingerprint || (owner != null && owner !== botRow.id)) {
@@ -363,8 +392,17 @@ export async function startTelegramWorker(): Promise<void> {
         log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller start discarded after config changed');
         return;
       }
+      const launchPromise = bot.launch({ dropPendingUpdates: true });
       pollers.set(botRow.id, { bot, botToken: botRow.botToken, fingerprint });
       tokenOwners.set(botRow.botToken, botRow.id);
+      launchPromise.catch((error) => {
+        const running = pollers.get(botRow.id);
+        if (running?.bot === bot) {
+          pollers.delete(botRow.id);
+          if (tokenOwners.get(botRow.botToken) === botRow.id) tokenOwners.delete(botRow.botToken);
+        }
+        if (!shuttingDown) log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller stopped unexpectedly');
+      });
       log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller started');
     } catch (error) {
       log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller failed to start');
@@ -478,7 +516,12 @@ export async function startTelegramWorker(): Promise<void> {
     }
   }
 
-  await refreshPollers();
+  // Command polling depends on Telegram getMe/getUpdates and can be slow or
+  // unavailable. It must not block the durable outbound push queue.
+  await refreshBotCache();
+  refreshPollers().catch((error) => {
+    log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker failed initial poller refresh');
+  });
   const pollerRefreshLoop = setInterval(() => {
     refreshPollers().catch((error) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker failed to refresh bot pollers');

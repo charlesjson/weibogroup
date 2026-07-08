@@ -3,6 +3,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { monitorRules, pushJobs, pushTargets, ruleHits } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { DEFAULT_RULE_INGEST_SOURCES, INGEST_SOURCES, type IngestSource } from '../../notify/ingest-sources.js';
 
 export type MatchType = 'contains' | 'exact' | 'regex';
 
@@ -17,6 +18,7 @@ export interface RuleInput {
   sourceGroups?: string[];
   sourceSenderUids?: string[];
   sourceSenderNames?: string[];
+  ingestSources?: IngestSource[];
   template?: string;
   pushStrategy?: Record<string, unknown>;
   enabled?: boolean;
@@ -37,6 +39,7 @@ export interface RuleWithTarget {
   sourceGroups: string[];
   sourceSenderUids: string[];
   sourceSenderNames: string[];
+  ingestSources: IngestSource[];
   template: string;
   pushStrategy: Record<string, unknown>;
   enabled: number;
@@ -88,6 +91,13 @@ function assertRuleKeywords(keywords: string[] | undefined, matchType: string | 
   }
 }
 
+function assertIngestSources(sources: IngestSource[] | undefined): void {
+  if (sources === undefined) return;
+  if (sources.length === 0) throw new Error('至少需要选择一个消息来源');
+  const allowed = new Set<string>(INGEST_SOURCES);
+  if (sources.some((source) => !allowed.has(source))) throw new Error('包含不支持的消息来源');
+}
+
 function pushJobTimeFilters(filters: {
   from?: number;
   to?: number;
@@ -113,6 +123,7 @@ export class RulesRepo {
 
   async createRule(input: RuleInput): Promise<{ id: number }> {
     assertRuleKeywords(input.keywords, input.matchType);
+    assertIngestSources(input.ingestSources);
     const [row] = await this.db
       .insert(monitorRules)
       .values({
@@ -126,6 +137,7 @@ export class RulesRepo {
         sourceGroups: input.sourceGroups ?? [],
         sourceSenderUids: input.sourceSenderUids ?? [],
         sourceSenderNames: input.sourceSenderNames ?? [],
+        ingestSources: input.ingestSources ?? DEFAULT_RULE_INGEST_SOURCES,
         template: input.template ?? '',
         pushStrategy: input.pushStrategy ?? {},
         enabled: input.enabled === false ? 0 : 1,
@@ -172,6 +184,7 @@ export class RulesRepo {
         sourceGroups: monitorRules.sourceGroups,
         sourceSenderUids: monitorRules.sourceSenderUids,
         sourceSenderNames: monitorRules.sourceSenderNames,
+        ingestSources: monitorRules.ingestSources,
         template: monitorRules.template,
         pushStrategy: monitorRules.pushStrategy,
         enabled: monitorRules.enabled,
@@ -188,7 +201,7 @@ export class RulesRepo {
         monitorRules.id, monitorRules.platform, monitorRules.channelConfigId, monitorRules.targetId,
         pushTargets.chatId, pushTargets.enabled, monitorRules.name, monitorRules.keywords,
         monitorRules.matchType, monitorRules.sourceAccounts, monitorRules.sourceGroups,
-        monitorRules.sourceSenderUids, monitorRules.sourceSenderNames, monitorRules.template,
+        monitorRules.sourceSenderUids, monitorRules.sourceSenderNames, monitorRules.ingestSources, monitorRules.template,
         monitorRules.pushStrategy, monitorRules.enabled, monitorRules.createdBy,
         monitorRules.createdAt, monitorRules.updatedAt,
       )
@@ -215,6 +228,7 @@ export class RulesRepo {
 
   async updateRule(id: number, patch: Partial<Omit<RuleInput, 'platform' | 'channelConfigId' | 'targetId' | 'createdBy'>>): Promise<void> {
     assertRuleKeywords(patch.keywords, patch.matchType);
+    assertIngestSources(patch.ingestSources);
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.name !== undefined) update.name = patch.name;
     if (patch.keywords !== undefined) update.keywords = patch.keywords;
@@ -223,6 +237,7 @@ export class RulesRepo {
     if (patch.sourceGroups !== undefined) update.sourceGroups = patch.sourceGroups;
     if (patch.sourceSenderUids !== undefined) update.sourceSenderUids = patch.sourceSenderUids;
     if (patch.sourceSenderNames !== undefined) update.sourceSenderNames = patch.sourceSenderNames;
+    if (patch.ingestSources !== undefined) update.ingestSources = patch.ingestSources;
     if (patch.template !== undefined) update.template = patch.template;
     if (patch.pushStrategy !== undefined) update.pushStrategy = patch.pushStrategy;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;

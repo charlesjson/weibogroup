@@ -454,6 +454,7 @@ export const monitorRules = pgTable(
     sourceGroups: jsonb('source_groups').notNull().default([]),
     sourceSenderUids: jsonb('source_sender_uids').notNull().default([]),
     sourceSenderNames: jsonb('source_sender_names').notNull().default([]),
+    ingestSources: jsonb('ingest_sources').notNull().default(['realtime', 'latest-poll']),
     template: text('template').notNull().default(''),
     pushStrategy: jsonb('push_strategy').notNull().default({}),
     enabled: integer('enabled').notNull().default(1),

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { buildOverview, successRate } from '../../notify/stats.js';
+import { normalizeIngestSources, type IngestSource } from '../../notify/ingest-sources.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
 import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
 import { toProxyConfig } from '../../services/telegram/proxy.js';
@@ -42,6 +43,7 @@ interface RuleImportRowInput {
   sourceGroups?: unknown;
   sourceSenderUids?: unknown;
   sourceSenderNames?: unknown;
+  ingestSources?: unknown;
   template?: unknown;
   pushStrategy?: unknown;
   enabled?: unknown;
@@ -61,6 +63,7 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
   sourceGroups: string[];
   sourceSenderUids: string[];
   sourceSenderNames: string[];
+  ingestSources: IngestSource[];
   template: string;
   pushStrategy: Record<string, unknown>;
   enabled: boolean;
@@ -80,6 +83,7 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
     sourceGroups: string[];
     sourceSenderUids: string[];
     sourceSenderNames: string[];
+    ingestSources: IngestSource[];
     template: string;
     pushStrategy: Record<string, unknown>;
     enabled: boolean;
@@ -107,6 +111,7 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
       sourceGroups: normalizeStringArray(row.sourceGroups),
       sourceSenderUids: normalizeStringArray(row.sourceSenderUids),
       sourceSenderNames: normalizeStringArray(row.sourceSenderNames),
+      ingestSources: normalizeIngestSources(row.ingestSources),
       template: String(row.template || ''),
       pushStrategy: typeof row.pushStrategy === 'object' && row.pushStrategy ? row.pushStrategy as Record<string, unknown> : {},
       enabled: row.enabled !== false && row.enabled !== 0 && row.enabled !== '0',
@@ -117,6 +122,7 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
     else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
     else if (keywords.length === 0) result.error = '至少需要一个关键词';
     else if (!['contains', 'exact', 'regex'].includes(matchType)) result.error = 'matchType 只能是 contains / exact / regex';
+    else if (result.ingestSources.length === 0) result.error = '至少需要选择一个消息来源';
     if (!result.error && !result.targetId) {
       const targets = await context.db.targets.listTargets({ platform, channelConfigId, q: chatId });
       const target = targets.find((entry) => entry.chatId === chatId);
@@ -419,6 +425,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       sourceGroups: normalizeStringArray(body.sourceGroups),
       sourceSenderUids: normalizeStringArray(body.sourceSenderUids),
       sourceSenderNames: normalizeStringArray(body.sourceSenderNames),
+      ingestSources: normalizeIngestSources(body.ingestSources),
       template: body.template !== undefined ? String(body.template) : '',
       pushStrategy: typeof body.pushStrategy === 'object' && body.pushStrategy ? body.pushStrategy as Record<string, unknown> : {},
       enabled: body.enabled !== false,
@@ -437,6 +444,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       sourceGroups: body.sourceGroups !== undefined ? normalizeStringArray(body.sourceGroups) : undefined,
       sourceSenderUids: body.sourceSenderUids !== undefined ? normalizeStringArray(body.sourceSenderUids) : undefined,
       sourceSenderNames: body.sourceSenderNames !== undefined ? normalizeStringArray(body.sourceSenderNames) : undefined,
+      ingestSources: body.ingestSources !== undefined ? normalizeIngestSources(body.ingestSources, []) : undefined,
       template: body.template !== undefined ? String(body.template) : undefined,
       pushStrategy: typeof body.pushStrategy === 'object' && body.pushStrategy ? body.pushStrategy as Record<string, unknown> : undefined,
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
@@ -478,6 +486,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
           sourceGroups: row.sourceGroups,
           sourceSenderUids: row.sourceSenderUids,
           sourceSenderNames: row.sourceSenderNames,
+          ingestSources: row.ingestSources,
           template: row.template,
           pushStrategy: row.pushStrategy,
           enabled: row.enabled,

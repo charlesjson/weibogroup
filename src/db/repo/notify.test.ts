@@ -222,16 +222,18 @@ describe('notify db repos', () => {
     let rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: 13, q: 'Apple' });
     assert.equal(rules.length, 1);
     assert.equal(rules[0].targetChat, '-10013');
+    assert.deepEqual(rules[0].ingestSources, ['realtime', 'latest-poll']);
 
     const enabledRules = await db.rules.listEnabledRulesForMatcher();
     assert.ok(enabledRules.some((row) => row.id === rule.id));
     assert.equal((await db.rules.listRulesForChat({ platform: 'telegram', channelConfigId: 13, chatId: '-10013' })).length, 1);
     assert.equal((await db.rules.getRuleForChat({ platform: 'telegram', channelConfigId: 13, chatId: '-10013', ruleId: rule.id }))?.id, rule.id);
 
-    await db.rules.updateRule(rule.id, { name: 'Banana rule', keywords: ['banana'], enabled: false });
+    await db.rules.updateRule(rule.id, { name: 'Banana rule', keywords: ['banana'], ingestSources: ['catchup'], enabled: false });
     rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: 13, enabled: false });
     assert.equal(rules.length, 1);
     assert.equal(rules[0].name, 'Banana rule');
+    assert.deepEqual(rules[0].ingestSources, ['catchup']);
 
     const hits = await db.rules.recordRuleHits([
       {

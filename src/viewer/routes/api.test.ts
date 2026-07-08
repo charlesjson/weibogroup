@@ -249,6 +249,7 @@ describe('viewer API + OpenAPI', () => {
             name: 'Imported rule',
             keywords: ['apple', 'banana'],
             matchType: 'contains',
+            ingestSources: ['catchup'],
           },
         ],
       },
@@ -269,6 +270,7 @@ describe('viewer API + OpenAPI', () => {
             name: 'Imported rule',
             keywords: ['apple', 'banana'],
             matchType: 'contains',
+            ingestSources: ['catchup'],
           },
         ],
       },
@@ -278,6 +280,7 @@ describe('viewer API + OpenAPI', () => {
 
     const [rule] = await db.rules.listRules({ platform: 'telegram', channelConfigId: channelId });
     assert.ok(rule);
+    assert.deepEqual(rule.ingestSources, ['catchup']);
     await db.accounts.upsertAccount({ accountId: 'api-acc-stats', profileDir: '/tmp/api-acc-stats' });
     await db.groups.upsertGroup('api-acc-stats', 'api-grp-stats', 'API Stats Group');
     await db.messages.upsertMessage({

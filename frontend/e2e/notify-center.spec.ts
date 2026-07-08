@@ -88,12 +88,14 @@ test.describe('notification center', () => {
 
     await dialog.getByPlaceholder('规则名').fill('新告警');
     await dialog.getByPlaceholder('关键词，逗号或换行分隔').fill('新故障');
+    await dialog.getByLabel('停机断档补爬').check();
     await dialog.getByRole('button', { name: '创建规则' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
     const payload = api.requestsFor('POST', '/api/admin/rules')[0].postDataJSON();
     expect(payload.name).toBe('新告警');
     expect(payload.keywords).toEqual(['新故障']);
+    expect(payload.ingestSources).toEqual(['realtime', 'latest-poll', 'catchup']);
     expect(payload.targetId).toBe(11);
   });
 
@@ -104,12 +106,18 @@ test.describe('notification center', () => {
     const dialog = page.getByRole('dialog', { name: '编辑规则' });
     await expect(dialog).toBeVisible();
     await expect(dialog.getByPlaceholder('规则名')).toHaveValue('故障告警');
+    await expect(dialog.getByLabel('实时消息')).toBeChecked();
+    await expect(dialog.getByLabel('停机断档补爬')).not.toBeChecked();
 
     await dialog.getByPlaceholder('规则名').fill('改名告警');
+    await dialog.getByLabel('最新页轮询').uncheck();
+    await dialog.getByLabel('停机断档补爬').check();
     await dialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
-    expect(api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON().name).toBe('改名告警');
+    const payload = api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON();
+    expect(payload.name).toBe('改名告警');
+    expect(payload.ingestSources).toEqual(['realtime', 'catchup']);
     await expect(dialog).toBeHidden();
   });
 

@@ -162,6 +162,13 @@
       "when": 1790301000000,
       "tag": "0022_onboarding_manual_verification",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1790301100000,
+      "tag": "0023_rule_ingest_sources",
+      "breakpoints": true
     }
   ]
 }

@@ -104,6 +104,9 @@ export function buildRuleMatch(
   const content = String(payload.content || '').trim();
   if (!content) return undefined;
 
+  const ingestSources = toArray(rule.ingestSources);
+  if (!ingestSources.includes(event.source)) return undefined;
+
   const sourceAccounts = toArray(rule.sourceAccounts);
   if (sourceAccounts.length > 0 && !sourceAccounts.includes(event.accountId)) return undefined;
 

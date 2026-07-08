@@ -42,7 +42,7 @@ export class AlertRepo {
         )
         SELECT
           m.account_id, m.group_id, m.message_id,
-          'weibo-collector',
+          m.source,
           json_build_object(
             'content', m.content,
             'senderUid', m.sender_uid,

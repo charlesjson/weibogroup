@@ -241,9 +241,11 @@ Transient Weibo errors retry with exponential backoff (up to
 terminal job records a `completion_reason`
 (`exhausted | target-reached | page-limit | duration | operator | error`).
 
-Message writes record their **ingestion source** and a durable `alert_eligible`
-flag: only realtime / latest-poll messages can ever raise Telegram alerts —
-history backfills and re-crawls are index-only, permanently.
+Message writes record their **ingestion source** and enter the durable alert
+outbox exactly once. Each monitor rule selects which sources may match it;
+existing and newly-created rules default to `realtime` + `latest-poll`, while
+startup, catch-up, backfill, and viewer-triggered sources can be enabled from
+the Web rule editor when delayed-message alerts are desired.
 
 Each account is additionally guarded by an **account lease** (`account_leases`),
 so a second collector process (or a stale one during a rolling deploy) skips a

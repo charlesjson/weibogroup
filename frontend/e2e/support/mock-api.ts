@@ -59,6 +59,7 @@ export const notifyRule = {
   id: 31, platform: 'telegram', channelConfigId: 2, targetId: 11, targetChat: '8258536521',
   name: '故障告警', keywords: ['故障'], matchType: 'contains',
   sourceAccounts: [], sourceGroups: [], sourceSenderUids: [], sourceSenderNames: [],
+  ingestSources: ['realtime', 'latest-poll'],
   template: '', pushStrategy: {}, enabled: 1, hitCount: 3,
 };
 

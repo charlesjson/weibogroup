@@ -2,8 +2,13 @@ import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { buildRuleMatch, evaluatePushStrategy, type RuleAlertPayloadInput } from '../notify/rules.js';
+import { performance } from 'node:perf_hooks';
 
 const CACHE_TTL_MS = 10_000;
+
+export function isRuleCacheExpired(lastRefreshedAt: number, now: number, ttlMs = CACHE_TTL_MS): boolean {
+  return lastRefreshedAt === 0 || now < lastRefreshedAt || now - lastRefreshedAt >= ttlMs;
+}
 
 export async function startMatcher(): Promise<void> {
   const config = loadConfig();
@@ -16,10 +21,13 @@ export async function startMatcher(): Promise<void> {
   let shuttingDown = false;
 
   async function refreshRuleCache(force = false): Promise<void> {
-    const now = Date.now();
-    if (!force && now - ruleCacheRefreshedAt < CACHE_TTL_MS) return;
-    ruleCache = await db.rules.listEnabledRulesForMatcher();
-    ruleCacheRefreshedAt = now;
+    const now = performance.now();
+    if (!force && !isRuleCacheExpired(ruleCacheRefreshedAt, now)) return;
+    const refreshed = await db.rules.listEnabledRulesForMatcher();
+    ruleCache = refreshed;
+    // performance.now() is monotonic, unlike wall-clock time. NTP/timezone
+    // corrections therefore cannot pin a stale cache in the future.
+    ruleCacheRefreshedAt = performance.now();
     log.info({ count: ruleCache.length }, 'matcher rule cache refreshed');
   }
 
@@ -125,11 +133,27 @@ export async function startMatcher(): Promise<void> {
         await runRuleEvent(event);
         await db.alerts.markAlertEventDone(event.id);
       } catch (error) {
-        log.error({
-          err: error instanceof Error ? error.message : String(error),
+        log.warn({
+          err: error,
           eventId: event.id,
           messageId: event.messageId,
-        }, 'matcher failed to process alert event; will be retried after claim timeout');
+        }, 'matcher failed to process alert event; refreshing rules and retrying once');
+
+        // A rule can be edited/deleted after it was cached but before its hit is
+        // persisted. Refresh immediately so a stale foreign-key reference does
+        // not leave the event stuck for the five-minute claim timeout.
+        try {
+          await refreshRuleCache(true);
+          await runRuleEvent(event);
+          await db.alerts.markAlertEventDone(event.id);
+          log.info({ eventId: event.id, messageId: event.messageId }, 'matcher recovered alert event after rule refresh');
+        } catch (retryError) {
+          log.error({
+            err: retryError,
+            eventId: event.id,
+            messageId: event.messageId,
+          }, 'matcher failed to process alert event after rule refresh; will retry after claim timeout');
+        }
       }
     }
   }

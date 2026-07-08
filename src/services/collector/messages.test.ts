@@ -5,15 +5,15 @@ import { createTestDatabase } from '../../db/testing.js';
 import { persistMessages, persistMessagesAtomically, type IngestSource } from './messages.js';
 import { rawWeiboMessage } from '../../testing/fake-weibo.js';
 
-const SOURCES: Array<{ source: IngestSource; alertEligible: boolean }> = [
-  { source: 'realtime', alertEligible: true },
-  { source: 'latest-poll', alertEligible: true },
-  { source: 'startup', alertEligible: false },
-  { source: 'catchup', alertEligible: false },
-  { source: 'backfill', alertEligible: false },
-  { source: 'manual-history', alertEligible: false },
-  { source: 'viewer-sync', alertEligible: false },
-  { source: 'viewer-older', alertEligible: false },
+const SOURCES: Array<{ source: IngestSource; live: boolean }> = [
+  { source: 'realtime', live: true },
+  { source: 'latest-poll', live: true },
+  { source: 'startup', live: false },
+  { source: 'catchup', live: false },
+  { source: 'backfill', live: false },
+  { source: 'manual-history', live: false },
+  { source: 'viewer-sync', live: false },
+  { source: 'viewer-older', live: false },
 ];
 
 describe('persistMessages ingest policy characterization', () => {
@@ -45,14 +45,13 @@ describe('persistMessages ingest policy characterization', () => {
       const claimed = await db.alerts.claimPendingAlertEvents(10);
       assert.equal(
         claimed.length,
-        entry.alertEligible ? 1 : 0,
+        1,
         `alert_events rows for ${entry.source}`,
       );
-      if (entry.alertEligible) {
-        assert.equal(claimed[0]?.messageId, `mid-${index + 1}`);
-      }
+      assert.equal(claimed[0]?.messageId, `mid-${index + 1}`);
+      assert.equal(claimed[0]?.source, entry.source);
       const state = await db.groups.getState('acc-policy', groupId);
-      assert.equal(Boolean(state.lastPollAt), entry.alertEligible, `lastPollAt for ${entry.source}`);
+      assert.equal(Boolean(state.lastPollAt), entry.live, `lastPollAt for ${entry.source}`);
     }
   });
 

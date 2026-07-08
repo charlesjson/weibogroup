@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { buildRuleMatch, evaluatePushStrategy, matchRuleKeywords } from './rules.js';
+import type { RuleWithTarget } from '../db/repo/rules.js';
 
-const baseRule = {
+const baseRule: RuleWithTarget = {
   id: 1,
   platform: 'telegram',
   channelConfigId: 2,
@@ -16,6 +17,7 @@ const baseRule = {
   sourceGroups: [],
   sourceSenderUids: [],
   sourceSenderNames: [],
+  ingestSources: ['realtime'],
   template: '',
   pushStrategy: {},
   enabled: 1,
@@ -41,7 +43,7 @@ describe('notify rule engine', () => {
   });
 
   test('applies account, group and sender filters', () => {
-    const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'src' };
+    const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' };
     const payload = { content: '苹果', senderUid: 'u1', senderName: 'Alice', groupName: 'Group' };
     assert.ok(buildRuleMatch({ ...baseRule, sourceAccounts: ['acc'], sourceGroups: ['g1'] }, event, payload));
     assert.equal(buildRuleMatch({ ...baseRule, sourceAccounts: ['other'] }, event, payload), undefined);
@@ -49,10 +51,17 @@ describe('notify rule engine', () => {
     assert.equal(buildRuleMatch({ ...baseRule, keywords: [], sourceSenderUids: ['u2'] }, event, payload), undefined);
   });
 
+  test('filters matches by configured ingest source', () => {
+    const payload = { content: '苹果', senderName: 'Alice', groupName: 'Group' };
+    const catchupEvent = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'catchup' };
+    assert.equal(buildRuleMatch(baseRule, catchupEvent, payload), undefined);
+    assert.ok(buildRuleMatch({ ...baseRule, ingestSources: ['realtime', 'catchup'] }, catchupEvent, payload));
+  });
+
   test('builds platform-tagged matches for discord rules', () => {
     const match = buildRuleMatch(
       { ...baseRule, platform: 'discord', channelConfigId: 77, targetChat: '123456789012345678' },
-      { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'src' },
+      { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' },
       { content: '苹果', senderName: 'Alice', groupName: 'Group' },
     );
     assert.equal(match?.platform, 'discord');

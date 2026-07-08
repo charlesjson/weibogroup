@@ -68,6 +68,7 @@ export interface RuleRow {
   sourceGroups: string[];
   sourceSenderUids: string[];
   sourceSenderNames: string[];
+  ingestSources: string[];
   template: string;
   pushStrategy: Record<string, unknown>;
   enabled: number;

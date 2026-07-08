@@ -7,6 +7,8 @@ import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { ResolvedGroup } from './types.js';
+import type { IngestSource } from '../../notify/ingest-sources.js';
+export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
 type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>;
@@ -16,21 +18,11 @@ const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
 /**
  * Every collector write path is one of these. The set below is the single place
- * where source is mapped to alert policy (P0-5 / F-A): only live pipelines may
- * raise Telegram alerts; history backfills, catch-up jobs, and startup gap-fills
- * persist + index messages with alert_eligible = 0, durably.
+ * Every source enters the durable matcher outbox. Individual monitor rules
+ * decide which sources are eligible, so startup/catch-up/history matching is
+ * explicitly configurable instead of being hard-coded at ingestion time.
  */
-export type IngestSource =
-  | 'realtime'
-  | 'latest-poll'
-  | 'startup'
-  | 'catchup'
-  | 'backfill'
-  | 'manual-history'
-  | 'viewer-sync'
-  | 'viewer-older';
-
-const ALERT_ELIGIBLE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
+const LIVE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
 
 export async function persistMessages(
   db: IngestDb,
@@ -39,10 +31,10 @@ export async function persistMessages(
   fidQueue: FidWorkQueue | undefined,
   source: IngestSource,
 ): Promise<PersistBatchResult> {
-  const notify = ALERT_ELIGIBLE_SOURCES.has(source);
+  const live = LIVE_SOURCES.has(source);
   const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
-    alertEligible: notify,
+    alertEligible: true,
   });
 
   if (fidQueue && result.fidOwners.size > 0) {
@@ -51,7 +43,7 @@ export async function persistMessages(
     }
   }
 
-  if (notify) {
+  if (live) {
     await db.groups.updateState(group.accountId, group.id, {
       lastPollAt: Math.floor(Date.now() / 1000),
     });
@@ -59,7 +51,7 @@ export async function persistMessages(
 
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.
-  if (notify && result.saved > 0) {
+  if (result.saved > 0) {
     const alertMessages = messages
       .filter((msg) => result.savedMessageIds.has(String(msg.mid ?? msg.id ?? '')))
       .map((msg) => {
@@ -81,7 +73,7 @@ export async function persistMessages(
           accountId: group.accountId,
           groupId: group.id,
           messageId: msg.messageId,
-          source: 'weibo-collector',
+          source,
           payloadJson: JSON.stringify({
             content: msg.content,
             senderUid: msg.senderUid,
