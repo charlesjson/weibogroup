@@ -38,7 +38,7 @@ export const accountOnboardingSessions = pgTable(
     label: text('label').notNull().default(''),
     // 'qr' (scan) or 'sms' (phone + relayed verification code).
     mode: text('mode').notNull().default('qr'),
-    // pending → launching → awaiting_scan|awaiting_code → success|failed|expired|canceled
+    // pending → launching → awaiting_scan|awaiting_code|awaiting_verification → success|failed|expired|canceled
     status: text('status').notNull().default('pending'),
     phone: text('phone'),
     // SMS code relayed from the operator's phone into the modal.
@@ -48,6 +48,12 @@ export const accountOnboardingSessions = pgTable(
     // Base64 PNG data URL of the QR image, refreshed by the collector.
     qrImage: text('qr_image'),
     qrExpiresAt: integer('qr_expires_at'),
+    // Full-page screenshot + operator action relay for CAPTCHA-like manual
+    // challenges that the collector cannot solve automatically.
+    verificationImage: text('verification_image'),
+    verificationPrompt: text('verification_prompt'),
+    verificationInput: text('verification_input'),
+    verificationRequestedAt: integer('verification_requested_at'),
     // The discovered Weibo UID + profile directory, populated on success.
     accountId: text('account_id'),
     profileDir: text('profile_dir'),

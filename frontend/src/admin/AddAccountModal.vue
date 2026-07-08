@@ -13,10 +13,18 @@ interface Session {
   status: string;
   qrImage: string | null;
   qrExpiresAt: number | null;
+  verificationImage: string | null;
+  verificationPrompt: string | null;
+  verificationRequestedAt: number | null;
   accountId: string | null;
   error: string | null;
   codeRequestedAt: number | null;
   smsResendRequestedAt: number | null;
+}
+
+interface VerificationPoint {
+  xRatio: number;
+  yRatio: number;
 }
 
 type Step = 'choose' | 'sms-phone' | 'progress';
@@ -28,11 +36,13 @@ const code = ref('');
 const session = ref<Session | null>(null);
 const errorMsg = ref('');
 const busy = ref(false);
+const verificationDrag = ref<{ pointerId: number; points: VerificationPoint[]; moved: boolean } | null>(null);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const statusText = computed((): Record<string, string> => ({
   pending: t('admin.ui.onboarding.pending'), launching: t('admin.ui.onboarding.launching'),
   awaiting_scan: t('admin.ui.onboarding.awaitingScan'), awaiting_code: t('admin.ui.onboarding.awaitingCode'),
+  awaiting_verification: t('admin.ui.onboarding.awaitingVerification'),
   success: t('admin.ui.onboarding.success'), failed: t('admin.ui.onboarding.failed'),
   expired: t('admin.ui.onboarding.expired'), canceled: t('admin.ui.onboarding.canceled'),
 }));
@@ -62,6 +72,7 @@ function reset(): void {
   session.value = null;
   errorMsg.value = '';
   busy.value = false;
+  verificationDrag.value = null;
 }
 
 async function startPolling(id: number): Promise<void> {
@@ -149,6 +160,84 @@ async function resendCode(): Promise<void> {
   }
 }
 
+function verificationPoint(event: PointerEvent): VerificationPoint | null {
+  const img = event.currentTarget as HTMLImageElement | null;
+  if (!img) return null;
+  const rect = img.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+  return {
+    xRatio: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
+    yRatio: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)),
+  };
+}
+
+async function submitVerificationAction(action: Record<string, unknown>): Promise<void> {
+  if (!session.value || session.value.status !== 'awaiting_verification') return;
+  busy.value = true; errorMsg.value = '';
+  try {
+    const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${session.value.id}/verification-action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(action),
+    });
+    session.value = data.session;
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function onVerificationPointerDown(event: PointerEvent): void {
+  if (!session.value || session.value.status !== 'awaiting_verification' || busy.value) return;
+  const point = verificationPoint(event);
+  if (!point) return;
+  (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+  verificationDrag.value = { pointerId: event.pointerId, points: [point], moved: false };
+  event.preventDefault();
+}
+
+function onVerificationPointerMove(event: PointerEvent): void {
+  const drag = verificationDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  const point = verificationPoint(event);
+  if (!point) return;
+  const last = drag.points[drag.points.length - 1];
+  const dist = Math.hypot(point.xRatio - last.xRatio, point.yRatio - last.yRatio);
+  if (dist > 0.004) {
+    drag.points.push(point);
+    if (Math.hypot(point.xRatio - drag.points[0].xRatio, point.yRatio - drag.points[0].yRatio) > 0.015) {
+      drag.moved = true;
+    }
+  }
+  event.preventDefault();
+}
+
+async function onVerificationPointerUp(event: PointerEvent): Promise<void> {
+  const drag = verificationDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  const point = verificationPoint(event);
+  if (point) drag.points.push(point);
+  verificationDrag.value = null;
+  event.preventDefault();
+
+  if (drag.moved && drag.points.length >= 2) {
+    await submitVerificationAction({ type: 'drag', points: drag.points.slice(0, 80) });
+  } else {
+    const click = point ?? drag.points[0];
+    await submitVerificationAction({ type: 'click', xRatio: click.xRatio, yRatio: click.yRatio });
+  }
+}
+
+function onVerificationPointerCancel(event: PointerEvent): void {
+  if (verificationDrag.value?.pointerId === event.pointerId) verificationDrag.value = null;
+}
+
+async function refreshVerificationImage(): Promise<void> {
+  await submitVerificationAction({ type: 'refresh' });
+}
+
 async function close(): Promise<void> {
   if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
     await fetchJson(`/api/admin/onboarding/${session.value.id}/cancel`, { method: 'POST' }).catch(() => undefined);
@@ -209,7 +298,7 @@ onBeforeUnmount(stopPolling);
               {{ statusText[session?.status ?? ''] ?? session?.status }}
             </div>
 
-            <div v-if="session?.mode === 'qr' && session?.qrImage && session.status === 'awaiting_scan'" class="qr-wrap">
+            <div v-if="session?.qrImage && session.status === 'awaiting_scan'" class="qr-wrap">
               <img :src="session.qrImage" :alt="$t('admin.ui.onboarding.qrAlt')" class="qr-img" />
               <p class="qr-hint">{{ $t('admin.ui.onboarding.qrHint') }}</p>
             </div>
@@ -225,9 +314,29 @@ onBeforeUnmount(stopPolling);
               </div>
             </div>
 
+            <div v-else-if="session?.status === 'awaiting_verification' && session.verificationImage" class="verification-wrap">
+              <p class="hint">{{ session.verificationPrompt || $t('admin.ui.onboarding.verificationHint') }}</p>
+              <img
+                :src="session.verificationImage"
+                :alt="$t('admin.ui.onboarding.verificationAlt')"
+                class="verification-img"
+                draggable="false"
+                @dragstart.prevent
+                @pointerdown="onVerificationPointerDown"
+                @pointermove="onVerificationPointerMove"
+                @pointerup="onVerificationPointerUp"
+                @pointercancel="onVerificationPointerCancel"
+              />
+              <div class="code-actions">
+                <button class="ghost-btn" :disabled="busy" @click="refreshVerificationImage">{{ $t('admin.ui.onboarding.refreshVerification') }}</button>
+              </div>
+              <p class="hint">{{ $t('admin.ui.onboarding.verificationHelp') }}</p>
+            </div>
+
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
 
             <div v-else class="spinner" aria-hidden="true"></div>
+            <p v-if="session?.error && !['failed', 'expired', 'canceled'].includes(session.status)" class="hint">{{ session.error }}</p>
           </div>
         </template>
 
@@ -244,7 +353,7 @@ onBeforeUnmount(stopPolling);
   display: grid; place-items: center; padding: 20px;
 }
 .modal {
-  width: min(460px, 100%);
+  width: min(720px, 100%);
   background: var(--color-panel, #fff);
   border: 1px solid var(--color-line);
   border-radius: 18px;
@@ -297,9 +406,22 @@ input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix
 .qr-wrap { display: grid; gap: 8px; justify-items: center; }
 .qr-img { width: 200px; height: 200px; border: 1px solid var(--color-line); border-radius: 10px; background: #fff; }
 .qr-hint { font-size: 12px; color: var(--color-muted); }
+.hint { margin: 0; color: var(--color-muted); font-size: 12px; line-height: 1.5; text-align: center; }
 .code-wrap { display: grid; gap: 12px; width: 100%; max-width: 260px; }
 .code-actions { display: flex; gap: 10px; justify-content: space-between; }
 .code-actions > button { flex: 1; }
+.verification-wrap { display: grid; gap: 10px; justify-items: center; width: 100%; }
+.verification-img {
+  max-width: min(640px, 100%);
+  max-height: 60vh;
+  border: 1px solid var(--color-line);
+  border-radius: 10px;
+  background: #fff;
+  object-fit: contain;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
 .success-mark {
   width: 64px; height: 64px; border-radius: 50%; background: var(--color-accent-soft, #dcefe8);
   color: var(--color-accent); font-size: 32px; display: grid; place-items: center;

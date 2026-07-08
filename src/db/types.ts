@@ -24,6 +24,7 @@ export type OnboardingStatus =
   | 'launching'
   | 'awaiting_scan'
   | 'awaiting_code'
+  | 'awaiting_verification'
   | 'success'
   | 'failed'
   | 'expired'
@@ -40,6 +41,10 @@ export interface OnboardingSession {
   smsResendRequestedAt?: number;
   qrImage?: string;
   qrExpiresAt?: number;
+  verificationImage?: string;
+  verificationPrompt?: string;
+  verificationInput?: string;
+  verificationRequestedAt?: number;
   accountId?: string;
   profileDir?: string;
   error?: string;

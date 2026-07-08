@@ -4,6 +4,11 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 RUN npm ci
+# Install the real Google Chrome stable channel in addition to Playwright's
+# bundled Chrome for Testing. The onboarding browser prefers this executable
+# when present so its runtime fingerprint matches a normal desktop Chrome more
+# closely.
+RUN npx playwright install chrome
 
 COPY tsconfig.json ./
 COPY src ./src

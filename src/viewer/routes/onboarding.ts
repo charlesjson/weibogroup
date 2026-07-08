@@ -11,6 +11,9 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
     status: s.status,
     qrImage: s.qrImage ?? null,
     qrExpiresAt: s.qrExpiresAt ?? null,
+    verificationImage: s.verificationImage ?? null,
+    verificationPrompt: s.verificationPrompt ?? null,
+    verificationRequestedAt: s.verificationRequestedAt ?? null,
     accountId: s.accountId ?? null,
     error: s.error ?? null,
     codeRequestedAt: s.codeRequestedAt ?? null,
@@ -18,6 +21,37 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
     createdAt: s.createdAt,
     updatedAt: s.updatedAt,
   };
+}
+
+function normalizeVerificationAction(input: unknown): Record<string, unknown> | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const body = input as Record<string, unknown>;
+  const type = body.type;
+  if (type === 'refresh') return { type };
+  if (type === 'click') {
+    const xRatio = Number(body.xRatio);
+    const yRatio = Number(body.yRatio);
+    if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+    if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return undefined;
+    return { type, xRatio, yRatio };
+  }
+  if (type === 'drag') {
+    const rawPoints = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
+    const points = rawPoints.map((point) => {
+      if (!point || typeof point !== 'object') return undefined;
+      const p = point as Record<string, unknown>;
+      const xRatio = Number(p.xRatio);
+      const yRatio = Number(p.yRatio);
+      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+      return {
+        xRatio: Math.max(0, Math.min(1, xRatio)),
+        yRatio: Math.max(0, Math.min(1, yRatio)),
+      };
+    }).filter((point): point is { xRatio: number; yRatio: number } => !!point);
+    if (points.length < 2) return undefined;
+    return { type, points };
+  }
+  return undefined;
 }
 
 export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -81,6 +115,27 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
       return { error: 'SMS code can only be resent while the session is awaiting a code' };
     }
     return { session: toDto(session) };
+  });
+
+  // Relay an operator click/drag back to the collector-owned browser when Weibo
+  // shows an image-pick, puzzle or other CAPTCHA-like manual verification.
+  app.post('/api/admin/onboarding/:id/verification-action', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      body: { type: 'object', required: ['type'], additionalProperties: true },
+    },
+  }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const action = normalizeVerificationAction(request.body);
+    if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
+    const existing = await context.db.onboarding.getSession(Number(id));
+    if (!existing) { reply.code(404); return { error: 'session not found' }; }
+    if (existing.status !== 'awaiting_verification') {
+      reply.code(409);
+      return { error: 'verification action can only be submitted while awaiting verification' };
+    }
+    const session = await context.db.onboarding.setVerificationAction(Number(id), JSON.stringify(action));
+    return { session: toDto(session ?? existing) };
   });
 
   // Cancel an in-flight onboarding session.

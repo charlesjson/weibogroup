@@ -20,6 +20,37 @@ const arrayOf = (key: string) => ({
 
 const MAX_CONTENT_LENGTH = 5000;
 
+function normalizeVerificationAction(input: unknown): Record<string, unknown> | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const body = input as Record<string, unknown>;
+  const type = body.type;
+  if (type === 'refresh') return { type };
+  if (type === 'click') {
+    const xRatio = Number(body.xRatio);
+    const yRatio = Number(body.yRatio);
+    if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+    if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return undefined;
+    return { type, xRatio, yRatio };
+  }
+  if (type === 'drag') {
+    const rawPoints = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
+    const points = rawPoints.map((point) => {
+      if (!point || typeof point !== 'object') return undefined;
+      const p = point as Record<string, unknown>;
+      const xRatio = Number(p.xRatio);
+      const yRatio = Number(p.yRatio);
+      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+      return {
+        xRatio: Math.max(0, Math.min(1, xRatio)),
+        yRatio: Math.max(0, Math.min(1, yRatio)),
+      };
+    }).filter((point): point is { xRatio: number; yRatio: number } => !!point);
+    if (points.length < 2) return undefined;
+    return { type, points };
+  }
+  return undefined;
+}
+
 /**
  * Versioned, resource-oriented REST surface for external data queries. Reuses
  * the same repositories as the legacy `/api/*` routes (which remain as the UI's
@@ -290,5 +321,26 @@ export function registerV1Routes(
     const session = await db.onboarding.requestSmsResend(Number((request.params as { id: string }).id));
     if (!session) { reply.code(409); return { error: 'SMS code can only be resent while the session is awaiting a code' }; }
     return { session };
+  });
+
+  app.post('/api/v1/onboarding/:id/verification-action', {
+    schema: {
+      tags: ['onboarding'], summary: 'Submit an operator click/drag for a manual verification challenge',
+      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      body: { type: 'object', required: ['type'], additionalProperties: true },
+      response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject, 404: errorObject, 409: errorObject },
+    },
+  }, async (request, reply) => {
+    const id = Number((request.params as { id: string }).id);
+    const action = normalizeVerificationAction(request.body);
+    if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
+    const existing = await db.onboarding.getSession(id);
+    if (!existing) { reply.code(404); return { error: 'session not found' }; }
+    if (existing.status !== 'awaiting_verification') {
+      reply.code(409);
+      return { error: 'verification action can only be submitted while awaiting verification' };
+    }
+    const session = await db.onboarding.setVerificationAction(id, JSON.stringify(action));
+    return { session: session ?? existing };
   });
 }

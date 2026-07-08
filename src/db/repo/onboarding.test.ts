@@ -58,6 +58,22 @@ describe('OnboardingRepo', () => {
     assert.equal(await db.onboarding.requestSmsResend(qr.id), undefined);
   });
 
+  test('manual verification action is stored only while awaiting verification', async () => {
+    const s = await db.onboarding.createSession({ mode: 'sms', phone: '13800000000' });
+    assert.equal(await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}'), undefined);
+
+    await db.onboarding.update(s.id, {
+      status: 'awaiting_verification',
+      verificationImage: 'data:image/png;base64,AA==',
+      verificationPrompt: 'click',
+      verificationRequestedAt: 123,
+    });
+    const updated = await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
+    assert.equal(updated?.status, 'awaiting_verification');
+    assert.equal(updated?.verificationInput, '{"type":"click","xRatio":0.5,"yRatio":0.5}');
+    assert.equal(updated?.verificationImage, 'data:image/png;base64,AA==');
+  });
+
   test('success update records the resolved account', async () => {
     const s = await db.onboarding.createSession({ mode: 'qr' });
     await db.onboarding.update(s.id, { status: 'success', accountId: '999', profileDir: '/p/999' });

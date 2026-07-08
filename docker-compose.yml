@@ -60,6 +60,9 @@ services:
       # Per-account browser profiles are created dynamically by the onboarding
       # flow and persist in the weibo-profiles volume (no host hard-coding).
       WEIBO_PROFILES_DIR: /app/profiles
+      # Prefer real Google Chrome Stable installed in the image over Playwright's
+      # bundled Chrome for Testing; still runs headless on server Linux.
+      WEIBO_CHROME_EXECUTABLE: /usr/bin/google-chrome-stable
     command: ["node", "--import", "tsx", "src/app/collector.ts"]
     volumes:
       - ./config:/app/config:ro

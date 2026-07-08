@@ -27,11 +27,48 @@ const CODE_INPUT_SELECTORS = [
   'input[node-type*="code" i]',
 ];
 const SEND_CODE_RE = /获取验证码|发送验证码|获取短信验证码|重新发送|重发验证码/;
+const QR_LOGIN_RE = /二维码|扫码登录|扫码|QR/i;
+const HUMAN_VERIFICATION_TEXT_RE = /人机验证|安全验证|身份验证|请完成验证|请先完成验证|拖动.*滑块|按住.*滑块|滑块验证|captcha|geetest|verify/i;
+const HUMAN_VERIFICATION_SELECTORS = [
+  'iframe[src*="captcha" i]',
+  'iframe[src*="geetest" i]',
+  'iframe[src*="verify" i]',
+  '[id*="captcha" i]',
+  '[class*="captcha" i]',
+  '[id*="geetest" i]',
+  '[class*="geetest" i]',
+  '[class*="slider" i]',
+  '[class*="verify" i]',
+];
+const HUMAN_VERIFY_START_RE = /点击.*验证|开始验证|立即验证|安全验证|人机验证|verify|captcha/i;
+const HUMAN_SLIDER_HANDLE_SELECTORS = [
+  '.geetest_slider_button',
+  '.geetest_btn',
+  '.geetest_slider .geetest_btn',
+  '[class*="geetest"][class*="button" i]',
+  '[class*="slider"][class*="button" i]',
+  '[class*="slider"][class*="btn" i]',
+  '[class*="slide"][class*="button" i]',
+  '[class*="slide"][class*="btn" i]',
+  '[role="slider"]',
+  '[aria-label*="滑"]',
+  '[aria-label*="拖"]',
+];
+const HUMAN_SLIDER_TRACK_SELECTORS = [
+  '.geetest_slider',
+  '.geetest_slider_track',
+  '[class*="slider" i]',
+  '[class*="slide" i]',
+  '[class*="track" i]',
+  '[class*="captcha" i]',
+  '[class*="verify" i]',
+];
 
 // Session lifecycle bounds (ms).
 const OVERALL_TIMEOUT_MS = 4 * 60 * 1000;
 const POLL_INTERVAL_MS = 2500;
 const QR_REFRESH_MS = 90 * 1000;
+const HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS = 3 * 60 * 1000;
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
 interface AccountLeaseHandle {
@@ -55,6 +92,20 @@ interface DriveDeps {
   db: ChatDatabase;
   config: AppConfig;
   onReady: OnAccountReady;
+}
+
+type Rect = { x: number; y: number; width: number; height: number };
+type VerificationPoint = { xRatio: number; yRatio: number };
+type VerificationAction =
+  | { type: 'refresh' }
+  | { type: 'click'; xRatio: number; yRatio: number }
+  | { type: 'drag'; points: VerificationPoint[] };
+
+class HumanVerificationRequiredError extends Error {
+  constructor(message = 'SMS send triggered Weibo human verification') {
+    super(message);
+    this.name = 'HumanVerificationRequiredError';
+  }
 }
 
 export async function acquireOnboardingProfileSwapLease(
@@ -173,7 +224,15 @@ async function driveOnboarding(
     });
     await db.accounts.updateAccountCookies(uid, cookies).catch(() => undefined);
     await db.onboarding.update(session.id, {
-      status: 'success', accountId: uid, profileDir: finalDir, qrImage: null, error: null,
+      status: 'success',
+      accountId: uid,
+      profileDir: finalDir,
+      qrImage: null,
+      verificationImage: null,
+      verificationPrompt: null,
+      verificationInput: null,
+      verificationRequestedAt: null,
+      error: null,
     });
     log.info({ id: session.id, uid, screenName: profile?.screen_name }, 'onboarding succeeded');
 
@@ -191,6 +250,7 @@ async function driveOnboarding(
 }
 
 async function presentQrCode(db: ChatDatabase, session: OnboardingSession, page: Page, log: Logger): Promise<void> {
+  await ensureQrLoginVisible(page);
   const img = page.locator(QR_SELECTOR).first();
   await img.waitFor({ state: 'visible', timeout: 20000 });
   await waitForQrPainted(img);
@@ -199,8 +259,29 @@ async function presentQrCode(db: ChatDatabase, session: OnboardingSession, page:
     status: 'awaiting_scan',
     qrImage: dataUrl,
     qrExpiresAt: Math.floor(Date.now() / 1000) + Math.ceil(QR_REFRESH_MS / 1000),
+    verificationImage: null,
+    verificationPrompt: null,
+    verificationInput: null,
+    verificationRequestedAt: null,
   });
   log.info({ id: session.id }, 'QR presented, awaiting scan');
+}
+
+async function ensureQrLoginVisible(page: Page): Promise<void> {
+  const img = page.locator(QR_SELECTOR).first();
+  if (await img.isVisible({ timeout: 1500 }).catch(() => false)) return;
+
+  const candidates: Locator[] = [
+    page.getByRole('button', { name: QR_LOGIN_RE }).first(),
+    page.getByRole('link', { name: QR_LOGIN_RE }).first(),
+    page.getByText(QR_LOGIN_RE).first(),
+  ];
+  for (const candidate of candidates) {
+    if (await isUsable(candidate, 1200)) {
+      await humanClick(candidate);
+      if (await img.isVisible({ timeout: 3000 }).catch(() => false)) return;
+    }
+  }
 }
 
 /**
@@ -231,7 +312,8 @@ async function driveSmsLogin(
 ): Promise<void> {
   if (!session.phone) throw new Error('SMS onboarding requires a phone number');
   await fillFirstAvailable(page, PHONE_INPUT_SELECTORS, session.phone, 'phone number');
-  let lastCodeRequestedAt = await requestSmsCode(db, session.id, page);
+  let lastCodeRequestedAt = await requestSmsCodeWithVerification(db, session, page, shouldStop, log);
+  if (lastCodeRequestedAt == null) return;
   log.info({ id: session.id }, 'SMS code requested, awaiting relay');
 
   // Wait for the operator to relay the code via the viewer, then submit.
@@ -240,12 +322,13 @@ async function driveSmsLogin(
     const fresh = await db.onboarding.getSession(session.id);
     if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
     if (fresh.smsResendRequestedAt && fresh.smsResendRequestedAt > lastCodeRequestedAt) {
-      lastCodeRequestedAt = await requestSmsCode(db, session.id, page);
+      lastCodeRequestedAt = await requestSmsCodeWithVerification(db, session, page, shouldStop, log);
+      if (lastCodeRequestedAt == null) return;
       log.info({ id: session.id }, 'SMS code resent, awaiting relay');
     }
     if (fresh.codeInput) {
       await fillFirstAvailable(page, CODE_INPUT_SELECTORS, fresh.codeInput, 'SMS code');
-      await page.getByText('登录/注册').first().click({ timeout: 8000 }).catch(() => undefined);
+      await humanClick(page.getByText('登录/注册').first(), 8000).catch(() => undefined);
       await db.onboarding.update(session.id, { codeInput: null });
       return;
     }
@@ -254,13 +337,34 @@ async function driveSmsLogin(
   throw new Error('SMS code not relayed before timeout');
 }
 
-async function requestSmsCode(db: ChatDatabase, sessionId: number, page: Page): Promise<number> {
+async function requestSmsCodeWithVerification(
+  db: ChatDatabase,
+  session: OnboardingSession,
+  page: Page,
+  shouldStop: () => boolean,
+  log: Logger,
+): Promise<number | undefined> {
+  return requestSmsCode(db, session, page, shouldStop, log);
+}
+
+async function requestSmsCode(
+  db: ChatDatabase,
+  session: OnboardingSession,
+  page: Page,
+  shouldStop: () => boolean,
+  log: Logger,
+): Promise<number> {
   await clickSendCode(page);
+  await waitForSmsSendOutcome(db, session, page, shouldStop, log);
   const now = Math.floor(Date.now() / 1000);
-  await db.onboarding.update(sessionId, {
+  await db.onboarding.update(session.id, {
     status: 'awaiting_code',
     codeRequestedAt: now,
     error: null,
+    verificationImage: null,
+    verificationPrompt: null,
+    verificationInput: null,
+    verificationRequestedAt: null,
   });
   return now;
 }
@@ -269,7 +373,7 @@ async function fillFirstAvailable(page: Page, selectors: string[], value: string
   for (const selector of selectors) {
     const input = page.locator(selector).first();
     if (await isUsable(input)) {
-      await input.fill(value, { timeout: 5000 });
+      await humanType(input, value);
       return;
     }
   }
@@ -283,20 +387,346 @@ async function clickSendCode(page: Page): Promise<void> {
   ];
   for (const candidate of candidates) {
     if (await isUsable(candidate)) {
-      await candidate.click({ timeout: 5000 });
+      await humanClick(candidate);
       return;
     }
   }
   throw new Error('could not find Weibo SMS verification-code button');
 }
 
-async function isUsable(locator: Locator): Promise<boolean> {
+async function isUsable(locator: Locator, timeout = 3000): Promise<boolean> {
   try {
-    await locator.waitFor({ state: 'visible', timeout: 3000 });
+    await locator.waitFor({ state: 'visible', timeout });
     return await locator.isEnabled({ timeout: 1000 }).catch(() => true);
   } catch {
     return false;
   }
+}
+
+async function humanType(locator: Locator, value: string): Promise<void> {
+  await locator.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => undefined);
+  await locator.click({ timeout: 5000 });
+  await locator.fill('', { timeout: 5000 });
+  await humanPause(locator.page(), 120, 360);
+  await locator.pressSequentially(value, { delay: randomInt(65, 155), timeout: 10000 });
+  await humanPause(locator.page(), 350, 900);
+}
+
+async function humanClick(locator: Locator, timeout = 5000): Promise<void> {
+  await locator.scrollIntoViewIfNeeded({ timeout }).catch(() => undefined);
+  const page = locator.page();
+  const box = await locator.boundingBox({ timeout: 1000 }).catch(() => undefined);
+  if (box) {
+    await page.mouse.move(
+      box.x + box.width * (0.35 + Math.random() * 0.3),
+      box.y + box.height * (0.35 + Math.random() * 0.3),
+      { steps: randomInt(6, 14) },
+    ).catch(() => undefined);
+  }
+  await humanPause(page, 180, 650);
+  await locator.click({ timeout });
+  await humanPause(page, 500, 1100);
+}
+
+async function humanPause(page: Page, minMs: number, maxMs: number): Promise<void> {
+  await page.waitForTimeout(randomInt(minMs, maxMs));
+}
+
+function randomInt(min: number, max: number): number {
+  return Math.floor(min + Math.random() * (max - min + 1));
+}
+
+async function waitForSmsSendOutcome(
+  db: ChatDatabase,
+  session: OnboardingSession,
+  page: Page,
+  shouldStop: () => boolean,
+  log: Logger,
+): Promise<void> {
+  const deadline = Date.now() + 6000;
+  let attemptedHumanVerification = false;
+  while (Date.now() < deadline) {
+    if (await hasHumanVerification(page)) {
+      if (!attemptedHumanVerification) {
+        attemptedHumanVerification = true;
+        if (await solveSliderVerification(page)) {
+          await page.waitForTimeout(1200);
+          continue;
+        }
+      }
+      if (await runManualVerification(db, session, page, shouldStop, log)) return;
+      throw new HumanVerificationRequiredError('manual Weibo verification was not completed before timeout');
+    }
+    await page.waitForTimeout(500);
+  }
+  if (await hasHumanVerification(page)) {
+    if (!attemptedHumanVerification && await solveSliderVerification(page)) {
+      await page.waitForTimeout(1200);
+      if (!await hasHumanVerification(page)) return;
+    }
+    if (await runManualVerification(db, session, page, shouldStop, log)) return;
+    throw new HumanVerificationRequiredError('manual Weibo verification was not completed before timeout');
+  }
+}
+
+async function hasHumanVerification(page: Page): Promise<boolean> {
+  for (const selector of HUMAN_VERIFICATION_SELECTORS) {
+    if (await page.locator(selector).first().isVisible({ timeout: 250 }).catch(() => false)) return true;
+  }
+  const bodyText = await page.locator('body').innerText({ timeout: 1000 }).catch(() => '');
+  return HUMAN_VERIFICATION_TEXT_RE.test(bodyText);
+}
+
+async function solveSliderVerification(page: Page): Promise<boolean> {
+  // Some providers first show a "click to verify" button, then reveal the
+  // draggable slider. We only auto-handle real sliders. Image-pick / click-word
+  // / puzzle challenges fall through to the manual frontend relay.
+  for (const candidate of [
+    page.getByRole('button', { name: HUMAN_VERIFY_START_RE }).first(),
+    page.getByText(HUMAN_VERIFY_START_RE).first(),
+  ]) {
+    if (await isUsable(candidate, 1000)) {
+      await humanClick(candidate, 4000).catch(() => undefined);
+      await page.waitForTimeout(800);
+      if (!await hasHumanVerification(page)) return true;
+      break;
+    }
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const handle = await firstVisibleLocator(page, HUMAN_SLIDER_HANDLE_SELECTORS, 900);
+    if (!handle) break;
+    const dragged = await dragSliderHumanLike(page, handle, attempt);
+    if (!dragged) break;
+    await page.waitForTimeout(1600 + attempt * 700);
+    if (!await hasHumanVerification(page)) return true;
+  }
+
+  return false;
+}
+
+async function runManualVerification(
+  db: ChatDatabase,
+  session: OnboardingSession,
+  page: Page,
+  shouldStop: () => boolean,
+  log: Logger,
+): Promise<boolean> {
+  const deadline = Date.now() + HUMAN_VERIFICATION_MANUAL_TIMEOUT_MS;
+  let lastSnapshotAt = 0;
+
+  log.info({ id: session.id }, 'Weibo verification requires operator input');
+  while (Date.now() < deadline && !shouldStop()) {
+    if (!await hasHumanVerification(page)) {
+      await clearManualVerification(db, session.id);
+      return true;
+    }
+
+    const fresh = await db.onboarding.getSession(session.id);
+    if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
+
+    if (fresh.verificationInput) {
+      const action = parseVerificationAction(fresh.verificationInput);
+      await db.onboarding.update(session.id, { verificationInput: null }).catch(() => undefined);
+      if (action?.type === 'refresh') {
+        lastSnapshotAt = 0;
+      } else if (action) {
+        await applyVerificationAction(page, action);
+        await page.waitForTimeout(1400);
+        if (!await hasHumanVerification(page)) {
+          await clearManualVerification(db, session.id);
+          return true;
+        }
+        lastSnapshotAt = 0;
+      }
+    }
+
+    if (Date.now() - lastSnapshotAt > 1000) {
+      lastSnapshotAt = Date.now();
+      await publishManualVerificationSnapshot(db, session.id, page).catch((err) => {
+        log.warn({ id: session.id, err: err instanceof Error ? err.message : String(err) }, 'verification screenshot capture failed');
+      });
+    }
+
+    await sleepInterruptibly(700, shouldStop);
+  }
+
+  return false;
+}
+
+async function clearManualVerification(db: ChatDatabase, sessionId: number): Promise<void> {
+  await db.onboarding.update(sessionId, {
+    verificationImage: null,
+    verificationPrompt: null,
+    verificationInput: null,
+    verificationRequestedAt: null,
+    error: null,
+  }).catch(() => undefined);
+}
+
+async function publishManualVerificationSnapshot(db: ChatDatabase, sessionId: number, page: Page): Promise<void> {
+  const buffer = await page.screenshot({ type: 'png' });
+  const now = Math.floor(Date.now() / 1000);
+  await db.onboarding.update(sessionId, {
+    status: 'awaiting_verification',
+    verificationImage: `data:image/png;base64,${buffer.toString('base64')}`,
+    verificationPrompt: '微博要求人机验证：如果是选字/点图/拼图，请直接在下图上点击或拖动完成验证。',
+    verificationRequestedAt: now,
+    error: null,
+  });
+}
+
+function parseVerificationAction(raw: string): VerificationAction | undefined {
+  try {
+    const value = JSON.parse(raw) as Partial<VerificationAction> & Record<string, unknown>;
+    if (value.type === 'refresh') return { type: 'refresh' };
+    if (value.type === 'click') {
+      const xRatio = Number(value.xRatio);
+      const yRatio = Number(value.yRatio);
+      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+      return { type: 'click', xRatio: clamp01(xRatio), yRatio: clamp01(yRatio) };
+    }
+    if (value.type === 'drag' && Array.isArray(value.points)) {
+      const points = value.points.map((point) => {
+        const p = point as Partial<VerificationPoint>;
+        const xRatio = Number(p.xRatio);
+        const yRatio = Number(p.yRatio);
+        if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
+        return { xRatio: clamp01(xRatio), yRatio: clamp01(yRatio) };
+      }).filter((point): point is VerificationPoint => !!point);
+      if (points.length >= 2) return { type: 'drag', points };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+async function applyVerificationAction(page: Page, action: VerificationAction): Promise<void> {
+  const size = await viewportSize(page);
+  if (action.type === 'click') {
+    const x = action.xRatio * size.width;
+    const y = action.yRatio * size.height;
+    await page.mouse.move(x + randomInt(-1, 1), y + randomInt(-1, 1), { steps: randomInt(4, 9) });
+    await page.waitForTimeout(randomInt(80, 220));
+    await page.mouse.click(x, y, { delay: randomInt(50, 160) });
+    return;
+  }
+  if (action.type === 'drag') {
+    const points = action.points.map((point) => ({
+      x: point.xRatio * size.width,
+      y: point.yRatio * size.height,
+    }));
+    await page.mouse.move(points[0].x, points[0].y, { steps: randomInt(3, 7) });
+    await page.waitForTimeout(randomInt(80, 180));
+    await page.mouse.down();
+    for (const point of points.slice(1)) {
+      await page.mouse.move(point.x + randomInt(-1, 1), point.y + randomInt(-1, 1));
+      await page.waitForTimeout(randomInt(6, 22));
+    }
+    await page.waitForTimeout(randomInt(120, 320));
+    await page.mouse.up();
+  }
+}
+
+async function viewportSize(page: Page): Promise<{ width: number; height: number }> {
+  return page.evaluate(() => ({
+    width: window.innerWidth || document.documentElement.clientWidth || 1280,
+    height: window.innerHeight || document.documentElement.clientHeight || 720,
+  }));
+}
+
+function clamp01(value: number): number {
+  return Math.max(0, Math.min(1, value));
+}
+
+async function firstVisibleLocator(page: Page, selectors: string[], timeout = 500): Promise<Locator | undefined> {
+  for (const selector of selectors) {
+    const locator = page.locator(selector).first();
+    if (await locator.isVisible({ timeout }).catch(() => false)) return locator;
+  }
+  return undefined;
+}
+
+async function dragSliderHumanLike(page: Page, handle: Locator, attempt: number): Promise<boolean> {
+  await handle.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => undefined);
+  const handleBox = await handle.boundingBox({ timeout: 1500 }).catch(() => undefined);
+  if (!handleBox) return false;
+
+  const trackBox = await bestSliderTrackBox(page, handleBox);
+  const startX = handleBox.x + handleBox.width / 2;
+  const startY = handleBox.y + handleBox.height / 2;
+  const trackRight = trackBox ? trackBox.x + trackBox.width - Math.max(6, handleBox.width * 0.25) : startX + 240;
+  const attemptBias = attempt === 0 ? 0 : attempt === 1 ? -10 : 8;
+  const endX = Math.max(startX + 140, Math.min(trackRight + attemptBias, startX + 330));
+  const endY = startY + randomInt(-2, 3);
+
+  await dragMousePath(page, startX, startY, endX, endY, {
+    overshoot: attempt === 1 ? 7 : attempt === 2 ? 12 : 3,
+    steps: randomInt(24, 38),
+  });
+  return true;
+}
+
+async function bestSliderTrackBox(page: Page, handleBox: Rect): Promise<Rect | undefined> {
+  let best: Rect | undefined;
+  for (const selector of HUMAN_SLIDER_TRACK_SELECTORS) {
+    const locators = await page.locator(selector).all().catch(() => []);
+    for (const locator of locators.slice(0, 12)) {
+      if (!await locator.isVisible({ timeout: 100 }).catch(() => false)) continue;
+      const box = await locator.boundingBox({ timeout: 200 }).catch(() => undefined);
+      if (!box) continue;
+      const verticallyAligned = handleBox.y + handleBox.height / 2 >= box.y - 8
+        && handleBox.y + handleBox.height / 2 <= box.y + box.height + 8;
+      if (!verticallyAligned) continue;
+      if (box.width <= handleBox.width * 1.5) continue;
+      if (!best || box.width > best.width) best = box;
+    }
+  }
+  return best;
+}
+
+async function dragMousePath(
+  page: Page,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  options: { overshoot: number; steps: number },
+): Promise<void> {
+  await page.mouse.move(startX, startY, { steps: randomInt(5, 10) });
+  await page.waitForTimeout(randomInt(180, 420));
+  await page.mouse.down();
+
+  const totalX = endX - startX + options.overshoot;
+  const totalY = endY - startY;
+  let lastX = startX;
+  let lastY = startY;
+  for (let i = 1; i <= options.steps; i += 1) {
+    const t = i / options.steps;
+    const ease = easeOutCubic(t);
+    const jitterY = Math.sin(t * Math.PI * randomInt(2, 4)) * randomInt(0, 2);
+    const x = startX + totalX * ease + randomInt(-1, 2);
+    const y = startY + totalY * ease + jitterY + randomInt(-1, 1);
+    await page.mouse.move(x, y);
+    lastX = x;
+    lastY = y;
+    await page.waitForTimeout(randomInt(7, 24));
+  }
+
+  if (options.overshoot > 0) {
+    await page.waitForTimeout(randomInt(80, 180));
+    await page.mouse.move(endX + randomInt(-2, 2), endY + randomInt(-1, 1), { steps: randomInt(3, 6) });
+  } else {
+    await page.mouse.move(lastX, lastY, { steps: 1 });
+  }
+
+  await page.waitForTimeout(randomInt(220, 520));
+  await page.mouse.up();
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - ((1 - t) ** 3);
 }
 
 /**
@@ -328,7 +758,7 @@ async function waitForAuthenticated(
       // not logged in yet
     }
 
-    if (session.mode === 'qr' && Date.now() >= nextQrRefreshAt) {
+    if (fresh.status === 'awaiting_scan' && Date.now() >= nextQrRefreshAt) {
       nextQrRefreshAt = Date.now() + QR_REFRESH_MS;
       const img = loginPage.locator(QR_SELECTOR).first();
       if (await img.isVisible().catch(() => false)) {

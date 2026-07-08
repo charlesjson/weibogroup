@@ -6,7 +6,7 @@ import { nowEpochSql } from '../shared.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
-const ACTIVE_STATUSES: OnboardingStatus[] = ['pending', 'launching', 'awaiting_scan', 'awaiting_code'];
+const ACTIVE_STATUSES: OnboardingStatus[] = ['pending', 'launching', 'awaiting_scan', 'awaiting_code', 'awaiting_verification'];
 
 function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | undefined {
   if (!row) return undefined;
@@ -21,6 +21,10 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
     smsResendRequestedAt: row.smsResendRequestedAt == null ? undefined : Number(row.smsResendRequestedAt),
     qrImage: row.qrImage == null ? undefined : String(row.qrImage),
     qrExpiresAt: row.qrExpiresAt == null ? undefined : Number(row.qrExpiresAt),
+    verificationImage: row.verificationImage == null ? undefined : String(row.verificationImage),
+    verificationPrompt: row.verificationPrompt == null ? undefined : String(row.verificationPrompt),
+    verificationInput: row.verificationInput == null ? undefined : String(row.verificationInput),
+    verificationRequestedAt: row.verificationRequestedAt == null ? undefined : Number(row.verificationRequestedAt),
     accountId: row.accountId == null ? undefined : String(row.accountId),
     profileDir: row.profileDir == null ? undefined : String(row.profileDir),
     error: row.error == null ? undefined : String(row.error),
@@ -41,6 +45,10 @@ const COLUMNS = {
   smsResendRequestedAt: accountOnboardingSessions.smsResendRequestedAt,
   qrImage: accountOnboardingSessions.qrImage,
   qrExpiresAt: accountOnboardingSessions.qrExpiresAt,
+  verificationImage: accountOnboardingSessions.verificationImage,
+  verificationPrompt: accountOnboardingSessions.verificationPrompt,
+  verificationInput: accountOnboardingSessions.verificationInput,
+  verificationRequestedAt: accountOnboardingSessions.verificationRequestedAt,
   accountId: accountOnboardingSessions.accountId,
   profileDir: accountOnboardingSessions.profileDir,
   error: accountOnboardingSessions.error,
@@ -58,6 +66,10 @@ export interface OnboardingUpdate {
   error?: string | null;
   codeRequestedAt?: number | null;
   smsResendRequestedAt?: number | null;
+  verificationImage?: string | null;
+  verificationPrompt?: string | null;
+  verificationInput?: string | null;
+  verificationRequestedAt?: number | null;
   /** Clears the relayed code after the collector consumes it. */
   codeInput?: string | null;
 }
@@ -122,6 +134,10 @@ export class OnboardingRepo {
     if (patch.error !== undefined) set.error = patch.error;
     if (patch.codeRequestedAt !== undefined) set.codeRequestedAt = patch.codeRequestedAt;
     if (patch.smsResendRequestedAt !== undefined) set.smsResendRequestedAt = patch.smsResendRequestedAt;
+    if (patch.verificationImage !== undefined) set.verificationImage = patch.verificationImage;
+    if (patch.verificationPrompt !== undefined) set.verificationPrompt = patch.verificationPrompt;
+    if (patch.verificationInput !== undefined) set.verificationInput = patch.verificationInput;
+    if (patch.verificationRequestedAt !== undefined) set.verificationRequestedAt = patch.verificationRequestedAt;
     if (patch.codeInput !== undefined) set.codeInput = patch.codeInput;
     await this.db.update(accountOnboardingSessions).set(set)
       .where(eq(accountOnboardingSessions.id, id)).execute();
@@ -141,6 +157,18 @@ export class OnboardingRepo {
         eq(accountOnboardingSessions.id, id),
         eq(accountOnboardingSessions.mode, 'sms'),
         eq(accountOnboardingSessions.status, 'awaiting_code'),
+      ))
+      .returning(COLUMNS);
+    return mapRow(rows[0]);
+  }
+
+  /** Viewer relays a click/drag action for an interactive Weibo verification challenge. */
+  async setVerificationAction(id: number, actionJson: string): Promise<OnboardingSession | undefined> {
+    const rows = await this.db.update(accountOnboardingSessions)
+      .set({ verificationInput: actionJson, updatedAt: nowEpochSql })
+      .where(and(
+        eq(accountOnboardingSessions.id, id),
+        eq(accountOnboardingSessions.status, 'awaiting_verification'),
       ))
       .returning(COLUMNS);
     return mapRow(rows[0]);
