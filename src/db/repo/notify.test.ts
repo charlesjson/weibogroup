@@ -235,6 +235,31 @@ describe('notify db repos', () => {
     assert.equal(rules[0].name, 'Banana rule');
     assert.deepEqual(rules[0].ingestSources, ['catchup']);
 
+    // Editing a rule can reassign its push target (regression: updateRule used to
+    // silently drop targetId, so the edit modal's target <select> did nothing).
+    const movedTarget = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 13,
+      chatId: '-10099',
+      displayName: 'Moved target',
+    });
+    await db.rules.updateRule(rule.id, { targetId: movedTarget.id });
+    assert.equal((await db.rules.listRules({ platform: 'telegram', channelConfigId: 13, enabled: false }))[0].targetChat, '-10099');
+    await assert.rejects(db.rules.updateRule(rule.id, { targetId: 0 }), /positive integer/);
+
+    // A rule with neither keywords nor sender filters can never fire — reject
+    // it on create, and on updates that would strip the last condition.
+    await assert.rejects(
+      db.rules.createRule({ platform: 'telegram', channelConfigId: 13, targetId: target.id, keywords: [] }),
+      /不能同时为空/,
+    );
+    await assert.rejects(db.rules.updateRule(rule.id, { keywords: [] }), /不能同时为空/);
+    // Swapping keywords for a sender filter in one patch stays valid, as does
+    // a toggle-only patch that never touches condition fields.
+    await db.rules.updateRule(rule.id, { keywords: [], sourceSenderUids: ['u-777'] });
+    await db.rules.updateRule(rule.id, { enabled: true });
+    await db.rules.updateRule(rule.id, { keywords: ['banana'], enabled: false });
+
     const hits = await db.rules.recordRuleHits([
       {
         ruleId: rule.id,
@@ -272,6 +297,9 @@ describe('notify db repos', () => {
         alertJson: JSON.stringify({ content: 'banana' }),
       },
     ]);
+    // Throttle activity must see the job while it is still queued, not only
+    // after it is sent — otherwise bursts defeat throttleSec entirely.
+    assert.ok(await db.rules.getLastPushActivityAtForRule(rule.id));
     let jobs = await db.rules.claimPushJobs('telegram', 10);
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].status, 'sending');

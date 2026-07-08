@@ -35,11 +35,27 @@ describe('notify rule engine', () => {
     assert.deepEqual(matchRuleKeywords('abc-123', ['abc-\\d+'], 'regex'), ['abc-\\d+']);
   });
 
+  test('invalid regex patterns never match and never throw, even when repeated', () => {
+    // Bad patterns are negative-cached: the second call hits the cache
+    // instead of recompiling (and re-throwing inside) per message.
+    assert.deepEqual(matchRuleKeywords('anything', ['[unclosed'], 'regex'), []);
+    assert.deepEqual(matchRuleKeywords('a valid message', ['[unclosed', 'valid.*'], 'regex'), ['valid.*']);
+  });
+
   test('push strategy enforces throttle, silent hours and max per hour', () => {
     assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 100, lastSentAt: 80 }), { allowed: false, reason: 'throttle' });
     assert.deepEqual(evaluatePushStrategy({ strategy: { maxPerHour: 2 }, nowEpoch: 100, sentInCurrentHour: 2 }), { allowed: false, reason: 'max_per_hour' });
     assert.deepEqual(evaluatePushStrategy({ strategy: { silentFrom: '00:00', silentTo: '23:59' }, nowEpoch: 100 }), { allowed: false, reason: 'silent_hours' });
     assert.deepEqual(evaluatePushStrategy({ strategy: { throttleSec: 60 }, nowEpoch: 200, lastSentAt: 80 }), { allowed: true });
+  });
+
+  test('silent hours compare wall-clock minutes, including overnight windows', () => {
+    const strategy = { silentFrom: '23:00', silentTo: '07:00' };
+    const at = (hour: number, minute: number) => evaluatePushStrategy({ strategy, nowEpoch: 0, nowMinuteOfDay: hour * 60 + minute });
+    assert.deepEqual(at(23, 30), { allowed: false, reason: 'silent_hours' });
+    assert.deepEqual(at(3, 0), { allowed: false, reason: 'silent_hours' });
+    assert.deepEqual(at(7, 0), { allowed: true });
+    assert.deepEqual(at(12, 0), { allowed: true });
   });
 
   test('applies account, group and sender filters', () => {

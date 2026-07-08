@@ -91,6 +91,17 @@ function assertRuleKeywords(keywords: string[] | undefined, matchType: string | 
   }
 }
 
+/**
+ * A rule with neither keywords nor sender filters can never fire
+ * (buildRuleMatch requires one of the two), yet used to save fine — the user
+ * believes it monitors, it silently never matches. Reject it at write time.
+ */
+function assertRuleHasCondition(keywords: string[], senderUids: string[], senderNames: string[]): void {
+  if (keywords.length === 0 && senderUids.length === 0 && senderNames.length === 0) {
+    throw new Error('关键词与发送者过滤不能同时为空');
+  }
+}
+
 function assertIngestSources(sources: IngestSource[] | undefined): void {
   if (sources === undefined) return;
   if (sources.length === 0) throw new Error('至少需要选择一个消息来源');
@@ -123,6 +134,7 @@ export class RulesRepo {
 
   async createRule(input: RuleInput): Promise<{ id: number }> {
     assertRuleKeywords(input.keywords, input.matchType);
+    assertRuleHasCondition(input.keywords ?? [], input.sourceSenderUids ?? [], input.sourceSenderNames ?? []);
     assertIngestSources(input.ingestSources);
     const [row] = await this.db
       .insert(monitorRules)
@@ -226,10 +238,41 @@ export class RulesRepo {
     return rows.find((row) => row.id === scope.ruleId);
   }
 
-  async updateRule(id: number, patch: Partial<Omit<RuleInput, 'platform' | 'channelConfigId' | 'targetId' | 'createdBy'>>): Promise<void> {
+  async updateRule(id: number, patch: Partial<Omit<RuleInput, 'platform' | 'channelConfigId' | 'createdBy'>>): Promise<void> {
     assertRuleKeywords(patch.keywords, patch.matchType);
     assertIngestSources(patch.ingestSources);
+    // Patches are partial (enable/disable toggles send only `enabled`), so the
+    // no-condition check runs on the merged state, and only when the patch
+    // actually touches a condition field.
+    if (patch.keywords !== undefined || patch.sourceSenderUids !== undefined || patch.sourceSenderNames !== undefined) {
+      const [current] = await this.db
+        .select({
+          keywords: monitorRules.keywords,
+          sourceSenderUids: monitorRules.sourceSenderUids,
+          sourceSenderNames: monitorRules.sourceSenderNames,
+        })
+        .from(monitorRules)
+        .where(eq(monitorRules.id, id))
+        .execute();
+      if (current) {
+        // The jsonb columns come back as `unknown`; coerce defensively.
+        const asArray = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+        assertRuleHasCondition(
+          patch.keywords ?? asArray(current.keywords),
+          patch.sourceSenderUids ?? asArray(current.sourceSenderUids),
+          patch.sourceSenderNames ?? asArray(current.sourceSenderNames),
+        );
+      }
+    }
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
+    // The edit modal reuses the create form, so a rule's push target can be
+    // reassigned on update — persist it when a valid id is supplied.
+    if (patch.targetId !== undefined) {
+      if (!Number.isInteger(patch.targetId) || patch.targetId <= 0) {
+        throw new Error('targetId must be a positive integer');
+      }
+      update.targetId = patch.targetId;
+    }
     if (patch.name !== undefined) update.name = patch.name;
     if (patch.keywords !== undefined) update.keywords = patch.keywords;
     if (patch.matchType !== undefined) update.matchType = patch.matchType;
@@ -402,15 +445,23 @@ export class RulesRepo {
     return Number(rows[0]?.count ?? 0);
   }
 
-  async getLastSentAtForRule(ruleId: number): Promise<number | undefined> {
+  /**
+   * Latest push activity (sent time, or enqueue time for still-queued jobs)
+   * for throttle decisions. Counting only `sent` jobs let bursts defeat the
+   * throttle: while the worker was still draining, nothing was "sent", so
+   * every matching event enqueued another job. Failed/cancelled jobs don't
+   * extend the window — a push that never reached the user shouldn't
+   * suppress the next one.
+   */
+  async getLastPushActivityAtForRule(ruleId: number): Promise<number | undefined> {
     const rows = await this.db
-      .select({ sentAt: pushJobs.sentAt })
+      .select({ activityAt: sql<number>`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})` })
       .from(pushJobs)
-      .where(and(eq(pushJobs.ruleId, ruleId), eq(pushJobs.status, 'sent'), sql`${pushJobs.sentAt} is not null`))
-      .orderBy(desc(pushJobs.sentAt))
+      .where(and(eq(pushJobs.ruleId, ruleId), sql`${pushJobs.status} in ('queued', 'sending', 'sent')`))
+      .orderBy(desc(sql`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})`))
       .limit(1)
       .execute();
-    return rows[0]?.sentAt ?? undefined;
+    return rows[0]?.activityAt ?? undefined;
   }
 
   async countPushesForRuleSince(ruleId: number, since: number): Promise<number> {

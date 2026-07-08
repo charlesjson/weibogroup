@@ -11,6 +11,25 @@ import type { ViewerContext } from '../context.js';
 
 const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
 
+// Body schema for rule writes: ajv rejects malformed payloads with a 400 and
+// coerces numerics before the handler runs, instead of hand-cast `Number()`
+// noise producing NaN inserts. keywords/source* stay unschema'd because they
+// accept both arrays and comma/newline-separated strings (normalizeStringArray).
+const ruleBodyProperties = {
+  platform: { type: 'string', enum: ['telegram', 'discord'] },
+  channelConfigId: { type: 'number' },
+  channelId: { type: 'number' },
+  targetId: { type: 'number' },
+  name: { type: 'string' },
+  matchType: { type: 'string', enum: ['contains', 'exact', 'regex'] },
+  template: { type: 'string' },
+  pushStrategy: { type: 'object' },
+  enabled: { type: 'boolean' },
+} as const;
+
+const createRuleBodySchema = { type: 'object', required: ['targetId'], properties: ruleBodyProperties } as const;
+const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
+
 function boolQuery(value: unknown): boolean | undefined {
   if (value === undefined) return undefined;
   if (value === '1' || value === 'true' || value === true) return true;
@@ -412,7 +431,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { rules: await context.db.rules.listRules({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, targetId: q.targetId ? Number(q.targetId) : undefined, enabled: boolQuery(q.enabled), q: q.q ? String(q.q) : undefined, limit: q.limit ? Number(q.limit) : 200 }) };
   });
 
-  app.post('/api/admin/rules', async (request) => {
+  app.post('/api/admin/rules', { schema: { body: createRuleBodySchema } }, async (request) => {
     const body = request.body as Record<string, unknown>;
     const result = await context.db.rules.createRule({
       platform: String(body.platform || 'telegram'),
@@ -434,9 +453,10 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, id: result.id };
   });
 
-  app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
+  app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } }, body: updateRuleBodySchema } }, async (request) => {
     const body = request.body as Record<string, unknown>;
     await context.db.rules.updateRule(Number((request.params as Record<string, string>).id), {
+      targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
       name: body.name !== undefined ? String(body.name) : undefined,
       keywords: body.keywords !== undefined ? normalizeStringArray(body.keywords) : undefined,
       matchType: body.matchType as any,

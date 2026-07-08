@@ -38,6 +38,9 @@ export interface PushStrategyDecisionInput {
   nowEpoch: number;
   lastSentAt?: number;
   sentInCurrentHour?: number;
+  /** Minute-of-day override for silent-hours checks; tests inject this so
+   * assertions do not depend on the runner's timezone. */
+  nowMinuteOfDay?: number;
 }
 
 export interface PushStrategyDecision {
@@ -64,17 +67,25 @@ function containsMatch(content: string, keyword: string): boolean {
   return content.toLowerCase().includes(keyword.toLowerCase());
 }
 
-const regexCache = new Map<string, RegExp>();
+// Compiled patterns, with `null` marking ones that failed to compile so a bad
+// rule costs one failed `new RegExp` total instead of one per message. Rules
+// churn, so the cache is capped; clearing it is cheap (recompile on demand).
+const REGEX_CACHE_MAX = 500;
+const regexCache = new Map<string, RegExp | null>();
 
 function regexMatch(content: string, pattern: string): boolean {
   if (pattern.length > 200) return false;
   let re = regexCache.get(pattern);
-  if (!re) {
-    re = new RegExp(pattern, 'i');
+  if (re === undefined) {
+    if (regexCache.size >= REGEX_CACHE_MAX) regexCache.clear();
+    try {
+      re = new RegExp(pattern, 'i');
+    } catch {
+      re = null;
+    }
     regexCache.set(pattern, re);
   }
-  re.lastIndex = 0;
-  return re.test(content);
+  return re !== null && re.test(content);
 }
 
 export function matchRuleKeywords(content: string, keywords: string[], matchType: string): string[] {
@@ -170,8 +181,11 @@ export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStra
   const silentFrom = parseHourMinute(input.strategy.silentFrom);
   const silentTo = parseHourMinute(input.strategy.silentTo);
   if (silentFrom !== undefined && silentTo !== undefined) {
+    // Admins type "静默开始 23:00" meaning wall-clock time, so evaluate in the
+    // server's local timezone (was UTC, which shifted the window by 8h on a
+    // UTC+8 deployment).
     const now = new Date(input.nowEpoch * 1000);
-    const nowMinute = now.getUTCHours() * 60 + now.getUTCMinutes();
+    const nowMinute = input.nowMinuteOfDay ?? now.getHours() * 60 + now.getMinutes();
     if (isWithinSilentHours(nowMinute, silentFrom, silentTo)) return { allowed: false, reason: 'silent_hours' };
   }
 

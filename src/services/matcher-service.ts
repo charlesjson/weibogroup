@@ -79,7 +79,7 @@ export async function startMatcher(): Promise<void> {
       const decision = evaluatePushStrategy({
         strategy,
         nowEpoch,
-        lastSentAt: await db.rules.getLastSentAtForRule(match.ruleId),
+        lastSentAt: await db.rules.getLastPushActivityAtForRule(match.ruleId),
         sentInCurrentHour: await db.rules.countPushesForRuleSince(match.ruleId, hourStart),
       });
       if (decision.allowed) {
