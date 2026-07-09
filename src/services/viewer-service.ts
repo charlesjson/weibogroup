@@ -95,6 +95,7 @@ export async function startViewer(): Promise<void> {
         { name: 'accounts', description: 'Monitored Weibo accounts and their groups' },
         { name: 'messages', description: 'Archived group messages, search and context' },
         { name: 'users', description: 'Group members and scraped user profiles' },
+        { name: 'crawler', description: 'Crawler health and data coverage' },
         { name: 'keywords', description: 'Keyword hit statistics' },
         { name: 'analytics', description: 'Word cloud, stats and data export' },
         { name: 'onboarding', description: 'Browser-login account onboarding' },

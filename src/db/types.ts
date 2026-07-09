@@ -138,6 +138,23 @@ export interface MessageQuery {
   limit: number;
 }
 
+export interface MessagePageCursor {
+  messageTime: number;
+  messageId: string;
+}
+
+export interface MessagePageQuery extends MessageQuery {
+  /** Cursor returned by the previous page. */
+  cursor?: MessagePageCursor;
+  /** Sort order for the returned page; defaults to newest-first at the route layer. */
+  order?: 'asc' | 'desc';
+}
+
+export interface MessagePage {
+  messages: Array<Record<string, unknown>>;
+  nextCursor?: MessagePageCursor;
+}
+
 export interface MessageContextQuery {
   accountId: string;
   groupId: string;

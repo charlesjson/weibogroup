@@ -16,6 +16,8 @@ import { nowEpochSql } from '../shared.js';
 import type {
   CachedAsset,
   MessageContextQuery,
+  MessagePage,
+  MessagePageQuery,
   MessageQuery,
   MessageWindowQuery,
   StoredAsset,
@@ -278,33 +280,7 @@ export class MessagesRepo {
 
   // ── Message queries ───────────────────────────────────────────────────────
 
-  async newestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
-    const rows = await this.db
-      .select({ messageId: messages.messageId })
-      .from(messages)
-      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      // Order by message-id only: this value seeds Weibo's mid-based pagination
-      // cursor and is compared via compareMessageId, so it must be the true
-      // monotonic max — not the max-by-(nullable, second-granularity) time.
-      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} DESC`)
-      .limit(1);
-    return rows[0]?.messageId;
-  }
-
-  async oldestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
-    const rows = await this.db
-      .select({ messageId: messages.messageId })
-      .from(messages)
-      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
-      // Order by message-id only (the monotonic pagination cursor) — see
-      // newestMessageId. Min-by-time can differ from min-by-id when times are
-      // null or non-monotonic, which would corrupt the resume cursor.
-      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} ASC`)
-      .limit(1);
-    return rows[0]?.messageId;
-  }
-
-  async listMessages(query: MessageQuery): Promise<Array<Record<string, unknown>>> {
+  private buildMessageConditions(query: Omit<MessageQuery, 'limit'>): Array<SQL<unknown> | undefined> {
     const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
@@ -333,6 +309,37 @@ export class MessagesRepo {
         ));
       }
     }
+    return conditions;
+  }
+
+  async newestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
+      // Order by message-id only: this value seeds Weibo's mid-based pagination
+      // cursor and is compared via compareMessageId, so it must be the true
+      // monotonic max — not the max-by-(nullable, second-granularity) time.
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} DESC`)
+      .limit(1);
+    return rows[0]?.messageId;
+  }
+
+  async oldestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
+    const rows = await this.db
+      .select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0)))
+      // Order by message-id only (the monotonic pagination cursor) — see
+      // newestMessageId. Min-by-time can differ from min-by-id when times are
+      // null or non-monotonic, which would corrupt the resume cursor.
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .limit(1);
+    return rows[0]?.messageId;
+  }
+
+  async listMessages(query: MessageQuery): Promise<Array<Record<string, unknown>>> {
+    const conditions = this.buildMessageConditions(query);
 
     const selected = this.db
       .select()
@@ -370,6 +377,35 @@ export class MessagesRepo {
       .execute() as Array<Record<string, unknown>>;
 
     return hydrateMessageRows(this.db, rows);
+  }
+
+  async listMessagesPage(query: MessagePageQuery): Promise<MessagePage> {
+    const limit = Math.max(1, query.limit);
+    const order = query.order === 'asc' ? 'asc' : 'desc';
+    const conditions = this.buildMessageConditions(query);
+    if (query.cursor) {
+      const t = query.cursor.messageTime;
+      const mid = query.cursor.messageId;
+      conditions.push(order === 'desc'
+        ? or(
+          lt(messages.messageTime, t),
+          and(eq(messages.messageTime, t), lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+        )
+        : or(
+          gt(messages.messageTime, t),
+          and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+        ));
+    }
+
+    const rows = await queryMessages(this.db, and(...conditions)!, order === 'desc', limit + 1);
+    const pageRows = rows.slice(0, limit);
+    const nextRow = rows.length > limit ? pageRows.at(-1) : undefined;
+    return {
+      messages: await hydrateMessageRows(this.db, pageRows),
+      nextCursor: nextRow
+        ? { messageTime: Number(nextRow.messageTime ?? 0), messageId: String(nextRow.messageId) }
+        : undefined,
+    };
   }
 
   async messageContext(query: MessageContextQuery): Promise<Array<Record<string, unknown>>> {

@@ -2,7 +2,7 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group, UserProfile } from '../types';
-import { fetchJson } from '../utils/api';
+import { listAccountGroups, listGroupMembers, listUserProfiles } from '../api/accounts';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import UserProfileModal from './UserProfileModal.vue';
@@ -27,8 +27,7 @@ watch(selectedAccountId, async (id) => {
   searchQuery.value = '';
   groups.value = [];
   if (!id) { loadUsers(); return; }
-  const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(id)}/groups`);
-  groups.value = (data.groups ?? []).filter((g) => Number(g.tracked));
+  groups.value = (await listAccountGroups(id)).filter((g) => Number(g.tracked));
   loadUsers();
 });
 
@@ -43,11 +42,10 @@ async function loadUsers(): Promise<void> {
     const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
     if (selectedAccountId.value) params.set('accountId', selectedAccountId.value);
     if (selectedGroupId.value) params.set('groupId', selectedGroupId.value);
-    const url = selectedGroupId.value
-      ? `/api/accounts/${encodeURIComponent(selectedAccountId.value)}/groups/${encodeURIComponent(selectedGroupId.value)}/members?${params}`
-      : `/api/users?${params}`;
-    const data = await fetchJson<{ users?: UserProfile[]; members?: UserProfile[]; total?: number }>(url);
-    users.value = data.members ?? data.users ?? [];
+    const data = selectedGroupId.value
+      ? await listGroupMembers(selectedAccountId.value, selectedGroupId.value, params)
+      : await listUserProfiles(params);
+    users.value = 'members' in data ? data.members : data.users;
     total.value = data.total ?? users.value.length;
   } catch (err) {
     users.value = [];

@@ -12,7 +12,7 @@ import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
-import { fetchJson } from '../utils/api';
+import { jumpToMessage } from '../api/messages';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
@@ -175,22 +175,19 @@ async function onJumpToDate(date: string): Promise<void> {
   const year = Number(match[1]);
   const monthIndex = Number(match[2]) - 1;
   const day = Number(match[3]);
-  const start = new Date(year, monthIndex, day, 0, 0, 0, 0);
-  const nextDay = new Date(year, monthIndex, day + 1, 0, 0, 0, 0);
-  const fromTs = Math.floor(start.getTime() / 1000);
-  const toTs = Math.floor(nextDay.getTime() / 1000) - 1;
+  const normalizedDate = `${year.toString().padStart(4, '0')}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   const params = new URLSearchParams({
     accountId,
     groupId,
-    fromTs: String(fromTs),
-    toTs: String(toTs),
+    from: normalizedDate,
+    to: normalizedDate,
   });
-  const data = await fetchJson<{ messageId: string | null }>(`/api/v1/messages/jump?${params}`).catch(() => null);
-  if (!data?.messageId) {
+  const messageId = await jumpToMessage(params);
+  if (!messageId) {
     setHint(t('viewer.noMessagesOnDate'));
     return;
   }
-  focusMessageId.value = data.messageId;
+  focusMessageId.value = messageId;
   syncToUrl();
   reset();
   await loadMessages();

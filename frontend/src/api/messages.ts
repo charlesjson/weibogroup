@@ -1,9 +1,15 @@
-// Typed client for viewer message endpoints (list/window/context/search/send).
+// Typed client for viewer message endpoints (list/window/context/send).
 import { fetchJson } from '../utils/api';
 import type { Message, SearchResult } from '../types';
 
-export async function listMessages(params: URLSearchParams): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>(`/api/v1/messages?${params}`)).messages ?? [];
+export interface MessagePage<T extends Message = Message> {
+  messages: T[];
+  nextCursor: string | null;
+}
+
+export async function listMessages<T extends Message = Message>(params: URLSearchParams): Promise<MessagePage<T>> {
+  const data = await fetchJson<{ messages?: T[]; nextCursor?: string | null }>(`/api/v1/messages?${params}`);
+  return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null };
 }
 
 export async function messageContext(params: URLSearchParams): Promise<Message[]> {
@@ -15,7 +21,7 @@ export async function messageWindow(params: URLSearchParams): Promise<Message[]>
 }
 
 export async function searchMessages(params: URLSearchParams): Promise<SearchResult[]> {
-  return (await fetchJson<{ messages: SearchResult[] }>(`/api/v1/messages/search?${params}`)).messages ?? [];
+  return (await listMessages<SearchResult>(params)).messages;
 }
 
 /** Resolves the newest message id on/before a date; null when none exists. */

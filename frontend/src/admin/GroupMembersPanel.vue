@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { UserProfile } from '../types';
-import { fetchJson } from '../utils/api';
+import { listGroupMembers } from '../api/accounts';
 import { fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import UserProfileModal from './UserProfileModal.vue';
@@ -23,11 +23,9 @@ async function load(): Promise<void> {
   errorMsg.value = '';
   try {
     const params = new URLSearchParams({ limit: String(PAGE), offset: String(offset.value) });
-    const data = await fetchJson<{ members: UserProfile[]; total: number }>(
-      `/api/accounts/${encodeURIComponent(props.accountId)}/groups/${encodeURIComponent(props.groupId)}/members?${params}`,
-    );
-    members.value = data.members ?? [];
-    total.value = data.total ?? 0;
+    const data = await listGroupMembers(props.accountId, props.groupId, params);
+    members.value = data.members;
+    total.value = data.total;
   } catch (err) {
     members.value = [];
     total.value = 0;

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloud } from '../../services/wordcloud.js';
+import type { MessagePageCursor, MessagePageQuery } from '../../db/types.js';
 import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseLimit, parseSafeInt, withActiveFlag, dayStartEpoch, dayEndEpoch,
@@ -21,9 +22,62 @@ const arrayOf = (key: string) => ({
 const MAX_CONTENT_LENGTH = 5000;
 const HEARTBEAT_STALE_SECONDS = 90;
 
+const messageQueryProperties = {
+  accountId: { type: 'string' as const },
+  groupId: { type: 'string' as const },
+  senderUid: { type: 'string' as const },
+  q: { type: 'string' as const, description: 'Full-text search over content and sender; supports from:<sender>' },
+  from: { type: 'string' as const, pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive start day (UTC, YYYY-MM-DD)' },
+  to: { type: 'string' as const, pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive end day (UTC, YYYY-MM-DD)' },
+  limit: { type: 'string' as const, pattern: '^\\d+$', description: 'Page size' },
+  cursor: { type: 'string' as const, description: 'Opaque cursor returned as nextCursor' },
+  order: { type: 'string' as const, enum: ['asc', 'desc'], description: 'Sort order; desc returns newest first' },
+  raw: { type: 'string' as const, enum: ['0', '1'], description: 'Include raw_json when 1' },
+};
+
+const messagePageResponse = {
+  type: 'object' as const,
+  properties: {
+    messages: { type: 'array' as const, items: openObject },
+    nextCursor: { anyOf: [{ type: 'string' as const }, { type: 'null' as const }] },
+  },
+};
+
 function textField(row: Record<string, unknown>, key: string): string | undefined {
   const value = row[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function encodeMessageCursor(cursor?: MessagePageCursor): string | null {
+  if (!cursor) return null;
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+function decodeMessageCursor(cursor?: string): MessagePageCursor | undefined {
+  if (!cursor) return undefined;
+  const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const messageTime = Number(decoded.messageTime);
+  const messageId = typeof decoded.messageId === 'string' ? decoded.messageId : '';
+  if (!Number.isFinite(messageTime) || !messageId) throw new Error('invalid cursor');
+  return { messageTime, messageId };
+}
+
+function parseMessagePageQuery(query: Record<string, string | undefined>, defaultLimit = 100): { pageQuery: MessagePageQuery; raw: boolean } {
+  const order = query.order === 'asc' ? 'asc' : 'desc';
+  return {
+    pageQuery: {
+      accountId: query.accountId || undefined,
+      groupId: query.groupId || undefined,
+      senderUid: query.senderUid || undefined,
+      search: query.q || undefined,
+      fromTs: dayStartEpoch(query.from),
+      toTs: dayEndEpoch(query.to),
+      limit: parseLimit(query.limit, defaultLimit, 1000),
+      cursor: decodeMessageCursor(query.cursor),
+      order,
+    },
+    raw: query.raw === '1',
+  };
 }
 
 function normalizeVerificationAction(input: unknown): Record<string, unknown> | undefined {
@@ -155,17 +209,6 @@ export function registerV1Routes(
     schema: { tags: ['accounts'], summary: 'List monitored accounts', response: { 200: arrayOf('accounts') } },
   }, async () => ({ accounts: await db.accounts.listAccounts() }));
 
-  app.get('/api/v1/accounts/:accountId/groups', {
-    schema: {
-      tags: ['accounts'], summary: 'List an account\'s groups',
-      params: { type: 'object', required: ['accountId'], properties: { accountId: { type: 'string' } } },
-      response: { 200: arrayOf('groups') },
-    },
-  }, async (request) => {
-    const { accountId } = request.params as Record<string, string>;
-    return { groups: await listGroupsWithCrawlHealth(context, decodeURIComponent(accountId)) };
-  });
-
   app.get('/api/v1/groups', {
     schema: {
       tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
@@ -183,39 +226,6 @@ export function registerV1Routes(
       response: { 200: openObject },
     },
   }, async () => buildCrawlStatus(context));
-
-  app.get('/api/v1/users/:senderUid/messages', {
-    schema: {
-      tags: ['users', 'messages'], summary: 'List messages from a sender',
-      params: { type: 'object', required: ['senderUid'], properties: { senderUid: { type: 'string', minLength: 1 } } },
-      querystring: {
-        type: 'object',
-        properties: {
-          accountId: { type: 'string' }, groupId: { type: 'string' },
-          q: { type: 'string', description: 'Optional full-text filter within this sender\'s messages' },
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          limit: { type: 'string', pattern: '^\\d+$' },
-          raw: { type: 'string', enum: ['0', '1'] },
-        },
-      },
-      response: { 200: arrayOf('messages') },
-    },
-  }, async (request) => {
-    const { senderUid } = request.params as Record<string, string>;
-    const { accountId, groupId, q, from, to, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
-    return {
-      messages: compactMessages(await db.messages.listMessages({
-        accountId: accountId || undefined,
-        groupId: groupId || undefined,
-        senderUid: decodeURIComponent(senderUid),
-        search: q || undefined,
-        fromTs: dayStartEpoch(from),
-        toTs: dayEndEpoch(to),
-        limit: parseLimit(limit),
-      }), raw === '1'),
-    };
-  });
 
   app.get('/api/v1/accounts/:accountId/groups/:groupId/members', {
     schema: {
@@ -240,32 +250,64 @@ export function registerV1Routes(
     return { members, total };
   });
 
-  // ── Messages ───────────────────────────────────────────────────────────────
-  app.get('/api/v1/messages', {
+  app.get('/api/v1/users', {
     schema: {
-      tags: ['messages'], summary: 'List / search messages',
+      tags: ['users'], summary: 'List scraped user profiles',
       querystring: {
         type: 'object',
         properties: {
-          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
-          q: { type: 'string', description: 'Full-text search over content and sender' },
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive start day (UTC)' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive end day (UTC)' },
+          accountId: { type: 'string' }, groupId: { type: 'string' },
           limit: { type: 'string', pattern: '^\\d+$' },
-          raw: { type: 'string', enum: ['0', '1'], description: 'Include raw_json when 1' },
+          offset: { type: 'string', pattern: '^\\d+$' },
         },
       },
-      response: { 200: arrayOf('messages') },
+      response: { 200: { type: 'object', properties: { users: { type: 'array', items: openObject }, total: { type: 'integer' } } } },
     },
   }, async (request) => {
-    const { accountId, groupId, senderUid, q, from, to, limit, raw } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, groupId, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
+    const opts = { accountId: accountId || undefined, groupId: groupId || undefined };
+    const users = await db.users.listUserProfiles({
+      ...opts, limit: parseLimit(limit, 200, 2000), offset: parseSafeInt(offset, 0),
+    });
+    const total = await db.users.countUserProfiles(opts);
+    return { users, total };
+  });
+
+  app.get('/api/v1/users/:uid', {
+    schema: {
+      tags: ['users'], summary: 'Get one scraped user profile',
+      params: { type: 'object', required: ['uid'], properties: { uid: { type: 'string', minLength: 1 } } },
+      response: { 200: { type: 'object', properties: { user: openObject } }, 404: errorObject },
+    },
+  }, async (request, reply) => {
+    const { uid } = request.params as Record<string, string>;
+    const profile = await db.users.getUserProfile(decodeURIComponent(uid));
+    if (!profile) {
+      reply.code(404);
+      return { error: 'User not found' };
+    }
+    return { user: profile };
+  });
+
+  // ── Messages ───────────────────────────────────────────────────────────────
+  app.get('/api/v1/messages', {
+    schema: {
+      tags: ['messages'], summary: 'List/search messages with cursor pagination',
+      querystring: { type: 'object', properties: messageQueryProperties },
+      response: { 200: messagePageResponse, 400: errorObject },
+    },
+  }, async (request, reply) => {
+    let parsed: { pageQuery: MessagePageQuery; raw: boolean };
+    try {
+      parsed = parseMessagePageQuery((request.query || {}) as Record<string, string | undefined>);
+    } catch {
+      reply.code(400);
+      return { error: 'invalid cursor' };
+    }
+    const page = await db.messages.listMessagesPage(parsed.pageQuery);
     return {
-      messages: compactMessages(await db.messages.listMessages({
-        accountId: accountId || undefined, groupId: groupId || undefined,
-        senderUid: senderUid || undefined, search: q || undefined,
-        fromTs: dayStartEpoch(from), toTs: dayEndEpoch(to),
-        limit: parseLimit(limit),
-      }), raw === '1'),
+      messages: compactMessages(page.messages, parsed.raw),
+      nextCursor: encodeMessageCursor(page.nextCursor),
     };
   });
 
@@ -321,47 +363,15 @@ export function registerV1Routes(
     };
   });
 
-  app.get('/api/v1/messages/search', {
-    schema: {
-      tags: ['messages'], summary: 'Search messages for the viewer dropdown',
-      querystring: {
-        type: 'object', required: ['q'],
-        properties: {
-          accountId: { type: 'string' }, groupId: { type: 'string' },
-          senderUid: { type: 'string' },
-          q: { type: 'string', minLength: 1 },
-          limit: { type: 'string', pattern: '^\\d+$' },
-        },
-      },
-      response: { 200: arrayOf('messages') },
-    },
-  }, async (request) => {
-    const { accountId, groupId, senderUid, q, limit } = (request.query || {}) as Record<string, string | undefined>;
-    return {
-      messages: (await db.messages.listMessages({
-        accountId: accountId || undefined, groupId: groupId || undefined,
-        senderUid: senderUid || undefined,
-        search: q || undefined,
-        limit: parseLimit(limit, 100, 1000),
-      })).reverse().map((message) => ({
-        accountId: message.accountId, groupId: message.groupId,
-        groupName: message.groupName, messageId: message.messageId,
-        messageTime: message.messageTime, senderUid: message.senderUid,
-        senderName: message.senderName, content: message.content,
-        mediaType: message.mediaType,
-      })),
-    };
-  });
-
   app.get('/api/v1/messages/jump', {
     schema: {
-      tags: ['messages'], summary: 'Find the first message in a time range',
+      tags: ['messages'], summary: 'Find the first message in a date range',
       querystring: {
-        type: 'object', required: ['accountId', 'groupId', 'fromTs', 'toTs'],
+        type: 'object', required: ['accountId', 'groupId', 'from', 'to'],
         properties: {
           accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string', minLength: 1 },
-          fromTs: { type: 'string', pattern: '^\\d+$' },
-          toTs: { type: 'string', pattern: '^\\d+$' },
+          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive start day (UTC, YYYY-MM-DD)' },
+          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive end day (UTC, YYYY-MM-DD)' },
         },
       },
       response: {
@@ -372,9 +382,10 @@ export function registerV1Routes(
       },
     },
   }, async (request) => {
-    const { accountId, groupId, fromTs, toTs } = (request.query || {}) as Record<string, string>;
-    const from = Number(fromTs), to = Number(toTs);
-    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
+    const { accountId, groupId, from: fromDay, to: toDay } = (request.query || {}) as Record<string, string>;
+    const from = dayStartEpoch(fromDay);
+    const to = dayEndEpoch(toDay);
+    if (from == null || to == null || !Number.isFinite(from) || !Number.isFinite(to) || from > to) {
       return { messageId: null };
     }
     const messageId = await db.messages.findFirstMessageInRange(accountId, groupId, from, to);
@@ -444,34 +455,6 @@ export function registerV1Routes(
   }, async (request) => {
     const { accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
     return { users: await db.messages.getUserMessageStats(accountId!, groupId || undefined) };
-  });
-
-  app.get('/api/v1/analytics/timeseries', {
-    schema: {
-      tags: ['analytics'], summary: 'Message volume over time',
-      querystring: {
-        type: 'object',
-        properties: {
-          period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
-          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
-          q: { type: 'string', description: 'Full-text search over content and sender' },
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-        },
-      },
-      response: { 200: arrayOf('buckets') },
-    },
-  }, async (request) => {
-    const { period = 'daily', accountId, groupId, senderUid, q, from, to } = (request.query || {}) as Record<string, string | undefined>;
-    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as never) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
-    return {
-      buckets: await db.messages.getMessageTimeSeries(p, accountId, groupId, {
-        senderUid: senderUid || undefined,
-        search: q || undefined,
-        fromTs: dayStartEpoch(from),
-        toTs: dayEndEpoch(to),
-      }),
-    };
   });
 
   app.get('/api/v1/analytics/keyword-stats', {

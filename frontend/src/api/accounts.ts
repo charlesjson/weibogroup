@@ -3,11 +3,12 @@ import { fetchJson } from '../utils/api';
 import type { Account, AdminStats, Group, UserProfile } from '../types';
 
 export async function listAccounts(): Promise<Account[]> {
-  return (await fetchJson<{ accounts: Account[] }>('/api/accounts')).accounts ?? [];
+  return (await fetchJson<{ accounts: Account[] }>('/api/v1/accounts')).accounts ?? [];
 }
 
 export async function listAccountGroups(accountId: string): Promise<Group[]> {
-  return (await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(accountId)}/groups`)).groups ?? [];
+  const params = new URLSearchParams({ accountId });
+  return (await fetchJson<{ groups: Group[] }>(`/api/v1/groups?${params}`)).groups ?? [];
 }
 
 export async function getAdminStats(): Promise<AdminStats> {
@@ -35,12 +36,12 @@ export async function listGroupMembers(
   params: URLSearchParams,
 ): Promise<{ members: UserProfile[]; total: number }> {
   const data = await fetchJson<{ members?: UserProfile[]; total?: number }>(
-    `/api/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`,
+    `/api/v1/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`,
   );
   return { members: data.members ?? [], total: data.total ?? 0 };
 }
 
 export async function listUserProfiles(params: URLSearchParams): Promise<{ users: UserProfile[]; total: number }> {
-  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/users?${params}`);
+  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/v1/users?${params}`);
   return { users: data.users ?? [], total: data.total ?? data.users?.length ?? 0 };
 }

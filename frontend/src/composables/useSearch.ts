@@ -1,5 +1,5 @@
 import { ref, onUnmounted } from 'vue';
-import { fetchJson } from '../utils/api';
+import { searchMessages } from '../api/messages';
 import type { SearchResult } from '../types';
 
 export function useSearch() {
@@ -30,12 +30,12 @@ export function useSearch() {
     if (searchKey === lastSearchKey) return;
     lastSearchKey = searchKey;
     const token = ++requestToken;
-    const params = new URLSearchParams({ accountId, q: keyword });
+    const params = new URLSearchParams({ accountId, q: keyword, limit: '100', order: 'desc' });
     if (groupId) params.set('groupId', groupId);
     try {
-      const data = await fetchJson<{ messages: SearchResult[] }>(`/api/v1/messages/search?${params.toString()}`);
+      const messages = await searchMessages(params);
       if (token !== requestToken) return;
-      results.value = data.messages ?? [];
+      results.value = messages;
       dropdownVisible.value = results.value.length > 0;
     } catch {
       if (token !== requestToken) return;

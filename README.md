@@ -314,25 +314,23 @@ The viewer exposes a documented, versioned REST API for data queries:
 - **Swagger UI:** `http://localhost:8787/api/docs`
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
 
-The resource-oriented `/api/v1/*` surface (tagged, with response schemas) covers
-accounts, groups, members, messages (list/search/context/send), analytics
-(stats, timelines, keyword stats, word cloud, export), crawl status and onboarding.
-These read APIs are stable enough for both the built-in UI and external tool
-clients: callers can discover data coverage, search messages, fetch context for
-citations, inspect a single sender's messages, and check whether a group has
-open crawl gaps before summarizing it.
+The resource-oriented `/api/v1/*` surface (tagged, with response schemas) is the
+canonical query surface for both the built-in UI and external tool clients. Query
+parameters are consistent across message endpoints: `accountId`, `groupId`,
+`senderUid`, `q`, `from`, `to`, `limit`, `cursor`, `order`, and `raw`.
+Dates use `YYYY-MM-DD`; paged list responses return `{ messages, nextCursor }`.
 
 Useful query endpoints:
 
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/v1/groups` | List groups with message coverage (`messageCount`, first/last message times) and crawl gap flags (`hasOpenGap`, `openGapCount`). |
+| `GET /api/v1/users` | List scraped user profiles; filter with `accountId`, `groupId`, `limit`, `offset`. |
 | `GET /api/v1/crawl-status` | Read-only crawler/queue freshness status plus group coverage. |
-| `GET /api/v1/messages` | Search/list messages by account, group, sender, keyword and date range. |
+| `GET /api/v1/messages` | Search/list messages by account, group, sender, keyword and date range; cursor-paged. |
 | `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
 | `GET /api/v1/messages/window` | Page older/newer messages around a cursor. |
 | `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
-| `GET /api/v1/users/:senderUid/messages` | Search/list messages from one sender. |
 
 Examples:
 
@@ -340,10 +338,11 @@ Examples:
 curl 'http://localhost:8787/api/v1/accounts'
 curl 'http://localhost:8787/api/v1/groups?accountId=<aid>'
 curl 'http://localhost:8787/api/v1/crawl-status'
-curl 'http://localhost:8787/api/v1/messages?groupId=<gid>&q=<term>&limit=50'
+curl 'http://localhost:8787/api/v1/users?accountId=<aid>&groupId=<gid>&limit=100&offset=0'
+curl 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&q=<term>&limit=50&order=desc'
+curl 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&senderUid=<uid>&from=2026-07-01&to=2026-07-09'
 curl 'http://localhost:8787/api/v1/messages/context?accountId=<aid>&groupId=<gid>&messageId=<mid>&before=20&after=20'
 curl 'http://localhost:8787/api/v1/messages/timeline?accountId=<aid>&groupId=<gid>&q=<term>&from=2026-07-01&to=2026-07-09&period=daily'
-curl 'http://localhost:8787/api/v1/users/<senderUid>/messages?accountId=<aid>&groupId=<gid>&from=2026-07-01&to=2026-07-09'
 curl 'http://localhost:8787/api/v1/analytics/wordcloud?groupId=<gid>&limit=100'
 ```
 

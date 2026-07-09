@@ -8,7 +8,6 @@ import { registerCrawlerStatusRoutes } from './crawler-status.js';
 import { registerHistoryRoutes } from './history.js';
 import { registerOnboardingRoutes } from './onboarding.js';
 import { registerNotifyRoutes } from './notify.js';
-import { registerUserRoutes } from './users.js';
 import { registerV1Routes } from './v1.js';
 
 export async function registerApiRoutes(
@@ -23,6 +22,5 @@ export async function registerApiRoutes(
   registerAssetRoutes(app, context);
   registerAdminRoutes(app, context);
   registerNotifyRoutes(app, context);
-  registerUserRoutes(app, context);
   registerV1Routes(app, context, broadcast);
 }

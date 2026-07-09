@@ -14,6 +14,7 @@ import TelegramConfig from './TelegramConfig.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { fetchJson } from '../utils/api';
+import { listAccounts, listAccountGroups } from '../api/accounts';
 import type { Account, Group, AdminStats } from '../types';
 
 const accounts = ref<Account[]>([]);
@@ -110,16 +111,15 @@ watch(selectedAccount, (account) => {
 }, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
-  const data = await fetchJson<{ groups: Group[] }>(`/api/accounts/${encodeURIComponent(account.accountId)}/groups`);
-  groupsByAccount.value.set(account.accountId, data.groups ?? []);
+  groupsByAccount.value.set(account.accountId, await listAccountGroups(account.accountId));
 }
 
 async function loadAll(): Promise<void> {
   const [accountData, statsData] = await Promise.all([
-    fetchJson<{ accounts: Account[] }>('/api/accounts'),
+    listAccounts(),
     fetchJson<AdminStats>('/api/admin/stats'),
   ]);
-  accounts.value = accountData.accounts ?? [];
+  accounts.value = accountData;
   stats.value = statsData;
   await Promise.all(accounts.value.map(loadGroups));
   if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';

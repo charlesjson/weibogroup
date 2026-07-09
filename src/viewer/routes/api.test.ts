@@ -68,15 +68,17 @@ describe('viewer API + OpenAPI', () => {
     return event.id;
   }
 
-  test('OpenAPI spec exposes v1 and legacy routes', () => {
+  test('OpenAPI spec exposes canonical v1 query routes', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
     const paths = Object.keys(spec.paths);
     assert.ok(paths.includes('/api/v1/accounts'), 'v1 accounts documented');
     assert.ok(paths.includes('/api/v1/messages'), 'v1 messages documented');
     assert.ok(paths.includes('/api/v1/crawl-status'), 'v1 crawl status documented');
     assert.ok(paths.includes('/api/v1/messages/timeline'), 'v1 message timeline documented');
-    assert.ok(paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender messages documented');
-    assert.ok(paths.some((p) => p.startsWith('/api/accounts')), 'legacy routes documented');
+    assert.ok(paths.includes('/api/v1/users'), 'v1 users documented');
+    assert.ok(!paths.includes('/api/v1/messages/search'), 'v1 message search alias removed');
+    assert.ok(!paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender-message alias removed');
+    assert.ok(!paths.includes('/api/v1/analytics/timeseries'), 'v1 analytics timeseries alias removed');
   });
 
   test('GET /api/v1/accounts returns an array envelope', async () => {
@@ -85,16 +87,22 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(Array.isArray(res.json().accounts));
   });
 
-  test('legacy /api/accounts alias still works', async () => {
+  test('legacy public query aliases are removed', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/accounts' });
-    assert.equal(res.statusCode, 200);
-    assert.ok(Array.isArray(res.json().accounts));
+    assert.equal(res.statusCode, 404);
+    const groupsRes = await app.inject({ method: 'GET', url: '/api/accounts/a/groups' });
+    assert.equal(groupsRes.statusCode, 404);
+    const searchRes = await app.inject({ method: 'GET', url: '/api/v1/messages/search?q=x' });
+    assert.equal(searchRes.statusCode, 404);
+    const timeseriesRes = await app.inject({ method: 'GET', url: '/api/v1/analytics/timeseries' });
+    assert.equal(timeseriesRes.statusCode, 404);
   });
 
   test('GET /api/v1/messages accepts filters and returns messages array', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/messages?limit=5' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().messages));
+    assert.ok('nextCursor' in res.json());
   });
 
   test('GET /api/v1/messages accepts a date range', async () => {
@@ -122,7 +130,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(windowRes.statusCode, 200);
     assert.equal(windowRes.json().messages[0].messageId, 'api-msg-window');
 
-    const jumpRes = await app.inject({ method: 'GET', url: `/api/v1/messages/jump?${params}&fromTs=1783209600&toTs=1783295999` });
+    const jumpRes = await app.inject({ method: 'GET', url: `/api/v1/messages/jump?${params}&from=2026-07-05&to=2026-07-05` });
     assert.equal(jumpRes.statusCode, 200);
     assert.equal(jumpRes.json().messageId, 'api-msg-window');
 
@@ -164,10 +172,26 @@ describe('viewer API + OpenAPI', () => {
 
     const senderRes = await app.inject({
       method: 'GET',
-      url: '/api/v1/users/api-sender-1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=10',
+      url: '/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&senderUid=api-sender-1&limit=10',
     });
     assert.equal(senderRes.statusCode, 200);
     assert.deepEqual(senderRes.json().messages.map((message: Record<string, unknown>) => message.messageId), ['api-msg-query-1']);
+
+    const firstPage = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=1&order=asc',
+    });
+    assert.equal(firstPage.statusCode, 200);
+    assert.deepEqual(firstPage.json().messages.map((message: Record<string, unknown>) => message.messageId), ['api-msg-query-1']);
+    assert.equal(typeof firstPage.json().nextCursor, 'string');
+
+    const secondPage = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=1&order=asc&cursor=${encodeURIComponent(firstPage.json().nextCursor)}`,
+    });
+    assert.equal(secondPage.statusCode, 200);
+    assert.deepEqual(secondPage.json().messages.map((message: Record<string, unknown>) => message.messageId), ['api-msg-query-2']);
+    assert.equal(secondPage.json().nextCursor, null);
 
     const timelineRes = await app.inject({
       method: 'GET',
