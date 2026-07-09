@@ -123,7 +123,8 @@ const hovered = ref<number | null>(null);
 <template>
   <div class="kw-stats">
     <div class="kw-controls">
-      <div class="kw-input-wrap">
+      <label class="kw-field kw-search-field">
+        <span class="kw-field-label">{{ $t('admin.ui.keywordSearchLabel') }}</span>
         <input
           v-model="keyword"
           class="kw-input"
@@ -131,26 +132,33 @@ const hovered = ref<number | null>(null);
           :placeholder="$t('admin.ui.searchKeyword')"
           @input="onKeywordInput"
         />
-      </div>
-      <div class="period-switch">
-        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
-        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
-        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
-      </div>
-      <div class="filter-row">
-        <select v-model="filterAccountId">
+      </label>
+      <fieldset class="kw-field kw-period-field">
+        <legend class="kw-field-label">{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
+        <div class="period-switch">
+          <button type="button" :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
+          <button type="button" :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
+          <button type="button" :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
+        </div>
+      </fieldset>
+      <label class="kw-field">
+        <span class="kw-field-label">{{ $t('admin.ui.accountSection') }}</span>
+        <select v-model="filterAccountId" class="kw-select">
           <option value="">{{ $t('admin.ui.allAccounts') }}</option>
           <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
             {{ a.screenName ?? a.label ?? a.accountId }}
           </option>
         </select>
-        <select v-model="filterGroupId" :disabled="!filterAccountId">
+      </label>
+      <label class="kw-field">
+        <span class="kw-field-label">{{ $t('admin.ui.groupSection') }}</span>
+        <select v-model="filterGroupId" class="kw-select" :disabled="!filterAccountId">
           <option value="">{{ $t('admin.ui.allGroups') }}</option>
           <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
             {{ g.name }}
           </option>
         </select>
-      </div>
+      </label>
     </div>
 
     <div class="chart-wrap">
@@ -208,53 +216,90 @@ const hovered = ref<number | null>(null);
 .kw-stats { display: grid; gap: 14px; }
 
 .kw-controls {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(240px, 1.4fr) minmax(220px, auto) repeat(2, minmax(180px, 1fr));
   gap: 12px;
-  flex-wrap: wrap;
+  align-items: end;
+  padding: 14px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
 }
 
-.kw-input-wrap { flex: 1; min-width: 200px; }
+.kw-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
 
-.kw-input {
+.kw-search-field { min-width: 0; }
+
+.kw-field-label {
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+}
+
+.kw-input,
+.kw-select {
   width: 100%;
   border: 1px solid var(--color-line);
   border-radius: 8px;
-  padding: 6px 12px;
+  padding: 8px 11px;
   font-size: 13px;
   background: var(--color-panel);
   color: var(--color-ink);
+  min-height: 38px;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
 }
 
-.kw-input:focus { outline: 2px solid var(--color-accent); outline-offset: -1px; }
+.kw-input:hover,
+.kw-select:hover:not(:disabled) { border-color: var(--color-muted); }
+
+.kw-input:focus,
+.kw-select:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+  background: var(--color-panel);
+}
+
+.kw-select:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+  background: var(--color-wash);
+}
 
 .period-switch {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   border: 1px solid var(--color-line);
   border-radius: 8px;
   overflow: hidden;
+  min-height: 38px;
+  background: var(--color-panel);
 }
 
 .period-switch button {
   border: none; background: transparent; color: var(--color-muted);
-  padding: 5px 14px; font-size: 13px; font-weight: 500;
+  padding: 8px 14px; font-size: 13px; font-weight: 600;
   border-right: 1px solid var(--color-line);
   transition: background 120ms, color 120ms;
+  white-space: nowrap;
 }
 
 .period-switch button:last-child { border-right: none; }
 .period-switch button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
-.period-switch button.active { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
-
-.filter-row { display: flex; gap: 8px; }
-
-.filter-row select {
-  border: 1px solid var(--color-line);
-  border-radius: 7px; background: var(--color-panel);
-  color: var(--color-ink); padding: 5px 10px; font-size: 13px;
+.period-switch button.active {
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-weight: 700;
 }
-
-.filter-row select:disabled { opacity: 0.5; }
 
 .chart-wrap {
   border: 1px solid var(--color-line);
@@ -266,4 +311,17 @@ const hovered = ref<number | null>(null);
 .chart-empty { color: var(--color-muted); font-size: 13px; }
 .chart-error { color: var(--color-warn); }
 .chart-footer { font-size: 12px; color: var(--color-muted); text-align: right; }
+
+@media (max-width: 1180px) {
+  .kw-controls {
+    grid-template-columns: minmax(240px, 1fr) minmax(220px, 1fr);
+  }
+}
+
+@media (max-width: 720px) {
+  .kw-controls {
+    grid-template-columns: 1fr;
+    padding: 12px;
+  }
+}
 </style>
