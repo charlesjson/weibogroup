@@ -75,20 +75,20 @@ export function useMessages() {
     try {
       if (opts.searchQuery) {
         const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
-        const data = await fetchJson<{ messages: Message[] }>(`/api/messages?${params.toString()}`);
+        const data = await fetchJson<{ messages: Message[] }>(`/api/v1/messages?${params.toString()}`);
         if (gen !== generation) return;
         setMessages(data.messages ?? [], 'replace');
         return;
       }
       if (opts.focusMessageId) {
         const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
-        const data = await fetchJson<{ messages: Message[] }>(`/api/messages/context?${params.toString()}`);
+        const data = await fetchJson<{ messages: Message[] }>(`/api/v1/messages/context?${params.toString()}`);
         if (gen !== generation) return;
         setMessages(data.messages ?? [], 'replace');
         return;
       }
       const params = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      const data = await fetchJson<{ messages: Message[] }>(`/api/v1/messages/window?${params.toString()}`);
       if (gen !== generation) return;
       setMessages(data.messages ?? [], 'replace');
     } finally {
@@ -104,7 +104,7 @@ export function useMessages() {
     loadingOlder.value = true;
     try {
       const params = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
-      let data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      const data = await fetchJson<{ messages: Message[] }>(`/api/v1/messages/window?${params.toString()}`);
       if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
       let older = data.messages ?? [];
 
@@ -178,7 +178,7 @@ export function useMessages() {
     loadingNewer.value = true;
     try {
       const params = new URLSearchParams({ accountId, groupId, afterMessageId: newestId.value, limit: String(PAGE_SIZE) });
-      const data = await fetchJson<{ messages: Message[] }>(`/api/messages/window?${params.toString()}`);
+      const data = await fetchJson<{ messages: Message[] }>(`/api/v1/messages/window?${params.toString()}`);
       if (gen !== generation) return false; // group switched mid-fetch
       const newer = data.messages ?? [];
       if (newer.length) {

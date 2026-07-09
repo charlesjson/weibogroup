@@ -52,9 +52,8 @@ function normalizeVerificationAction(input: unknown): Record<string, unknown> | 
 }
 
 /**
- * Versioned, resource-oriented REST surface for external data queries. Reuses
- * the same repositories as the legacy `/api/*` routes (which remain as the UI's
- * backing API) but adds OpenAPI tags + response schemas for the docs at /api/docs.
+ * Versioned, resource-oriented REST surface for external data queries and the UI.
+ * Adds OpenAPI tags + response schemas for the docs at /api/docs.
  */
 export function registerV1Routes(
   app: FastifyInstance,
@@ -165,6 +164,93 @@ export function registerV1Routes(
       }), raw === '1'),
       targetMessageId: messageId,
     };
+  });
+
+  app.get('/api/v1/messages/window', {
+    schema: {
+      tags: ['messages'], summary: 'Fetch a message window around a cursor',
+      querystring: {
+        type: 'object', required: ['accountId', 'groupId'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string', minLength: 1 },
+          limit: { type: 'string', pattern: '^\\d+$' },
+          beforeMessageId: { type: 'string' }, afterMessageId: { type: 'string' },
+          senderUid: { type: 'string' },
+        },
+      },
+      response: { 200: arrayOf('messages') },
+    },
+  }, async (request) => {
+    const { accountId, groupId, limit, beforeMessageId, afterMessageId, senderUid } = (request.query || {}) as Record<string, string | undefined>;
+    return {
+      messages: compactMessages(await db.messages.messageWindow({
+        accountId: accountId!, groupId: groupId!,
+        limit: parseLimit(limit, 80, 200),
+        beforeMessageId: beforeMessageId || undefined,
+        afterMessageId: afterMessageId || undefined,
+        senderUid: senderUid || undefined,
+      })),
+    };
+  });
+
+  app.get('/api/v1/messages/search', {
+    schema: {
+      tags: ['messages'], summary: 'Search messages for the viewer dropdown',
+      querystring: {
+        type: 'object', required: ['q'],
+        properties: {
+          accountId: { type: 'string' }, groupId: { type: 'string' },
+          senderUid: { type: 'string' },
+          q: { type: 'string', minLength: 1 },
+          limit: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+      response: { 200: arrayOf('messages') },
+    },
+  }, async (request) => {
+    const { accountId, groupId, senderUid, q, limit } = (request.query || {}) as Record<string, string | undefined>;
+    return {
+      messages: (await db.messages.listMessages({
+        accountId: accountId || undefined, groupId: groupId || undefined,
+        senderUid: senderUid || undefined,
+        search: q || undefined,
+        limit: parseLimit(limit, 100, 1000),
+      })).reverse().map((message) => ({
+        accountId: message.accountId, groupId: message.groupId,
+        groupName: message.groupName, messageId: message.messageId,
+        messageTime: message.messageTime, senderUid: message.senderUid,
+        senderName: message.senderName, content: message.content,
+        mediaType: message.mediaType,
+      })),
+    };
+  });
+
+  app.get('/api/v1/messages/jump', {
+    schema: {
+      tags: ['messages'], summary: 'Find the first message in a time range',
+      querystring: {
+        type: 'object', required: ['accountId', 'groupId', 'fromTs', 'toTs'],
+        properties: {
+          accountId: { type: 'string', minLength: 1 }, groupId: { type: 'string', minLength: 1 },
+          fromTs: { type: 'string', pattern: '^\\d+$' },
+          toTs: { type: 'string', pattern: '^\\d+$' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object',
+          properties: { messageId: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId, groupId, fromTs, toTs } = (request.query || {}) as Record<string, string>;
+    const from = Number(fromTs), to = Number(toTs);
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
+      return { messageId: null };
+    }
+    const messageId = await db.messages.findFirstMessageInRange(accountId, groupId, from, to);
+    return { messageId: messageId ?? null };
   });
 
   app.post('/api/v1/accounts/:accountId/groups/:groupId/messages', {

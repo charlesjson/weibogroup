@@ -40,14 +40,15 @@ test('jumps by date and sends a text message', async ({ page }) => {
   const date = page.getByTitle('跳转到指定日期');
   await date.fill('2026-07-01');
   await page.getByTitle('跳转到该日期最新消息').click();
-  await expect.poll(() => api.requestsFor('GET', '/api/messages/jump').length).toBe(1);
+  await expect.poll(() => api.requestsFor('GET', '/api/v1/messages/jump').length).toBe(1);
 
   const composer = page.locator('.composer textarea');
   await composer.fill('浏览器测试消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/messages/send').length).toBe(1);
-  expect(api.requestsFor('POST', '/api/messages/send')[0].postDataJSON()).toEqual({
-    accountId: 'acc-1', groupId: 'group-1', content: '浏览器测试消息',
+  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
+  expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
+    content: '浏览器测试消息',
   });
   await expect(page.getByText('已发送')).toBeVisible();
 });
@@ -62,7 +63,7 @@ test('switches the complete viewer UI to English', async ({ page }) => {
 
 test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/messages/send', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
+  await page.route('**/api/v1/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();

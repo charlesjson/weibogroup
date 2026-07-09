@@ -185,7 +185,7 @@ async function onJumpToDate(date: string): Promise<void> {
     fromTs: String(fromTs),
     toTs: String(toTs),
   });
-  const data = await fetchJson<{ messageId: string | null }>(`/api/messages/jump?${params}`).catch(() => null);
+  const data = await fetchJson<{ messageId: string | null }>(`/api/v1/messages/jump?${params}`).catch(() => null);
   if (!data?.messageId) {
     setHint(t('viewer.noMessagesOnDate'));
     return;

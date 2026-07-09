@@ -105,13 +105,13 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     if (path === '/api/accounts/acc-1/groups/group-1/members') {
       return route.fulfill({ json: { members: [user], total: 1 } });
     }
-    if (path === '/api/messages/window' || path === '/api/messages' || path === '/api/messages/context') {
+    if (path === '/api/v1/messages/window' || path === '/api/v1/messages' || path === '/api/v1/messages/context') {
       return route.fulfill({ json: { messages } });
     }
-    if (path === '/api/messages/search') {
+    if (path === '/api/v1/messages/search') {
       return route.fulfill({ json: { messages: [{ ...messages[0], content: '搜索命中的消息' }] } });
     }
-    if (path === '/api/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
+    if (path === '/api/v1/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {
       return route.fulfill({ json: { buckets: [{ label: '2026-07-01', count: 2 }, { label: '2026-07-02', count: 3 }] } });
     }

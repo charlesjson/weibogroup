@@ -25,7 +25,7 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
       reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('index.html');
     }
-    if (rawPath === '/admin' || rawPath === '/admin/' || rawPath === '/admin.html') {
+    if (rawPath === '/admin' || rawPath === '/admin/' || rawPath === '/admin.html' || rawPath.startsWith('/admin/')) {
       reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('admin.html');
     }

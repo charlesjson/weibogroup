@@ -100,6 +100,33 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(Array.isArray(res.json().messages));
   });
 
+  test('v1 message window and jump replace legacy message routes', async () => {
+    await db.accounts.upsertAccount({ accountId: 'api-acc-window', profileDir: '/tmp/api-acc-window' });
+    await db.groups.upsertGroup('api-acc-window', 'api-grp-window', 'API Window Group');
+    await db.messages.upsertMessage({
+      accountId: 'api-acc-window',
+      groupId: 'api-grp-window',
+      messageId: 'api-msg-window',
+      messageTime: 1783209600,
+      senderUid: 'api-user-window',
+      senderName: 'API User Window',
+      content: 'window message',
+      rawJson: {},
+    });
+
+    const params = 'accountId=api-acc-window&groupId=api-grp-window';
+    const windowRes = await app.inject({ method: 'GET', url: `/api/v1/messages/window?${params}&limit=5` });
+    assert.equal(windowRes.statusCode, 200);
+    assert.equal(windowRes.json().messages[0].messageId, 'api-msg-window');
+
+    const jumpRes = await app.inject({ method: 'GET', url: `/api/v1/messages/jump?${params}&fromTs=1783209600&toTs=1783295999` });
+    assert.equal(jumpRes.statusCode, 200);
+    assert.equal(jumpRes.json().messageId, 'api-msg-window');
+
+    const legacyRes = await app.inject({ method: 'GET', url: `/api/messages/window?${params}&limit=5` });
+    assert.equal(legacyRes.statusCode, 404);
+  });
+
   test('GET /api/v1/analytics/export?format=json returns JSON', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/analytics/export?accountId=a&groupId=g&format=json' });
     assert.equal(res.statusCode, 200);

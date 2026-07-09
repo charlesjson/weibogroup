@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, watchEffect } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AddAccountModal from './AddAccountModal.vue';
 import AccountCard from './AccountCard.vue';
@@ -25,6 +25,19 @@ const adminTokenInput = ref('');
 const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
 type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'telegram';
+const DEFAULT_TAB: TabId = 'accounts';
+const TAB_PATHS: Record<TabId, string> = {
+  accounts: '/admin/accounts',
+  users: '/admin/users',
+  stats: '/admin/stats',
+  userstats: '/admin/userstats',
+  keywords: '/admin/keywords',
+  wordcloud: '/admin/wordcloud',
+  export: '/admin/export',
+  jobs: '/admin/jobs',
+  telegram: '/admin/telegram',
+};
+const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'accounts', label: t('admin.tabs.accounts') },
   { id: 'users', label: t('admin.tabs.users') },
@@ -36,13 +49,42 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'jobs', label: t('admin.tabs.jobs') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
 ]);
-const activeTab = ref<TabId>('accounts');
+const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
 const accountEditLabel = ref('');
 const accountEditProfileDir = ref('');
 const accountEditEnabled = ref(true);
 const accountEditBusy = ref(false);
+
+function tabFromPath(pathname: string): TabId {
+  const normalized = pathname.replace(/\/+$/, '') || '/admin';
+  if (normalized === '/admin' || normalized === '/admin.html') return DEFAULT_TAB;
+  return PATH_TABS.get(normalized) ?? DEFAULT_TAB;
+}
+
+function tabHref(tab: TabId): string {
+  return TAB_PATHS[tab];
+}
+
+function setActiveTab(tab: TabId, mode: 'push' | 'replace' | 'silent' = 'push'): void {
+  activeTab.value = tab;
+  if (mode === 'silent') return;
+  const path = TAB_PATHS[tab];
+  const current = window.location.pathname + window.location.search + window.location.hash;
+  if (current === path) return;
+  window.history[mode === 'replace' ? 'replaceState' : 'pushState']({ adminTab: tab }, '', path);
+}
+
+function syncTabFromLocation(): void {
+  activeTab.value = tabFromPath(window.location.pathname);
+}
+
+function onTabClick(e: MouseEvent, tab: TabId): void {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  e.preventDefault();
+  setActiveTab(tab);
+}
 
 function onTabKeydown(e: KeyboardEvent, index: number): void {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
@@ -53,7 +95,7 @@ function onTabKeydown(e: KeyboardEvent, index: number): void {
   else if (e.key === 'ArrowUp') next = (index - 1 + TABS.value.length) % TABS.value.length;
   else if (e.key === 'Home') next = 0;
   else if (e.key === 'End') next = TABS.value.length - 1;
-  activeTab.value = TABS.value[next].id;
+  setActiveTab(TABS.value[next].id);
   const el = document.querySelectorAll<HTMLElement>('.tab-bar .tab-btn')[next];
   el?.focus();
 }
@@ -158,12 +200,20 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 }
 
 onMounted(async () => {
+  const mountedTab = tabFromPath(window.location.pathname);
+  const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/admin';
+  const shouldReplacePath = normalizedPath === '/admin' || normalizedPath === '/admin.html' || !PATH_TABS.has(normalizedPath);
+  setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
+  window.addEventListener('popstate', syncTabFromLocation);
   try {
     await loadAll();
   } catch (error) {
     errorMsg.value = error instanceof Error ? error.message : String(error);
     if (errorMsg.value.startsWith('401 ')) needsLogin.value = true;
   }
+});
+onUnmounted(() => {
+  window.removeEventListener('popstate', syncTabFromLocation);
 });
 watchEffect(() => { document.title = t('admin.title'); });
 </script>
@@ -220,17 +270,18 @@ watchEffect(() => { document.title = t('admin.title'); });
         <div class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.navigation') }}</div>
           <div class="tab-bar" role="tablist" aria-orientation="vertical" :aria-label="$t('admin.navigationLabel')">
-            <button
+            <a
               v-for="(tab, i) in TABS"
               :key="tab.id"
               class="tab-btn"
               :class="{ active: activeTab === tab.id }"
+              :href="tabHref(tab.id)"
               role="tab"
               :aria-selected="activeTab === tab.id"
               :tabindex="activeTab === tab.id ? 0 : -1"
-              @click="activeTab = tab.id"
+              @click="onTabClick($event, tab.id)"
               @keydown="onTabKeydown($event, i)"
-            >{{ tab.label }}</button>
+            >{{ tab.label }}</a>
           </div>
         </div>
 
@@ -503,6 +554,7 @@ watchEffect(() => { document.title = t('admin.title'); });
 }
 
 .tab-btn {
+  display: block;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -511,6 +563,7 @@ watchEffect(() => { document.title = t('admin.title'); });
   font-size: 12.5px;
   font-weight: 500;
   text-align: left;
+  text-decoration: none;
   transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
