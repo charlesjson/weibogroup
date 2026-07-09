@@ -8,6 +8,7 @@ import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { ResolvedGroup } from './types.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
+import { buildAlertEventPayload } from '../../notify/alert-payload.js';
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
@@ -17,12 +18,24 @@ type TransactionalIngestDb = IngestDb & Pick<ChatDatabase, 'withTransaction'>;
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
 /**
- * Every collector write path is one of these. The set below is the single place
- * Every source enters the durable matcher outbox. Individual monitor rules
- * decide which sources are eligible, so startup/catch-up/history matching is
- * explicitly configurable instead of being hard-coded at ingestion time.
+ * Sources that count as a liveness signal (refresh lastPollAt). Note this is
+ * NOT alert policy: every source enters the durable matcher outbox, and
+ * individual monitor rules decide which sources may alert (rule.ingestSources),
+ * so startup/catch-up/history matching is explicitly configurable instead of
+ * being hard-coded at ingestion time.
  */
 const LIVE_SOURCES: ReadonlySet<IngestSource> = new Set(['realtime', 'latest-poll']);
+
+export interface IngestOptions {
+  /**
+   * 'standard' (default): rows are alert-eligible and enter the matcher outbox;
+   * which sources actually alert is per-rule policy (rule.ingestSources).
+   * 'silent-bulk': rows are persisted non-eligible and skip the outbox entirely —
+   * for offline mass imports (CLI history crawler) that must never flood
+   * alert_events or be resurrected by the crash-recovery backfill.
+   */
+  alertPolicy?: 'standard' | 'silent-bulk';
+}
 
 export async function persistMessages(
   db: IngestDb,
@@ -30,11 +43,15 @@ export async function persistMessages(
   messages: WeiboMessage[],
   fidQueue: FidWorkQueue | undefined,
   source: IngestSource,
+  options: IngestOptions = {},
 ): Promise<PersistBatchResult> {
   const live = LIVE_SOURCES.has(source);
+  const silent = options.alertPolicy === 'silent-bulk';
+  // alertEligible is the durable crash-recovery flag: an eligible row may be
+  // re-injected into the outbox by the matcher's backfill after a crash.
   const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
-    alertEligible: true,
+    alertEligible: !silent,
   });
 
   if (fidQueue && result.fidOwners.size > 0) {
@@ -51,7 +68,7 @@ export async function persistMessages(
 
   // Write alert events into the DB outbox. matcher will consume them and
   // backfill any missed rows if the process crashes mid-batch.
-  if (result.saved > 0) {
+  if (!silent && result.saved > 0) {
     const alertMessages = messages
       .filter((msg) => result.savedMessageIds.has(String(msg.mid ?? msg.id ?? '')))
       .map((msg) => {
@@ -74,7 +91,7 @@ export async function persistMessages(
           groupId: group.id,
           messageId: msg.messageId,
           source,
-          payloadJson: JSON.stringify({
+          payloadJson: buildAlertEventPayload({
             content: msg.content,
             senderUid: msg.senderUid,
             senderName: msg.senderName,
@@ -97,9 +114,10 @@ export async function persistMessagesAtomically(
   fidQueue: FidWorkQueue | undefined,
   source: IngestSource,
   afterPersist?: (tx: IngestDb, result: PersistBatchResult) => Promise<void>,
+  options: IngestOptions = {},
 ): Promise<PersistBatchResult> {
   const result = await db.withTransaction(async (tx) => {
-    const persisted = await persistMessages(tx, group, messages, undefined, source);
+    const persisted = await persistMessages(tx, group, messages, undefined, source, options);
     await afterPersist?.(tx, persisted);
     return persisted;
   });

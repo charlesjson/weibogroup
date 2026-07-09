@@ -33,6 +33,10 @@ export class AlertRepo {
   // saved can ever be recovered here, so re-crawled history can never be
   // re-injected — no wall-clock heuristic needed. The partial index
   // idx_messages_alert_eligible keeps this scan cheap.
+  //
+  // The json_build_object below is the SQL mirror of
+  // notify/alert-payload.ts#buildAlertEventPayload — same keys, same meaning;
+  // alert-payload.test.ts asserts the two stay identical.
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
     const result = await this.pool.query(
       `

@@ -55,6 +55,22 @@ describe('persistMessages ingest policy characterization', () => {
     }
   });
 
+  test('silent-bulk policy persists rows non-eligible and skips the outbox', async () => {
+    await db.groups.upsertGroup('acc-policy', 'group-bulk', 'Bulk Group');
+    const result = await persistMessages(
+      db,
+      { accountId: 'acc-policy', id: 'group-bulk', name: 'Bulk Group' },
+      [rawWeiboMessage('bulk-1', 2000)],
+      undefined,
+      'backfill',
+      { alertPolicy: 'silent-bulk' },
+    );
+    assert.equal(result.saved, 1);
+    assert.equal((await db.alerts.claimPendingAlertEvents(10)).length, 0);
+    // Non-eligible rows must also be invisible to the crash-recovery backfill.
+    assert.equal(await db.alerts.backfillAlertEventsFromMessages(10), 0);
+  });
+
   test('atomic persist rolls back messages, alerts and cursor updates on failure', async () => {
     await assert.rejects(
       persistMessagesAtomically(
