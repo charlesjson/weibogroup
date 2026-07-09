@@ -352,7 +352,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
 
   try {
     accountLease = await acquireHistoryCrawlerAccountLease(db, target, mode);
-    context = await launchWeiboContext(config, target.profileDir);
+    context = await launchWeiboContext(config, target.profileDir, undefined, { terminateProfileLockOwner: true });
     const page = context.pages()[0] ?? (await context.newPage());
     if (mode === 'simple') await prepareSimpleSession(db, config, target, context, page, log);
     else await prepareFullSession(config, page, () => shouldStop.value);

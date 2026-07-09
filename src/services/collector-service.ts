@@ -56,7 +56,7 @@ async function runAccountWorker(
   let leaseHeld = true;
 
   try {
-    context = await launchWeiboContext(config, account.profileDir, log);
+    context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
     const ctx = context; // stable non-null ref for use inside closures (runMaintenance)
     const page = ctx.pages()[0] || await ctx.newPage();
     log.info('waiting for login');
