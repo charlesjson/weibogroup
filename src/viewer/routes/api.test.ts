@@ -73,7 +73,7 @@ describe('viewer API + OpenAPI', () => {
     const paths = Object.keys(spec.paths);
     assert.ok(paths.includes('/api/v1/accounts'), 'v1 accounts documented');
     assert.ok(paths.includes('/api/v1/messages'), 'v1 messages documented');
-    assert.ok(paths.includes('/api/v1/crawl-status'), 'v1 crawl status documented');
+    assert.ok(!paths.includes('/api/v1/crawl-status'), 'crawler status is admin-gated, not public v1');
     assert.ok(paths.includes('/api/v1/messages/timeline'), 'v1 message timeline documented');
     assert.ok(paths.includes('/api/v1/users'), 'v1 users documented');
     assert.ok(!paths.includes('/api/v1/messages/search'), 'v1 message search alias removed');
@@ -138,7 +138,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(legacyRes.statusCode, 404);
   });
 
-  test('v1 query helpers expose coverage, sender messages, timeline and crawl status', async () => {
+  test('v1 query helpers expose coverage, sender messages and timeline', async () => {
     await db.accounts.upsertAccount({ accountId: 'api-acc-query', profileDir: '/tmp/api-acc-query' });
     await db.groups.upsertGroup('api-acc-query', 'api-grp-query', 'API Query Group');
     await db.messages.upsertMessage({
@@ -201,11 +201,7 @@ describe('viewer API + OpenAPI', () => {
     assert.deepEqual(timelineRes.json().buckets, [{ label: '2026-07-05', count: 1 }]);
 
     const statusRes = await app.inject({ method: 'GET', url: '/api/v1/crawl-status' });
-    assert.equal(statusRes.statusCode, 200);
-    assert.ok(Array.isArray(statusRes.json().accounts));
-    const statusGroup = statusRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
-    assert.ok(statusGroup);
-    assert.equal(statusGroup.hasOpenGap, false);
+    assert.equal(statusRes.statusCode, 404);
   });
 
   test('GET /api/v1/analytics/export?format=json returns JSON', async () => {

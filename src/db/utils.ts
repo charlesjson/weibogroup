@@ -45,6 +45,11 @@ export function messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {
   return sql`CASE WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = '' THEN lpad(${value}::text, 40, '0') ELSE ${value}::text END`;
 }
 
+// Sort/paginate key for message time: NULL times collapse to 0 (oldest) so the
+// ORDER BY and the keyset cursor predicate agree on where null-time rows fall —
+// otherwise pages skip or truncate around them (Postgres sorts NULLs FIRST/LAST).
+export const messageTimeOrderExpr: SQL<number> = sql`coalesce(${messages.messageTime}, 0)`;
+
 // ── DB-dependent utilities ──────────────────────────────────────────────────
 
 type DrizzleDB = NodePgDatabase<typeof schema>;
@@ -97,8 +102,8 @@ export async function queryMessages(
   limit: number,
 ): Promise<Array<Record<string, unknown>>> {
   const order = orderDesc
-    ? [desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`]
-    : [asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`];
+    ? [desc(messageTimeOrderExpr), sql`${messageIdOrderExpr(messages.messageId)} DESC`]
+    : [asc(messageTimeOrderExpr), sql`${messageIdOrderExpr(messages.messageId)} ASC`];
   return db
     .select({
       accountId: messages.accountId,

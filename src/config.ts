@@ -25,6 +25,8 @@ export interface AppConfig {
     intervalMs: number;
   };
   catchupIntervalMsRange: [number, number];
+  /** IANA timezone used to resolve `YYYY-MM-DD` query filters to day boundaries. */
+  timezone: string;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -87,6 +89,7 @@ export function loadConfig(path?: string): AppConfig {
       intervalMs: Number((raw.weiboRateLimit as { intervalMs?: unknown } | undefined)?.intervalMs ?? 2000),
     },
     catchupIntervalMsRange,
+    timezone: typeof raw.timezone === 'string' && raw.timezone.trim() ? raw.timezone.trim() : 'Asia/Shanghai',
   };
 
   // ── Validation ────────────────────────────────────────────────────────────
@@ -124,6 +127,13 @@ export function loadConfig(path?: string): AppConfig {
     new URL(result.chatUrl);
   } catch {
     throw new Error(`Invalid chatUrl: "${result.chatUrl}". Must be a valid URL.`);
+  }
+
+  // timezone must be a valid IANA zone (Intl throws RangeError otherwise)
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: result.timezone });
+  } catch {
+    throw new Error(`Invalid timezone: "${result.timezone}". Must be an IANA zone like "Asia/Shanghai".`);
   }
 
   return result;

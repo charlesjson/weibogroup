@@ -20,7 +20,6 @@ const arrayOf = (key: string) => ({
 });
 
 const MAX_CONTENT_LENGTH = 5000;
-const HEARTBEAT_STALE_SECONDS = 90;
 
 const messageQueryProperties = {
   accountId: { type: 'string' as const },
@@ -43,6 +42,12 @@ const messagePageResponse = {
   },
 };
 
+type Period = 'daily' | 'weekly' | 'monthly';
+
+function parsePeriod(value: string | undefined): Period {
+  return value === 'weekly' || value === 'monthly' ? value : 'daily';
+}
+
 function textField(row: Record<string, unknown>, key: string): string | undefined {
   const value = row[key];
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -62,7 +67,7 @@ function decodeMessageCursor(cursor?: string): MessagePageCursor | undefined {
   return { messageTime, messageId };
 }
 
-function parseMessagePageQuery(query: Record<string, string | undefined>, defaultLimit = 100): { pageQuery: MessagePageQuery; raw: boolean } {
+function parseMessagePageQuery(query: Record<string, string | undefined>, timeZone: string, defaultLimit = 100): { pageQuery: MessagePageQuery; raw: boolean } {
   const order = query.order === 'asc' ? 'asc' : 'desc';
   return {
     pageQuery: {
@@ -70,8 +75,8 @@ function parseMessagePageQuery(query: Record<string, string | undefined>, defaul
       groupId: query.groupId || undefined,
       senderUid: query.senderUid || undefined,
       search: query.q || undefined,
-      fromTs: dayStartEpoch(query.from),
-      toTs: dayEndEpoch(query.to),
+      fromTs: dayStartEpoch(query.from, timeZone),
+      toTs: dayEndEpoch(query.to, timeZone),
       limit: parseLimit(query.limit, defaultLimit, 1000),
       cursor: decodeMessageCursor(query.cursor),
       order,
@@ -135,65 +140,6 @@ async function listGroupsWithCrawlHealth(context: ViewerContext, accountId?: str
 }
 
 /**
- * Public read-only crawler status. This intentionally mirrors the admin status
- * signal but excludes mutating controls so UI clients and LLM tools can inspect
- * data freshness without receiving write-capable endpoints.
- */
-async function buildCrawlStatus(context: ViewerContext): Promise<Record<string, unknown>> {
-  const now = Math.floor(Date.now() / 1000);
-  const [accounts, leases, heartbeats, jobAggregates, commandAggregates, groups] = await Promise.all([
-    context.db.accounts.listCrawlerAccounts(),
-    context.db.accounts.listAccountLeases(),
-    context.db.heartbeats.listHeartbeats(),
-    context.db.groups.getHistoryJobAggregates(now),
-    context.db.commands.getCommandBacklogAggregates(),
-    listGroupsWithCrawlHealth(context),
-  ]);
-
-  const leasesByKey = new Map(leases.map((lease) => [lease.leaseKey, lease]));
-  const heartbeatsByKey = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
-  const jobsByAccount = new Map(jobAggregates.map((stats) => [stats.accountId, stats]));
-  const commandsByAccount = new Map(commandAggregates.map((stats) => [stats.accountId, stats]));
-
-  return {
-    now,
-    staleAfterSeconds: HEARTBEAT_STALE_SECONDS,
-    accounts: accounts.map((account) => {
-      const workerKey = account.configId || account.accountId;
-      const lease = leasesByKey.get(workerKey);
-      const heartbeat = heartbeatsByKey.get(workerKey);
-      const jobs = jobsByAccount.get(account.accountId);
-      const commands = commandsByAccount.get(account.accountId);
-      const leaseActive = Boolean(lease && lease.expiresAt > now);
-      const online = Boolean(heartbeat && now - heartbeat.lastBeatAt <= HEARTBEAT_STALE_SECONDS);
-
-      return {
-        accountId: account.accountId,
-        label: account.label,
-        screenName: account.screenName,
-        enabled: account.enabled === 1,
-        sessionStatus: account.sessionStatus,
-        sessionCheckedAt: account.sessionCheckedAt,
-        breakerState: heartbeat?.breakerState ?? 'unknown',
-        workerKey,
-        online,
-        leaseOwner: leaseActive ? lease?.owner ?? null : null,
-        leaseExpiresAt: lease?.expiresAt ?? null,
-        lastBeatAt: heartbeat?.lastBeatAt ?? null,
-        lastRealtimeAt: heartbeat?.lastRealtimeAt ?? null,
-        lastPollOkAt: heartbeat?.lastPollOkAt ?? null,
-        requestsLastMin: heartbeat?.requestsLastMin ?? 0,
-        queueDepth: jobs?.queueDepth ?? 0,
-        oldestDueAt: jobs?.oldestDueAt ?? null,
-        failedJobs24h: jobs?.failedJobs24h ?? 0,
-        pendingCommands: commands?.pendingCommands ?? 0,
-      };
-    }),
-    groups,
-  };
-}
-
-/**
  * Versioned, resource-oriented REST surface for external data queries and the UI.
  * Adds OpenAPI tags + response schemas for the docs at /api/docs.
  */
@@ -219,13 +165,6 @@ export function registerV1Routes(
     const { accountId } = (request.query || {}) as Record<string, string | undefined>;
     return { groups: await listGroupsWithCrawlHealth(context, accountId || undefined) };
   });
-
-  app.get('/api/v1/crawl-status', {
-    schema: {
-      tags: ['crawler'], summary: 'Read-only crawler, queue and group coverage status',
-      response: { 200: openObject },
-    },
-  }, async () => buildCrawlStatus(context));
 
   app.get('/api/v1/accounts/:accountId/groups/:groupId/members', {
     schema: {
@@ -299,7 +238,7 @@ export function registerV1Routes(
   }, async (request, reply) => {
     let parsed: { pageQuery: MessagePageQuery; raw: boolean };
     try {
-      parsed = parseMessagePageQuery((request.query || {}) as Record<string, string | undefined>);
+      parsed = parseMessagePageQuery((request.query || {}) as Record<string, string | undefined>, context.config.timezone);
     } catch {
       reply.code(400);
       return { error: 'invalid cursor' };
@@ -383,8 +322,8 @@ export function registerV1Routes(
     },
   }, async (request) => {
     const { accountId, groupId, from: fromDay, to: toDay } = (request.query || {}) as Record<string, string>;
-    const from = dayStartEpoch(fromDay);
-    const to = dayEndEpoch(toDay);
+    const from = dayStartEpoch(fromDay, context.config.timezone);
+    const to = dayEndEpoch(toDay, context.config.timezone);
     if (from == null || to == null || !Number.isFinite(from) || !Number.isFinite(to) || from > to) {
       return { messageId: null };
     }
@@ -408,14 +347,14 @@ export function registerV1Routes(
       response: { 200: arrayOf('buckets') },
     },
   }, async (request) => {
-    const { period = 'daily', accountId, groupId, senderUid, q, from, to } = (request.query || {}) as Record<string, string | undefined>;
-    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as never) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const { period, accountId, groupId, senderUid, q, from, to } = (request.query || {}) as Record<string, string | undefined>;
+    const p = parsePeriod(period);
     return {
       buckets: await db.messages.getMessageTimeSeries(p, accountId, groupId, {
         senderUid: senderUid || undefined,
         search: q || undefined,
-        fromTs: dayStartEpoch(from),
-        toTs: dayEndEpoch(to),
+        fromTs: dayStartEpoch(from, context.config.timezone),
+        toTs: dayEndEpoch(to, context.config.timezone),
       }),
     };
   });
@@ -470,8 +409,8 @@ export function registerV1Routes(
       response: { 200: arrayOf('buckets') },
     },
   }, async (request) => {
-    const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as never) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const { keyword, period, accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+    const p = parsePeriod(period);
     return { buckets: await db.keywords.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
   });
 
@@ -493,7 +432,7 @@ export function registerV1Routes(
     return {
       words: await buildWordCloud(db, {
         accountId, groupId, senderUid: senderUid || undefined,
-        fromTs: dayStartEpoch(from), toTs: dayEndEpoch(to),
+        fromTs: dayStartEpoch(from, context.config.timezone), toTs: dayEndEpoch(to, context.config.timezone),
         limit: limit ? Number(limit) : 100,
       }),
     };
@@ -514,7 +453,7 @@ export function registerV1Routes(
     },
   }, async (request, reply) => {
     const { accountId, groupId, senderUid, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
-    const rows = await db.messages.exportMessages({ accountId: accountId!, groupId: groupId!, senderUid: senderUid || undefined, from: dayStartEpoch(from), to: dayEndEpoch(to) });
+    const rows = await db.messages.exportMessages({ accountId: accountId!, groupId: groupId!, senderUid: senderUid || undefined, from: dayStartEpoch(from, context.config.timezone), to: dayEndEpoch(to, context.config.timezone) });
     const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to));
     reply.header('content-type', artifact.contentType);
     reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);

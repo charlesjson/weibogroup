@@ -28,6 +28,7 @@ import {
   escapeLikePattern,
   hydrateMessageRows,
   messageIdOrderExpr,
+  messageTimeOrderExpr,
   parseSearchQuery,
   queryMessages,
 } from '../utils.js';
@@ -386,14 +387,16 @@ export class MessagesRepo {
     if (query.cursor) {
       const t = query.cursor.messageTime;
       const mid = query.cursor.messageId;
+      // Compare on the same coalesced key queryMessages orders by, so null-time
+      // rows (collapsed to 0) page consistently instead of being skipped.
       conditions.push(order === 'desc'
         ? or(
-          lt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+          sql`${messageTimeOrderExpr} < ${t}`,
+          and(sql`${messageTimeOrderExpr} = ${t}`, lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
         )
         : or(
-          gt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+          sql`${messageTimeOrderExpr} > ${t}`,
+          and(sql`${messageTimeOrderExpr} = ${t}`, gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
         ));
     }
 
@@ -431,8 +434,8 @@ export class MessagesRepo {
     const older = (await queryMessages(
       this.db,
       and(base, or(
-        lt(messages.messageTime, t),
-        and(eq(messages.messageTime, t), lte(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+        sql`${messageTimeOrderExpr} < ${t}`,
+        and(sql`${messageTimeOrderExpr} = ${t}`, lte(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
       ))!,
       true, before + 1,
     )).reverse();
@@ -440,8 +443,8 @@ export class MessagesRepo {
     const newer = await queryMessages(
       this.db,
       and(base, or(
-        gt(messages.messageTime, t),
-        and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
+        sql`${messageTimeOrderExpr} > ${t}`,
+        and(sql`${messageTimeOrderExpr} = ${t}`, gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
       ))!,
       false, after,
     );
@@ -654,34 +657,9 @@ export class MessagesRepo {
         ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
         : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
     const cnt = sql<number>`count(*)`;
-    const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
-    if (accountId) conditions.push(eq(messages.accountId, accountId));
-    if (groupId) conditions.push(eq(messages.groupId, groupId));
-    if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
-    if (opts.fromTs != null) conditions.push(gte(messages.messageTime, opts.fromTs));
-    if (opts.toTs != null) conditions.push(lte(messages.messageTime, opts.toTs));
-    if (opts.search?.trim()) {
-      const parsed = parseSearchQuery(opts.search);
-      for (const senderTerm of parsed.senderTerms) {
-        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
-        const senderSubq = this.db
-          .select({ uid: users.uid })
-          .from(users)
-          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
-        conditions.push(or(
-          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
-          inArray(messages.senderUid, senderSubq),
-        ));
-      }
-      for (const textTerm of parsed.textTerms) {
-        const textPattern = `%${escapeLikePattern(textTerm)}%`;
-        conditions.push(or(
-          sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
-          sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
-          sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
-        ));
-      }
-    }
+    const conditions = this.buildMessageConditions({
+      accountId, groupId, senderUid: opts.senderUid, search: opts.search, fromTs: opts.fromTs, toTs: opts.toTs,
+    });
     const rows = await this.db
       .select({ label: bucket, count: cnt })
       .from(messages)

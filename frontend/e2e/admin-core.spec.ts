@@ -94,7 +94,7 @@ test('validates SMS onboarding and submits the verification code', async ({ page
 
 test('renders the initial API error instead of a blank admin shell', async ({ page }) => {
   await installMockApi(page);
-  await page.route('**/api/accounts', (route) => route.fulfill({ status: 500, json: { error: '账号接口失败' } }));
+  await page.route('**/api/v1/accounts', (route) => route.fulfill({ status: 500, json: { error: '账号接口失败' } }));
   await page.goto('/admin.html');
   await expect(page.getByText('账号接口失败')).toBeVisible();
 });

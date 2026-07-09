@@ -81,5 +81,8 @@ test('exploratory random interactions keep the viewer healthy', async ({ page })
 });
 
 test('exploratory random interactions keep the admin healthy', async ({ page }) => {
+  // 80 monkey steps against the now fully-loaded admin, each verb capped at 2s,
+  // can run past the default 30s budget; triple it so the fuzz has room.
+  test.slow();
   await monkey(page, '/admin.html', 0xad_11_00, 80);
 });

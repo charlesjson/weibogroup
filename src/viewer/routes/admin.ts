@@ -75,8 +75,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     },
   }, async (request) => {
     const { accountId, groupId, senderUid, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
-    const fromTs = dayStartEpoch(from);
-    const toTs = dayEndEpoch(to);
+    const fromTs = dayStartEpoch(from, context.config.timezone);
+    const toTs = dayEndEpoch(to, context.config.timezone);
     return {
       words: await buildWordCloud(context.db, {
         accountId, groupId, senderUid: senderUid || undefined, fromTs, toTs,
@@ -101,7 +101,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request, reply) => {
     const { accountId, groupId, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
     const rows = await context.db.messages.exportMessages({
-      accountId: accountId!, groupId: groupId!, from: dayStartEpoch(from), to: dayEndEpoch(to),
+      accountId: accountId!, groupId: groupId!, from: dayStartEpoch(from, context.config.timezone), to: dayEndEpoch(to, context.config.timezone),
     });
     rootLogger.info({ accountId, groupId, from, to, format, rows: rows.length }, 'export');
 

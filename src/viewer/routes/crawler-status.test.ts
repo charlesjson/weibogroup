@@ -25,6 +25,7 @@ const baseConfig = {
   governorMode: 'enforce',
   weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
+  timezone: 'Asia/Shanghai',
 } as AppConfig;
 
 describe('crawler status and health routes', () => {

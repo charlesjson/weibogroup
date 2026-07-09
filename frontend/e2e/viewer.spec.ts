@@ -67,6 +67,8 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  await expect(page.getByText(/发送失败：发送被拒绝/)).toBeVisible();
+  // fetchJson surfaces "<status> <detail>" (the status prefix is relied on by the
+  // 401 login check), so the composer shows "发送失败：500 发送被拒绝".
+  await expect(page.getByText(/发送失败：.*发送被拒绝/)).toBeVisible();
   await expect(page.locator('.app-shell')).toBeVisible();
 });

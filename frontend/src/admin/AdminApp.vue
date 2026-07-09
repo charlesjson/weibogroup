@@ -58,9 +58,17 @@ const accountEditProfileDir = ref('');
 const accountEditEnabled = ref(true);
 const accountEditBusy = ref(false);
 
+function normalizeAdminPath(pathname: string): string {
+  return pathname.replace(/\/+$/, '') || '/admin';
+}
+
+function isAdminRootPath(normalized: string): boolean {
+  return normalized === '/admin' || normalized === '/admin.html';
+}
+
 function tabFromPath(pathname: string): TabId {
-  const normalized = pathname.replace(/\/+$/, '') || '/admin';
-  if (normalized === '/admin' || normalized === '/admin.html') return DEFAULT_TAB;
+  const normalized = normalizeAdminPath(pathname);
+  if (isAdminRootPath(normalized)) return DEFAULT_TAB;
   return PATH_TABS.get(normalized) ?? DEFAULT_TAB;
 }
 
@@ -201,8 +209,8 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 
 onMounted(async () => {
   const mountedTab = tabFromPath(window.location.pathname);
-  const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/admin';
-  const shouldReplacePath = normalizedPath === '/admin' || normalizedPath === '/admin.html' || !PATH_TABS.has(normalizedPath);
+  const normalizedPath = normalizeAdminPath(window.location.pathname);
+  const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath);
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
   try {

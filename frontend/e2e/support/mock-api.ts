@@ -96,20 +96,30 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     }
     requests.push(request);
 
-    if (path === '/api/accounts') return route.fulfill({ json: { accounts: [account] } });
+    if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account] } });
     if (path === '/api/admin/stats') {
       return route.fulfill({ json: { trackedGroups: 1, totalMessages: 3, scrapedUsers: 1, totalMembers: 1 } });
     }
-    if (path === '/api/accounts/acc-1/groups') return route.fulfill({ json: { groups } });
-    if (path === '/api/users') return route.fulfill({ json: { users: [user], total: 1 } });
-    if (path === '/api/accounts/acc-1/groups/group-1/members') {
+    if (path === '/api/v1/groups') return route.fulfill({ json: { groups } });
+    if (path === '/api/v1/users') return route.fulfill({ json: { users: [user], total: 1 } });
+    if (path === '/api/v1/accounts/acc-1/groups/group-1/members') {
       return route.fulfill({ json: { members: [user], total: 1 } });
     }
-    if (path === '/api/v1/messages/window' || path === '/api/v1/messages' || path === '/api/v1/messages/context') {
-      return route.fulfill({ json: { messages } });
+    if (path === '/api/v1/messages') {
+      // Both the search dropdown and the main pane hit this endpoint. Only the
+      // dropdown (useSearch) sends order=desc + limit=100 — give it the marker
+      // fixture; every other query (incl. the main pane's q filter) gets the
+      // normal messages, so the marker stays unique for the dropdown assertion.
+      const isSearchDropdown = url.searchParams.get('q')
+        && url.searchParams.get('order') === 'desc'
+        && url.searchParams.get('limit') === '100';
+      if (isSearchDropdown) {
+        return route.fulfill({ json: { messages: [{ ...messages[0], content: '搜索命中的消息' }], nextCursor: null } });
+      }
+      return route.fulfill({ json: { messages, nextCursor: null } });
     }
-    if (path === '/api/v1/messages/search') {
-      return route.fulfill({ json: { messages: [{ ...messages[0], content: '搜索命中的消息' }] } });
+    if (path === '/api/v1/messages/window' || path === '/api/v1/messages/context') {
+      return route.fulfill({ json: { messages } });
     }
     if (path === '/api/v1/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {

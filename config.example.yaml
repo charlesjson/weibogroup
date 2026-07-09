@@ -25,6 +25,9 @@ weiboRateLimit:
   intervalMs: 2000
 catchupIntervalMsRange: [3000, 8000]
 
+# 日期查询过滤（from/to 的 YYYY-MM-DD）按此 IANA 时区解析为当天起止边界
+timezone: Asia/Shanghai
+
 webPort: 8787
 headless: true
 
