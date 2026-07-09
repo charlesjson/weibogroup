@@ -3,9 +3,11 @@
  *
  * Every code path that saves a batch of raw WeiboMessage records follows the
  * same pattern: normalize → upsert user → upsert message → upsert assets →
- * collect fids → compute ID aggregates. This module extracts that loop so the
- * four call sites (collector polling, history crawl, viewer sync-latest,
- * viewer fetch-older) share one implementation.
+ * collect fids → compute ID aggregates. All write paths (collector polling,
+ * collector history jobs, viewer crawl commands, the CLI history crawler)
+ * reach this loop through the one ingest module,
+ * `services/collector/messages.ts#persistMessages` — do not call persistBatch
+ * from new code; go through the ingest module so alert policy stays in one place.
  */
 
 import type { ChatDatabase } from '../db/index.js';

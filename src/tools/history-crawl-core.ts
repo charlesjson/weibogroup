@@ -14,7 +14,7 @@ import { linearBackoffMs } from '../utils/backoff.js';
 import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
-import { persistBatch } from '../weibo/persist.js';
+import { persistMessagesAtomically } from '../services/collector/messages.js';
 
 export type HistoryCrawlerMode = 'simple' | 'full';
 
@@ -154,8 +154,34 @@ function logSampleMessages(log: Logger, pageNo: number, messages: WeiboMessage[]
   log.info({ pageNo, samples: lines.join('\n') }, 'history page samples');
 }
 
-async function persistPage(db: ChatDatabase, accountId: string, groupId: string, messages: WeiboMessage[]): Promise<number> {
-  return (await persistBatch(db, accountId, groupId, messages, { source: 'backfill', alertEligible: false })).saved;
+/**
+ * Persist one history page through the same ingest module the collector uses —
+ * one transaction covers the message upserts and the oldest-mid cursor advance.
+ * 'silent-bulk' keeps the CLI's policy: rows are never alert-eligible and never
+ * enter the matcher outbox (a mass import must not flood alert_events).
+ */
+async function persistPage(
+  db: ChatDatabase,
+  target: Target,
+  messages: WeiboMessage[],
+  previousCursor: string,
+): Promise<{ saved: number; oldestMid?: string }> {
+  const result = await persistMessagesAtomically(
+    db,
+    { accountId: target.accountId, id: target.groupId, name: target.groupName },
+    messages,
+    undefined,
+    'backfill',
+    async (tx, persisted) => {
+      if (persisted.oldestMid && persisted.oldestMid !== previousCursor) {
+        await tx.groups.advanceOldestMid(target.accountId, target.groupId, persisted.oldestMid, {
+          lastHistoryAt: Math.floor(Date.now() / 1000),
+        });
+      }
+    },
+    { alertPolicy: 'silent-bulk' },
+  );
+  return { saved: result.saved, oldestMid: result.oldestMid };
 }
 
 async function resolveTarget(db: ChatDatabase, opts: Options, mode: HistoryCrawlerMode): Promise<Target> {
@@ -366,8 +392,9 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
         break;
       }
 
-      const saved = await persistPage(db, target.accountId, target.groupId, historyPage.messages);
-      const oldestMid = historyPage.oldestMid ?? minMessageId(historyPage.messages.map((message) => message.id));
+      const persisted = await persistPage(db, target, historyPage.messages, maxMid);
+      const saved = persisted.saved;
+      const oldestMid = persisted.oldestMid ?? historyPage.oldestMid ?? minMessageId(historyPage.messages.map((message) => message.id));
       const times = historyPage.messages.map((message) => Number(message.time || 0)).filter((value) => value > 0);
       const oldestTime = times.length ? Math.min(...times) : undefined;
       const newestTime = times.length ? Math.max(...times) : undefined;
@@ -403,8 +430,8 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
         break;
       }
 
+      // Cursor advance already happened inside the persist transaction.
       maxMid = oldestMid;
-      await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
 
       if (shouldStop.value) break;
 
