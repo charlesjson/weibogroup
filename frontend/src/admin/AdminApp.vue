@@ -415,8 +415,8 @@ watchEffect(() => { document.title = t('admin.title'); });
   gap: 18px;
   height: 100vh;
   overflow: hidden;
-  padding: 22px 20px 28px;
-  max-width: 1420px;
+  width: min(100%, calc(100vw - clamp(16px, 3vw, 72px)));
+  padding: clamp(16px, 1.4vw, 26px) clamp(14px, 1.5vw, 28px) clamp(20px, 1.8vw, 34px);
   margin: 0 auto;
 }
 
@@ -499,8 +499,8 @@ watchEffect(() => { document.title = t('admin.title'); });
 }
 
 .admin-sidebar {
-  width: 260px;
-  flex: 0 0 260px;
+  width: clamp(220px, 14vw, 280px);
+  flex: 0 0 clamp(220px, 14vw, 280px);
   display: grid;
   align-content: start;
   gap: 14px;

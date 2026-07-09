@@ -107,6 +107,8 @@ const ruleStats = ref<StatsRow[]>([]);
 const keywordStats = ref<StatsRow[]>([]);
 const failures = ref<Array<{ id: number; targetChat: string; status: string; lastError: string; updatedAt: number }>>([]);
 const whitelistOverview = ref<{ grant?: GrantRow; rules?: RuleRow[]; pushes?: Array<{ id: number; status: string; targetChat: string; createdAt: number }>; logs?: LogRow[] } | null>(null);
+const visibleFailures = computed(() => failures.value.slice(0, 30));
+const visibleLogs = computed(() => logs.value.slice(0, 30));
 
 // A rule needs at least one match condition (keyword or sender filter);
 // the backend rejects condition-less rules, so block them client-side too.
@@ -155,6 +157,18 @@ async function run(action: () => Promise<void>, success = ''): Promise<boolean> 
 
 function normalizeList(raw: string): string[] {
   return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
+}
+
+function formatPercent(value: number | undefined): string {
+  return `${Math.round((value ?? 0) * 100)}%`;
+}
+
+function formatStatsRatio(row: OverviewTotals): string {
+  return `${row.hitCount}/${row.pushCount}`;
+}
+
+function statsLabel(row: StatsRow, fallback: string): string {
+  return row.displayName || row.ruleName || row.keyword || row.chatId || fallback;
 }
 
 function resetChannelForm(): void {
@@ -844,51 +858,116 @@ onMounted(refreshAll);
     <div v-else class="editor-grid">
       <label class="field-label">{{ $t('admin.ui.telegram.phase1.sections.stats') }}</label>
       <div class="field-body">
-        <div class="tg-stats">
-          <div><strong>{{ overviewTotals.hitCount }}</strong><span>{{ $t('admin.ui.telegram.phase1.totalHits') }}</span></div>
-          <div><strong>{{ overviewTotals.pushCount }}</strong><span>{{ $t('admin.ui.telegram.phase1.totalPushes') }}</span></div>
-          <div><strong>{{ Math.round(overviewTotals.successRate * 100) }}%</strong><span>{{ $t('admin.ui.telegram.phase1.successRate') }}</span></div>
-          <div><strong>{{ overviewTotals.failedCount }}</strong><span>{{ $t('admin.ui.telegram.phase1.totalFailures') }}</span></div>
-        </div>
-        <div class="route-list">
-          <div v-for="channel in channelOverview" :key="channel.platform + ':' + channel.channelConfigId" class="route-row">
-            <span>{{ channel.platform }} #{{ channel.channelConfigId }} · {{ $t('admin.ui.telegram.phase1.chatCountSummary', { count: channel.chatCount }) }} · {{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: channel.ruleCount }) }}</span>
-            <span>{{ channel.hitCount }}/{{ channel.pushCount }} · {{ Math.round(channel.successRate * 100) }}%</span>
+        <div class="stats-dashboard">
+          <div class="stats-cards">
+            <div class="stat-card">
+              <span>{{ $t('admin.ui.telegram.phase1.totalHits') }}</span>
+              <strong>{{ overviewTotals.hitCount }}</strong>
+            </div>
+            <div class="stat-card">
+              <span>{{ $t('admin.ui.telegram.phase1.totalPushes') }}</span>
+              <strong>{{ overviewTotals.pushCount }}</strong>
+            </div>
+            <div class="stat-card">
+              <span>{{ $t('admin.ui.telegram.phase1.successRate') }}</span>
+              <strong>{{ formatPercent(overviewTotals.successRate) }}</strong>
+            </div>
+            <div class="stat-card danger">
+              <span>{{ $t('admin.ui.telegram.phase1.totalFailures') }}</span>
+              <strong>{{ overviewTotals.failedCount }}</strong>
+            </div>
           </div>
-        </div>
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.statsByChat') }}</div>
-        <div class="route-list">
-          <div v-for="row in chatStats" :key="row.chatId" class="route-row">
-            <span>{{ row.chatId }} {{ row.displayName ? '· ' + row.displayName : '' }}</span>
-            <span>{{ row.hitCount }}/{{ row.pushCount }} · {{ Math.round(row.successRate * 100) }}%</span>
+
+          <div class="stats-panel channel-summary">
+            <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.overview') }}</div>
+            <div v-if="!channelOverview.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
+            <div v-for="channel in channelOverview" :key="channel.platform + ':' + channel.channelConfigId" class="metric-row">
+              <div class="metric-main">
+                <strong>{{ channel.platform }} #{{ channel.channelConfigId }}</strong>
+                <span>{{ $t('admin.ui.telegram.phase1.chatCountSummary', { count: channel.chatCount }) }} · {{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: channel.ruleCount }) }}</span>
+              </div>
+              <div class="metric-values">
+                <strong>{{ formatStatsRatio(channel) }}</strong>
+                <span>{{ formatPercent(channel.successRate) }}</span>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.statsByRule') }}</div>
-        <div class="route-list">
-          <div v-for="row in ruleStats" :key="row.ruleId" class="route-row">
-            <span>#{{ row.ruleId }} {{ row.ruleName || 'rule' }}</span>
-            <span>{{ row.hitCount }}/{{ row.pushCount }} · {{ Math.round(row.successRate * 100) }}%</span>
+
+          <div class="stats-columns">
+            <div class="stats-panel">
+              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByChat') }}</div>
+              <div v-if="!chatStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
+              <div v-for="row in chatStats" :key="row.chatId" class="metric-row">
+                <div class="metric-main">
+                  <strong>{{ statsLabel(row, '-') }}</strong>
+                  <span v-if="row.displayName && row.chatId">{{ row.chatId }}</span>
+                </div>
+                <div class="metric-values">
+                  <strong>{{ formatStatsRatio(row) }}</strong>
+                  <span>{{ formatPercent(row.successRate) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stats-panel">
+              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByRule') }}</div>
+              <div v-if="!ruleStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
+              <div v-for="row in ruleStats" :key="row.ruleId" class="metric-row">
+                <div class="metric-main">
+                  <strong>#{{ row.ruleId }} {{ statsLabel(row, 'rule') }}</strong>
+                </div>
+                <div class="metric-values">
+                  <strong>{{ formatStatsRatio(row) }}</strong>
+                  <span>{{ formatPercent(row.successRate) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="stats-panel">
+              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByKeyword') }}</div>
+              <div v-if="!keywordStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
+              <div v-for="row in keywordStats" :key="row.keyword" class="metric-row">
+                <div class="metric-main">
+                  <strong>{{ statsLabel(row, '-') }}</strong>
+                </div>
+                <div class="metric-values">
+                  <strong>{{ formatStatsRatio(row) }}</strong>
+                  <span>{{ formatPercent(row.successRate) }}</span>
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.statsByKeyword') }}</div>
-        <div class="route-list">
-          <div v-for="row in keywordStats" :key="row.keyword" class="route-row">
-            <span>{{ row.keyword }}</span>
-            <span>{{ row.hitCount }}/{{ row.pushCount }} · {{ Math.round(row.successRate * 100) }}%</span>
-          </div>
-        </div>
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.failureList') }}</div>
-        <div class="route-list">
-          <div v-for="row in failures" :key="row.id" class="route-row">
-            <span>#{{ row.id }} {{ row.targetChat }} · {{ row.status }}</span>
-            <span>{{ row.lastError }} · {{ formatTime(row.updatedAt) }}</span>
-          </div>
-        </div>
-        <div class="panel-title">{{ $t('admin.ui.telegram.phase1.activityStreams') }}</div>
-        <div class="route-list">
-          <div v-for="row in logs" :key="row.id" class="route-row">
-            <span>{{ row.kind }} · {{ row.action }} · {{ row.chatId || '-' }}</span>
-            <span>{{ formatTime(row.createdAt) }}</span>
+
+          <div class="events-grid">
+            <div class="stats-panel event-panel">
+              <div class="stats-panel-title">
+                <span>{{ $t('admin.ui.telegram.phase1.failureList') }}</span>
+                <small>{{ visibleFailures.length }}/{{ failures.length }}</small>
+              </div>
+              <div v-if="!visibleFailures.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noFailures') }}</div>
+              <div v-for="row in visibleFailures" :key="row.id" class="event-row">
+                <div class="event-main">
+                  <strong>#{{ row.id }} · {{ row.targetChat }}</strong>
+                  <span>{{ row.lastError || row.status }}</span>
+                </div>
+                <time>{{ formatTime(row.updatedAt) }}</time>
+              </div>
+            </div>
+
+            <div class="stats-panel event-panel">
+              <div class="stats-panel-title">
+                <span>{{ $t('admin.ui.telegram.phase1.activityStreams') }}</span>
+                <small>{{ visibleLogs.length }}/{{ logs.length }}</small>
+              </div>
+              <div v-if="!visibleLogs.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noLogs') }}</div>
+              <div v-for="row in visibleLogs" :key="row.id" class="event-row">
+                <div class="event-main">
+                  <strong>{{ row.action }}</strong>
+                  <span>{{ row.kind }} · {{ row.chatId || '-' }}</span>
+                </div>
+                <time>{{ formatTime(row.createdAt) }}</time>
+              </div>
+            </div>
           </div>
         </div>
       </div>

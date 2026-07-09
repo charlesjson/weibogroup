@@ -16,7 +16,7 @@ const offset = ref(0);
 const loading = ref(false);
 const errorMsg = ref('');
 const selectedProfile = ref<UserProfile | null>(null);
-const { t } = useI18n({ useScope: 'global' });
+const { t, locale } = useI18n({ useScope: 'global' });
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -44,6 +44,18 @@ function genderIcon(g: string | undefined): string {
   if (g === 'm') return '♂';
   if (g === 'f') return '♀';
   return '';
+}
+
+function trimOneDecimal(value: number): string {
+  return value.toFixed(1).replace(/\.0$/, '');
+}
+
+function formatFollowers(count: number): string {
+  if (count < 10000) return t('admin.ui.followers', { count });
+  if (locale.value === 'zh-CN') {
+    return t('admin.ui.followersCompact', { count: trimOneDecimal(count / 10000) });
+  }
+  return t('admin.ui.followersCompact', { count: trimOneDecimal(count / 1000) });
 }
 </script>
 
@@ -81,7 +93,7 @@ function genderIcon(g: string | undefined): string {
         <div class="member-meta">
           <span v-if="m.location" class="meta-tag">{{ m.location }}</span>
           <span v-if="m.weiboLevel != null" class="meta-tag">Lv.{{ m.weiboLevel }}</span>
-          <span v-if="m.followersCount != null" class="meta-tag">{{ m.followersCount >= 10000 ? $t('admin.ui.tenThousandsFollowers', { count: (m.followersCount / 10000).toFixed(1) }) : $t('admin.ui.followers', { count: m.followersCount }) }}</span>
+          <span v-if="m.followersCount != null" class="meta-tag">{{ formatFollowers(m.followersCount) }}</span>
         </div>
       </div>
     </div>
