@@ -37,6 +37,30 @@ const STEALTH_INIT_SCRIPT = `
 })();
 `;
 
+// tsx/esbuild transpiles this project with `keepNames`, which rewrites every
+// named/assigned function to `__name(fn, 'name')` so `Function.prototype.name`
+// survives. `__name` is a module-local helper. When we hand a function to
+// `page.evaluate()`, Playwright serializes it with `Function.prototype.toString`
+// and re-parses it inside the page realm, where that helper does not exist —
+// throwing `ReferenceError: __name is not defined`. Defining a no-op `__name`
+// on the page's global via an init script lets any evaluated function that
+// references the injected helper resolve cleanly.
+const ESBUILD_HELPER_SHIM = `
+(() => {
+  if (typeof globalThis.__name === 'undefined') {
+    try {
+      Object.defineProperty(globalThis, '__name', {
+        value: (target) => target,
+        configurable: true,
+        writable: true,
+      });
+    } catch {
+      globalThis.__name = (target) => target;
+    }
+  }
+})();
+`;
+
 const CHROME_SINGLETON_FILES = ['SingletonLock', 'SingletonCookie', 'SingletonSocket'];
 const PROFILE_LOCK_RE = /profile appears to be in use|Chrome has locked the profile|process_singleton/i;
 
@@ -259,6 +283,13 @@ async function launchPersistentWeiboContext(
   });
 }
 
+async function applyWeiboInitScripts(ctx: BrowserContext): Promise<void> {
+  // Order matters: the esbuild helper shim must be in place before any evaluated
+  // code that references `__name` runs.
+  await ctx.addInitScript({ content: ESBUILD_HELPER_SHIM });
+  await ctx.addInitScript({ content: STEALTH_INIT_SCRIPT });
+}
+
 export async function launchWeiboContext(
   config: AppConfig,
   profileDir = config.profileDir,
@@ -273,7 +304,7 @@ export async function launchWeiboContext(
   try {
     await recoverChromeProfileLock(profileDir, log, recoveryOptions);
     const ctx = await launchPersistentWeiboContext(profileDir, config, executablePath, userAgent, args);
-    await ctx.addInitScript({ content: STEALTH_INIT_SCRIPT });
+    await applyWeiboInitScripts(ctx);
     log.info('chromium launched');
     return ctx;
   } catch (err) {
@@ -283,7 +314,7 @@ export async function launchWeiboContext(
         log.warn({ profileDir, recovery }, 'retrying chromium launch after profile lock recovery');
         try {
           const ctx = await launchPersistentWeiboContext(profileDir, config, executablePath, userAgent, args);
-          await ctx.addInitScript({ content: STEALTH_INIT_SCRIPT });
+          await applyWeiboInitScripts(ctx);
           log.info('chromium launched');
           return ctx;
         } catch (retryErr) {
