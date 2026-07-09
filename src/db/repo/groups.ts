@@ -245,6 +245,29 @@ export class GroupsRepo {
     return gaps;
   }
 
+  async getOpenGapCounts(accountId?: string): Promise<Array<{ accountId: string; groupId: string; openGapCount: number }>> {
+    const accountFilter = accountId ?? null;
+    const result = await this.db.execute(sql`
+      SELECT account_id AS "accountId", group_id AS "groupId", count(*) AS "openGapCount"
+      FROM (
+        SELECT
+          account_id,
+          group_id,
+          gap_filled_at,
+          row_number() OVER (PARTITION BY account_id, group_id ORDER BY created_at ASC, id ASC) AS rn
+        FROM crawl_sessions
+        WHERE (${accountFilter}::text IS NULL OR account_id = ${accountFilter})
+      ) sessions
+      WHERE rn > 1 AND gap_filled_at IS NULL
+      GROUP BY account_id, group_id
+    `);
+    return result.rows.map((row) => ({
+      accountId: String((row as { accountId?: unknown }).accountId),
+      groupId: String((row as { groupId?: unknown }).groupId),
+      openGapCount: Number((row as { openGapCount?: unknown }).openGapCount || 0),
+    }));
+  }
+
   async getState(accountId: string, groupId: string): Promise<{ newestMid?: string; oldestMid?: string; lastPollAt?: number; lastHistoryAt?: number }> {
     const session = await this.latestSession(accountId, groupId);
     if (!session) return {};

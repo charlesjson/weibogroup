@@ -784,6 +784,18 @@ describe('listGroups', () => {
     await db.close();
   });
 
+  test('getOpenGapCounts reports unsealed gaps after the first session', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.groups.createSession('acc1', 'g1', '500', '100');
+    await db.groups.createSession('acc1', 'g1', '900', '700');
+
+    const gaps = await db.groups.getOpenGapCounts('acc1');
+    assert.deepEqual(gaps, [{ accountId: 'acc1', groupId: 'g1', openGapCount: 1 }]);
+
+    await db.close();
+  });
+
   test('advanceOldestMid only moves the stored cursor toward older messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

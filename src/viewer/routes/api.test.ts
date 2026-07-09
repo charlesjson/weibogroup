@@ -73,6 +73,9 @@ describe('viewer API + OpenAPI', () => {
     const paths = Object.keys(spec.paths);
     assert.ok(paths.includes('/api/v1/accounts'), 'v1 accounts documented');
     assert.ok(paths.includes('/api/v1/messages'), 'v1 messages documented');
+    assert.ok(paths.includes('/api/v1/crawl-status'), 'v1 crawl status documented');
+    assert.ok(paths.includes('/api/v1/messages/timeline'), 'v1 message timeline documented');
+    assert.ok(paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender messages documented');
     assert.ok(paths.some((p) => p.startsWith('/api/accounts')), 'legacy routes documented');
   });
 
@@ -125,6 +128,60 @@ describe('viewer API + OpenAPI', () => {
 
     const legacyRes = await app.inject({ method: 'GET', url: `/api/messages/window?${params}&limit=5` });
     assert.equal(legacyRes.statusCode, 404);
+  });
+
+  test('v1 query helpers expose coverage, sender messages, timeline and crawl status', async () => {
+    await db.accounts.upsertAccount({ accountId: 'api-acc-query', profileDir: '/tmp/api-acc-query' });
+    await db.groups.upsertGroup('api-acc-query', 'api-grp-query', 'API Query Group');
+    await db.messages.upsertMessage({
+      accountId: 'api-acc-query',
+      groupId: 'api-grp-query',
+      messageId: 'api-msg-query-1',
+      messageTime: 1783209600,
+      senderUid: 'api-sender-1',
+      senderName: 'API Sender 1',
+      content: 'alpha deploy question',
+      rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'api-acc-query',
+      groupId: 'api-grp-query',
+      messageId: 'api-msg-query-2',
+      messageTime: 1783296000,
+      senderUid: 'api-sender-2',
+      senderName: 'API Sender 2',
+      content: 'beta operations note',
+      rawJson: {},
+    });
+
+    const groupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
+    assert.equal(groupsRes.statusCode, 200);
+    const group = groupsRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
+    assert.ok(group);
+    assert.equal(group.hasOpenGap, false);
+    assert.equal(group.openGapCount, 0);
+    assert.equal(Number(group.messageCount), 2);
+
+    const senderRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/users/api-sender-1/messages?accountId=api-acc-query&groupId=api-grp-query&limit=10',
+    });
+    assert.equal(senderRes.statusCode, 200);
+    assert.deepEqual(senderRes.json().messages.map((message: Record<string, unknown>) => message.messageId), ['api-msg-query-1']);
+
+    const timelineRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages/timeline?accountId=api-acc-query&groupId=api-grp-query&q=alpha&from=2026-07-05&to=2026-07-05',
+    });
+    assert.equal(timelineRes.statusCode, 200);
+    assert.deepEqual(timelineRes.json().buckets, [{ label: '2026-07-05', count: 1 }]);
+
+    const statusRes = await app.inject({ method: 'GET', url: '/api/v1/crawl-status' });
+    assert.equal(statusRes.statusCode, 200);
+    assert.ok(Array.isArray(statusRes.json().accounts));
+    const statusGroup = statusRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
+    assert.ok(statusGroup);
+    assert.equal(statusGroup.hasOpenGap, false);
   });
 
   test('GET /api/v1/analytics/export?format=json returns JSON', async () => {

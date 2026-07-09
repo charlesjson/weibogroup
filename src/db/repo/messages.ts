@@ -610,6 +610,7 @@ export class MessagesRepo {
     period: 'daily' | 'weekly' | 'monthly',
     accountId?: string,
     groupId?: string,
+    opts: { senderUid?: string; search?: string; fromTs?: number; toTs?: number } = {},
   ): Promise<Array<{ label: string; count: number }>> {
     const bucket = period === 'daily'
       ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
@@ -620,6 +621,31 @@ export class MessagesRepo {
     const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
+    if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
+    if (opts.fromTs != null) conditions.push(gte(messages.messageTime, opts.fromTs));
+    if (opts.toTs != null) conditions.push(lte(messages.messageTime, opts.toTs));
+    if (opts.search?.trim()) {
+      const parsed = parseSearchQuery(opts.search);
+      for (const senderTerm of parsed.senderTerms) {
+        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
+        const senderSubq = this.db
+          .select({ uid: users.uid })
+          .from(users)
+          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
+        conditions.push(or(
+          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
+          inArray(messages.senderUid, senderSubq),
+        ));
+      }
+      for (const textTerm of parsed.textTerms) {
+        const textPattern = `%${escapeLikePattern(textTerm)}%`;
+        conditions.push(or(
+          sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
+          sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
+        ));
+      }
+    }
     const rows = await this.db
       .select({ label: bucket, count: cnt })
       .from(messages)
