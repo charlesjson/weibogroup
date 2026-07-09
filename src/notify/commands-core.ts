@@ -1,6 +1,7 @@
 import type { ChatDatabase } from '../db/index.js';
 import type { PermissionLevel } from '../db/repo/whitelist.js';
 import { canOwn, canRead, canWrite } from './auth.js';
+import { isRuleMatchType, ruleKeywordsError, splitList } from './rule-intake.js';
 
 export interface CommandScope {
   platform: string;
@@ -31,10 +32,6 @@ function requireWrite(scope: CommandScope): string | undefined {
 
 function requireOwner(scope: CommandScope): string | undefined {
   return canOwn(scope.actorLevel) ? undefined : '⛔ 权限不足：需要 owner 权限';
-}
-
-function splitList(raw: string): string[] {
-  return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
 }
 
 function display(value: unknown): string {
@@ -171,8 +168,14 @@ export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   const previous = (rule as unknown as Record<string, unknown>)[column];
   if (column === 'keywords' || column === 'sourceAccounts' || column === 'sourceGroups' || column === 'sourceSenderUids' || column === 'sourceSenderNames') {
     patch[column] = splitList(value);
+    if (column === 'keywords') {
+      const error = ruleKeywordsError(patch[column] as string[], rule.matchType);
+      if (error) return '⚠️ ' + error;
+    }
   } else if (column === 'matchType') {
-    if (!['contains', 'exact', 'regex'].includes(value)) return '⚠️ matchtype 只能是 contains / exact / regex';
+    if (!isRuleMatchType(value)) return '⚠️ matchtype 只能是 contains / exact / regex';
+    const error = ruleKeywordsError(rule.keywords, value);
+    if (error) return '⚠️ ' + error;
     patch[column] = value;
   } else {
     patch[column] = value;

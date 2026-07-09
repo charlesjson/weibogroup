@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { buildOverview, successRate } from '../../notify/stats.js';
-import { normalizeIngestSources, type IngestSource } from '../../notify/ingest-sources.js';
+import type { IngestSource } from '../../notify/ingest-sources.js';
+import { normalizeRuleDraft, parseRuleDraft, parseRulePatch, splitList } from '../../notify/rule-intake.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
 import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
 import { toProxyConfig } from '../../services/telegram/proxy.js';
@@ -41,12 +42,6 @@ function intQuery(value: unknown): number | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-function normalizeStringArray(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
-  if (typeof value === 'string') return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
-  return [];
 }
 
 interface RuleImportRowInput {
@@ -114,8 +109,11 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
     const channelConfigId = Number(row.channelConfigId ?? row.channelId ?? 0);
     const requestedTargetId = Number(row.targetId ?? 0);
     const chatId = String(row.chatId || '').trim();
-    const keywords = normalizeStringArray(row.keywords);
-    const matchType = String(row.matchType || 'contains');
+    // Field validation is the intake module's job; this function only owns row
+    // addressing (platform / channel / target resolution). Invalid rows still
+    // render a lenient draft so the preview table has values to show.
+    const parsed = parseRuleDraft(row as Record<string, unknown>, { requireKeywords: true });
+    const draft = parsed.ok ? parsed.value : normalizeRuleDraft(row as Record<string, unknown>);
     const result = {
       index,
       ok: false,
@@ -123,25 +121,23 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
       channelConfigId,
       chatId,
       targetId: requestedTargetId > 0 ? requestedTargetId : undefined,
-      name: String(row.name || '').trim(),
-      keywords,
-      matchType,
-      sourceAccounts: normalizeStringArray(row.sourceAccounts),
-      sourceGroups: normalizeStringArray(row.sourceGroups),
-      sourceSenderUids: normalizeStringArray(row.sourceSenderUids),
-      sourceSenderNames: normalizeStringArray(row.sourceSenderNames),
-      ingestSources: normalizeIngestSources(row.ingestSources),
-      template: String(row.template || ''),
-      pushStrategy: typeof row.pushStrategy === 'object' && row.pushStrategy ? row.pushStrategy as Record<string, unknown> : {},
-      enabled: row.enabled !== false && row.enabled !== 0 && row.enabled !== '0',
+      name: draft.name,
+      keywords: draft.keywords,
+      matchType: draft.matchType as string,
+      sourceAccounts: draft.sourceAccounts,
+      sourceGroups: draft.sourceGroups,
+      sourceSenderUids: draft.sourceSenderUids,
+      sourceSenderNames: draft.sourceSenderNames,
+      ingestSources: draft.ingestSources,
+      template: draft.template,
+      pushStrategy: draft.pushStrategy,
+      enabled: draft.enabled,
       error: undefined as string | undefined,
     };
     if (!['telegram', 'discord'].includes(platform)) result.error = '不支持的平台';
     else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0) result.error = '缺少 channelConfigId';
     else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
-    else if (keywords.length === 0) result.error = '至少需要一个关键词';
-    else if (!['contains', 'exact', 'regex'].includes(matchType)) result.error = 'matchType 只能是 contains / exact / regex';
-    else if (result.ingestSources.length === 0) result.error = '至少需要选择一个消息来源';
+    else if (!parsed.ok) result.error = parsed.error;
     if (!result.error && !result.targetId) {
       const targets = await context.db.targets.listTargets({ platform, channelConfigId, q: chatId });
       const target = targets.find((entry) => entry.chatId === chatId);
@@ -356,8 +352,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
 
   app.post('/api/admin/targets/parse', async (request) => {
     const body = request.body as Record<string, unknown>;
-    if (String(body.platform || 'telegram') === 'discord') return resolveDiscordTargets(normalizeStringArray(body.lines));
-    const lines = normalizeStringArray((request.body as Record<string, unknown>).lines);
+    if (String(body.platform || 'telegram') === 'discord') return resolveDiscordTargets(splitList(body.lines));
+    const lines = splitList((request.body as Record<string, unknown>).lines);
     return resolveTargets(lines);
   });
 
@@ -431,43 +427,27 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { rules: await context.db.rules.listRules({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, targetId: q.targetId ? Number(q.targetId) : undefined, enabled: boolQuery(q.enabled), q: q.q ? String(q.q) : undefined, limit: q.limit ? Number(q.limit) : 200 }) };
   });
 
-  app.post('/api/admin/rules', { schema: { body: createRuleBodySchema } }, async (request) => {
+  app.post('/api/admin/rules', { schema: { body: createRuleBodySchema } }, async (request, reply) => {
     const body = request.body as Record<string, unknown>;
+    const parsed = parseRuleDraft(body);
+    if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
     const result = await context.db.rules.createRule({
       platform: String(body.platform || 'telegram'),
       channelConfigId: Number(body.channelConfigId ?? body.channelId),
       targetId: Number(body.targetId),
-      name: body.name !== undefined ? String(body.name) : '',
-      keywords: normalizeStringArray(body.keywords),
-      matchType: body.matchType as any,
-      sourceAccounts: normalizeStringArray(body.sourceAccounts),
-      sourceGroups: normalizeStringArray(body.sourceGroups),
-      sourceSenderUids: normalizeStringArray(body.sourceSenderUids),
-      sourceSenderNames: normalizeStringArray(body.sourceSenderNames),
-      ingestSources: normalizeIngestSources(body.ingestSources),
-      template: body.template !== undefined ? String(body.template) : '',
-      pushStrategy: typeof body.pushStrategy === 'object' && body.pushStrategy ? body.pushStrategy as Record<string, unknown> : {},
-      enabled: body.enabled !== false,
+      ...parsed.value,
       createdBy: 'admin',
     });
     return { ok: true, id: result.id };
   });
 
-  app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } }, body: updateRuleBodySchema } }, async (request) => {
+  app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } }, body: updateRuleBodySchema } }, async (request, reply) => {
     const body = request.body as Record<string, unknown>;
+    const parsed = parseRulePatch(body);
+    if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
     await context.db.rules.updateRule(Number((request.params as Record<string, string>).id), {
       targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
-      name: body.name !== undefined ? String(body.name) : undefined,
-      keywords: body.keywords !== undefined ? normalizeStringArray(body.keywords) : undefined,
-      matchType: body.matchType as any,
-      sourceAccounts: body.sourceAccounts !== undefined ? normalizeStringArray(body.sourceAccounts) : undefined,
-      sourceGroups: body.sourceGroups !== undefined ? normalizeStringArray(body.sourceGroups) : undefined,
-      sourceSenderUids: body.sourceSenderUids !== undefined ? normalizeStringArray(body.sourceSenderUids) : undefined,
-      sourceSenderNames: body.sourceSenderNames !== undefined ? normalizeStringArray(body.sourceSenderNames) : undefined,
-      ingestSources: body.ingestSources !== undefined ? normalizeIngestSources(body.ingestSources, []) : undefined,
-      template: body.template !== undefined ? String(body.template) : undefined,
-      pushStrategy: typeof body.pushStrategy === 'object' && body.pushStrategy ? body.pushStrategy as Record<string, unknown> : undefined,
-      enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+      ...parsed.value,
     });
     return { ok: true };
   });

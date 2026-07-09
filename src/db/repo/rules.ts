@@ -3,7 +3,8 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { monitorRules, pushJobs, pushTargets, ruleHits } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { DEFAULT_RULE_INGEST_SOURCES, INGEST_SOURCES, type IngestSource } from '../../notify/ingest-sources.js';
+import { DEFAULT_RULE_INGEST_SOURCES, type IngestSource } from '../../notify/ingest-sources.js';
+import { ruleConditionError, ruleIngestSourcesError, ruleKeywordsError } from '../../notify/rule-intake.js';
 
 export type MatchType = 'contains' | 'exact' | 'regex';
 
@@ -83,12 +84,11 @@ export interface KeywordStatsRow extends NotifyStatsRow {
   ruleCount: number;
 }
 
+// Final DB invariants — same validation table as the intake surfaces
+// (`notify/rule-intake.ts`); the repo just turns findings into throws.
 function assertRuleKeywords(keywords: string[] | undefined, matchType: string | undefined): void {
-  if (matchType === 'regex') {
-    for (const keyword of keywords ?? []) {
-      if (keyword.length > 200) throw new Error('正则规则不能超过 200 个字符');
-    }
-  }
+  const error = ruleKeywordsError(keywords, matchType);
+  if (error) throw new Error(error);
 }
 
 /**
@@ -97,16 +97,13 @@ function assertRuleKeywords(keywords: string[] | undefined, matchType: string | 
  * believes it monitors, it silently never matches. Reject it at write time.
  */
 function assertRuleHasCondition(keywords: string[], senderUids: string[], senderNames: string[]): void {
-  if (keywords.length === 0 && senderUids.length === 0 && senderNames.length === 0) {
-    throw new Error('关键词与发送者过滤不能同时为空');
-  }
+  const error = ruleConditionError(keywords, senderUids, senderNames);
+  if (error) throw new Error(error);
 }
 
 function assertIngestSources(sources: IngestSource[] | undefined): void {
-  if (sources === undefined) return;
-  if (sources.length === 0) throw new Error('至少需要选择一个消息来源');
-  const allowed = new Set<string>(INGEST_SOURCES);
-  if (sources.some((source) => !allowed.has(source))) throw new Error('包含不支持的消息来源');
+  const error = ruleIngestSourcesError(sources);
+  if (error) throw new Error(error);
 }
 
 function pushJobTimeFilters(filters: {
