@@ -4,6 +4,8 @@ export interface PushDeliveryResult {
   ok: boolean;
   errorCode?: number;
   description?: string;
+  /** Force dead-letter regardless of errorCode (e.g. channel config gone, unparseable payload). */
+  permanent?: boolean;
 }
 
 export function retryDelaySec(attempts: number, errorCode?: number): number {
@@ -28,7 +30,7 @@ export async function applyPushDeliveryResult(db: ChatDatabase, input: {
     await db.rules.markPushJobSent(input.jobId);
     return;
   }
-  if (input.permanent ?? isPermanentDeliveryError(input.result.errorCode)) {
+  if (input.permanent ?? input.result.permanent ?? isPermanentDeliveryError(input.result.errorCode)) {
     await db.rules.markPushJobDead(input.jobId, input.result.description || input.platform + ' ' + (input.result.errorCode || 'permanent failure'));
     await db.activity.log({
       kind: 'delivery',

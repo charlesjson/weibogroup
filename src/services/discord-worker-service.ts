@@ -1,7 +1,7 @@
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { applyPushDeliveryResult } from '../notify/push-worker.js';
+import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import { discordProviderFromRow, type DiscordProvider } from './discord/provider.js';
 
 interface DiscordConfigCacheEntry {
@@ -33,7 +33,6 @@ export async function startDiscordWorker(): Promise<void> {
   const tokenOwners = new Map<string, number>();
   let configCache = new Map<number, DiscordConfigCacheEntry>();
   let shuttingDown = false;
-  let sendLoopRunning = false;
 
   function configFingerprint(row: EnabledDiscordConfigRow): string {
     return JSON.stringify({
@@ -116,66 +115,26 @@ export async function startDiscordWorker(): Promise<void> {
     }
   }
 
-  async function sendPushJob(job: Awaited<ReturnType<ChatDatabase['rules']['claimPushJobs']>>[number]): Promise<void> {
-    const entry = configCache.get(job.channelConfigId);
-    if (!entry) {
-      await db.rules.markPushJobDead(job.id, 'discord config not found or disabled');
-      return;
-    }
-    try {
-      const alert = JSON.parse(job.alertJson) as {
-        matchedKeywords?: string[];
-        senderName?: string;
-        content?: string;
-        groupName?: string;
-        messageTime?: number;
-      };
-      const result = await entry.provider.sendAlert(
+  const deliveryAdapter: AlertDeliveryAdapter = {
+    platform: 'discord',
+    async send(job, alert) {
+      const entry = configCache.get(job.channelConfigId);
+      if (!entry) return { ok: false, permanent: true, description: 'discord config not found or disabled' };
+      return entry.provider.sendAlert(
         { platform: 'discord', channelConfigId: job.channelConfigId, chatId: job.targetChat },
-        {
-          matchedKeywords: alert.matchedKeywords || [],
-          senderName: alert.senderName || '',
-          content: alert.content || '',
-          groupName: alert.groupName || '',
-          messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
-        },
+        alert,
         job.template || undefined,
       );
-      await applyPushDeliveryResult(db, {
-        platform: 'discord',
-        channelConfigId: job.channelConfigId,
-        chatId: job.targetChat,
-        jobId: job.id,
-        attempts: job.attempts,
-        result,
-      });
-    } catch (error) {
-      await applyPushDeliveryResult(db, {
-        platform: 'discord',
-        channelConfigId: job.channelConfigId,
-        chatId: job.targetChat,
-        jobId: job.id,
-        attempts: job.attempts,
-        result: { ok: false, description: error instanceof Error ? error.message : String(error) },
-      });
-    }
-  }
+    },
+  };
 
-  async function runSendLoop(final = false): Promise<void> {
-    if (sendLoopRunning || (shuttingDown && !final)) return;
-    sendLoopRunning = true;
-    try {
-      await refreshConfigCache();
-      const pushJobs = await db.rules.claimPushJobs('discord', 50);
-      if (pushJobs.length > 0) log.info({ count: pushJobs.length }, 'discord worker claimed push_jobs');
-      for (const job of pushJobs) {
-        if (shuttingDown && !final) break;
-        await sendPushJob(job);
-      }
-    } finally {
-      sendLoopRunning = false;
-    }
-  }
+  const pump = createPushJobPump({
+    db,
+    adapter: deliveryAdapter,
+    refresh: refreshConfigCache,
+    isShuttingDown: () => shuttingDown,
+    log,
+  });
 
   await refreshClients();
   const pollerRefreshLoop = setInterval(() => {
@@ -184,11 +143,11 @@ export async function startDiscordWorker(): Promise<void> {
     });
   }, 10_000);
   const sendLoop = setInterval(() => {
-    runSendLoop().catch((error) => {
+    pump.run().catch((error) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'discord worker send loop failed');
     });
   }, 2_000);
-  await runSendLoop();
+  await pump.run();
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -196,8 +155,8 @@ export async function startDiscordWorker(): Promise<void> {
     clearInterval(sendLoop);
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'discord worker shutting down');
-    while (sendLoopRunning) await new Promise((r) => setTimeout(r, 100));
-    await runSendLoop(true).catch(() => undefined);
+    while (pump.isRunning()) await new Promise((r) => setTimeout(r, 100));
+    await pump.run(true).catch(() => undefined);
     for (const [configId] of clients) await stopClient(configId);
     await db.close();
     process.exit(0);

@@ -4,7 +4,7 @@ import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { getPermission, normalizeAuthCode } from '../notify/auth.js';
 import { botLocale, botText, type BotTextKey } from '../notify/bot-i18n.js';
-import { retryDelaySec } from '../notify/push-worker.js';
+import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import {
   cmdAddRuleCore,
   cmdDelRuleCore,
@@ -99,7 +99,6 @@ export async function startTelegramWorker(): Promise<void> {
   const tokenOwners = new Map<string, number>();
   let botCache = new Map<number, BotCacheEntry>();
   let shuttingDown = false;
-  let sendLoopRunning = false;
 
   function botFingerprint(bot: EnabledTelegramBotRow): string {
     return JSON.stringify({
@@ -436,85 +435,42 @@ export async function startTelegramWorker(): Promise<void> {
     }
   }
 
-  async function sendPushJob(job: Awaited<ReturnType<ChatDatabase['rules']['claimPushJobs']>>[number]): Promise<void> {
-    const bot = botCache.get(job.channelConfigId);
-    if (!bot) {
-      await db.rules.markPushJobDead(job.id, 'bot not found or disabled');
-      return;
-    }
-    try {
-      const alert = JSON.parse(job.alertJson) as {
-        matchedKeywords?: string[];
-        senderName?: string;
-        content?: string;
-        groupName?: string;
-        messageTime?: number;
-      };
-      const result = await sendTelegramAlert(
+  const deliveryAdapter: AlertDeliveryAdapter = {
+    platform: 'telegram',
+    async send(job, alert) {
+      const bot = botCache.get(job.channelConfigId);
+      if (!bot) return { ok: false, permanent: true, description: 'bot not found or disabled' };
+      return sendTelegramAlert(
         bot.botToken,
         job.targetChat,
-        {
-          matchedKeywords: alert.matchedKeywords || [],
-          senderName: alert.senderName || '',
-          content: alert.content || '',
-          groupName: alert.groupName || '',
-          messageTime: alert.messageTime ?? Math.floor(Date.now() / 1000),
-        },
+        alert,
         bot.proxy,
         job.template || undefined,
         { botLabel: bot.label, target: job.targetChat, messageId: 'push-job-' + job.id },
         bot.apiRoot,
       );
-      if (result.ok) {
-        await db.rules.markPushJobSent(job.id);
-        try {
-          const metadata = await fetchTelegramChatMetadata(bot.botToken, job.targetChat, bot.proxy, bot.apiRoot);
-          await db.targets.backfillTelegramTargetMetadata({
-            channelConfigId: job.channelConfigId,
-            chatId: job.targetChat,
-            chatType: metadata.chatType,
-            displayName: metadata.displayName,
-            username: metadata.username,
-          });
-        } catch (metadataError) {
-          log.warn({
-            err: metadataError instanceof Error ? metadataError.message : String(metadataError),
-            botId: bot.id,
-            target: job.targetChat,
-          }, 'telegram target metadata backfill failed');
-        }
-        return;
-      }
-      if (result.errorCode === 400 || result.errorCode === 401 || result.errorCode === 403) {
-        await db.rules.markPushJobDead(job.id, result.description || 'telegram ' + result.errorCode);
-        await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.dead', detailJson: { jobId: job.id, errorCode: result.errorCode } });
-        return;
-      }
-      const delay = retryDelaySec(job.attempts, result.errorCode);
-      await db.rules.markPushJobFailed(job.id, result.description || 'telegram send failed', delay);
-      await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.failed', detailJson: { jobId: job.id, retryInSec: delay, errorCode: result.errorCode } });
-    } catch (error) {
-      const delay = retryDelaySec(job.attempts);
-      await db.rules.markPushJobFailed(job.id, error instanceof Error ? error.message : String(error), delay);
-      await db.activity.log({ kind: 'delivery', platform: 'telegram', channelConfigId: job.channelConfigId, chatId: job.targetChat, action: 'push.failed', detailJson: { jobId: job.id, retryInSec: delay } });
-    }
-  }
+    },
+    async onSent(job) {
+      const bot = botCache.get(job.channelConfigId);
+      if (!bot) return;
+      const metadata = await fetchTelegramChatMetadata(bot.botToken, job.targetChat, bot.proxy, bot.apiRoot);
+      await db.targets.backfillTelegramTargetMetadata({
+        channelConfigId: job.channelConfigId,
+        chatId: job.targetChat,
+        chatType: metadata.chatType,
+        displayName: metadata.displayName,
+        username: metadata.username,
+      });
+    },
+  };
 
-  async function runSendLoop(final = false): Promise<void> {
-    if (sendLoopRunning || (shuttingDown && !final)) return;
-    sendLoopRunning = true;
-    try {
-      await refreshBotCache();
-      const pushJobs = await db.rules.claimPushJobs('telegram', 50);
-      if (pushJobs.length > 0) log.info({ count: pushJobs.length }, 'telegram worker claimed push_jobs');
-      for (const job of pushJobs) {
-        if (shuttingDown && !final) break;
-        await sendPushJob(job);
-      }
-    } finally {
-      sendLoopRunning = false;
-    }
-  }
+  const pump = createPushJobPump({
+    db,
+    adapter: deliveryAdapter,
+    refresh: refreshBotCache,
+    isShuttingDown: () => shuttingDown,
+    log,
+  });
 
   // Command polling depends on Telegram getMe/getUpdates and can be slow or
   // unavailable. It must not block the durable outbound push queue.
@@ -529,12 +485,12 @@ export async function startTelegramWorker(): Promise<void> {
   }, 10_000);
 
   const sendLoop = setInterval(() => {
-    runSendLoop().catch((error) => {
+    pump.run().catch((error) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker send loop failed');
     });
   }, 2_000);
 
-  await runSendLoop();
+  await pump.run();
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -542,9 +498,9 @@ export async function startTelegramWorker(): Promise<void> {
     clearInterval(sendLoop);
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'telegram worker shutting down');
-    while (sendLoopRunning) await new Promise((r) => setTimeout(r, 100));
+    while (pump.isRunning()) await new Promise((r) => setTimeout(r, 100));
     try {
-      await runSendLoop(true);
+      await pump.run(true);
     } catch {
       // ignore final drain errors
     }
