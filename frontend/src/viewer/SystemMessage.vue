@@ -3,10 +3,18 @@ import { formatTime } from '../utils/format';
 import type { Message } from '../types';
 
 defineProps<{ message: Message; highlighted?: boolean }>();
+const emit = defineEmits<{
+  (e: 'context-menu', event: MouseEvent, message: Message): void;
+}>();
 </script>
 
 <template>
-  <article :id="`message-${message.messageId}`" class="system-message" :class="{ 'message-highlight': highlighted }">
+  <article
+    :id="`message-${message.messageId}`"
+    class="system-message"
+    :class="{ 'message-highlight': highlighted }"
+    @contextmenu.prevent="emit('context-menu', $event, message)"
+  >
     <div class="system-notice">
       <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
       <span class="message-time">{{ formatTime(message.messageTime) }}</span>

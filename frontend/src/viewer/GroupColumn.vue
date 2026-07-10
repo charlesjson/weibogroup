@@ -1,12 +1,59 @@
 <script setup lang="ts">
+import { ref } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Group } from '../types';
 
-defineProps<{ groups: Group[]; activeGroupId: string | null }>();
+const props = defineProps<{ groups: Group[]; activeGroupId: string | null }>();
 const emit = defineEmits<{
   (e: 'select', groupId: string): void;
   (e: 'set-tracked', groupId: string, tracked: boolean): void;
+  (e: 'reorder', groupIds: string[]): void;
+  (e: 'context-menu', event: MouseEvent, group: Group): void;
 }>();
+
+const draggedGroupId = ref<string | null>(null);
+const dropTarget = ref<{ groupId: string; position: 'before' | 'after' } | null>(null);
+
+function onDragStart(event: DragEvent, groupId: string): void {
+  draggedGroupId.value = groupId;
+  dropTarget.value = null;
+  event.dataTransfer?.setData('text/plain', groupId);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function onDragOver(event: DragEvent, groupId: string): void {
+  const dragged = draggedGroupId.value;
+  if (!dragged || dragged === groupId) return;
+  const row = event.currentTarget as HTMLElement | null;
+  const rect = row?.getBoundingClientRect();
+  const position = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+  dropTarget.value = { groupId, position };
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function onDrop(groupId: string): void {
+  const dragged = draggedGroupId.value;
+  const target = dropTarget.value;
+  draggedGroupId.value = null;
+  dropTarget.value = null;
+  if (!dragged || dragged === groupId) return;
+
+  const groupIds = props.groups.map((group) => group.groupId);
+  const sourceIndex = groupIds.indexOf(dragged);
+  if (sourceIndex < 0) return;
+  groupIds.splice(sourceIndex, 1);
+
+  const targetIndex = groupIds.indexOf(groupId);
+  if (targetIndex < 0) return;
+  const insertIndex = target?.position === 'after' ? targetIndex + 1 : targetIndex;
+  groupIds.splice(insertIndex, 0, dragged);
+  emit('reorder', groupIds);
+}
+
+function onDragEnd(): void {
+  draggedGroupId.value = null;
+  dropTarget.value = null;
+}
 </script>
 
 <template>
@@ -14,7 +61,22 @@ const emit = defineEmits<{
     <div class="panel-title">{{ $t('viewer.groups') }}</div>
     <div class="group-list">
       <div v-if="!groups.length" class="empty-state compact-empty">{{ $t('viewer.noSyncedGroups') }}</div>
-      <div v-for="group in groups" :key="group.groupId" class="group-row">
+      <div
+        v-for="group in groups"
+        :key="group.groupId"
+        class="group-row"
+        :class="{
+          dragging: draggedGroupId === group.groupId,
+          'drop-before': dropTarget?.groupId === group.groupId && dropTarget.position === 'before',
+          'drop-after': dropTarget?.groupId === group.groupId && dropTarget.position === 'after',
+        }"
+        draggable="true"
+        @dragstart="onDragStart($event, group.groupId)"
+        @dragover.prevent="onDragOver($event, group.groupId)"
+        @drop.prevent="onDrop(group.groupId)"
+        @dragend="onDragEnd"
+        @contextmenu.prevent="emit('context-menu', $event, group)"
+      >
         <button
           type="button"
           class="group-button"
@@ -70,12 +132,39 @@ const emit = defineEmits<{
 /* Hairline-separated rows; the active row is marked with a cinnabar inset bar
    and lifts to the panel color — no rounded pills. */
 .group-row {
+  position: relative;
   display: grid;
   grid-template-columns: 1fr 30px;
   gap: 4px;
   align-items: center;
   padding-right: 8px;
   border-top: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
+  cursor: grab;
+}
+
+.group-row.dragging {
+  cursor: grabbing;
+  opacity: 0.52;
+}
+
+.group-row.drop-before::before,
+.group-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 8px;
+  z-index: 2;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent);
+}
+
+.group-row.drop-before::before {
+  top: -1px;
+}
+
+.group-row.drop-after::after {
+  bottom: -1px;
 }
 
 .group-button {

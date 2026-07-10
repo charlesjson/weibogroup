@@ -23,6 +23,14 @@ export async function setGroupTracked(accountId: string, groupId: string, tracke
   });
 }
 
+export async function saveGroupOrder(accountId: string, groupIds: string[]): Promise<void> {
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/groups/order`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ groupIds }),
+  });
+}
+
 /** Deletes collected messages for a whole account, or one group when given. */
 export async function deleteAccountMessages(accountId: string, groupId?: string | null): Promise<void> {
   const base = `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;

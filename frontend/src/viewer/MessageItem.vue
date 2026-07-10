@@ -7,7 +7,10 @@ import AssetRenderer from './AssetRenderer.vue';
 import type { Message } from '../types';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
-const emit = defineEmits<{ (e: 'anchor-click', message: Message): void }>();
+const emit = defineEmits<{
+  (e: 'anchor-click', message: Message): void;
+  (e: 'context-menu', event: MouseEvent, message: Message): void;
+}>();
 
 const showRecalled = computed(() => Boolean(props.message.isRecalled));
 
@@ -43,7 +46,12 @@ const contentSegments = computed<ContentSegment[]>(() => {
 </script>
 
 <template>
-  <article :id="`message-${message.messageId}`" class="message" :class="{ 'message-highlight': highlighted }">
+  <article
+    :id="`message-${message.messageId}`"
+    class="message"
+    :class="{ 'message-highlight': highlighted }"
+    @contextmenu.prevent="emit('context-menu', $event, message)"
+  >
     <img
       class="avatar"
       loading="lazy"

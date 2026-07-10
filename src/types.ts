@@ -79,6 +79,7 @@ export interface ApiGroup {
   groupId: string;
   name: string;
   tracked?: number | boolean;
+  displayOrder?: number;
   active?: boolean;
   messageCount?: number;
   lastMessageTime?: number;

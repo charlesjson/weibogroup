@@ -67,6 +67,26 @@ export class GroupsRepo {
       .execute();
   }
 
+  async setGroupOrder(accountId: string, orderedGroupIds: string[]): Promise<void> {
+    const uniqueGroupIds = Array.from(new Set(orderedGroupIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueGroupIds.length === 0) return;
+
+    const orderedRows = sql.join(
+      uniqueGroupIds.map((groupId, index) => sql`(${accountId}, ${groupId}, ${index})`),
+      sql`, `,
+    );
+
+    await this.db.execute(sql`
+      UPDATE groups AS g
+      SET display_order = ordered.display_order::int,
+          updated_at = ${nowEpochSql}
+      FROM (VALUES ${orderedRows}) AS ordered(account_id, group_id, display_order)
+      WHERE g.account_id = ordered.account_id
+        AND g.group_id = ordered.group_id
+        AND g.account_id = ${accountId}
+    `);
+  }
+
   async listGroups(accountId?: string): Promise<Array<Record<string, unknown>>> {
     const latestSessionSq = this.db
       .select({
@@ -84,6 +104,7 @@ export class GroupsRepo {
         groupId: groups.groupId,
         name: groups.name,
         tracked: groups.tracked,
+        displayOrder: groups.displayOrder,
         messageCount: sql<number>`count(${messages.messageId})`,
         firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
@@ -104,11 +125,11 @@ export class GroupsRepo {
       .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
       .where(accountId ? eq(groups.accountId, accountId) : undefined)
       .groupBy(
-        groups.accountId, groups.groupId, groups.name, groups.tracked,
+        groups.accountId, groups.groupId, groups.name, groups.tracked, groups.displayOrder,
         crawlSessions.sessionNewest, crawlSessions.sessionOldest,
         crawlSessions.lastPollAt, crawlSessions.gapFilledAt,
       )
-      .orderBy(asc(groups.name))
+      .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
       .execute() as Promise<Array<Record<string, unknown>>>;
   }
 
@@ -152,7 +173,7 @@ export class GroupsRepo {
       .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
       .from(groups)
       .where(and(eq(groups.accountId, accountId), eq(groups.tracked, 1)))
-      .orderBy(asc(groups.name))
+      .orderBy(sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
       .execute();
   }
 

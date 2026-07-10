@@ -73,6 +73,7 @@ export const groups = pgTable(
     groupId: text('group_id').notNull(),
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
+    displayOrder: integer('display_order'),
     rawJson: jsonb('raw_json'),
     updatedAt: integer('updated_at').notNull(),
   },

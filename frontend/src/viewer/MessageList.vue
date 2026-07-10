@@ -15,6 +15,7 @@ const emit = defineEmits<{
   (e: 'load-older'): void;
   (e: 'load-newer'): void;
   (e: 'anchor-click', message: Message): void;
+  (e: 'context-menu', event: MouseEvent, message: Message): void;
   (e: 'focus-consumed'): void;
 }>();
 
@@ -167,12 +168,14 @@ defineExpose({ captureSnapshot, stickToBottom });
           v-if="isSystemMessage(msg)"
           :message="msg"
           :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
+          @context-menu="(event, message) => emit('context-menu', event, message)"
         />
         <MessageItem
           v-else
           :message="msg"
           :highlighted="focusMessageId != null && focusMessageId === String(msg.messageId)"
           @anchor-click="emit('anchor-click', $event)"
+          @context-menu="(event, message) => emit('context-menu', event, message)"
         />
       </template>
     </div>

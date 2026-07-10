@@ -111,6 +111,25 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(Array.isArray(res.json().messages));
   });
 
+  test('PATCH /api/admin/accounts/:accountId/groups/order persists group order', async () => {
+    await db.accounts.upsertAccount({ accountId: 'api-acc-order', profileDir: '/tmp/api-acc-order' });
+    await db.groups.upsertGroup('api-acc-order', 'g-beta', 'Beta');
+    await db.groups.upsertGroup('api-acc-order', 'g-alpha', 'Alpha');
+    await db.groups.upsertGroup('api-acc-order', 'g-gamma', 'Gamma');
+
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/accounts/api-acc-order/groups/order',
+      headers: { 'content-type': 'application/json' },
+      payload: { groupIds: ['g-gamma', 'g-alpha', 'g-beta'] },
+    });
+    assert.equal(saved.statusCode, 200);
+
+    const listed = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-order' });
+    assert.equal(listed.statusCode, 200);
+    assert.deepEqual(listed.json().groups.map((group: Record<string, unknown>) => group.groupId), ['g-gamma', 'g-alpha', 'g-beta']);
+  });
+
   test('v1 message window and jump replace legacy message routes', async () => {
     await db.accounts.upsertAccount({ accountId: 'api-acc-window', profileDir: '/tmp/api-acc-window' });
     await db.groups.upsertGroup('api-acc-window', 'api-grp-window', 'API Window Group');

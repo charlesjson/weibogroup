@@ -6,17 +6,18 @@ import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
+import ContextMenu from './ContextMenu.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
-import { readUrlState, syncUrlToState } from '../composables/useUrlState';
+import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import { jumpToMessage } from '../api/messages';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
-const { groups, loadGroups, setTracked } = useGroups();
+const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
 const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
 const { t } = useI18n({ useScope: 'global' });
@@ -31,6 +32,15 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
+
+interface ContextMenuAction {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  action: () => void | Promise<void>;
+}
+
+const contextMenu = ref<{ x: number; y: number; items: ContextMenuAction[] } | null>(null);
 
 const activeAccount = computed<Account | undefined>(() => accounts.value.find((a) => a.accountId === activeAccountId.value));
 const activeGroup = computed<Group | undefined>(() => groups.value.find((g) => g.groupId === activeGroupId.value));
@@ -97,6 +107,21 @@ async function onSetTracked(groupId: string, tracked: boolean): Promise<void> {
     activeGroupId.value = savedGroupId;
   }
   await loadMessages();
+}
+
+async function onReorderGroups(groupIds: string[]): Promise<void> {
+  const accountId = activeAccountId.value;
+  if (!accountId) return;
+  const selectedGroupId = activeGroupId.value;
+  try {
+    await reorderGroups(accountId, groupIds);
+    if (selectedGroupId && groups.value.some((group) => group.groupId === selectedGroupId)) {
+      activeGroupId.value = selectedGroupId;
+    }
+    syncToUrl();
+  } catch (error) {
+    setHint(t('viewer.groupOrderFailed', { error: error instanceof Error ? error.message : String(error) }));
+  }
 }
 
 async function onLoadOlder(): Promise<void> {
@@ -198,6 +223,77 @@ function onFocusConsumed(): void {
   syncToUrl();
 }
 
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  document.body.appendChild(textarea);
+  textarea.select();
+  document.execCommand('copy');
+  document.body.removeChild(textarea);
+}
+
+function openContextMenu(event: MouseEvent, items: ContextMenuAction[]): void {
+  contextMenu.value = { x: event.clientX, y: event.clientY, items };
+}
+
+function closeContextMenu(): void {
+  contextMenu.value = null;
+}
+
+function onContextMenuSelect(id: string): void {
+  const menu = contextMenu.value;
+  const item = menu?.items.find((candidate) => candidate.id === id);
+  closeContextMenu();
+  if (!item || item.disabled) return;
+  Promise.resolve(item.action()).catch((error) => {
+    setHint(error instanceof Error ? error.message : String(error));
+  });
+}
+
+function onGroupContextMenu(event: MouseEvent, group: Group): void {
+  const tracked = Boolean(Number(group.tracked));
+  openContextMenu(event, [
+    { id: 'open-group', label: t('viewer.openGroup'), action: () => selectGroup(group.groupId) },
+    {
+      id: 'toggle-tracked',
+      label: tracked ? t('viewer.stopTracking') : t('viewer.startTracking'),
+      action: () => onSetTracked(group.groupId, !tracked),
+    },
+    { id: 'copy-group-name', label: t('viewer.copyGroupName'), action: () => copyText(group.name) },
+    { id: 'copy-group-id', label: t('viewer.copyGroupId'), action: () => copyText(group.groupId) },
+  ]);
+}
+
+function onMessageContextMenu(event: MouseEvent, message: Message): void {
+  openContextMenu(event, [
+    {
+      id: 'copy-message-text',
+      label: t('viewer.copyMessageText'),
+      disabled: !message.content,
+      action: () => copyText(message.content ?? ''),
+    },
+    { id: 'copy-message-id', label: t('viewer.copyMessageId'), action: () => copyText(String(message.messageId)) },
+    {
+      id: 'copy-sender-id',
+      label: t('viewer.copySenderId'),
+      disabled: !message.senderUid,
+      action: () => copyText(message.senderUid ?? ''),
+    },
+    {
+      id: 'copy-message-link',
+      label: t('viewer.copyMessageLink'),
+      action: () => copyText(buildMessageUrl(message.accountId, message.groupId, message.messageId)),
+    },
+  ]);
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
   if (!el) return false;
@@ -270,6 +366,14 @@ watchEffect(() => { document.title = t('viewer.title'); });
       <img class="lightbox-img" :src="lightboxUrl" alt="" />
     </div>
   </Teleport>
+  <ContextMenu
+    v-if="contextMenu"
+    :x="contextMenu.x"
+    :y="contextMenu.y"
+    :items="contextMenu.items"
+    @select="onContextMenuSelect"
+    @close="closeContextMenu"
+  />
 
   <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
@@ -296,6 +400,8 @@ watchEffect(() => { document.title = t('viewer.title'); });
           :active-group-id="activeGroupId"
           @select="selectGroup"
           @set-tracked="onSetTracked"
+          @reorder="onReorderGroups"
+          @context-menu="onGroupContextMenu"
         />
         <div class="message-column">
           <MessageList
@@ -307,6 +413,7 @@ watchEffect(() => { document.title = t('viewer.title'); });
             @load-older="onLoadOlder"
             @load-newer="onLoadNewer"
             @anchor-click="onAnchorClick"
+            @context-menu="onMessageContextMenu"
             @focus-consumed="onFocusConsumed"
           />
           <Composer

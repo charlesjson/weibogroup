@@ -898,6 +898,26 @@ describe('listGroups', () => {
     await db.close();
   });
 
+  test('orders groups by saved display order with name fallback', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await db.groups.upsertGroup('acc1', 'g2', 'Beta');
+    await db.groups.upsertGroup('acc1', 'g1', 'Alpha');
+    await db.groups.upsertGroup('acc1', 'g3', 'Gamma');
+
+    assert.deepEqual((await db.groups.listGroups('acc1')).map((group) => group.groupId), ['g1', 'g2', 'g3']);
+
+    await db.groups.setGroupOrder('acc1', ['g3', 'g1', 'g2']);
+    const ordered = await db.groups.listGroups('acc1');
+
+    assert.deepEqual(ordered.map((group) => group.groupId), ['g3', 'g1', 'g2']);
+    assert.deepEqual(ordered.map((group) => Number(group.displayOrder)), [0, 1, 2]);
+
+    await db.groups.upsertGroup('acc1', 'g4', 'Delta');
+    assert.deepEqual((await db.groups.listGroups('acc1')).map((group) => group.groupId), ['g3', 'g1', 'g2', 'g4']);
+    await db.close();
+  });
+
   test('getOpenGapCounts reports unsealed gaps after the first session', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

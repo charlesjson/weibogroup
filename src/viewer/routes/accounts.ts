@@ -70,4 +70,25 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true };
   });
 
+  app.patch('/api/admin/accounts/:accountId/groups/order', {
+    schema: {
+      params: {
+        type: 'object', required: ['accountId'],
+        properties: { accountId: accountIdParam },
+      },
+      body: {
+        type: 'object',
+        required: ['groupIds'],
+        properties: {
+          groupIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
+        },
+      },
+    },
+  }, async (request) => {
+    const { accountId } = request.params as Record<string, string>;
+    const { groupIds } = request.body as { groupIds: string[] };
+    await context.db.groups.setGroupOrder(decodeURIComponent(accountId), groupIds.map(String));
+    return { ok: true };
+  });
+
 }
