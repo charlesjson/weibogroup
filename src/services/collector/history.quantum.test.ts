@@ -54,6 +54,23 @@ describe('runHistoryJobQuantum characterization', () => {
     };
   }
 
+  async function assertNextRunDelay(actual: number | undefined, delaySeconds: number): Promise<void> {
+    assert.notEqual(actual, undefined);
+    const dbNow = await db.groups.currentEpoch();
+    assert.ok(
+      actual! >= dbNow + delaySeconds - 5 && actual! <= dbNow + delaySeconds + 5,
+      `expected nextRunAt ${actual} to be near DB now ${dbNow} + ${delaySeconds}s`,
+    );
+  }
+
+  async function forceHistoryJobDue(jobId: number): Promise<void> {
+    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }).pool;
+    await pool.query(
+      'UPDATE history_jobs SET next_run_at = 0, lease_owner = NULL, lease_expires_at = NULL WHERE id = $1',
+      [jobId],
+    );
+  }
+
   test('claims one page, persists it, and releases the manual job for another quantum', async () => {
     const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
     const gateway = new ScriptedWeiboGateway([
@@ -94,7 +111,7 @@ describe('runHistoryJobQuantum characterization', () => {
       const updated = await db.groups.getHistoryJob(job.id);
       assert.equal(updated?.status, 'running');
       assert.equal(updated?.attempts, 1);
-      assert.equal(updated?.nextRunAt, 1_700_000_010);
+      await assertNextRunDelay(updated?.nextRunAt, 10);
       assert.equal(updated?.error, undefined);
     } finally {
       Date.now = realNow;
@@ -116,7 +133,7 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(updated?.attempts, 0);
       assert.equal(updated?.completionReason, undefined);
       assert.equal(updated?.error, undefined);
-      assert.equal(updated?.nextRunAt, 1_700_000_300);
+      await assertNextRunDelay(updated?.nextRunAt, 300);
       assert.equal(updated?.leaseOwner, undefined);
     } finally {
       Date.now = realNow;
@@ -148,6 +165,7 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal((await db.groups.getHistoryJob(authJob.id))?.status, 'running');
 
       assert.equal(governor.recordProbeResult(true), 'degraded');
+      await forceHistoryJobDue(authJob.id);
       nowMs += 301_000;
       assert.equal(await runHistoryJobQuantum({ ...ctx(pausedGateway), governor }), 'processed');
       assert.equal(pausedGateway.requests.length, 1);
@@ -175,7 +193,8 @@ describe('runHistoryJobQuantum characterization', () => {
         new Error('boom-5'),
       ]);
 
-      for (const now of timeline) {
+      for (const [index, now] of timeline.entries()) {
+        if (index > 0) await forceHistoryJobDue(job.id);
         Date.now = () => now;
         await runHistoryJobQuantum(ctx(gateway));
       }
@@ -276,8 +295,38 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(updated?.status, 'running');
       assert.equal(updated?.attempts, 0);
       assert.equal(updated?.cursorMid, '200');
-      assert.equal(updated?.nextRunAt, 1_700_000_003);
+      await assertNextRunDelay(updated?.nextRunAt, 3);
       assert.equal(updated?.leaseOwner, undefined);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('history scheduling uses database time when process wall clock jumps forward', async () => {
+    const realNow = Date.now;
+    Date.now = () => 10_000_000_000_000;
+    try {
+      await db.groups.createSession(account.id, 'group-1', '150', '100');
+      await db.groups.createSession(account.id, 'group-1', '300', '250');
+      const [gap] = await db.groups.findGaps(account.id, 'group-1');
+      assert.ok(gap);
+      const job = await db.groups.enqueueCatchupJob({
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: gap.cursorMid,
+        targetMid: gap.targetMid,
+        sessionId: gap.sessionId,
+        requestCount: 20,
+      });
+      const gateway = new ScriptedWeiboGateway([
+        { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
+      ]);
+
+      await runHistoryJobQuantum({ ...ctx(gateway), catchupIntervalMsRange: [3000, 3000] });
+
+      const updated = await db.groups.getHistoryJob(job.id);
+      await assertNextRunDelay(updated?.nextRunAt, 3);
+      assert.ok(updated?.nextRunAt && updated.nextRunAt < 10_000_000_000 - 3600);
     } finally {
       Date.now = realNow;
     }
@@ -325,7 +374,7 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(completed?.completionReason, 'page-limit');
       const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
       assert.equal(next?.status, 'queued');
-      assert.equal(next?.nextRunAt, 1_700_000_060);
+      await assertNextRunDelay(next?.nextRunAt, 60);
     } finally {
       Date.now = realNow;
     }
@@ -343,7 +392,8 @@ describe('runHistoryJobQuantum characterization', () => {
     try {
       Date.now = () => timeline[0]!;
       const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
-      for (const now of timeline) {
+      for (const [index, now] of timeline.entries()) {
+        if (index > 0) await forceHistoryJobDue(job.id);
         Date.now = () => now;
         await runHistoryJobQuantum({
           ...ctx(new ScriptedWeiboGateway([])),
@@ -359,7 +409,7 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(failed?.completionReason, 'error');
       const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
       assert.equal(next?.status, 'queued');
-      assert.equal(next?.nextRunAt, 1_700_000_214);
+      await assertNextRunDelay(next?.nextRunAt, 60);
     } finally {
       Date.now = realNow;
     }

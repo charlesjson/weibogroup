@@ -62,7 +62,7 @@ export async function persistMessages(
 
   if (live) {
     await db.groups.updateState(group.accountId, group.id, {
-      lastPollAt: Math.floor(Date.now() / 1000),
+      touchLastPollAt: true,
     });
   }
 

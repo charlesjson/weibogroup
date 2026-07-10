@@ -24,6 +24,14 @@ describe('buildMessageExport', () => {
     assert.deepEqual(JSON.parse(String(out.body)), rows);
   });
 
+  test('CSV export formats message time in the configured timezone', () => {
+    const out = buildMessageExport([
+      { messageId: 'tz', messageTime: 1783654242, senderUid: 'u1', senderName: '十月的米兰', content: '积存金？', messageKind: 'user_message' },
+    ], 'csv', 'msgs', 'Asia/Shanghai');
+    assert.match(String(out.body), /2026-07-10 11:30:42/);
+    assert.doesNotMatch(String(out.body), /2026-07-10 03:30:42/);
+  });
+
   test('XLSX export returns a binary buffer', () => {
     const out = buildMessageExport(rows, 'xlsx', 'msgs');
     assert.equal(out.filename, 'msgs.xlsx');

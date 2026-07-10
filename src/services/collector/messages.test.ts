@@ -81,7 +81,7 @@ describe('persistMessages ingest policy characterization', () => {
         'realtime',
         async (tx, result) => {
           if (result.oldestMid) {
-            await tx.groups.advanceOldestMid('acc-policy', 'group-policy', result.oldestMid, { lastHistoryAt: 1_700_000_000 });
+            await tx.groups.advanceOldestMid('acc-policy', 'group-policy', result.oldestMid, { touchLastHistoryAt: true });
           }
           throw new Error('crash after page persist');
         },

@@ -56,6 +56,25 @@ describe('crawler session status and worker heartbeats', () => {
     assert.deepEqual(row?.countersJson, { job: { auth: 1 }, latest: { ok: 2 }, command: {} });
   });
 
+  test('touchLastRealtimeAt writes realtime timestamp from database time', async () => {
+    const before = await db.groups.currentEpoch();
+    await db.heartbeats.upsertHeartbeat({
+      workerKey: 'cfg-realtime-touch',
+      owner: 'host#1',
+      sessionStatus: 'active',
+      breakerState: 'closed',
+      lastBeatAt: 1_700_000_000,
+      lastRealtimeAt: 9_999_999_999,
+      touchLastRealtimeAt: true,
+    });
+    const after = await db.groups.currentEpoch();
+
+    const row = await db.heartbeats.getHeartbeat('cfg-realtime-touch');
+    assert.ok(row?.lastRealtimeAt);
+    assert.ok(row.lastRealtimeAt >= before);
+    assert.ok(row.lastRealtimeAt <= after);
+  });
+
   test('records and consumes external viewer request accounting', async () => {
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_000);
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_001);

@@ -29,6 +29,11 @@ export class GroupsRepo {
     private messagesRepo: MessagesRepo,
   ) {}
 
+  async currentEpoch(): Promise<number> {
+    const result = await this.db.execute(sql`SELECT ${nowEpochSql} AS "nowEpoch"`);
+    return Number((result.rows[0] as { nowEpoch?: unknown } | undefined)?.nowEpoch || 0);
+  }
+
   // ── Groups ─────────────────────────────────────────────────────────────────
 
   async upsertGroup(accountId: string, groupId: string, name: string, rawJson?: unknown, tracked = true): Promise<void> {
@@ -190,13 +195,12 @@ export class GroupsRepo {
   }
 
   async createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): Promise<CrawlSessionRecord> {
-    const now = Math.floor(Date.now() / 1000);
     const prev = await this.latestSession(accountId, groupId);
-    const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? now : null;
+    const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? nowEpochSql : null;
 
     const [inserted] = await this.db
       .insert(crawlSessions)
-      .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: now, updatedAt: now })
+      .values({ accountId, groupId, sessionNewest, sessionOldest, gapFilledAt, createdAt: nowEpochSql, updatedAt: nowEpochSql })
       .returning();
     const session = mapCrawlSessionRow(inserted as unknown as Record<string, unknown>) as CrawlSessionRecord;
     await this.pruneOldSessions(accountId, groupId);
@@ -204,10 +208,9 @@ export class GroupsRepo {
   }
 
   async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(crawlSessions)
-      .set({ sessionOldest, updatedAt: now })
+      .set({ sessionOldest, updatedAt: nowEpochSql })
       .where(eq(crawlSessions.id, sessionId))
       .execute();
   }
@@ -222,10 +225,9 @@ export class GroupsRepo {
   }
 
   async sealGap(sessionId: number): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(crawlSessions)
-      .set({ gapFilledAt: now, updatedAt: now })
+      .set({ gapFilledAt: nowEpochSql, updatedAt: nowEpochSql })
       .where(eq(crawlSessions.id, sessionId))
       .execute();
   }
@@ -291,10 +293,9 @@ export class GroupsRepo {
     accountId: string,
     groupId: string,
     oldestMid: string,
-    patch: { lastHistoryAt?: number } = {},
+    patch: { touchLastHistoryAt?: boolean } = {},
   ): Promise<void> {
     const session = await this.ensureStateSession(accountId, groupId, oldestMid);
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(crawlSessions)
       .set({
@@ -303,8 +304,8 @@ export class GroupsRepo {
           THEN ${oldestMid}
           ELSE ${crawlSessions.sessionOldest}
         END`,
-        ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
-        updatedAt: now,
+        ...(patch.touchLastHistoryAt ? { lastHistoryAt: nowEpochSql } : {}),
+        updatedAt: nowEpochSql,
       })
       .where(eq(crawlSessions.id, session.id))
       .execute();
@@ -312,20 +313,18 @@ export class GroupsRepo {
 
   async resetCrawlCursor(accountId: string, groupId: string, oldestMid?: string): Promise<void> {
     const session = await this.ensureStateSession(accountId, groupId, oldestMid);
-    const now = Math.floor(Date.now() / 1000);
     const resetTo = oldestMid ?? await this.messagesRepo.oldestMessageId(accountId, groupId) ?? session.sessionNewest;
     await this.db
       .update(crawlSessions)
-      .set({ sessionOldest: resetTo, updatedAt: now })
+      .set({ sessionOldest: resetTo, updatedAt: nowEpochSql })
       .where(eq(crawlSessions.id, session.id))
       .execute();
   }
 
-  async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; lastHistoryAt?: number; lastPollAt?: number }): Promise<void> {
+  async updateState(accountId: string, groupId: string, patch: { oldestMid?: string; touchLastHistoryAt?: boolean; touchLastPollAt?: boolean }): Promise<void> {
     const session = await this.ensureStateSession(accountId, groupId, patch.oldestMid);
-    const now = Math.floor(Date.now() / 1000);
 
-    if (patch.oldestMid == null && patch.lastHistoryAt == null && patch.lastPollAt == null) return;
+    if (patch.oldestMid == null && !patch.touchLastHistoryAt && !patch.touchLastPollAt) return;
 
     // `sessionOldest` must only ever move backwards (toward older messages).
     // Doing the comparison in JS (read-modify-write) races with the other
@@ -343,9 +342,9 @@ export class GroupsRepo {
       .update(crawlSessions)
       .set({
         ...(oldestGuard != null ? { sessionOldest: oldestGuard } : {}),
-        ...(patch.lastHistoryAt != null ? { lastHistoryAt: patch.lastHistoryAt } : {}),
-        ...(patch.lastPollAt != null ? { lastPollAt: patch.lastPollAt } : {}),
-        updatedAt: now,
+        ...(patch.touchLastHistoryAt ? { lastHistoryAt: nowEpochSql } : {}),
+        ...(patch.touchLastPollAt ? { lastPollAt: nowEpochSql } : {}),
+        updatedAt: nowEpochSql,
       })
       .where(eq(crawlSessions.id, session.id))
       .execute();
@@ -383,7 +382,6 @@ export class GroupsRepo {
   }
 
   async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
-    const now = Math.floor(Date.now() / 1000);
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'manual');
     if (existing) return existing;
 
@@ -395,7 +393,7 @@ export class GroupsRepo {
       .values({
         accountId, groupId, status: 'queued', jobKind: 'manual', requestCount, requestedPages,
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
-        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
@@ -415,7 +413,6 @@ export class GroupsRepo {
     groupId: string,
     options: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number } = {},
   ): Promise<HistoryJobRecord> {
-    const now = Math.floor(Date.now() / 1000);
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill');
     if (existing) return existing;
 
@@ -431,7 +428,7 @@ export class GroupsRepo {
         requestCount, requestedPages: 0,
         intervalSeconds, durationSeconds,
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
-        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
@@ -462,7 +459,6 @@ export class GroupsRepo {
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'initial-backfill');
     if (existing) return existing;
 
-    const now = Math.floor(Date.now() / 1000);
     const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
     const requestedPages = Math.max(1, Math.min(Math.floor(options.requestedPages ?? 30), 10_000));
     const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 6), 3600));
@@ -474,7 +470,7 @@ export class GroupsRepo {
         requestCount, requestedPages, intervalSeconds,
         fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
         payloadJson: { pageBudget: requestedPages },
-        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
@@ -486,13 +482,15 @@ export class GroupsRepo {
   async enqueueProfileSyncJob(
     accountId: string,
     groupId: string,
-    options: { intervalSeconds?: number; nextRunAt?: number; payloadJson?: unknown } = {},
+    options: { intervalSeconds?: number; nextRunAt?: number; nextRunDelaySeconds?: number; payloadJson?: unknown } = {},
   ): Promise<HistoryJobRecord> {
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
     if (existing) return existing;
 
-    const now = Math.floor(Date.now() / 1000);
     const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 3600), 86_400));
+    const nextRunAt = options.nextRunDelaySeconds != null
+      ? sql<number>`${nowEpochSql} + ${Math.max(0, Math.floor(options.nextRunDelaySeconds))}`
+      : options.nextRunAt ?? nowEpochSql;
     const [inserted] = await this.db
       .insert(historyJobs)
       .values({
@@ -500,8 +498,8 @@ export class GroupsRepo {
         requestCount: 0, requestedPages: 1, intervalSeconds,
         fetchedCount: 0, savedCount: 0, exhausted: 0,
         cursorMid: null, payloadJson: options.payloadJson ?? { intervalSeconds },
-        nextRunAt: options.nextRunAt ?? now,
-        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        nextRunAt,
+        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
@@ -517,7 +515,6 @@ export class GroupsRepo {
     const existing = await this.getActiveCatchupJobForSession(opts.sessionId);
     if (existing) return existing;
 
-    const now = Math.floor(Date.now() / 1000);
     const [inserted] = await this.db
       .insert(historyJobs)
       .values({
@@ -525,7 +522,7 @@ export class GroupsRepo {
         jobKind: 'catchup', requestCount: opts.requestCount, requestedPages: 0,
         fetchedCount: 0, savedCount: 0, exhausted: 0,
         cursorMid: opts.cursorMid, targetMid: opts.targetMid, sessionId: opts.sessionId,
-        error: null, createdAt: now, startedAt: null, finishedAt: null, updatedAt: now,
+        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
       })
       .onConflictDoNothing()
       .returning({ id: historyJobs.id });
@@ -554,25 +551,49 @@ export class GroupsRepo {
    * `canceling` jobs are claimed with top priority so the operator's stop is
    * sealed promptly. Crash recovery is lease expiry — there is no bulk reset.
    */
-  async claimDueHistoryJob(accountId: string, owner: string, leaseSeconds = 120): Promise<HistoryJobRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
+  async claimDueHistoryJob(accountId: string, owner: string, leaseSeconds = 120, futureReclaimGraceSeconds = 3600): Promise<HistoryJobRecord | undefined> {
+    const leaseTtl = Math.max(1, Math.floor(leaseSeconds));
+    const suspiciousLeaseSeconds = Math.max(900, leaseTtl * 10);
+    const suspiciousFutureGraceSeconds = Math.max(3600, Math.floor(futureReclaimGraceSeconds));
     const result = await this.db.execute(sql`
-      UPDATE history_jobs
-      SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
-          started_at = coalesce(started_at, ${now}),
-          lease_owner = ${owner}, lease_expires_at = ${now + Math.max(1, leaseSeconds)},
-          finished_at = NULL, error = NULL, updated_at = ${now}
-      WHERE id = (
-        SELECT id FROM history_jobs
+      WITH clock AS (
+        SELECT ${nowEpochSql} AS now_epoch
+      ), picked AS (
+        SELECT id
+        FROM history_jobs, clock
         WHERE account_id = ${accountId}
           AND status IN ('queued', 'running', 'canceling')
-          AND next_run_at <= ${now}
-          AND (lease_expires_at IS NULL OR lease_expires_at <= ${now} OR lease_owner = ${owner})
+          AND (
+            status = 'canceling'
+            OR next_run_at <= clock.now_epoch
+            OR (
+              status IN ('queued', 'running')
+              AND (status = 'queued' OR lease_owner IS NULL)
+              AND next_run_at > clock.now_epoch + CASE
+                WHEN job_kind = 'catchup' THEN ${suspiciousFutureGraceSeconds}
+                WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ${suspiciousFutureGraceSeconds}
+                ELSE greatest(interval_seconds, 3600) + ${suspiciousFutureGraceSeconds}
+              END
+            )
+          )
+          AND (
+            lease_expires_at IS NULL
+            OR lease_expires_at <= clock.now_epoch
+            OR lease_owner = ${owner}
+            OR lease_expires_at > clock.now_epoch + ${suspiciousLeaseSeconds}
+          )
         ORDER BY
           CASE WHEN status = 'canceling' THEN 0 WHEN job_kind = 'catchup' THEN 1 ELSE 2 END,
           created_at ASC, id ASC
         FOR UPDATE SKIP LOCKED LIMIT 1
       )
+      UPDATE history_jobs
+      SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
+          started_at = coalesce(started_at, clock.now_epoch),
+          lease_owner = ${owner}, lease_expires_at = clock.now_epoch + ${leaseTtl},
+          finished_at = NULL, error = NULL, updated_at = clock.now_epoch
+      FROM clock
+      WHERE id = (SELECT id FROM picked)
       RETURNING id
     `);
     const jobId = (result.rows[0] as { id?: number } | undefined)?.id;
@@ -590,6 +611,7 @@ export class GroupsRepo {
     owner: string,
     patch: {
       nextRunAt: number;
+      nextRunDelaySeconds?: number;
       fetchedCount?: number;
       savedCount?: number;
       pagesDone?: number;
@@ -597,19 +619,21 @@ export class GroupsRepo {
       cursorMid?: string;
     },
   ): Promise<boolean> {
-    const now = Math.floor(Date.now() / 1000);
+    const nextRunAt = patch.nextRunDelaySeconds != null
+      ? sql<number>`${nowEpochSql} + ${Math.max(0, Math.floor(patch.nextRunDelaySeconds))}`
+      : patch.nextRunAt;
     const result = await this.db
       .update(historyJobs)
       .set({
         leaseOwner: null,
         leaseExpiresAt: null,
-        nextRunAt: patch.nextRunAt,
+        nextRunAt,
         ...(patch.fetchedCount !== undefined ? { fetchedCount: patch.fetchedCount } : {}),
         ...(patch.savedCount !== undefined ? { savedCount: patch.savedCount } : {}),
         ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
         ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
         ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
-        updatedAt: now,
+        updatedAt: nowEpochSql,
       })
       .where(and(
         eq(historyJobs.id, id),
@@ -627,7 +651,6 @@ export class GroupsRepo {
       error?: string; pagesDone?: number; completionReason?: HistoryJobCompletionReason;
     },
   ): Promise<HistoryJobRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
     const status = patch.error ? 'failed' : 'succeeded';
     await this.db
       .update(historyJobs)
@@ -637,7 +660,7 @@ export class GroupsRepo {
         ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
         completionReason: patch.completionReason ?? (patch.error ? 'error' : null),
         leaseOwner: null, leaseExpiresAt: null,
-        error: patch.error ?? null, finishedAt: now, updatedAt: now,
+        error: patch.error ?? null, finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
       .where(eq(historyJobs.id, id))
       .execute();
@@ -645,13 +668,12 @@ export class GroupsRepo {
   }
 
   async failHistoryJob(id: number, error: string): Promise<HistoryJobRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(historyJobs)
       .set({
         status: 'failed', error, completionReason: 'error',
         leaseOwner: null, leaseExpiresAt: null,
-        finishedAt: now, updatedAt: now,
+        finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
       .where(eq(historyJobs.id, id))
       .execute();
@@ -666,22 +688,28 @@ export class GroupsRepo {
    * untouched. Returns the (possibly unchanged) job, or undefined if not found.
    */
   async requestCancelHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
-    const job = await this.getHistoryJob(id);
-    if (!job) return undefined;
-    if (job.status === 'queued') {
-      await this.db
-        .update(historyJobs)
-        .set({ status: 'canceled', completionReason: 'operator', finishedAt: now, updatedAt: now })
-        .where(and(eq(historyJobs.id, id), eq(historyJobs.status, 'queued')))
-        .execute();
-    } else if (job.status === 'running') {
-      await this.db
-        .update(historyJobs)
-        .set({ status: 'canceling', updatedAt: now })
-        .where(and(eq(historyJobs.id, id), eq(historyJobs.status, 'running')))
-        .execute();
-    }
+    await this.db.execute(sql`
+      UPDATE history_jobs
+      SET status = CASE
+            WHEN status = 'queued' THEN 'canceled'
+            WHEN status IN ('running', 'canceling') AND lease_owner IS NULL THEN 'canceled'
+            WHEN status = 'running' THEN 'canceling'
+            ELSE status
+          END,
+          completion_reason = CASE
+            WHEN status = 'queued' OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
+            THEN 'operator'
+            ELSE completion_reason
+          END,
+          finished_at = CASE
+            WHEN status = 'queued' OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
+            THEN ${nowEpochSql}
+            ELSE finished_at
+          END,
+          updated_at = ${nowEpochSql}
+      WHERE id = ${id}
+        AND status IN ('queued', 'running', 'canceling')
+    `);
     return this.getHistoryJob(id);
   }
 
@@ -700,14 +728,13 @@ export class GroupsRepo {
     id: number,
     patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
   ): Promise<HistoryJobRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(historyJobs)
       .set({
         status: 'canceled', fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
         cursorMid: patch.cursorMid ?? null, completionReason: 'operator',
         leaseOwner: null, leaseExpiresAt: null,
-        finishedAt: now, updatedAt: now,
+        finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
       .where(eq(historyJobs.id, id))
       .execute();
@@ -764,14 +791,13 @@ export class GroupsRepo {
     id: number,
     patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
   ): Promise<void> {
-    const now = Math.floor(Date.now() / 1000);
     await this.db
       .update(historyJobs)
       .set({
         fetchedCount: patch.fetchedCount,
         savedCount: patch.savedCount,
         ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
-        updatedAt: now,
+        updatedAt: nowEpochSql,
       })
       .where(and(eq(historyJobs.id, id), inArray(historyJobs.status, ['running', 'canceling'])))
       .execute();

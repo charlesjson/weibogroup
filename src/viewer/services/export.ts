@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { formatZonedDateTime } from '../../time.js';
 
 export type ExportFormat = 'csv' | 'xlsx' | 'json';
 
@@ -20,9 +21,9 @@ export interface ExportArtifact {
 
 const HEADERS = ['消息ID', '时间', '发送者UID', '发送者昵称', '消息类型', '内容'];
 
-function formatTime(ts: number | null): string {
+function formatTime(ts: number | null, timeZone: string): string {
   if (ts == null) return '';
-  return new Date(ts * 1000).toISOString().replace('T', ' ').slice(0, 19);
+  return formatZonedDateTime(ts, timeZone);
 }
 
 function csvEscape(v: string | null | undefined): string {
@@ -40,7 +41,7 @@ export function exportFilenameBase(groupId: string, from?: string, to?: string):
  * Serialize exported message rows to CSV or XLSX. Pure: no DB / HTTP coupling,
  * so it can be unit-tested and reused by other callers (CLI tools, etc.).
  */
-export function buildMessageExport(rows: ExportRow[], format: ExportFormat, filenameBase: string): ExportArtifact {
+export function buildMessageExport(rows: ExportRow[], format: ExportFormat, filenameBase: string, timeZone = 'Asia/Shanghai'): ExportArtifact {
   if (format === 'json') {
     return {
       contentType: 'application/json; charset=utf-8',
@@ -52,7 +53,7 @@ export function buildMessageExport(rows: ExportRow[], format: ExportFormat, file
   if (format === 'xlsx') {
     const sheetData = [
       HEADERS,
-      ...rows.map((r) => [r.messageId, formatTime(r.messageTime), r.senderUid ?? '', r.senderName ?? '', r.messageKind, r.content ?? '']),
+      ...rows.map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid ?? '', r.senderName ?? '', r.messageKind, r.content ?? '']),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sheetData);
     ws['!cols'] = [12, 20, 16, 16, 14, 60].map((w) => ({ wch: w }));
@@ -68,7 +69,7 @@ export function buildMessageExport(rows: ExportRow[], format: ExportFormat, file
 
   const header = HEADERS.join(',') + '\n';
   const body = rows
-    .map((r) => [r.messageId, formatTime(r.messageTime), r.senderUid, r.senderName, r.messageKind, r.content]
+    .map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid, r.senderName, r.messageKind, r.content]
       .map(csvEscape).join(','))
     .join('\n');
   return {

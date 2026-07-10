@@ -194,6 +194,7 @@ export async function startTelegramWorker(): Promise<void> {
         userId,
         userName: ctx.from?.username || '',
         actorLevel,
+        timeZone: config.timezone,
       };
     }
 
@@ -448,6 +449,7 @@ export async function startTelegramWorker(): Promise<void> {
         job.template || undefined,
         { botLabel: bot.label, target: job.targetChat, messageId: 'push-job-' + job.id },
         bot.apiRoot,
+        config.timezone,
       );
     },
     async onSent(job) {

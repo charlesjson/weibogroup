@@ -70,4 +70,56 @@ describe('command-core permission matrix', () => {
     assert.match(await cmdRevokeCore(db, owner, 'user'), /已撤销/);
     assert.match(await cmdDelRuleCore(db, owner, String(ownerRuleId)), /已删除/);
   });
+
+  test('recent push command formats time in scope timezone', async () => {
+    const viewer = scope('viewer', 'viewer');
+    viewer.timeZone = 'Asia/Shanghai';
+    await db.accounts.upsertAccount({ accountId: 'cmd-recent-acc', profileDir: '/tmp/cmd-recent-acc' });
+    await db.groups.upsertGroup('cmd-recent-acc', 'cmd-recent-grp', 'Command Recent Group');
+    await db.messages.upsertMessage({
+      accountId: 'cmd-recent-acc',
+      groupId: 'cmd-recent-grp',
+      messageId: 'cmd-recent-msg',
+      messageTime: 1783654242,
+      senderUid: 'sender',
+      senderName: 'sender',
+      content: 'hello',
+      rawJson: {},
+    });
+    await db.alerts.insertAlertEvent({
+      accountId: 'cmd-recent-acc',
+      groupId: 'cmd-recent-grp',
+      messageId: 'cmd-recent-msg',
+      source: 'commands-core-test',
+      payloadJson: JSON.stringify({ content: 'hello', messageTime: 1783654242 }),
+    });
+    const [event] = await db.alerts.claimPendingAlertEvents(1);
+    assert.ok(event);
+    const target = await db.targets.upsertTarget({ platform: 'discord', channelConfigId: 1, chatId: 'chan-1' });
+    const rule = await db.rules.createRule({
+      platform: 'discord',
+      channelConfigId: 1,
+      targetId: target.id,
+      keywords: ['recent'],
+      createdBy: 'dc:owner',
+    });
+    await db.rules.insertPushJobs([{
+      alertEventId: event.id,
+      platform: 'discord',
+      channelConfigId: 1,
+      ruleId: rule.id,
+      targetChat: 'chan-1',
+      ruleHitIds: [],
+      alertJson: JSON.stringify({
+        matchedKeywords: ['owned'],
+        senderName: 'sender',
+        content: 'hello',
+        groupName: 'group',
+        messageTime: 1783654242,
+      }),
+    }]);
+    const text = await cmdRecentCore(db, viewer, '1');
+    assert.match(text, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
+    assert.doesNotMatch(text, /T\d{2}:\d{2}:\d{2}/);
+  });
 });

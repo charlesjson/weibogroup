@@ -125,8 +125,9 @@ async function listGroupsWithCrawlHealth(context: ViewerContext, accountId?: str
     context.db.groups.listGroups(accountId),
     context.db.groups.getOpenGapCounts(accountId),
   ]);
+  const nowEpoch = await context.db.groups.currentEpoch();
   const openGapsByGroup = new Map(gapCounts.map((gap) => [`${gap.accountId}\0${gap.groupId}`, gap.openGapCount]));
-  return withActiveFlag(context, rows).map((row) => {
+  return withActiveFlag(context, rows, nowEpoch).map((row) => {
     const aid = textField(row, 'accountId');
     const gid = textField(row, 'groupId');
     if (!aid || !gid) return { ...row, openGapCount: 0, hasOpenGap: false };
@@ -454,7 +455,7 @@ export function registerV1Routes(
   }, async (request, reply) => {
     const { accountId, groupId, senderUid, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
     const rows = await db.messages.exportMessages({ accountId: accountId!, groupId: groupId!, senderUid: senderUid || undefined, from: dayStartEpoch(from, context.config.timezone), to: dayEndEpoch(to, context.config.timezone) });
-    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to));
+    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to), context.config.timezone);
     reply.header('content-type', artifact.contentType);
     reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
     return reply.send(artifact.body);

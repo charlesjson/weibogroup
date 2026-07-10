@@ -104,8 +104,9 @@ export async function sendTelegramAlert(
   template?: string,
   context?: TelegramDeliveryContext,
   apiRoot?: string,
+  timeZone?: string,
 ): Promise<TelegramSendResult> {
-  const text = renderTelegramAlert(template, alert);
+  const text = renderTelegramAlert(template, alert, timeZone);
 
   try {
     const tg = getTelegramClient(botToken, proxy, apiRoot);

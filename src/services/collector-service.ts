@@ -1,4 +1,5 @@
 import { hostname } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import type { BrowserContext, Page } from 'playwright';
 import { loadConfig, type AppConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
@@ -27,6 +28,10 @@ const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 12
 
 /** Stable identity of this collector process for account + job leases. */
 const WORKER_OWNER = `${hostname()}#${process.pid}`;
+
+function monotonicNowMs(): number {
+  return performance.now();
+}
 
 async function runAccountWorker(
   db: ChatDatabase,
@@ -104,7 +109,7 @@ async function runAccountWorker(
       return;
     }
 
-    let lastRealtimeAt: number | undefined;
+    let realtimeSeenSinceHeartbeat = false;
     if (config.realtimeEnabled && userId) {
       log.info('starting realtime listener in background');
       realtimePage = await context.newPage();
@@ -116,8 +121,8 @@ async function runAccountWorker(
         scheduler,
         () => stopRealtime || shouldStop(),
         log,
-        (seenAt) => {
-          lastRealtimeAt = seenAt;
+        () => {
+          realtimeSeenSinceHeartbeat = true;
         },
       );
     }
@@ -125,8 +130,8 @@ async function runAccountWorker(
     const PROFILE_SYNC_INTERVAL_SECONDS = 60 * 60;
     const HEARTBEAT_INTERVAL_MS = 30_000;
     const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
-    let nextPollAt = Date.now() + config.pollIntervalMs;
-    let nextHeartbeatAt = Date.now() + HEARTBEAT_INTERVAL_MS;
+    let nextPollAt = monotonicNowMs() + config.pollIntervalMs;
+    let nextHeartbeatAt = monotonicNowMs() + HEARTBEAT_INTERVAL_MS;
     let nextSessionRefreshAt = 0; // run once immediately after startup
     let lastPollOkAt: number | undefined;
 
@@ -136,15 +141,15 @@ async function runAccountWorker(
     // refresh, or profile sync (P0-2, now structural). Each branch fires only
     // when its timer is due, so calling this every loop tick is cheap.
     const runMaintenance = async (): Promise<void> => {
-      const now = Date.now();
+      const now = monotonicNowMs();
       if (now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
         log.info('fallback poll triggered');
         await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
         await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
         await scheduler.triggerAll('fallback-timer')
-          .then(() => {
-            lastPollOkAt = Math.floor(Date.now() / 1000);
+          .then(async () => {
+            lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
           })
           .catch(() => undefined);
       }
@@ -169,19 +174,23 @@ async function runAccountWorker(
           });
         governor.recordExternalRequests(externalRequests);
         const snapshot = governor.snapshot();
-        const beatAt = Math.floor(Date.now() / 1000);
-        await db.heartbeats.upsertHeartbeat({
-          workerKey: leaseKey,
-          owner: WORKER_OWNER,
-          sessionStatus: snapshot.sessionStatus,
-          breakerState: snapshot.breakerState,
-          lastBeatAt: beatAt,
-          lastRealtimeAt,
-          lastPollOkAt,
-          requestsLastMin: snapshot.requestsLastMin,
-          countersJson: snapshot.counters,
-        }).catch((err) => log.warn({ err: err instanceof Error ? err.message : String(err) }, 'worker heartbeat write failed'));
-        await db.accounts.updateSessionStatus(effectiveAccountId, snapshot.sessionStatus, beatAt).catch(() => undefined);
+        const touchLastRealtimeAt = realtimeSeenSinceHeartbeat;
+        try {
+          await db.heartbeats.upsertHeartbeat({
+            workerKey: leaseKey,
+            owner: WORKER_OWNER,
+            sessionStatus: snapshot.sessionStatus,
+            breakerState: snapshot.breakerState,
+            touchLastRealtimeAt,
+            lastPollOkAt,
+            requestsLastMin: snapshot.requestsLastMin,
+            countersJson: snapshot.counters,
+          });
+          if (touchLastRealtimeAt) realtimeSeenSinceHeartbeat = false;
+        } catch (err) {
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'worker heartbeat write failed');
+        }
+        await db.accounts.updateSessionStatus(effectiveAccountId, snapshot.sessionStatus).catch(() => undefined);
       }
 
       if (now >= nextSessionRefreshAt) {

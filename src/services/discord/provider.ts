@@ -51,6 +51,7 @@ export interface DiscordProviderOptions {
   proxy?: ProxyConfig;
   apiBase?: string;
   defaultTarget?: string;
+  timeZone?: string;
 }
 
 export class DiscordProvider implements NotificationProvider {
@@ -98,7 +99,7 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   async sendAlert(target: NotificationTarget, alert: NotifyAlert, template?: string): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
-    return this.sendMessage(target, { text: renderDiscordAlert(template, alert) });
+    return this.sendMessage(target, { text: renderDiscordAlert(template, alert, this.options.timeZone) });
   }
 
   async start(): Promise<void> {
@@ -206,6 +207,7 @@ export class DiscordProvider implements NotificationProvider {
       userId,
       userName: interaction.user?.username || '',
       actorLevel,
+      timeZone: this.options.timeZone,
     };
   }
 
@@ -290,7 +292,7 @@ export function discordProviderFromRow(db: ChatDatabase, row: {
   proxyPassword: string;
   apiBase: string;
   defaultTarget: string;
-}): DiscordProvider {
+}, timeZone?: string): DiscordProvider {
   return new DiscordProvider(db, {
     id: row.id,
     label: row.label,
@@ -299,6 +301,7 @@ export function discordProviderFromRow(db: ChatDatabase, row: {
     proxy: toProxyConfig(row.proxyType, row.proxyHost, row.proxyPort, row.proxyUsername, row.proxyPassword),
     apiBase: row.apiBase,
     defaultTarget: row.defaultTarget,
+    timeZone,
   });
 }
 

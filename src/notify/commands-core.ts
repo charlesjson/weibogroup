@@ -1,5 +1,6 @@
 import type { ChatDatabase } from '../db/index.js';
 import type { PermissionLevel } from '../db/repo/whitelist.js';
+import { currentDayStartEpoch, formatZonedDateTime } from '../time.js';
 import { canOwn, canRead, canWrite } from './auth.js';
 import { isRuleMatchType, ruleKeywordsError, splitList } from './rule-intake.js';
 
@@ -10,6 +11,7 @@ export interface CommandScope {
   userId: string;
   userName?: string;
   actorLevel?: PermissionLevel;
+  timeZone?: string;
 }
 
 export interface CommandButton {
@@ -61,8 +63,7 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
 export async function cmdStatusCore(db: ChatDatabase, scope: CommandScope): Promise<string> {
   const rules = await db.rules.listRulesForChat(scope);
   const enabled = rules.filter((rule) => rule.enabled === 1).length;
-  const now = new Date();
-  const todayStart = Math.floor(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000);
+  const todayStart = currentDayStartEpoch(scope.timeZone);
   const pushes = await db.rules.countTodayPushesForChat({ ...scope, todayStart });
   return ['📊 状态', '本会话规则：' + enabled + '/' + rules.length + ' 启用', '今日推送：' + pushes].join('\n');
 }
@@ -237,7 +238,7 @@ export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: 
     .filter((row) => row.targetChat === scope.chatId)
     .slice(0, limit);
   if (rows.length === 0) return '暂无最近推送。';
-  return ['🕘 最近推送：', ...rows.map((row) => '#' + row.id + ' ' + row.status + ' ' + new Date(row.createdAt * 1000).toISOString())].join('\n');
+  return ['🕘 最近推送：', ...rows.map((row) => '#' + row.id + ' ' + row.status + ' ' + formatZonedDateTime(row.createdAt, scope.timeZone))].join('\n');
 }
 
 export async function cmdGrantCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {

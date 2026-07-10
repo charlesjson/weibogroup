@@ -592,6 +592,37 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('requestCancelHistoryJob cancels unleased running jobs immediately', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: future, fetchedCount: 20, savedCount: 10 });
+
+    const canceled = await db.groups.requestCancelHistoryJob(job.id);
+    assert.equal(canceled?.status, 'canceled');
+    assert.equal(canceled?.completionReason, 'operator');
+    assert.equal(canceled?.fetchedCount, 20);
+    assert.equal(canceled?.savedCount, 10);
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w2'), undefined);
+    await db.close();
+  });
+
+  test('requestCancelHistoryJob seals unleased canceling jobs immediately', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    await db.groups.requestCancelHistoryJob(job.id);
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: Math.floor(Date.now() / 1000) + 3600 });
+
+    const canceled = await db.groups.requestCancelHistoryJob(job.id);
+    assert.equal(canceled?.status, 'canceled');
+    assert.equal(canceled?.completionReason, 'operator');
+    await db.close();
+  });
+
   test('leases: a claimed job is invisible to other workers until released', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
@@ -642,6 +673,58 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('claimDueHistoryJob reclaims unleased running jobs with suspicious future nextRunAt', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    const skewedFuture = await db.groups.currentEpoch() + 8 * 60 * 60;
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: skewedFuture });
+
+    const reclaimed = await db.groups.claimDueHistoryJob('acc1', 'w2');
+
+    assert.equal(reclaimed?.id, job.id);
+    assert.equal(reclaimed?.leaseOwner, 'w2');
+    assert.ok(reclaimed?.leaseExpiresAt && reclaimed.leaseExpiresAt < skewedFuture);
+    await db.close();
+  });
+
+  test('claimDueHistoryJob reclaims queued jobs with suspicious future nextRunAt', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const skewedFuture = await db.groups.currentEpoch() + 8 * 60 * 60;
+    const job = await db.groups.enqueueProfileSyncJob('acc1', 'g1', {
+      intervalSeconds: 3600,
+      nextRunAt: skewedFuture,
+    });
+
+    const reclaimed = await db.groups.claimDueHistoryJob('acc1', 'w1');
+
+    assert.equal(reclaimed?.id, job.id);
+    assert.equal(reclaimed?.status, 'running');
+    assert.equal(reclaimed?.leaseOwner, 'w1');
+    await db.close();
+  });
+
+  test('claimDueHistoryJob honors a larger future reclaim grace', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueCatchupJob({
+      accountId: 'acc1',
+      groupId: 'g1',
+      cursorMid: '300',
+      targetMid: '200',
+      sessionId: (await db.groups.createSession('acc1', 'g1', '400', '300')).id,
+      requestCount: 20,
+    });
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    const future = await db.groups.currentEpoch() + 2 * 60 * 60;
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: future });
+
+    assert.equal(await db.groups.claimDueHistoryJob('acc1', 'w2', 120, 3 * 60 * 60), undefined);
+    await db.close();
+  });
+
   test('releaseHistoryJob is owner-checked (a stale worker cannot clobber a reclaimed job)', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
@@ -676,6 +759,22 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('canceling jobs bypass nextRunAt so stopped paced jobs seal promptly', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const asking = await db.groups.requestCancelHistoryJob(job.id);
+    assert.equal(asking?.status, 'canceling');
+    await db.groups.releaseHistoryJob(job.id, 'w1', { nextRunAt: future });
+
+    const next = await db.groups.claimDueHistoryJob('acc1', 'w2');
+    assert.equal(next?.id, job.id);
+    assert.equal(next?.status, 'canceling');
+    await db.close();
+  });
+
   test('account leases: exclusive acquire, owner renew, expired steal', async () => {
     const db = await makeDb();
     assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w1', 60), true);
@@ -691,6 +790,21 @@ describe('history jobs', () => {
     // Release frees it for anyone.
     await db.accounts.releaseAccountLease('cfg-1', 'w1');
     assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'w2', 60), true);
+    await db.close();
+  });
+
+  test('account leases: suspicious future expiry is stealable after clock skew', async () => {
+    const db = await makeDb();
+    assert.equal(await db.accounts.acquireAccountLease('cfg-skew', 'w-old', 60), true);
+    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }).pool;
+    await pool.query(
+      'UPDATE account_leases SET expires_at = extract(epoch from now())::int + $2 WHERE account_id = $1',
+      ['cfg-skew', 8 * 60 * 60],
+    );
+
+    assert.equal(await db.accounts.acquireAccountLease('cfg-skew', 'w-new', 60), true);
+    const lease = (await db.accounts.listAccountLeases()).find((row) => row.leaseKey === 'cfg-skew');
+    assert.equal(lease?.owner, 'w-new');
     await db.close();
   });
 });

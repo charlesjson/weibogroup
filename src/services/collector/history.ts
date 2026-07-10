@@ -152,7 +152,8 @@ function catchupDelaySeconds(range: readonly [number, number] | undefined): numb
 export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<HistoryQuantumResult> {
   const { db, gateway, publisher, account, fidQueue, owner } = ctx;
   if (ctx.governor?.shouldPauseBackgroundWork()) return 'idle';
-  const job = await db.groups.claimDueHistoryJob(account.id, owner, HISTORY_JOB_LEASE_SECONDS);
+  const futureReclaimGraceSeconds = Math.max(3600, SESSION_FAILURE_COOLDOWN_SECONDS + 3600);
+  const job = await db.groups.claimDueHistoryJob(account.id, owner, HISTORY_JOB_LEASE_SECONDS, futureReclaimGraceSeconds);
   if (!job) return 'idle';
 
   const jobLog = ctx.log.child({ jobId: job.id, jobKind: job.jobKind });
@@ -193,10 +194,9 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       });
       if (completed) await publishHistoryJobUpdate(publisher, completed);
       const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
-      const nextRunAt = Math.floor(Date.now() / 1000) + intervalSeconds;
-      const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunAt });
+      const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunDelaySeconds: intervalSeconds });
       await publishHistoryJobUpdate(publisher, next);
-      jobLog.info({ nextRunAt }, 'profile-sync job completed and re-enqueued');
+      jobLog.info({ nextRunAt: next.nextRunAt }, 'profile-sync job completed and re-enqueued');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const attempts = job.attempts + 1;
@@ -204,13 +204,13 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         const failed = await db.groups.failHistoryJob(job.id, message);
         if (failed) await publishHistoryJobUpdate(publisher, failed);
         const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
-        const nextRunAt = Math.floor(Date.now() / 1000) + intervalSeconds;
-        const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunAt });
+        const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunDelaySeconds: intervalSeconds });
         await publishHistoryJobUpdate(publisher, next);
-        jobLog.warn({ nextRunAt }, 'profile-sync job failed permanently; next periodic sync queued');
+        jobLog.warn({ nextRunAt: next.nextRunAt }, 'profile-sync job failed permanently; next periodic sync queued');
       } else {
         await db.groups.releaseHistoryJob(job.id, owner, {
-          nextRunAt: Math.floor(Date.now() / 1000) + historyJobRetryDelaySeconds(attempts),
+          nextRunAt: 0,
+          nextRunDelaySeconds: historyJobRetryDelaySeconds(attempts),
           attempts,
         });
       }
@@ -251,7 +251,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
 
   // A configured duration expires the job even if pages remain.
   const deadlineMs = historyJobDeadlineMs(job.startedAt, job.durationSeconds);
-  if (deadlineMs !== undefined && Date.now() >= deadlineMs) {
+  if (deadlineMs !== undefined && await db.groups.currentEpoch() * 1000 >= deadlineMs) {
     await finish({
       fetchedCount: job.fetchedCount, savedCount: job.savedCount, exhausted: false,
       cursorMid: job.cursorMid, pagesDone: job.pagesDone, completionReason: 'duration',
@@ -306,7 +306,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
           }
         } else {
           await tx.groups.advanceOldestMid(group.accountId, group.id, persisted.oldestMid, {
-            lastHistoryAt: Math.floor(Date.now() / 1000),
+            touchLastHistoryAt: true,
           });
         }
       },
@@ -347,14 +347,13 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     // Otherwise: release with the next due time. Backfill-like jobs pace via
     // their configured interval; catch-up jobs use a jittered floor; manual pages
     // keep the existing next-loop behavior.
-    const now = Math.floor(Date.now() / 1000);
-    const nextRunAt = isBackfillLike(job.jobKind)
-      ? now + Math.max(1, job.intervalSeconds)
+    const nextRunDelaySeconds = isBackfillLike(job.jobKind)
+      ? Math.max(1, job.intervalSeconds)
       : job.jobKind === 'catchup'
-        ? now + catchupDelaySeconds(ctx.catchupIntervalMsRange)
-        : now;
+        ? catchupDelaySeconds(ctx.catchupIntervalMsRange)
+        : 0;
     const released = await db.groups.releaseHistoryJob(job.id, owner, {
-      nextRunAt, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
+      nextRunAt: 0, nextRunDelaySeconds, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
     });
     if (!released) {
       // Lease expired mid-page and someone else took over — their progress wins.
@@ -371,7 +370,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       const cooldownSeconds = Math.max(1, SESSION_FAILURE_COOLDOWN_SECONDS);
       jobLog.warn({ err: message, code: error.code, cooldownSeconds }, 'history job paused for account session failure');
       await db.groups.releaseHistoryJob(job.id, owner, {
-        nextRunAt: Math.floor(Date.now() / 1000) + cooldownSeconds,
+        nextRunAt: 0,
+        nextRunDelaySeconds: cooldownSeconds,
         attempts: job.attempts,
       });
       return 'processed';
@@ -387,7 +387,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       const delaySeconds = historyJobRetryDelaySeconds(attempts);
       jobLog.warn({ err: message, cause: causeMsg, attempts, retryInSeconds: delaySeconds }, 'history job page failed; will retry');
       await db.groups.releaseHistoryJob(job.id, owner, {
-        nextRunAt: Math.floor(Date.now() / 1000) + delaySeconds,
+        nextRunAt: 0,
+        nextRunDelaySeconds: delaySeconds,
         attempts,
       });
     }

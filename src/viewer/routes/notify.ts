@@ -306,6 +306,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         proxy: toProxyConfig(config.proxyType, config.proxyHost, config.proxyPort, config.proxyUsername, config.proxyPassword),
         apiBase: config.apiBase,
         defaultTarget: config.defaultTarget,
+        timeZone: context.config.timezone,
       });
       const result = await provider.validateCredentials();
       return result.ok ? { ok: true } : { ok: false, reason: 'network', error: result.error };

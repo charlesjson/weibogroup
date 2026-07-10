@@ -56,7 +56,7 @@ export async function startDiscordWorker(): Promise<void> {
       const existing = configCache.get(row.id);
       next.set(row.id, existing && existing.fingerprint === fingerprint
         ? { ...existing, label: row.label }
-        : { id: row.id, label: row.label, botToken: row.botToken, fingerprint, provider: discordProviderFromRow(db, row) });
+        : { id: row.id, label: row.label, botToken: row.botToken, fingerprint, provider: discordProviderFromRow(db, row, config.timezone) });
     }
     configCache = next;
     return rows;
@@ -72,7 +72,7 @@ export async function startDiscordWorker(): Promise<void> {
     if (startingClients.has(row.id)) return;
 
     const cached = configCache.get(row.id);
-    const provider = cached?.fingerprint === fingerprint ? cached.provider : discordProviderFromRow(db, row);
+    const provider = cached?.fingerprint === fingerprint ? cached.provider : discordProviderFromRow(db, row, config.timezone);
     startingClients.set(row.id, { botToken: row.botToken, fingerprint });
     startingTokenOwners.set(row.botToken, row.id);
     try {

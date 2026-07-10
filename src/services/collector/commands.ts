@@ -78,7 +78,7 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
         async (tx, result) => {
           if (result.oldestMid && result.oldestMid !== maxMid) {
             await tx.groups.advanceOldestMid(group.accountId, group.id, result.oldestMid, {
-              lastHistoryAt: Math.floor(Date.now() / 1000),
+              touchLastHistoryAt: true,
             });
           }
         },

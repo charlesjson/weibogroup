@@ -170,6 +170,18 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(group.openGapCount, 0);
     assert.equal(Number(group.messageCount), 2);
 
+    const originalDateNow = Date.now;
+    try {
+      await db.groups.updateState('api-acc-query', 'api-grp-query', { touchLastPollAt: true });
+      Date.now = () => originalDateNow() + 8 * 60 * 60 * 1000;
+      const activeGroupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
+      assert.equal(activeGroupsRes.statusCode, 200);
+      const activeGroup = activeGroupsRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
+      assert.equal(activeGroup.active, true);
+    } finally {
+      Date.now = originalDateNow;
+    }
+
     const senderRes = await app.inject({
       method: 'GET',
       url: '/api/v1/messages?accountId=api-acc-query&groupId=api-grp-query&senderUid=api-sender-1&limit=10',

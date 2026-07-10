@@ -105,7 +105,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     });
     rootLogger.info({ accountId, groupId, from, to, format, rows: rows.length }, 'export');
 
-    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to));
+    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to), context.config.timezone);
     reply.header('content-type', artifact.contentType);
     reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
     return reply.send(artifact.body);

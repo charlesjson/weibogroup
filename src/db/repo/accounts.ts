@@ -49,10 +49,10 @@ export class AccountsRepo {
       .execute();
   }
 
-  async updateSessionStatus(accountId: string, status: AccountSessionStatus, checkedAt = Math.floor(Date.now() / 1000)): Promise<void> {
+  async updateSessionStatus(accountId: string, status: AccountSessionStatus, checkedAt?: number): Promise<void> {
     await this.db
       .update(accounts)
-      .set({ sessionStatus: status, sessionCheckedAt: checkedAt, updatedAt: nowEpochSql })
+      .set({ sessionStatus: status, sessionCheckedAt: checkedAt ?? nowEpochSql, updatedAt: nowEpochSql })
       .where(eq(accounts.accountId, accountId))
       .execute();
   }
@@ -202,10 +202,11 @@ export class AccountsRepo {
   // account after the TTL; a second process trying to start it just skips.
 
   async acquireAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
-    const now = Math.floor(Date.now() / 1000);
+    const ttl = Math.max(0, Math.floor(ttlSeconds));
+    const suspiciousLeaseSeconds = Math.max(900, ttl * 10);
     const rows = await this.db
       .insert(accountLeases)
-      .values({ accountId: leaseKey, owner, expiresAt: now + ttlSeconds, acquiredAt: now, updatedAt: now })
+      .values({ accountId: leaseKey, owner, expiresAt: sql`${nowEpochSql} + ${ttl}`, acquiredAt: nowEpochSql, updatedAt: nowEpochSql })
       .onConflictDoUpdate({
         target: accountLeases.accountId,
         set: {
@@ -215,17 +216,21 @@ export class AccountsRepo {
           updatedAt: sql`excluded.updated_at`,
         },
         // Steal only expired leases; re-acquiring your own lease is always allowed.
-        setWhere: sql`${accountLeases.expiresAt} <= ${now} OR ${accountLeases.owner} = ${owner}`,
+        setWhere: sql`
+          ${accountLeases.expiresAt} <= ${nowEpochSql}
+          OR ${accountLeases.owner} = ${owner}
+          OR ${accountLeases.expiresAt} > ${nowEpochSql} + ${suspiciousLeaseSeconds}
+        `,
       })
       .returning({ accountId: accountLeases.accountId });
     return rows.length > 0;
   }
 
   async renewAccountLease(leaseKey: string, owner: string, ttlSeconds: number): Promise<boolean> {
-    const now = Math.floor(Date.now() / 1000);
+    const ttl = Math.max(0, Math.floor(ttlSeconds));
     const rows = await this.db
       .update(accountLeases)
-      .set({ expiresAt: now + ttlSeconds, updatedAt: now })
+      .set({ expiresAt: sql`${nowEpochSql} + ${ttl}`, updatedAt: nowEpochSql })
       .where(and(eq(accountLeases.accountId, leaseKey), eq(accountLeases.owner, owner)))
       .returning({ accountId: accountLeases.accountId });
     return rows.length > 0;

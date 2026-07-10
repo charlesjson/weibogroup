@@ -175,7 +175,7 @@ async function persistPage(
     async (tx, persisted) => {
       if (persisted.oldestMid && persisted.oldestMid !== previousCursor) {
         await tx.groups.advanceOldestMid(target.accountId, target.groupId, persisted.oldestMid, {
-          lastHistoryAt: Math.floor(Date.now() / 1000),
+          touchLastHistoryAt: true,
         });
       }
     },
@@ -426,7 +426,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
 
       if (!oldestMid || oldestMid === maxMid) {
         log.info(mode === 'simple' ? 'reached the earliest available message — history fully crawled' : 'reached the earliest available message — history fully crawled');
-        await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid ?? maxMid, { lastHistoryAt: Math.floor(Date.now() / 1000) });
+        await db.groups.advanceOldestMid(target.accountId, target.groupId, oldestMid ?? maxMid, { touchLastHistoryAt: true });
         break;
       }
 

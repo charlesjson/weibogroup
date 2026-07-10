@@ -2,6 +2,7 @@ import { asc, eq, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { workerHeartbeats } from '../schema.js';
 import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
 import type { WorkerHeartbeatRecord } from '../types.js';
 
 function mapHeartbeat(row: Record<string, unknown> | undefined): WorkerHeartbeatRecord | undefined {
@@ -29,12 +30,14 @@ export class HeartbeatsRepo {
     owner: string;
     sessionStatus: WorkerHeartbeatRecord['sessionStatus'];
     breakerState: WorkerHeartbeatRecord['breakerState'];
-    lastBeatAt: number;
+    lastBeatAt?: number;
     lastRealtimeAt?: number;
+    touchLastRealtimeAt?: boolean;
     lastPollOkAt?: number;
     requestsLastMin?: number;
     countersJson?: unknown;
   }): Promise<void> {
+    const lastRealtimeAt = record.touchLastRealtimeAt ? nowEpochSql : (record.lastRealtimeAt ?? null);
     await this.db
       .insert(workerHeartbeats)
       .values({
@@ -42,12 +45,12 @@ export class HeartbeatsRepo {
         owner: record.owner,
         sessionStatus: record.sessionStatus,
         breakerState: record.breakerState,
-        lastBeatAt: record.lastBeatAt,
-        lastRealtimeAt: record.lastRealtimeAt ?? null,
+        lastBeatAt: record.lastBeatAt ?? nowEpochSql,
+        lastRealtimeAt,
         lastPollOkAt: record.lastPollOkAt ?? null,
         requestsLastMin: record.requestsLastMin ?? 0,
         countersJson: record.countersJson ?? null,
-        updatedAt: record.lastBeatAt,
+        updatedAt: record.lastBeatAt ?? nowEpochSql,
       })
       .onConflictDoUpdate({
         target: workerHeartbeats.workerKey,
@@ -55,12 +58,16 @@ export class HeartbeatsRepo {
           owner: record.owner,
           sessionStatus: record.sessionStatus,
           breakerState: record.breakerState,
-          lastBeatAt: record.lastBeatAt,
-          lastRealtimeAt: record.lastRealtimeAt == null ? sql`${workerHeartbeats.lastRealtimeAt}` : record.lastRealtimeAt,
+          lastBeatAt: record.lastBeatAt ?? nowEpochSql,
+          lastRealtimeAt: record.touchLastRealtimeAt
+            ? nowEpochSql
+            : record.lastRealtimeAt == null
+              ? sql`${workerHeartbeats.lastRealtimeAt}`
+              : record.lastRealtimeAt,
           lastPollOkAt: record.lastPollOkAt == null ? sql`${workerHeartbeats.lastPollOkAt}` : record.lastPollOkAt,
           requestsLastMin: record.requestsLastMin ?? 0,
           countersJson: record.countersJson ?? null,
-          updatedAt: record.lastBeatAt,
+          updatedAt: record.lastBeatAt ?? nowEpochSql,
         },
       })
       .execute();
@@ -75,7 +82,7 @@ export class HeartbeatsRepo {
     return mapHeartbeat(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async recordExternalRequest(workerKey: string, now = Math.floor(Date.now() / 1000)): Promise<void> {
+  async recordExternalRequest(workerKey: string, now?: number): Promise<void> {
     await this.db
       .insert(workerHeartbeats)
       .values({
@@ -86,19 +93,20 @@ export class HeartbeatsRepo {
         lastBeatAt: 0,
         requestsLastMin: 0,
         externalRequestsPending: 1,
-        updatedAt: now,
+        updatedAt: now ?? nowEpochSql,
       })
       .onConflictDoUpdate({
         target: workerHeartbeats.workerKey,
         set: {
           externalRequestsPending: sql`${workerHeartbeats.externalRequestsPending} + 1`,
-          updatedAt: now,
+          updatedAt: now ?? nowEpochSql,
         },
       })
       .execute();
   }
 
-  async consumeExternalRequests(workerKey: string, now = Math.floor(Date.now() / 1000)): Promise<number> {
+  async consumeExternalRequests(workerKey: string, now?: number): Promise<number> {
+    const updatedAt = now ?? nowEpochSql;
     const result = await this.db.execute(sql`
       WITH locked AS (
         SELECT external_requests_pending
@@ -108,7 +116,7 @@ export class HeartbeatsRepo {
       )
       UPDATE worker_heartbeats
       SET external_requests_pending = 0,
-          updated_at = GREATEST(updated_at, ${now})
+          updated_at = GREATEST(updated_at, ${updatedAt})
       WHERE worker_key = ${workerKey}
         AND (SELECT external_requests_pending FROM locked) > 0
       RETURNING (SELECT external_requests_pending FROM locked) AS "count"

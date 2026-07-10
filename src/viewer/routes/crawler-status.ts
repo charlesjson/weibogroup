@@ -16,7 +16,7 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
   });
 
   app.get('/api/admin/crawler/status', async () => {
-    const now = Math.floor(Date.now() / 1000);
+    const now = await context.db.groups.currentEpoch();
     const [accounts, leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
       context.db.accounts.listCrawlerAccounts(),
       context.db.accounts.listAccountLeases(),
