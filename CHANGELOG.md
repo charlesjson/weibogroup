@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-10]
+
+### Added
+
+- **Viewer context menus.** The message viewer now supports right-click menus on
+  group rows and messages. Group rows can be opened, toggled between tracked and
+  untracked, and copied by name or ID; messages can copy text, message ID, sender
+  ID, or a direct message link.
+- **Persisted group ordering.** The viewer's left group list can be reordered by
+  dragging rows. The order is saved per account in PostgreSQL via the new
+  `groups.display_order` column and `0024_group_display_order.sql` migration, and
+  group queries now return saved order before falling back to name order.
+
 ## [2026-07-04]
 
 ### Added
