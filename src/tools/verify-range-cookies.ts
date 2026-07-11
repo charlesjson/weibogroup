@@ -1,9 +1,11 @@
 import { writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { dayEndEpoch, dayStartEpoch, formatZonedDateTime } from '../time.js';
 import { minMessageId } from '../utils/message-id.js';
+import { randInt } from '../utils/random.js';
 import { createCookieWeiboGateway } from '../weibo/gateway.js';
 import type { WeiboMessage } from '../weibo/api.js';
 
@@ -34,6 +36,40 @@ function messageId(message: WeiboMessage): string {
 
 type Queryable = Pick<Pool, 'query'>;
 
+// Same defaults and lease TTL as the CLI history crawler (history-crawl-core.ts):
+// this tool talks to Weibo, so it must hold the account lease and keep human pacing.
+const VERIFY_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const DEFAULT_MIN_DELAY_MS = 6_000;
+const DEFAULT_MAX_DELAY_MS = 18_000;
+
+type LeaseDb = Pick<ChatDatabase, 'accounts'>;
+
+export interface VerificationLease {
+  leaseKey: string;
+  owner: string;
+  renew(): Promise<boolean>;
+  release(): Promise<void>;
+}
+
+/**
+ * Acquire the per-account lease before touching Weibo, exactly like the CLI
+ * history crawler: the collector owns the account while it holds the lease, so
+ * an unavailable lease means "skip this account", never "walk anyway".
+ */
+export async function acquireVerificationLease(db: LeaseDb, accountId: string): Promise<VerificationLease | undefined> {
+  const account = await db.accounts.getAccount(accountId);
+  const leaseKey = String(account?.configId || accountId);
+  const owner = `${hostname()}#${process.pid}:verify-range`;
+  const acquired = await db.accounts.acquireAccountLease(leaseKey, owner, VERIFY_LEASE_TTL_SECONDS);
+  if (!acquired) return undefined;
+  return {
+    leaseKey,
+    owner,
+    renew: () => db.accounts.renewAccountLease(leaseKey, owner, VERIFY_LEASE_TTL_SECONDS),
+    release: () => db.accounts.releaseAccountLease(leaseKey, owner),
+  };
+}
+
 export async function selectVerificationStartCursor(
   pool: Queryable,
   accountId: string,
@@ -58,9 +94,11 @@ async function main(): Promise<void> {
   const groupFilter = getArg('group');
   const accountFilter = getArg('account');
   const pageSize = Math.max(1, Math.min(Number(getArg('page-size') || 50), 100));
+  const minDelayMs = Number(getArg('min-delay')) * 1000 || DEFAULT_MIN_DELAY_MS;
+  const maxDelayMs = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
 
   if (!fromDate || !toDate) {
-    throw new Error('Usage: tsx src/tools/verify-range-cookies.ts --from YYYY-MM-DD --to YYYY-MM-DD [--account <id>] [--group <name-or-id>]');
+    throw new Error('Usage: tsx src/tools/verify-range-cookies.ts --from YYYY-MM-DD --to YYYY-MM-DD [--account <id>] [--group <name-or-id>] [--min-delay <s>] [--max-delay <s>]');
   }
 
   const config = loadConfig();
@@ -99,94 +137,124 @@ async function main(): Promise<void> {
     console.log(`Range: ${fromDate} -> ${toDate} (${fmt(fromTs, config.timezone)} -> ${fmt(toTs, config.timezone)}, ${config.timezone})`);
     console.log(`Groups: ${groupRows.rows.length}\n`);
 
-    for (const group of groupRows.rows) {
-      const accountId = String(group.account_id);
-      const groupId = String(group.group_id);
-      const groupName = String(group.name);
-      const gateway = createCookieWeiboGateway(db, accountId);
+    const rowsByAccount = new Map<string, typeof groupRows.rows>();
+    for (const row of groupRows.rows) {
+      const key = String(row.account_id);
+      rowsByAccount.set(key, [...(rowsByAccount.get(key) ?? []), row]);
+    }
 
-      const dbStats = await pool.query(
-        `SELECT count(*)::int AS count, min(message_time) AS first, max(message_time) AS last
-         FROM messages
-         WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
-           AND message_time BETWEEN $3 AND $4`,
-        [accountId, groupId, fromTs, toTs],
-      );
-      const knownRows = await pool.query<{ message_id: string }>(
-        `SELECT message_id
-         FROM messages
-         WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
-           AND message_time BETWEEN $3 AND $4`,
-        [accountId, groupId, fromTs, toTs],
-      );
-      const knownIds = new Set(knownRows.rows.map((row) => String(row.message_id)));
-      let cursor = await selectVerificationStartCursor(pool, accountId, groupId, toTs);
-      const seenApiIds = new Set<string>();
-      const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
-      let apiInRange = 0;
-      let pageNo = 0;
-      let stoppedReason = 'range-start';
-
-      console.log(`${groupName} (${accountId}/${groupId})`);
-      console.log(`  DB: ${dbStats.rows[0]?.count ?? 0} messages`);
-
-      while (true) {
-        const page = await gateway.queryMessages(groupId, cursor, pageSize);
-        const messages = page.messages || [];
-        if (messages.length === 0) {
-          stoppedReason = 'empty-page';
-          break;
+    for (const [accountId, accountGroups] of rowsByAccount) {
+      const lease = await acquireVerificationLease(db, accountId);
+      if (!lease) {
+        console.warn(`${accountId}: account lease is held elsewhere (collector or CLI); skipping ${accountGroups.length} group(s)\n`);
+        for (const group of accountGroups) {
+          results.push({
+            accountId,
+            groupId: String(group.group_id),
+            groupName: String(group.name),
+            stoppedReason: 'account-leased',
+          });
         }
-        pageNo += 1;
-
-        let oldestTime = Number.POSITIVE_INFINITY;
-        for (const message of messages) {
-          const id = messageId(message);
-          if (!id || seenApiIds.has(id)) continue;
-          seenApiIds.add(id);
-          const time = typeof message.time === 'number' ? message.time : 0;
-          if (time > 0) oldestTime = Math.min(oldestTime, time);
-          if (time < fromTs || time > toTs) continue;
-          apiInRange += 1;
-          if (!knownIds.has(id)) {
-            const fromUser = message.from_user as Record<string, unknown> | undefined;
-            missing.push({
-              id,
-              time,
-              senderName: fromUser?.screen_name == null ? undefined : String(fromUser.screen_name),
-              content: message.content == null ? undefined : String(message.content).slice(0, 200),
-            });
-          }
-        }
-
-        if (pageNo % 50 === 0 || missing.length > 0) {
-          console.log(`  page ${pageNo}: apiInRange=${apiInRange}, missing=${missing.length}, oldest=${Number.isFinite(oldestTime) ? fmt(oldestTime, config.timezone) : '?'}`);
-        }
-        if (Number.isFinite(oldestTime) && oldestTime < fromTs) break;
-        const nextCursor = minMessageId(messages.map((message) => messageId(message)).filter(Boolean));
-        if (!nextCursor || nextCursor === cursor) {
-          stoppedReason = 'cursor-stalled';
-          break;
-        }
-        cursor = nextCursor;
-        if (pageNo % 10 === 0) await new Promise((resolve) => setTimeout(resolve, 200));
+        continue;
       }
 
-      const result = {
-        accountId,
-        groupId,
-        groupName,
-        dbCount: Number(dbStats.rows[0]?.count || 0),
-        dbFirst: dbStats.rows[0]?.first == null ? null : Number(dbStats.rows[0].first),
-        dbLast: dbStats.rows[0]?.last == null ? null : Number(dbStats.rows[0].last),
-        apiInRange,
-        pageCount: pageNo,
-        missingCount: missing.length,
-        stoppedReason,
-        missing,
-      };
-      results.push(result);
-      console.log(`  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`);
+      try {
+        const gateway = createCookieWeiboGateway(db, accountId);
+
+        for (const group of accountGroups) {
+          const groupId = String(group.group_id);
+          const groupName = String(group.name);
+
+          const dbStats = await pool.query(
+            `SELECT count(*)::int AS count, min(message_time) AS first, max(message_time) AS last
+             FROM messages
+             WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
+               AND message_time BETWEEN $3 AND $4`,
+            [accountId, groupId, fromTs, toTs],
+          );
+          const knownRows = await pool.query<{ message_id: string }>(
+            `SELECT message_id
+             FROM messages
+             WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
+               AND message_time BETWEEN $3 AND $4`,
+            [accountId, groupId, fromTs, toTs],
+          );
+          const knownIds = new Set(knownRows.rows.map((row) => String(row.message_id)));
+          let cursor = await selectVerificationStartCursor(pool, accountId, groupId, toTs);
+          const seenApiIds = new Set<string>();
+          const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
+          let apiInRange = 0;
+          let pageNo = 0;
+          let stoppedReason = 'range-start';
+
+          console.log(`${groupName} (${accountId}/${groupId})`);
+          console.log(`  DB: ${dbStats.rows[0]?.count ?? 0} messages`);
+
+          while (true) {
+            if (!(await lease.renew())) {
+              stoppedReason = 'lease-lost';
+              break;
+            }
+            const page = await gateway.queryMessages(groupId, cursor, pageSize);
+            const messages = page.messages || [];
+            if (messages.length === 0) {
+              stoppedReason = 'empty-page';
+              break;
+            }
+            pageNo += 1;
+
+            let oldestTime = Number.POSITIVE_INFINITY;
+            for (const message of messages) {
+              const id = messageId(message);
+              if (!id || seenApiIds.has(id)) continue;
+              seenApiIds.add(id);
+              const time = typeof message.time === 'number' ? message.time : 0;
+              if (time > 0) oldestTime = Math.min(oldestTime, time);
+              if (time < fromTs || time > toTs) continue;
+              apiInRange += 1;
+              if (!knownIds.has(id)) {
+                const fromUser = message.from_user as Record<string, unknown> | undefined;
+                missing.push({
+                  id,
+                  time,
+                  senderName: fromUser?.screen_name == null ? undefined : String(fromUser.screen_name),
+                  content: message.content == null ? undefined : String(message.content).slice(0, 200),
+                });
+              }
+            }
+
+            if (pageNo % 50 === 0 || missing.length > 0) {
+              console.log(`  page ${pageNo}: apiInRange=${apiInRange}, missing=${missing.length}, oldest=${Number.isFinite(oldestTime) ? fmt(oldestTime, config.timezone) : '?'}`);
+            }
+            if (Number.isFinite(oldestTime) && oldestTime < fromTs) break;
+            const nextCursor = minMessageId(messages.map((message) => messageId(message)).filter(Boolean));
+            if (!nextCursor || nextCursor === cursor) {
+              stoppedReason = 'cursor-stalled';
+              break;
+            }
+            cursor = nextCursor;
+            await new Promise((resolve) => setTimeout(resolve, randInt(minDelayMs, maxDelayMs)));
+          }
+
+          const result = {
+            accountId,
+            groupId,
+            groupName,
+            dbCount: Number(dbStats.rows[0]?.count || 0),
+            dbFirst: dbStats.rows[0]?.first == null ? null : Number(dbStats.rows[0].first),
+            dbLast: dbStats.rows[0]?.last == null ? null : Number(dbStats.rows[0].last),
+            apiInRange,
+            pageCount: pageNo,
+            missingCount: missing.length,
+            stoppedReason,
+            missing,
+          };
+          results.push(result);
+          console.log(`  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`);
+        }
+      } finally {
+        await lease.release().catch(() => undefined);
+      }
     }
   } finally {
     await pool.end();

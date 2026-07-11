@@ -74,6 +74,9 @@ lease expiry — no bulk status resets.
 the decision is persisted per message row (`messages.source`,
 `messages.alert_eligible`, db/schema.ts:109-110), so the matcher's
 compensating backfill can never resurrect old history into alerts.
+*(Superseded 2026-07-11: the notify workstream made all standard sources
+alert-eligible with per-rule `ingestSources` filtering — see the §13-D
+deviation note.)*
 
 **Transports.** Two `WeiboGateway` implementations: in-page fetch on the
 logged-in Playwright page (gateway.ts:22) and a cookie-header Node `fetch`
@@ -536,6 +539,15 @@ double-clicks) → collector claims it next tick → governor token (class
 (`source='viewer-older'`, non-eligible) + `advanceOldestMid` → command row
 `succeeded` + `result_json` → route responds. Deadline exceeded → `expired` /
 `504`.
+**Deviation note 2026-07-11:** `viewer-older` rows persist **alert-eligible**
+and enter the outbox like every other standard source; the notify workstream
+(landed after this design) moved alert policy from durable per-source
+eligibility to per-rule `ingestSources` filtering (default
+`['realtime','latest-poll']`, src/notify/ingest-sources.ts), with sources
+operator-selectable per rule in the admin UI. Durable non-eligibility
+(`silent-bulk`) remains only for CLI mass imports. Reviewed and accepted
+2026-07-11: consistent with catchup/backfill handling; alerting on history
+sources is an explicit per-rule opt-in, not a default.
 
 **E. Session failure:** any request classified `auth`/`risk` → breaker opens
 → auth probe → OK: `degraded`, half-open, doubled floors for the cooldown
@@ -609,6 +621,11 @@ onboarding flow) → next successful probe flips back to `active`.
   not warranted at this volume. The CLI runs only while it holds the account
   lease (collector not driving that account), so it is exempt by
   construction.
+  **Conformance note 2026-07-11:** the `verify-range-cookies` operator tool
+  (post-design) initially walked history unleased and unpaced; it now
+  acquires the account lease per account (skipping accounts leased
+  elsewhere), renews it every page, and paces pages with the CLI's 6–18 s
+  human delays — exempt by construction, same as the CLI.
 - **Observe-then-enforce rollout:** the governor ships in log-only mode first
   (§20) so real traffic calibrates the defaults before they can throttle
   anything.

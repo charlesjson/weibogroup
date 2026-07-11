@@ -1,68 +1,145 @@
-# Task — Review & fix the v1 API migration (GPT-authored)
+# Fix: Chrome profile lock deadlock after container recreate
 
-**Date:** 2026-07-09 · **Branch:** `dev` · **Range under review:** `ae533fc..HEAD` + working tree
-**Source:** two-axis code review (Standards + Spec) of the v1 API migration.
-(Prior crawler-refactor plan archived at `scratchpad/task.crawler-refactor.bak.md`.)
+**Date:** 2026-07-10 · **Branch:** `dev`
+(Prior v1-API-review plan archived at `scratchpad/task.v1-api-review.bak.md`.)
+
+## Goal
+Collector account workers crash-loop on launch with
+`The profile appears to be in use by another Google Chrome process (PID) on
+another computer (<hostname>)`. Make `recoverChromeProfileLock` clean the stale
+lock so launches recover automatically.
+
+## Background
+- `src/weibo/browser.ts:148` `recoverChromeProfileLock` reads the
+  `SingletonLock` symlink (`<host>-<pid>`).
+- `src/weibo/browser.ts:170-173`: if `owner.host !== hostname()` it returns
+  `'skipped'` and never cleans the lock.
+- Chrome records the lock host as the container hostname. Docker assigns a new
+  hostname on every container recreate, so a lock left by a previous incarnation
+  looks like "another computer" and is skipped forever → permanent crash loop.
+- Profiles live on a container-local volume (`/app/profiles/*`), so a
+  different-host lock is stale unless a live *local* process holds the profile.
+
+## Implementation steps
+1. [x] Added helper `liveLocalProcessHoldsProfile(pid, profileDir)` reusing
+   `processExists` + `readProcessCommandLine` + `commandLineUsesProfileDir`.
+2. [x] Cross-host branch removes the stale Singleton files (return
+   `removed-stale-lock`) unless a live *local* process holds this exact profile
+   (then `skipped`). Never kills a cross-host owner.
+3. [x] Added tests: cross-host stale lock removed; cross-host + live local holder kept.
+
+## Guardrails
+- Keep same-host behavior + return values unchanged (existing tests must pass).
+- Cross-host path only removes lock files; killing stays same-host + lease-gated.
+
+## Verification
+- `npm test` (browser.test.ts suite green).
+
+---
+
+# Fix 2: `__name is not defined` in page.evaluate (profile-scraper)
+
+## Goal
+Profile scrapes fail with `page.evaluate: ReferenceError: __name is not defined`.
+
+## Background
+- `tsx`/esbuild transpiles the app with `keepNames`, wrapping every named/assigned
+  function with a module-local `__name()` helper.
+- Passing such a function to Playwright `page.evaluate()` serializes it via
+  `Function.toString()` and re-parses it in the page realm, where `__name` does
+  not exist → ReferenceError. Affects all 10 evaluate sites (profile-scraper.ts,
+  api.ts, realtime.ts, session.ts, onboarding.ts, verify-range.ts).
+
+## Fix (done)
+- [x] Added `ESBUILD_HELPER_SHIM` init script defining a no-op `globalThis.__name`
+  in every page realm; injected via `applyWeiboInitScripts(ctx)` (helper shim +
+  stealth) at both launch and post-recovery-retry sites in `browser.ts`.
+
+## Verification
+- [x] Reproduced the exact error in a fresh VM realm and confirmed the shim fixes it.
+- [x] `npx tsc --noEmit` clean; `browser.test.ts` + `profile-scraper.test.ts` green (9/9).
+
+---
+
+# Post-review fixes: verify-range-cookies acquisition plane + design.md §13-D deviation
+
+**Date:** 2026-07-11 · **Branch:** `dev`
+Source: two-axis code review of the design.md implementation (Standards + Spec).
 
 ## Goal
 
-Migrate the entire query API to `/api/v1` (also consumed by AI tools). The review found
-the migration itself largely sound (no legacy stragglers, caps preserved, injection-safe
-search) but surfaced correctness, security and duplication issues. Fix them one by one.
+Close the two findings the review confirmed:
 
-## Decisions (confirmed with user 2026-07-09)
+1. **Unpaced Weibo caller outside the acquisition plane.**
+   `src/tools/verify-range-cookies.ts:133-173` walks history pages back-to-back
+   (200 ms every 10 pages), holds no account lease, and reports nothing to the
+   governor — violating design.md §16 (only viewer send-message and the
+   lease-holding CLI may talk to Weibo outside the collector) and §25 rule 8
+   (no new pacing values).
+2. **design.md §13-D describes a durable non-eligibility guarantee that no
+   longer exists.** `viewer-older` rows persist alert-eligible + outbox rows
+   (`src/services/collector/messages.ts:49-56`); alerting is controlled by
+   per-rule `ingestSources` (default `['realtime','latest-poll']`,
+   `src/notify/ingest-sources.ts:14`). **Decision (user, 2026-07-11): keep the
+   code — it is consistent with catchup/backfill and the notify workstream's
+   deliberate per-rule filtering (admin UI exposes `viewer-older` at
+   `frontend/src/admin/telegram/NotifyPhase1.vue:100`) — and record the
+   deviation in design.md per §25 rule 10.** No production code change.
 
-- **crawl-status:** re-gate behind admin token. Since `/api/admin/crawler/status`
-  (`src/viewer/routes/crawler-status.ts`) already provides the same data behind the admin
-  auth hook, and nothing calls the new public `/api/v1/crawl-status`, the fix is to **remove
-  the public v1 duplicate** rather than add a second admin route.
-- **Date timezone:** configurable app timezone (default `Asia/Shanghai`) for all
-  `YYYY-MM-DD` day-boundary conversions, replacing the hard-coded UTC interpretation.
+## Background (file:line anchors)
 
-## Fixes (ordered; check off as landed)
+- CLI precedent for operator tools: `src/tools/history-crawl-core.ts:75-92`
+  (`acquireHistoryCrawlerAccountLease`, fail if collector holds the lease),
+  defaults `MIN_DELAY_MS 6_000` / `MAX_DELAY_MS 18_000` (`:26-27`),
+  `ACCOUNT_LEASE_TTL_SECONDS = env ACCOUNT_LEASE_TTL_SEC || 120` (`:23`).
+- Lease API: `src/db/repo/accounts.ts:204,229,239`
+  (`acquireAccountLease` / `renewAccountLease` / `releaseAccountLease`).
+- Lease key is the immutable `configId || accountId`
+  (`src/services/collector/accounts.ts:15`); resolve via
+  `db.accounts.getAccount(accountId)` (`repo/accounts.ts:169`).
+- design.md §16: CLI "runs only while it holds the account lease … exempt by
+  construction" — the verify tool must earn the same exemption.
 
-- [x] **F1 — crawl-status re-gate (security).** Deleted `/api/v1/crawl-status` route +
-      `buildCrawlStatus` in `src/viewer/routes/v1.ts` (kept `listGroupsWithCrawlHealth`,
-      used by `/api/v1/groups`). Updated `api.test.ts` to assert the endpoint is absent from
-      public OpenAPI paths and returns 404.
-- [x] **F2 — configurable timezone (correctness).** Added `timezone: string` to `AppConfig`
-      (default `Asia/Shanghai`, validated via `Intl`). Made `dayStartEpoch`/`dayEndEpoch`
-      timezone-aware in `src/viewer/services/common.ts` (DST-correct via a two-pass offset);
-      threaded `context.config.timezone` through `v1.ts` + `admin.ts` (incl.
-      `parseMessagePageQuery`). Documented in `config.example.yaml`.
-- [x] **F3 — cursor NULL-time safety (correctness).** Added `messageTimeOrderExpr`
-      (`coalesce(messageTime, 0)`) in `src/db/utils.ts`; `queryMessages` ordering and the
-      `listMessagesPage` / `messageContext` cursor predicates now use it, so null-time rows
-      page consistently instead of being skipped/truncated.
-- [x] **F4 — e2e mocks (broken tests).** `mock-api.ts`: legacy paths → v1
-      (`/api/v1/accounts`, `/api/v1/groups`, `/api/v1/users`, `/api/v1/.../members`); removed
-      the dead `/api/v1/messages/search` branch; the `/api/v1/messages` branch returns the
-      search marker only for the dropdown's request (order=desc + limit=100) so it stays
-      unique. Also fixed migration-stale test routes: `admin-core.spec.ts` failure injection
-      `/api/accounts` → `/api/v1/accounts`; relaxed `viewer.spec.ts` send-error assertion to
-      allow the intentional `<status> <detail>` prefix; `test.slow()` on the admin monkey
-      (fully-loaded admin now needs > default 30s budget).
-- [x] **F5 — messages.ts dedup (standards).** `getMessageTimeSeries` now calls
-      `buildMessageConditions`.
-- [x] **F6 — parsePeriod helper (standards, minor).** Extracted `parsePeriod` in `v1.ts`,
-      shared by `/messages/timeline` and `/analytics/keyword-stats`.
-- [x] **F7 — AdminApp.vue path dedup (standards, minor).** Extracted `normalizeAdminPath` +
-      `isAdminRootPath`, shared by `tabFromPath` and `onMounted`.
+## Implementation steps
 
-## Out of scope / for the human
+### A. `verify-range-cookies.ts` joins the acquisition plane
+1. [x] Add exported `acquireVerificationLease(db, accountId)` →
+   `{ leaseKey, owner, renew(), release() } | undefined` (undefined = leased
+   elsewhere). Owner `` `${hostname()}#${process.pid}:verify-range` ``;
+   TTL from `ACCOUNT_LEASE_TTL_SEC` (default 120), same as the CLI.
+2. [x] Group the walk per account: acquire the lease once per account before
+   its groups; if unavailable, **skip that account's groups** with a console
+   warning and a result row `stoppedReason: 'account-leased'` (multi-account
+   runs keep going; exit code unaffected). Release in `finally`.
+   (Lease-lost mid-walk also aborts the group: `stoppedReason: 'lease-lost'`.)
+3. [x] Renew the lease every page iteration (cheap single UPDATE; pages are
+   6–18 s apart so a 120 s TTL never lapses mid-walk).
+4. [x] Replace the `200 ms per 10 pages` sleep with per-page
+   `randInt(minDelayMs, maxDelayMs)`, defaults 6 000/18 000 ms matching the
+   CLI; expose `--min-delay` / `--max-delay` (seconds) like the CLI flags.
+5. [x] Tests (`verify-range-cookies.test.ts`, fake `db.accounts`): acquire
+   success wires key/owner into renew/release; configId-fallback key; acquire
+   failure returns undefined; existing cursor tests untouched.
 
-- **Divergent changeset:** the range mixes the v1 migration, admin SPA tab routing, and the
-  uncommitted history-job cancellation rework. Split into separate commits when committing.
-- **Pre-existing e2e failures (NOT from this migration):** `admin-operations.spec.ts:17`
-  (clicks tab `关键词提醒`) and `:32` (clicks tab `Telegram 配置`) fail because those tab
-  labels no longer exist — they're now `关键词统计` / `通知系统`, renamed in an earlier
-  notification-system admin rework. `git diff ae533fc..HEAD` touches neither spec and the
-  labels were already renamed at `ae533fc`. Decide whether the keyword-alerts / telegram-bot
-  admin UI these tests exercise still exists (and re-point the tests) or delete the tests.
+### B. design.md dated deviation notes (§25 rule 10)
+6. [x] §13-D: dated note — `viewer-older` rows persist alert-eligible and
+   enter the outbox; per-rule `ingestSources` (default realtime/latest-poll)
+   controls alerting; durable non-eligibility remains only for the CLI's
+   `silent-bulk` imports.
+7. [x] §1.2 ingest-policy paragraph: bracketed dated note that per-rule source
+   filtering superseded "only realtime/latest-poll are alert-eligible".
+8. [x] §16: conformance note that `verify-range-cookies` is now lease-holding
+   and human-paced like the CLI (exempt by construction).
 
-## Verification (all green except the two out-of-scope pre-existing failures)
+## Guardrails
 
-- `npm run typecheck` (backend + frontend + e2e tsconfig): clean.
-- `npm test` (backend node:test incl. `api.test.ts`, `db.test.ts`): 343 pass / 0 fail.
-- Timezone helper spot-checked: Asia/Shanghai, UTC, and a DST zone all correct.
-- `npx playwright test`: 36 pass / 2 fail (the two pre-existing tab tests above).
+- No pacing-value invention: reuse the CLI's 6–18 s defaults verbatim (rule 8).
+- No behavior change to `viewer-older` persistence (user decision above).
+- Tool remains read-only against the DB; lease usage cannot block the
+  collector (acquire fails fast, never waits).
+
+## Verification
+
+- [x] `npm test` green — 391 pass / 0 fail (incl. 3 new lease tests).
+- [x] `npm run typecheck` clean (backend + frontend + e2e tsconfigs).
+- [x] Grep: no remaining `setTimeout(resolve, 200)` fast-path in the verify tool.
