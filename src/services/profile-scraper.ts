@@ -9,7 +9,7 @@
 import type { Page } from 'playwright';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
-import { queryGroupMembers } from '../weibo/api.js';
+import { classifyWeiboFailure, queryGroupMembers, WeiboApiError } from '../weibo/api.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { sleep } from '../utils/navigation.js';
 import type { AccountSessionGovernor } from './collector/governor.js';
@@ -20,6 +20,10 @@ const log: Logger = rootLogger.child({ module: 'profile-scraper' });
 const STALE_PROFILE_MS = 7 * 24 * 60 * 60 * 1000;
 // Delay between per-user AJAX calls to avoid rate-limiting
 const SCRAPE_DELAY_MS = 350;
+
+export function profileScrapeDelayMs(governor?: AccountSessionGovernor): number {
+  return SCRAPE_DELAY_MS * (governor?.queuePacingMultiplier() ?? 1);
+}
 
 // ── Weibo.com AJAX profile fetchers ────────────────────────────────────────────
 
@@ -71,7 +75,11 @@ async function fetchProfileFromWeibo(
   weiboPage: Page,
   uid: string,
 ): Promise<{ user: WeiboAjaxUser; career: WeiboAjaxCareer }> {
-  return weiboPage.evaluate(async (u) => {
+  type Envelope =
+    | { ok: true; user: WeiboAjaxUser; career: WeiboAjaxCareer }
+    | { ok: false; status: number; body?: unknown; rawText?: string };
+
+  const envelope = await weiboPage.evaluate(async (u) => {
     const headers = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
 
     function isNotFoundBody(body: unknown): boolean {
@@ -79,39 +87,47 @@ async function fetchProfileFromWeibo(
       return /not.?found|deleted|banned|不存在|已注销|用户不存在|该用户/.test(text);
     }
 
-    async function fetchJson(path: string): Promise<{ json: Record<string, unknown>; notFound: boolean }> {
+    async function fetchJson(path: string) {
       const response = await fetch(path, { headers });
-      const text = await response.text();
-      let json: unknown;
+      const rawText = await response.text();
+      let body: unknown;
       try {
-        json = text ? JSON.parse(text) : {};
+        body = rawText ? JSON.parse(rawText) : {};
       } catch {
-        throw new Error(`${path} returned malformed JSON`);
+        return { ok: false as const, status: response.status, rawText };
       }
-      if (!response.ok) {
-        throw new Error(`${path} returned HTTP ${response.status}: ${text.slice(0, 200)}`);
+      if (!response.ok || !body || typeof body !== 'object') {
+        return { ok: false as const, status: response.status, body, rawText };
       }
-      if (!json || typeof json !== 'object') {
-        throw new Error(`${path} returned a non-object response`);
-      }
-      return { json: json as Record<string, unknown>, notFound: isNotFoundBody(json) };
+      return {
+        ok: true as const,
+        status: response.status,
+        body: body as Record<string, unknown>,
+        notFound: isNotFoundBody(body),
+      };
     }
 
     const [infoResult, detailResult] = await Promise.all([
       fetchJson(`/ajax/profile/info?uid=${u}`),
       fetchJson(`/ajax/profile/detail?uid=${u}`),
     ]);
-    const infoJson = infoResult.json;
-    const detailJson = detailResult.json;
+    if (!infoResult.ok) return infoResult;
+    if (!detailResult.ok) return detailResult;
+    const infoJson = infoResult.body;
+    const detailJson = detailResult.body;
 
     if ((infoJson.ok === 0 || infoJson.ok === false) && infoResult.notFound) {
-      return { user: {}, career: { _notFound: true } };
+      return { ok: true as const, user: {}, career: { _notFound: true } };
     }
     if ((detailJson.ok === 0 || detailJson.ok === false) && detailResult.notFound) {
-      return { user: {}, career: { _notFound: true } };
+      return { ok: true as const, user: {}, career: { _notFound: true } };
     }
-    if (infoJson.ok === 0 || infoJson.ok === false) throw new Error(`/ajax/profile/info?uid=${u} returned ok=false`);
-    if (detailJson.ok === 0 || detailJson.ok === false) throw new Error(`/ajax/profile/detail?uid=${u} returned ok=false`);
+    if (infoJson.ok === 0 || infoJson.ok === false) {
+      return { ok: false as const, status: infoResult.status, body: infoJson };
+    }
+    if (detailJson.ok === 0 || detailJson.ok === false) {
+      return { ok: false as const, status: detailResult.status, body: detailJson };
+    }
 
     const infoData = infoJson.data && typeof infoJson.data === 'object'
       ? infoJson.data as Record<string, unknown>
@@ -122,8 +138,14 @@ async function fetchProfileFromWeibo(
     const career = detailJson.data && typeof detailJson.data === 'object'
       ? detailJson.data as Record<string, unknown>
       : {};
-    return { user, career };
-  }, uid) as Promise<{ user: WeiboAjaxUser; career: WeiboAjaxCareer }>;
+    return { ok: true as const, user, career };
+  }, uid) as Envelope;
+
+  if (!envelope.ok) {
+    const code = classifyWeiboFailure(envelope);
+    throw new WeiboApiError(`profile endpoint failed (${code})`, code);
+  }
+  return { user: envelope.user, career: envelope.career };
 }
 
 /** Map weibo.com AJAX responses → StoredUserProfile fields. */
@@ -272,12 +294,13 @@ export async function scrapeUserProfiles(
         updated++;
       }
     } catch (err) {
+      if (governor && err instanceof WeiboApiError) throw err;
       log.warn({ uid, err: err instanceof Error ? err.message : String(err) }, 'profile scrape failed');
       failed++;
     }
 
     onProgress?.(i + 1, uids.length);
-    if (i < uids.length - 1) await sleep(SCRAPE_DELAY_MS);
+    if (i < uids.length - 1) await sleep(profileScrapeDelayMs(governor));
   }
 
   return { total: uids.length, updated, failed, skipped };
@@ -295,6 +318,7 @@ export async function runGroupProfileSync(
   try {
     syncResult = await syncGroupMemberList(db, page, accountId, group.id, governor);
   } catch (err) {
+    if (governor && err instanceof WeiboApiError) throw err;
     log.warn({ accountId, group: group.name, err: err instanceof Error ? err.message : String(err) }, 'member list sync failed');
     return;
   }

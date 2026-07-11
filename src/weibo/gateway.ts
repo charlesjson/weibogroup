@@ -57,16 +57,17 @@ export function createCookieWeiboGateway(db: CookieGatewayDb, accountId: string)
         try {
           parsed = raw ? JSON.parse(raw) : null;
         } catch {
+          const code = classifyWeiboFailure({ status: response.status, rawText: raw });
           throw new WeiboApiError(
-            raw || `HTTP ${response.status} ${response.statusText}`,
-            classifyWeiboFailure({ status: response.status, rawText: raw }),
+            `Weibo returned non-JSON data (HTTP ${response.status}, ${code})`,
+            code,
           );
         }
 
         if (!response.ok) {
           const code = classifyWeiboFailure({ status: response.status, body: parsed, rawText: raw });
           throw new WeiboApiError(
-            (parsed && typeof parsed === 'object' && 'error' in parsed) ? String((parsed as { error?: unknown }).error) : `HTTP ${response.status} ${response.statusText}`,
+            `Weibo request failed (HTTP ${response.status}, ${code})`,
             code,
           );
         }

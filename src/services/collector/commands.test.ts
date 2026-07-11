@@ -91,4 +91,44 @@ describe('runCommandQuantum', () => {
     assert.equal((await db.groups.getState(account.id, 'group-command')).oldestMid, '050');
     assert.deepEqual(gateway.requests.map((request) => request.maxMid), ['100']);
   });
+
+  test('repair-fids commands hand missing metadata work to the governed collector queue', async () => {
+    await db.messages.upsertMessage({
+      accountId: account.id,
+      groupId: 'group-command',
+      messageId: 'fid-message',
+      rawJson: {},
+    });
+    await db.messages.upsertAsset({
+      accountId: account.id,
+      groupId: 'group-command',
+      messageId: 'fid-message',
+      assetType: 'fid',
+      assetKey: 'fid-broken',
+    });
+    const command = await db.commands.enqueueCommand({
+      accountId: account.id,
+      groupId: 'group-command',
+      kind: 'repair-fids',
+    });
+    const queued: Array<{ fid: string; messageIds: string[] }> = [];
+
+    await runCommandQuantum({
+      db,
+      gateway: new ScriptedWeiboGateway([]),
+      account,
+      fidQueue: {
+        enqueue(_accountId, _groupId, fid, messageIds) {
+          queued.push({ fid, messageIds: [...messageIds] });
+        },
+        async drain() {},
+      },
+      owner: 'worker#command',
+      log,
+      defaultCount: 20,
+    });
+
+    assert.deepEqual(queued, [{ fid: 'fid-broken', messageIds: ['fid-message'] }]);
+    assert.deepEqual((await db.commands.getCommand(command.id))?.resultJson, { queued: 1 });
+  });
 });

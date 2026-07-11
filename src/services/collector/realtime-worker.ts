@@ -4,7 +4,23 @@ import type { Logger } from '../../logger.js';
 import { runRealtimeListener } from '../../weibo/realtime.js';
 import { expBackoffMs } from '../../utils/backoff.js';
 import { gotoWithRetry, sleepInterruptibly } from '../../utils/navigation.js';
+import { classifyWeiboFailure, WeiboApiError } from '../../weibo/api.js';
+import type { AccountSessionGovernor } from './governor.js';
 import type { LatestScheduler } from './latest-scheduler.js';
+
+export function recordRealtimeFailure(governor: AccountSessionGovernor, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  const statusMatch = message.match(/HTTP\s+(\d{3})/i);
+  const code = classifyWeiboFailure({
+    status: statusMatch ? Number(statusMatch[1]) : undefined,
+    rawText: message,
+  });
+  if (code === 'auth' || code === 'rate-limit' || code === 'risk-control') {
+    governor.recordError('latest', new WeiboApiError(`realtime request failed (${code})`, code));
+    return;
+  }
+  governor.recordError('latest', error);
+}
 
 export async function runRealtimeWorker(
   page: Page,
@@ -14,6 +30,7 @@ export async function runRealtimeWorker(
   shouldStop: () => boolean,
   log: Logger,
   onRealtimeEvent?: () => void,
+  onFailure?: (error: unknown) => void,
 ): Promise<void> {
   let startupFailures = 0;
 
@@ -40,11 +57,13 @@ export async function runRealtimeWorker(
           onRealtimeEvent?.();
           await scheduler.trigger(event.groupId, event.currentVersion ? `realtime:${event.currentVersion}` : 'realtime');
         },
+        onFailure,
       });
       if (shouldStop() || page.isClosed()) return;
       log.warn('realtime listener exited unexpectedly, restarting');
     } catch (error) {
       if (shouldStop() || page.isClosed()) return;
+      onFailure?.(error);
       startupFailures += 1;
       const backoffMs = expBackoffMs(5_000, startupFailures, 60_000);
       log.warn(

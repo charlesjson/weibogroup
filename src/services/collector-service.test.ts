@@ -5,6 +5,8 @@ import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../testing/fake-weibo.js';
 import { runOneShotCollectionPass } from './collector-service.js';
+import { runCadencedMaintenance, runFairAcquisitionTick } from './collector-service.js';
+import { AccountSessionGovernor } from './collector/governor.js';
 
 const log = pino({ level: 'silent' });
 const fidQueue = { enqueue() {}, async drain() {} };
@@ -57,4 +59,72 @@ describe('collector --once regression', () => {
     const profile = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'profile-sync');
     assert.equal(profile?.status, 'queued');
   });
+});
+
+test('fair acquisition tick pauses commands/jobs at needs-login and resumes after probe success', async () => {
+  const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1, cooldownMaxMs: 1 });
+  governor.recordOutcome('job', 'auth');
+  governor.recordProbeResult(false);
+  let commandCalls = 0;
+  let historyCalls = 0;
+  const callbacks = {
+    runCanceling: async () => 'idle' as const,
+    runCommand: async () => {
+      commandCalls += 1;
+      return 'processed' as const;
+    },
+    runHistory: async () => {
+      historyCalls += 1;
+      return 'processed' as const;
+    },
+  };
+
+  assert.equal(await runFairAcquisitionTick(governor, callbacks), 'idle');
+  assert.equal(commandCalls, 0);
+  assert.equal(historyCalls, 0);
+
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  await governor.executeProbe(async () => undefined);
+  assert.equal(await runFairAcquisitionTick(governor, callbacks), 'processed');
+  assert.equal(commandCalls, 1);
+  assert.equal(historyCalls, 0);
+});
+
+test('fair acquisition tick seals cancellations before commands', async () => {
+  const governor = new AccountSessionGovernor({ mode: 'enforce' });
+  let commandCalls = 0;
+
+  assert.equal(await runFairAcquisitionTick(governor, {
+    runCanceling: async () => 'processed',
+    runCommand: async () => {
+      commandCalls += 1;
+      return 'processed';
+    },
+    runHistory: async () => 'processed',
+  }), 'processed');
+  assert.equal(commandCalls, 0);
+});
+
+test('worker heartbeat maintenance writes only when the 30-second cadence is due', async () => {
+  const db = await createTestDatabase();
+  try {
+    let nextHeartbeatAt = 30_000;
+    const writeHeartbeat = async () => db.heartbeats.upsertHeartbeat({
+      workerKey: 'cfg-cadence',
+      owner: 'host#cadence',
+      sessionStatus: 'active',
+      breakerState: 'closed',
+      lastBeatAt: 1_700_000_000,
+    });
+
+    nextHeartbeatAt = await runCadencedMaintenance(29_999, nextHeartbeatAt, 30_000, writeHeartbeat);
+    assert.equal(await db.heartbeats.getHeartbeat('cfg-cadence'), undefined);
+    assert.equal(nextHeartbeatAt, 30_000);
+
+    nextHeartbeatAt = await runCadencedMaintenance(30_000, nextHeartbeatAt, 30_000, writeHeartbeat);
+    assert.equal((await db.heartbeats.getHeartbeat('cfg-cadence'))?.lastBeatAt, 1_700_000_000);
+    assert.equal(nextHeartbeatAt, 60_000);
+  } finally {
+    await db.close();
+  }
 });

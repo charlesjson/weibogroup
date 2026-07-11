@@ -572,7 +572,7 @@ export class GroupsRepo {
    * `canceling` jobs are claimed with top priority so the operator's stop is
    * sealed promptly. Crash recovery is lease expiry — there is no bulk reset.
    */
-  async claimDueHistoryJob(accountId: string, owner: string, leaseSeconds = 120, futureReclaimGraceSeconds = 3600): Promise<HistoryJobRecord | undefined> {
+  async claimDueHistoryJob(accountId: string, owner: string, leaseSeconds = 120, futureReclaimGraceSeconds = 3600, onlyCanceling = false): Promise<HistoryJobRecord | undefined> {
     const leaseTtl = Math.max(1, Math.floor(leaseSeconds));
     const suspiciousLeaseSeconds = Math.max(900, leaseTtl * 10);
     const suspiciousFutureGraceSeconds = Math.max(3600, Math.floor(futureReclaimGraceSeconds));
@@ -584,6 +584,7 @@ export class GroupsRepo {
         FROM history_jobs, clock
         WHERE account_id = ${accountId}
           AND status IN ('queued', 'running', 'canceling')
+          AND (${onlyCanceling} = false OR status = 'canceling')
           AND (
             status = 'canceling'
             OR next_run_at <= clock.now_epoch

@@ -3,7 +3,6 @@ import { rootLogger } from '../../logger.js';
 import { parseSafeInt, dayStartEpoch, dayEndEpoch } from '../services/common.js';
 import { buildMessageExport, exportFilenameBase, type ExportFormat } from '../services/export.js';
 import { buildWordCloud } from '../../services/wordcloud.js';
-import { refetchMissingFidMeta } from '../services/weibo/fid-repair.js';
 import type { ViewerContext } from '../context.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
@@ -150,7 +149,17 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   });
 
   app.post('/api/admin/refetch-fid-meta', async () => {
-    const result = await refetchMissingFidMeta(context);
-    return { ok: true, ...result };
+    const broken = await context.db.messages.listBrokenFidAssets();
+    const groups = new Map<string, { accountId: string; groupId: string }>();
+    for (const asset of broken) {
+      groups.set(`${asset.accountId}:${asset.groupId}`, { accountId: asset.accountId, groupId: asset.groupId });
+    }
+    await Promise.all([...groups.values()].map(({ accountId, groupId }) => context.db.commands.enqueueCommand({
+      accountId,
+      groupId,
+      kind: 'repair-fids',
+      ttlSeconds: 300,
+    })));
+    return { ok: true, total: broken.length, updated: 0, failed: 0, queued: groups.size };
   });
 }

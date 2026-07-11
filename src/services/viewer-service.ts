@@ -9,7 +9,6 @@ import { loadConfig, type AppConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { createAssetCache } from '../viewer/services/asset-cache.js';
-import { refetchMissingFidMeta } from '../viewer/services/weibo/fid-repair.js';
 import { registerApiRoutes } from '../viewer/routes/api.js';
 import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
@@ -124,13 +123,6 @@ export async function startViewer(): Promise<void> {
     { mode: subscriber.available ? 'redis-subscriber+db-reconcile' : 'db-polling' },
     'realtime broadcaster ready',
   );
-
-  // Background: fetch missing fid metadata without blocking server startup
-  setImmediate(() => {
-    refetchMissingFidMeta(context).catch((err) => {
-      rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'fid-refetch error');
-    });
-  });
 
   app.post('/api/admin/login', {
     schema: {

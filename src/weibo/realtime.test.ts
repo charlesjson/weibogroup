@@ -6,10 +6,36 @@ import {
   isBayeuxRequestTimeoutError,
   isDnsResolutionError,
   isNavigationTimeoutError,
+  runRealtimeListener,
   shouldRecoverRealtimePage,
 } from './realtime.js';
 
 describe('realtime error helpers', () => {
+  test('reports listener failures to the account governor boundary', async () => {
+    let stopped = false;
+    const failures: unknown[] = [];
+    const page = {
+      isClosed: () => false,
+      evaluate: async () => {
+        throw new Error('login required');
+      },
+    };
+
+    await runRealtimeListener(page as never, {
+      userId: 'user-1',
+      connectTimeoutMs: 1000,
+      shouldStop: () => stopped,
+      onGroupEvent: () => undefined,
+      onFailure: (error) => {
+        failures.push(error);
+        stopped = true;
+      },
+    });
+
+    assert.equal(failures.length, 1);
+    assert.match(String(failures[0]), /login required/);
+  });
+
   test('detects DNS resolution failures', () => {
     assert.equal(isDnsResolutionError(new Error('page.reload: net::ERR_NAME_NOT_RESOLVED')), true);
     assert.equal(isDnsResolutionError(new Error('page.reload: Timeout 30000ms exceeded')), false);

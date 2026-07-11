@@ -7,7 +7,7 @@ import { WeiboApiError } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import type { RuntimeAccount } from './types.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
-import { runHistoryJobQuantum } from './history.js';
+import { initSessionAndQueueGapFills, runHistoryJobQuantum } from './history.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 
 const log = pino({ level: 'silent' });
@@ -36,6 +36,34 @@ describe('runHistoryJobQuantum characterization', () => {
       label: account.label,
     });
     await db.groups.upsertGroup(account.id, 'group-1', 'Group One');
+  });
+
+  test('startup page rolls back when crawl-session creation fails', async () => {
+    const failingDb = {
+      groups: db.groups,
+      messages: db.messages,
+      alerts: db.alerts,
+      withTransaction: <T>(fn: Parameters<ChatDatabase['withTransaction']>[0]) => db.withTransaction(async (tx) => {
+        tx.groups.createSession = async () => {
+          throw new Error('session insert failed');
+        };
+        return fn(tx) as Promise<T>;
+      }),
+    };
+
+    await assert.rejects(
+      initSessionAndQueueGapFills(
+        failingDb as never,
+        new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }]),
+        { queryCount: 20 } as never,
+        createPublisherStub(),
+        { accountId: account.id, id: 'group-1', name: 'Group 1' },
+        fidQueue,
+        log,
+      ),
+      /session insert failed/,
+    );
+    assert.equal(await db.messages.newestMessageId(account.id, 'group-1'), undefined);
   });
 
   afterEach(async () => {
@@ -140,6 +168,32 @@ describe('runHistoryJobQuantum characterization', () => {
     }
   });
 
+  test('uses the governor cooldown when pausing auth-failed jobs', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      const governor = new AccountSessionGovernor({
+        mode: 'enforce',
+        cooldownBaseMs: 42_000,
+        cooldownMaxMs: 120_000,
+      });
+      const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+      const gateway = withGovernor(
+        new ScriptedWeiboGateway([new WeiboApiError('login required', 'auth')]),
+        governor,
+        'job',
+      );
+
+      await runHistoryJobQuantum({ ...ctx(gateway), governor });
+
+      const paused = await db.groups.getHistoryJob(job.id);
+      assert.equal(paused?.attempts, 0);
+      await assertNextRunDelay(paused?.nextRunAt, 42);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   test('needs-login governor state stops job claiming until a successful probe resumes it', async () => {
     const realNow = Date.now;
     let nowMs = 1_700_000_000_000;
@@ -232,6 +286,35 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(publisher.historyUpdates.length, 1);
   });
 
+  test('seals canceling jobs while acquisition is paused for needs-login', async () => {
+    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    await db.groups.claimDueHistoryJob(account.id, 'worker#history-test', 120);
+    await db.groups.requestCancelHistoryJob(job.id);
+    const governor = new AccountSessionGovernor({ mode: 'enforce' });
+    governor.recordOutcome('job', 'auth');
+    governor.recordProbeResult(false);
+
+    const result = await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([])),
+      governor,
+    });
+
+    assert.equal(result, 'processed');
+    assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'canceled');
+  });
+
+  test('cancel-only quantum leaves ordinary due jobs untouched', async () => {
+    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 1);
+
+    const result = await runHistoryJobQuantum({
+      ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('300', 3000)] }])),
+      onlyCanceling: true,
+    });
+
+    assert.equal(result, 'idle');
+    assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'queued');
+  });
+
   test('seals catch-up gaps when the fetched page reaches the target cursor', async () => {
     const first = await db.groups.createSession(account.id, 'group-1', '150', '100');
     const second = await db.groups.createSession(account.id, 'group-1', '300', '250');
@@ -297,6 +380,39 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(updated?.cursorMid, '200');
       await assertNextRunDelay(updated?.nextRunAt, 3);
       assert.equal(updated?.leaseOwner, undefined);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('doubles catch-up queue pacing while the session is degraded', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      await db.groups.createSession(account.id, 'group-1', '150', '100');
+      await db.groups.createSession(account.id, 'group-1', '300', '250');
+      const [gap] = await db.groups.findGaps(account.id, 'group-1');
+      const job = await db.groups.enqueueCatchupJob({
+        accountId: account.id,
+        groupId: 'group-1',
+        cursorMid: gap.cursorMid,
+        targetMid: gap.targetMid,
+        sessionId: gap.sessionId,
+        requestCount: 20,
+      });
+      const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 30_000 });
+      governor.recordOutcome('job', 'auth');
+      governor.recordProbeResult(true);
+
+      await runHistoryJobQuantum({
+        ...ctx(new ScriptedWeiboGateway([
+          { messages: [rawWeiboMessage('240', 2400), rawWeiboMessage('200', 2000)] },
+        ])),
+        governor,
+        catchupIntervalMsRange: [3000, 3000],
+      });
+
+      await assertNextRunDelay((await db.groups.getHistoryJob(job.id))?.nextRunAt, 6);
     } finally {
       Date.now = realNow;
     }
@@ -375,6 +491,29 @@ describe('runHistoryJobQuantum characterization', () => {
       const next = await db.groups.getActiveHistoryJobForKind(account.id, 'group-1', 'profile-sync');
       assert.equal(next?.status, 'queued');
       await assertNextRunDelay(next?.nextRunAt, 60);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  test('profile-sync auth failures pause without burning attempts or completing the job', async () => {
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+      const job = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+
+      await runHistoryJobQuantum({
+        ...ctx(new ScriptedWeiboGateway([])),
+        profileSync: async () => {
+          throw new WeiboApiError('login required', 'auth');
+        },
+      });
+
+      const paused = await db.groups.getHistoryJob(job.id);
+      assert.equal(paused?.status, 'running');
+      assert.equal(paused?.attempts, 0);
+      assert.equal(paused?.completionReason, undefined);
+      await assertNextRunDelay(paused?.nextRunAt, 300);
     } finally {
       Date.now = realNow;
     }

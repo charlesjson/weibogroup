@@ -7,6 +7,7 @@ import { persistBatch, type PersistBatchResult } from '../../weibo/persist.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import type { ResolvedGroup } from './types.js';
+import type { AccountSessionGovernor } from './governor.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
 import { buildAlertEventPayload } from '../../notify/alert-payload.js';
 export type { IngestSource } from '../../notify/ingest-sources.js';
@@ -153,12 +154,14 @@ export async function pollLatest(
   source: string,
   fidQueue: FidWorkQueue,
   log: Logger,
+  governor?: AccountSessionGovernor,
 ): Promise<void> {
   const result = await gateway.queryMessages(group.id, '0', config.queryCount);
   const messages = result.messages || [];
   // Realtime push and fallback-timer polling are the only alert-raising paths.
   const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
   const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource);
+  governor?.recordPagePersisted(p.saved);
   log.info({
     source,
     fetched: messages.length,

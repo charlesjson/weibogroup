@@ -123,15 +123,6 @@ export function classifyWeiboFailure(input: WeiboFailureInput): WeiboApiErrorCod
   return 'malformed';
 }
 
-function failureMessage(fallback: string, input: WeiboFailureInput): string {
-  const body = input.body;
-  if (isRecord(body)) {
-    const message = body.error ?? body.msg ?? body.message ?? body.error_description;
-    if (message != null) return String(message);
-  }
-  return input.rawText || fallback;
-}
-
 export function assertQueryMessagesResult(groupId: string, result: unknown): asserts result is QueryMessagesResult {
   if (!isRecord(result) || !Array.isArray(result.messages)) {
     const code = classifyWeiboFailure({ body: result });
@@ -214,12 +205,13 @@ export async function fetchJsonInPage<T>(page: Page, url: string, timeoutMs = DE
     parsed = result.text ? JSON.parse(result.text) : null;
   } catch {
     const code = classifyWeiboFailure({ status: result.status, rawText: result.text });
-    throw new WeiboApiError(result.text || `HTTP ${result.status} ${result.statusText} for ${url}`, code);
+    throw new WeiboApiError(`Weibo returned non-JSON data (HTTP ${result.status}, ${code})`, code);
   }
 
   if (!result.ok) {
     const input = { status: result.status, body: parsed, rawText: result.text };
-    throw new WeiboApiError(failureMessage(`HTTP ${result.status} ${result.statusText} for ${url}`, input), classifyWeiboFailure(input));
+    const code = classifyWeiboFailure(input);
+    throw new WeiboApiError(`Weibo request failed (HTTP ${result.status}, ${code})`, code);
   }
 
   return parsed as T;

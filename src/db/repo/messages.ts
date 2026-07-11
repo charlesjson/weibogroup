@@ -225,7 +225,13 @@ export class MessagesRepo {
       .execute();
   }
 
-  async listBrokenFidAssets(): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
+  async listBrokenFidAssets(filters: { accountId?: string; groupId?: string } = {}): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
+    const conditions: SQL<unknown>[] = [
+      eq(messageAssets.assetType, 'fid'),
+      or(isNull(messageAssets.url), eq(messageAssets.url, ''))!,
+    ];
+    if (filters.accountId) conditions.push(eq(messageAssets.accountId, filters.accountId));
+    if (filters.groupId) conditions.push(eq(messageAssets.groupId, filters.groupId));
     return this.db
       .select({
         accountId: messageAssets.accountId,
@@ -234,7 +240,7 @@ export class MessagesRepo {
         assetKey: messageAssets.assetKey,
       })
       .from(messageAssets)
-      .where(and(eq(messageAssets.assetType, 'fid'), or(isNull(messageAssets.url), eq(messageAssets.url, ''))))
+      .where(and(...conditions))
       .orderBy(desc(messageAssets.messageId))
       .execute();
   }

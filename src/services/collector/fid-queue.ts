@@ -11,6 +11,26 @@ export interface FidWorkQueue {
   drain(maxWaitMs?: number): Promise<void>;
 }
 
+export async function enqueueMissingFidRepairs(
+  db: Pick<ChatDatabase, 'messages'>,
+  accountId: string,
+  queue: FidWorkQueue,
+  groupId?: string,
+): Promise<number> {
+  const assets = await db.messages.listBrokenFidAssets({ accountId, groupId });
+  const grouped = new Map<string, { groupId: string; fid: string; messageIds: Set<string> }>();
+  for (const asset of assets) {
+    const key = `${asset.groupId}:${asset.assetKey}`;
+    const entry = grouped.get(key) ?? { groupId: asset.groupId, fid: asset.assetKey, messageIds: new Set<string>() };
+    entry.messageIds.add(asset.messageId);
+    grouped.set(key, entry);
+  }
+  for (const entry of grouped.values()) {
+    queue.enqueue(accountId, entry.groupId, entry.fid, entry.messageIds);
+  }
+  return assets.length;
+}
+
 interface FidTask {
   accountId: string;
   groupId: string;

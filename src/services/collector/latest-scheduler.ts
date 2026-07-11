@@ -8,6 +8,7 @@ import { trackedGroups } from './accounts.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import { pollLatest } from './messages.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
+import type { AccountSessionGovernor } from './governor.js';
 
 export interface LatestScheduler {
   refreshGroups(): Promise<void>;
@@ -26,6 +27,7 @@ export function createLatestScheduler(
   fidQueue: FidWorkQueue,
   account: RuntimeAccount,
   log: Logger,
+  governor?: AccountSessionGovernor,
 ): LatestScheduler {
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
@@ -47,7 +49,7 @@ export function createLatestScheduler(
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog);
+      await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
     } finally {
       running.delete(group.id);
       if (pending.delete(group.id)) await run(group, 'queued-update');

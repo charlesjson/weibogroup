@@ -236,7 +236,7 @@ export interface WorkerHeartbeatRecord {
   updatedAt: number;
 }
 
-export type CrawlCommandKind = 'sync-latest' | 'fetch-older';
+export type CrawlCommandKind = 'sync-latest' | 'fetch-older' | 'repair-fids';
 export type CrawlCommandStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'expired';
 
 export interface CrawlCommandRecord {

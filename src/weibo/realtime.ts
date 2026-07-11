@@ -45,6 +45,7 @@ export interface RealtimeOptions {
   shouldStop: () => boolean;
   recoverPage?: () => Promise<void>;
   onGroupEvent: (event: RealtimeGroupEvent) => Promise<void> | void;
+  onFailure?: (error: unknown) => void;
   log?: Logger;
 }
 
@@ -190,7 +191,7 @@ async function handshake(page: Page, timeoutMs: number): Promise<string> {
 
   const first = response[0];
   if (!first?.successful || !first.clientId) {
-    throw new Error(`Bayeux handshake failed: ${JSON.stringify(response)}`);
+    throw new Error('Bayeux handshake failed');
   }
 
   return first.clientId;
@@ -212,7 +213,7 @@ async function subscribe(page: Page, clientId: string, userId: string, timeoutMs
   );
 
   if (!response.some((message) => message.channel === '/meta/subscribe' && message.successful)) {
-    throw new Error(`Bayeux subscribe failed: ${JSON.stringify(response)}`);
+    throw new Error('Bayeux subscribe failed');
   }
 }
 
@@ -291,6 +292,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
       if (advice?.interval && !(await sleepInterruptibly(advice.interval, options.shouldStop))) break;
     } catch (error) {
       if (options.shouldStop() || page.isClosed() || isClosedTargetError(error)) break;
+      options.onFailure?.(error);
       // This loop owns connect-level retries and page recovery for a live page;
       // the outer worker decides whether to restart the entire listener after we exit.
       consecutiveFailures += 1;

@@ -4,8 +4,10 @@ import type { Logger } from '../../logger.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import { fetchHistoryPage } from '../../weibo/history-walk.js';
 import type { FidWorkQueue } from './fid-queue.js';
+import { enqueueMissingFidRepairs } from './fid-queue.js';
 import { persistMessagesAtomically } from './messages.js';
 import type { RuntimeAccount, ResolvedGroup } from './types.js';
+import type { AccountSessionGovernor } from './governor.js';
 
 export type CommandQuantumResult = 'processed' | 'idle';
 
@@ -24,6 +26,7 @@ export interface CommandQuantumContext {
   owner: string;
   log: Logger;
   defaultCount: number;
+  governor?: AccountSessionGovernor;
 }
 
 async function groupFor(command: CrawlCommandRecord, db: CommandQuantumContext['db']): Promise<ResolvedGroup> {
@@ -40,18 +43,29 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
   if (!command) return 'idle';
 
   const log = ctx.log.child({ commandId: command.id, commandKind: command.kind, groupId: command.groupId });
+  const startedAt = Date.now();
+  let finishStatus: 'succeeded' | 'failed' = 'failed';
+  log.info('command.claimed');
   try {
     const group = await groupFor(command, ctx.db);
+    if (command.kind === 'repair-fids') {
+      const queued = await enqueueMissingFidRepairs(ctx.db, command.accountId, ctx.fidQueue, command.groupId);
+      await ctx.db.commands.completeCommand(command.id, ctx.owner, { queued });
+      finishStatus = 'succeeded';
+      return 'processed';
+    }
+
     if (command.kind === 'sync-latest') {
       const count = payloadCount(command, ctx.defaultCount);
       const result = await ctx.gateway.queryMessages(group.id, '0', count);
       const messages = result.messages || [];
       const persisted = await persistMessagesAtomically(ctx.db, group, messages, ctx.fidQueue, 'viewer-sync');
+      ctx.governor?.recordPagePersisted(persisted.saved);
       const completed = await ctx.db.commands.completeCommand(command.id, ctx.owner, {
         newestMessageId: persisted.newestMid,
         lastMessageTime: persisted.lastMessageTime,
       });
-      log.info({ fetched: messages.length, saved: persisted.saved, status: completed?.status }, 'crawl command finished');
+      finishStatus = completed?.status === 'succeeded' ? 'succeeded' : 'failed';
       return 'processed';
     }
 
@@ -67,6 +81,7 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
           oldestMid: maxMid,
           exhausted: true,
         });
+        finishStatus = 'succeeded';
         return 'processed';
       }
       const persisted = await persistMessagesAtomically(
@@ -83,12 +98,13 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
           }
         },
       );
+      ctx.governor?.recordPagePersisted(persisted.saved);
       await ctx.db.commands.completeCommand(command.id, ctx.owner, {
         fetched: messages.length,
         oldestMid: persisted.oldestMid,
         exhausted: !persisted.oldestMid || persisted.oldestMid === maxMid,
       });
-      log.info({ fetched: messages.length, saved: persisted.saved }, 'crawl command finished');
+      finishStatus = 'succeeded';
       return 'processed';
     }
 
@@ -98,5 +114,9 @@ export async function runCommandQuantum(ctx: CommandQuantumContext): Promise<Com
     await ctx.db.commands.failCommand(command.id, ctx.owner, message);
     log.warn({ err: message }, 'crawl command failed');
     return 'processed';
+  } finally {
+    const latencyMs = Date.now() - startedAt;
+    ctx.governor?.recordCommandFinished(Date.now() - command.createdAt * 1000);
+    log.info({ status: finishStatus, latencyMs }, 'command.finished');
   }
 }

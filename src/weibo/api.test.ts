@@ -57,4 +57,27 @@ describe('Weibo failure classifier', () => {
       (error: unknown) => error instanceof WeiboApiError && error.code === 'rate-limit',
     );
   });
+
+  test('transport errors never expose raw upstream response bodies', async () => {
+    const page = {
+      async evaluate() {
+        return {
+          ok: false,
+          status: 403,
+          statusText: 'Forbidden',
+          text: '<html>login required csrf_token=secret-value</html>',
+        };
+      },
+    };
+
+    await assert.rejects(
+      queryGroupMessages(page as never, 'group-1', '0', 20),
+      (error: unknown) => {
+        assert.ok(error instanceof WeiboApiError);
+        assert.equal(error.code, 'auth');
+        assert.doesNotMatch(error.message, /secret-value|csrf_token/);
+        return true;
+      },
+    );
+  });
 });

@@ -12,12 +12,12 @@ import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
 import { runGroupProfileSync } from './profile-scraper.js';
 import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js';
 import { runCommandQuantum } from './collector/commands.js';
-import { createFidWorkQueue, type FidWorkQueue } from './collector/fid-queue.js';
+import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './collector/governor.js';
 import { initSessionAndQueueGapFills, runHistoryJobQuantum } from './collector/history.js';
 import { createLatestScheduler } from './collector/latest-scheduler.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
-import { runRealtimeWorker } from './collector/realtime-worker.js';
+import { recordRealtimeFailure, runRealtimeWorker } from './collector/realtime-worker.js';
 import { pollLatest } from './collector/messages.js';
 import { refreshSessionViaWeibo, syncAccountCookies, syncAccountProfile, waitForLogin } from './collector/session.js';
 import { createAccountSupervisor } from './collector/supervisor.js';
@@ -31,6 +31,35 @@ const WORKER_OWNER = `${hostname()}#${process.pid}`;
 
 function monotonicNowMs(): number {
   return performance.now();
+}
+
+type WorkQuantumResult = 'processed' | 'idle';
+
+export async function runFairAcquisitionTick(
+  governor: AccountSessionGovernor,
+  callbacks: {
+    runCanceling: () => Promise<WorkQuantumResult>;
+    runCommand: () => Promise<WorkQuantumResult>;
+    runHistory: () => Promise<WorkQuantumResult>;
+  },
+): Promise<WorkQuantumResult> {
+  const canceling = await callbacks.runCanceling();
+  if (canceling === 'processed') return canceling;
+  if (governor.shouldPauseBackgroundWork()) return 'idle';
+  const command = await callbacks.runCommand();
+  if (command === 'processed') return command;
+  return callbacks.runHistory();
+}
+
+export async function runCadencedMaintenance(
+  now: number,
+  nextRunAt: number,
+  intervalMs: number,
+  task: () => Promise<void>,
+): Promise<number> {
+  if (now < nextRunAt) return nextRunAt;
+  await task();
+  return now + intervalMs;
 }
 
 async function runAccountWorker(
@@ -72,6 +101,7 @@ async function runAccountWorker(
       mode: config.governorMode,
       burst: config.weiboRateLimit.burst,
       refillIntervalMs: config.weiboRateLimit.intervalMs,
+      onEvent: (event, fields) => log.info(fields, event),
     });
     governor.setSessionStatus('active');
     const userId = await governor.execute('job', () => syncAccountProfile(db, page, account, log));
@@ -89,6 +119,8 @@ async function runAccountWorker(
     // Bounded fid-metadata queue — shared across all groups under this account so
     // every batch enqueues work into the same semaphore-guarded consumer.
     fidQueue = createFidWorkQueue(db, page, log, governor);
+    const queuedFidRepairs = await enqueueMissingFidRepairs(db, effectiveAccountId, fidQueue);
+    if (queuedFidRepairs > 0) log.info({ queued: queuedFidRepairs }, 'missing fid metadata queued for governed repair');
 
     // Crawler logic talks to Weibo through this narrow gateway, not the raw page.
     // The governor wraps the gateway in observe mode in Phase 2, recording
@@ -98,14 +130,14 @@ async function runAccountWorker(
     const commandGateway = withGovernor(baseGateway, governor, 'command');
     const jobGateway = withGovernor(baseGateway, governor, 'job');
 
-    const scheduler = createLatestScheduler(db, page, latestGateway, config, publisher, fidQueue, runtimeAccount, log);
+    const scheduler = createLatestScheduler(db, page, latestGateway, config, publisher, fidQueue, runtimeAccount, log, governor);
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
-    await runStartupCollectionPass({ db, gateway: jobGateway, config, publisher, groups, fidQueue, log, shouldStop });
+    await runStartupCollectionPass({ db, gateway: jobGateway, config, publisher, groups, fidQueue, log, shouldStop, governor });
 
     if (options.runOnce) {
-      await runLatestPollPass({ db, gateway: latestGateway, config, publisher, groups, fidQueue, log, shouldStop });
+      await runLatestPollPass({ db, gateway: latestGateway, config, publisher, groups, fidQueue, log, shouldStop, governor });
       return;
     }
 
@@ -124,6 +156,7 @@ async function runAccountWorker(
         () => {
           realtimeSeenSinceHeartbeat = true;
         },
+        (error) => recordRealtimeFailure(governor, error),
       );
     }
 
@@ -144,18 +177,19 @@ async function runAccountWorker(
       const now = monotonicNowMs();
       if (now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
-        log.info('fallback poll triggered');
-        await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
-        await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
-        await scheduler.triggerAll('fallback-timer')
-          .then(async () => {
-            lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
-          })
-          .catch(() => undefined);
+        if (!governor.shouldPauseBackgroundWork()) {
+          log.info('fallback poll triggered');
+          await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
+          await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
+          await scheduler.triggerAll('fallback-timer')
+            .then(async () => {
+              lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
+            })
+            .catch(() => undefined);
+        }
       }
 
-      if (now >= nextHeartbeatAt) {
-        nextHeartbeatAt = now + HEARTBEAT_INTERVAL_MS;
+      nextHeartbeatAt = await runCadencedMaintenance(now, nextHeartbeatAt, HEARTBEAT_INTERVAL_MS, async () => {
         await publisher.publishAccountStatus({
           type: 'account-status',
           accountId: effectiveAccountId,
@@ -184,28 +218,33 @@ async function runAccountWorker(
             touchLastRealtimeAt,
             lastPollOkAt,
             requestsLastMin: snapshot.requestsLastMin,
-            countersJson: snapshot.counters,
+            countersJson: { requests: snapshot.counters, ...snapshot.metrics },
           });
           if (touchLastRealtimeAt) realtimeSeenSinceHeartbeat = false;
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'worker heartbeat write failed');
         }
         await db.accounts.updateSessionStatus(effectiveAccountId, snapshot.sessionStatus).catch(() => undefined);
-      }
+      });
 
       if (now >= nextSessionRefreshAt) {
         nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
-        await refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS).catch(() => undefined);
+        if (!governor.shouldPauseBackgroundWork()) {
+          await governor.execute(
+            'job',
+            () => refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
+          ).catch(() => undefined);
+        }
       }
 
       if (governor.shouldProbe()) {
         let sessionStatus = governor.sessionStatus;
         try {
-          await governor.execute('job', () => queryPrimaryInfo(page));
-          sessionStatus = governor.recordProbeResult(true);
+          await governor.executeProbe(() => queryPrimaryInfo(page));
+          sessionStatus = governor.sessionStatus;
           log.info({ sessionStatus, breakerState: governor.breakerState }, 'governor auth probe succeeded');
         } catch (error) {
-          sessionStatus = governor.recordProbeResult(false);
+          sessionStatus = governor.sessionStatus;
           log.warn(
             { err: error instanceof Error ? error.message : String(error), sessionStatus },
             'governor auth probe failed',
@@ -246,19 +285,25 @@ async function runAccountWorker(
       owner: WORKER_OWNER,
       log,
       defaultCount: config.queryCount,
+      governor,
     };
     while (!shouldStop() && leaseHeld) {
-      const commandQuantum = governor.shouldPauseBackgroundWork()
-        ? 'idle' as const
-        : await runCommandQuantum(commandCtx).catch((error) => {
+      const quantum = await runFairAcquisitionTick(governor, {
+        runCanceling: () => runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch((error) => {
+          const msg = error instanceof Error ? error.message : String(error);
+          log.warn({ err: msg }, 'history cancellation quantum error');
+          return 'idle' as const;
+        }),
+        runCommand: () => runCommandQuantum(commandCtx).catch((error) => {
           const msg = error instanceof Error ? error.message : String(error);
           log.warn({ err: msg }, 'command quantum error');
           return 'idle' as const;
-        });
-      const quantum = commandQuantum === 'processed' ? commandQuantum : await runHistoryJobQuantum(historyCtx).catch((error) => {
-        const msg = error instanceof Error ? error.message : String(error);
-        log.warn({ err: msg }, 'history quantum error');
-        return 'idle' as const;
+        }),
+        runHistory: () => runHistoryJobQuantum(historyCtx).catch((error) => {
+            const msg = error instanceof Error ? error.message : String(error);
+            log.warn({ err: msg }, 'history quantum error');
+            return 'idle' as const;
+        }),
       });
       if (shouldStop()) break;
 
@@ -286,13 +331,14 @@ interface CollectionPassContext {
   fidQueue: FidWorkQueue;
   log: Logger;
   shouldStop?: () => boolean;
+  governor?: AccountSessionGovernor;
 }
 
 export async function runStartupCollectionPass(ctx: CollectionPassContext): Promise<void> {
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
     const gLog = ctx.log.child({ group: group.name });
-    await initSessionAndQueueGapFills(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, ctx.fidQueue, gLog);
+    await initSessionAndQueueGapFills(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, ctx.fidQueue, gLog, ctx.governor);
     if (ctx.config.historyScrollPages > 0 && !await ctx.db.groups.hasCompletedInitialBackfillJob(group.accountId, group.id)) {
       const job = await ctx.db.groups.enqueueInitialBackfillJob(group.accountId, group.id, {
         requestCount: ctx.config.queryCount,
@@ -309,7 +355,7 @@ export async function runLatestPollPass(ctx: CollectionPassContext): Promise<voi
   for (const group of ctx.groups) {
     if (ctx.shouldStop?.()) return;
     const gLog = ctx.log.child({ group: group.name });
-    await pollLatest(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, 'once', ctx.fidQueue, gLog);
+    await pollLatest(ctx.db, ctx.gateway, ctx.config, ctx.publisher, group, 'once', ctx.fidQueue, gLog, ctx.governor);
   }
 }
 

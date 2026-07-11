@@ -172,7 +172,7 @@ async function main() {
     await page.waitForTimeout(2000);
     const body = await page.locator('body').innerText().catch(() => '');
     if (!/聊天|消息/.test(body)) {
-      console.log('Not logged in. Run: npm run collector:headed -- --once --no-history');
+      console.log('Not logged in. Run: npm run collector:headed -- --once');
       process.exit(1);
     }
 

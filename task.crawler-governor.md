@@ -104,6 +104,15 @@ Implement the approved "single acquisition plane" crawler refactor from `design.
   - [x] Keep periodic `profile-sync` alive after a terminal failed job by enqueueing the next cycle.
   - [x] Remove the dead `viewerAcquisition` config/documentation knob now that direct viewer reads are deleted.
   - [x] Add targeted regression tests for the above.
+- [x] Final architecture-conformance pass - close the 2026-07-11 design audit findings.
+  - [x] Make `needs-login` a hard acquisition stop and recover only through a successful auth probe.
+  - [x] Apply doubled refill pacing during rate-limit and degraded cooldown windows; preserve latest/command/job priority.
+  - [x] Propagate governed profile auth/risk failures to the durable job boundary without burning attempts.
+  - [x] Feed realtime listener failures into the account governor.
+  - [x] Persist the startup page and crawl-session boundary in one transaction.
+  - [x] Move viewer fid repair into collector commands and the governed fid queue.
+  - [x] Sanitize transport errors before logs or command persistence.
+  - [x] Flush rolling one-hour request and crawler activity metrics through heartbeats.
 
 ## Verification Log
 
@@ -119,7 +128,9 @@ Implement the approved "single acquisition plane" crawler refactor from `design.
 - [x] Phase 5 final verification after direct-send accounting follow-up: `npm test` passed (274 tests); `npm run typecheck` passed; `docker compose config` passed; grep checks found no direct viewer fetch path in `src/viewer/services/weibo/client.ts`; package/README/history/compose/config docs contain no active `--no-history` references; `git diff -- task.md` remained empty.
 - [x] Post-review targeted verification: `npm run typecheck` passed; targeted crawler-governor suite passed (37 tests): commands, heartbeats, governor, history quantum, viewer Weibo client, and Weibo API classifier.
 - [x] Post-review final verification: `npm test` passed (283 tests); `npm run typecheck` passed; `docker compose config` passed; grep found no active `viewerAcquisition` references in `src`, `config.example.yaml`, `README.md`, `HISTORY_CRAWLER.md`, or `docker-compose.yml`; `git diff -- task.md` remained empty.
+- [x] Final architecture-conformance verification: `npm test` passed (388 tests); typecheck, compose config, diff checks, and independent Standards/Spec review passed.
 
 ## Deferred Or Blocked Items
 
-- Phase commits are blocked in this sandbox because `.git` is read-only. Implementation and verification will proceed in the worktree; commit creation remains deferred to an environment with writable Git metadata.
+- Historical phases 0-5 remain consolidated in the existing implementation commit; the final architecture-conformance corrections are committed separately once verification completes.
+- Phase-5 live smoke remains environment-blocked: this workspace has no authorized headed Weibo login session for the required login/status/forced-cooldown/load-older drill. Browser-free automated coverage now exercises the same governor, DB command/job, status, transaction, and heartbeat cadence seams.

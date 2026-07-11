@@ -19,7 +19,7 @@ import { persistMessagesAtomically } from '../services/collector/messages.js';
 export type HistoryCrawlerMode = 'simple' | 'full';
 
 const SIMPLE_PAGE_SIZE = 20;
-const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once --no-history';
+const LOGIN_HELP = 'Log in once with: npm run collector:headed -- --once';
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
 
 const DEFAULTS = {

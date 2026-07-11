@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { WeiboApiError } from '../../weibo/api.js';
 import { ScriptedWeiboGateway, rawWeiboMessage } from '../../testing/fake-weibo.js';
-import { AccountSessionGovernor, type GovernorClock, withGovernor } from './governor.js';
+import { AccountSessionGovernor, GovernorPausedError, type GovernorClock, withGovernor } from './governor.js';
 
 class ManualClock implements GovernorClock {
   current = 0;
@@ -52,8 +52,8 @@ describe('AccountSessionGovernor', () => {
     });
 
     await governor.acquire('job');
-    await governor.acquire('job');
     assert.equal((await governor.acquire('latest')).waitedMs, 0);
+    assert.equal((await governor.acquire('command')).waitedMs, 1000);
     assert.equal((await governor.acquire('job')).waitedMs, 2000);
   });
 
@@ -65,9 +65,10 @@ describe('AccountSessionGovernor', () => {
     assert.equal(governor.breakerState, 'open');
     assert.equal(governor.sessionStatus, 'degraded');
     clock.advance(1000);
-    assert.equal(governor.breakerState, 'half-open');
+    assert.equal(governor.breakerState, 'open');
 
-    governor.recordOutcome('latest', 'ok');
+    governor.recordProbeResult(true);
+    clock.advance(1000);
     assert.equal(governor.breakerState, 'closed');
     assert.equal(governor.sessionStatus, 'active');
   });
@@ -80,11 +81,85 @@ describe('AccountSessionGovernor', () => {
     clock.advance(1000);
     assert.equal(governor.shouldProbe(), true);
     assert.equal(governor.recordProbeResult(false), 'needs-login');
-    assert.equal(governor.shouldPauseBackgroundWork(), true);
+    assert.equal(governor.shouldPauseBackgroundWork(), false);
 
+    clock.advance(5000);
+    assert.equal(governor.shouldProbe(), true);
     assert.equal(governor.recordProbeResult(true), 'degraded');
     assert.equal(governor.breakerState, 'half-open');
     assert.equal(governor.shouldPauseBackgroundWork(), false);
+  });
+
+  test('needs-login rejects ordinary acquisition until an auth probe succeeds', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      jitterRatio: 0,
+      clock,
+    });
+    governor.recordOutcome('job', 'auth');
+    clock.advance(1000);
+    governor.recordProbeResult(false);
+    clock.advance(5000);
+
+    await assert.rejects(
+      governor.execute('latest', async () => 'must not run'),
+      GovernorPausedError,
+    );
+    assert.equal(governor.sessionStatus, 'needs-login');
+
+    const result = await governor.executeProbe(async () => 'ok');
+    assert.equal(result, 'ok');
+    assert.equal(governor.sessionStatus, 'degraded');
+    assert.equal(governor.breakerState, 'half-open');
+  });
+
+  test('rate-limit and degraded states double the refill interval during cooldown', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 2,
+      refillIntervalMs: 1000,
+      latestHeadroom: 0,
+      cooldownBaseMs: 5000,
+      jitterRatio: 0,
+      clock,
+    });
+
+    await governor.acquire('latest');
+    await governor.acquire('latest');
+    governor.recordOutcome('latest', 'rate-limit');
+    assert.equal((await governor.acquire('latest')).waitedMs, 2000);
+
+    governor.recordOutcome('job', 'auth');
+    clock.advance(5000);
+    await governor.executeProbe(async () => undefined);
+    await governor.acquire('latest');
+    assert.equal((await governor.acquire('latest')).waitedMs, 2000);
+  });
+
+  test('observe mode keeps legacy job cooldowns while enforce exposes dynamic cooldowns', () => {
+    const clock = new ManualClock();
+    const observe = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 42_000, clock });
+    const enforce = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 42_000, clock });
+    observe.recordOutcome('job', 'auth');
+    enforce.recordOutcome('job', 'auth');
+
+    assert.equal(observe.sessionFailureDelayMs(300_000), 300_000);
+    assert.equal(enforce.sessionFailureDelayMs(300_000), 42_000);
+  });
+
+  test('degraded sessions expose doubled queue pacing until the cooldown ends', () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, clock });
+    governor.recordOutcome('job', 'auth');
+    governor.recordProbeResult(true);
+
+    assert.equal(governor.queuePacingMultiplier(), 2);
+    clock.advance(1000);
+    assert.equal(governor.queuePacingMultiplier(), 1);
   });
 
   test('observe mode records requests and outcomes without delaying the gateway', async () => {
@@ -142,5 +217,57 @@ describe('AccountSessionGovernor', () => {
     assert.equal(snapshot.requestsLastMin, 2);
     assert.equal(snapshot.counters.command.ok, 2);
     assert.equal((await governor.acquire('command')).waitedMs, 1000);
+  });
+
+  test('snapshot exposes rolling one-hour crawler activity metrics', () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'observe', clock });
+
+    governor.recordOutcome('job', 'auth');
+    governor.recordPagePersisted(12);
+    governor.recordCommandFinished(250);
+    let snapshot = governor.snapshot();
+    assert.equal(snapshot.counters.job.auth, 1);
+    assert.deepEqual(snapshot.metrics, {
+      pagesPersisted: 1,
+      messagesSaved: 12,
+      breakerTrips: 1,
+      commandsFinished: 1,
+      commandLatencyMsTotal: 250,
+    });
+
+    clock.advance(60 * 60 * 1000 + 1);
+    snapshot = governor.snapshot();
+    assert.equal(snapshot.counters.job.auth, undefined);
+    assert.deepEqual(snapshot.metrics, {
+      pagesPersisted: 0,
+      messagesSaved: 0,
+      breakerTrips: 0,
+      commandsFinished: 0,
+      commandLatencyMsTotal: 0,
+    });
+  });
+
+  test('emits the required structured breaker, probe and session events', () => {
+    const clock = new ManualClock();
+    const events: string[] = [];
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 1000,
+      clock,
+      onEvent: (event) => events.push(event),
+    });
+
+    governor.recordOutcome('job', 'auth');
+    clock.advance(1000);
+    governor.recordProbeResult(false);
+
+    assert.deepEqual(events, [
+      'session.status_changed',
+      'governor.breaker_open',
+      'session.status_changed',
+      'governor.probe_result',
+    ]);
   });
 });

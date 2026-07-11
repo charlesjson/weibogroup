@@ -22,6 +22,7 @@ export interface AccountSessionGovernorOptions {
   jitterRatio?: number;
   clock?: GovernorClock;
   random?: () => number;
+  onEvent?: (event: string, fields: Record<string, unknown>) => void;
 }
 
 export interface GovernorSnapshot {
@@ -29,6 +30,22 @@ export interface GovernorSnapshot {
   breakerState: BreakerState;
   requestsLastMin: number;
   counters: Record<GovernorRequestClass, Partial<Record<GovernorOutcome, number>>>;
+  metrics: GovernorActivityMetrics;
+}
+
+export interface GovernorActivityMetrics {
+  pagesPersisted: number;
+  messagesSaved: number;
+  breakerTrips: number;
+  commandsFinished: number;
+  commandLatencyMsTotal: number;
+}
+
+export class GovernorPausedError extends Error {
+  constructor(readonly sessionStatus: AccountSessionStatus, readonly breakerState: BreakerState) {
+    super(`Weibo acquisition paused: session=${sessionStatus}, breaker=${breakerState}`);
+    this.name = 'GovernorPausedError';
+  }
 }
 
 const defaultClock: GovernorClock = {
@@ -61,14 +78,18 @@ export class AccountSessionGovernor {
   private readonly jitterRatio: number;
   private readonly clock: GovernorClock;
   private readonly random: () => number;
+  private readonly onEvent?: (event: string, fields: Record<string, unknown>) => void;
   private tokens: number;
   private lastRefillAt: number;
   private breaker: BreakerState = 'closed';
   private status: AccountSessionStatus = 'unknown';
   private cooldownUntil = 0;
+  private degradedUntil = 0;
+  private rateLimitUntil = 0;
   private breakerTrips = 0;
   private readonly requestTimes: number[] = [];
-  private readonly counters = emptyCounters();
+  private readonly outcomeEvents: Array<{ at: number; requestClass: GovernorRequestClass; outcome: GovernorOutcome; count: number }> = [];
+  private readonly activityEvents: Array<{ at: number; pagesPersisted: number; messagesSaved: number; breakerTrips: number; commandsFinished: number; commandLatencyMsTotal: number }> = [];
 
   constructor(options: AccountSessionGovernorOptions = {}) {
     this.mode = options.mode ?? 'observe';
@@ -80,6 +101,7 @@ export class AccountSessionGovernor {
     this.jitterRatio = Math.max(0, options.jitterRatio ?? 0.2);
     this.clock = options.clock ?? defaultClock;
     this.random = options.random ?? Math.random;
+    this.onEvent = options.onEvent;
     this.tokens = this.capacity;
     this.lastRefillAt = this.clock.now();
   }
@@ -94,7 +116,7 @@ export class AccountSessionGovernor {
   }
 
   setSessionStatus(status: AccountSessionStatus): void {
-    this.status = status;
+    this.setStatus(status);
     if (status === 'active') {
       this.breaker = 'closed';
       this.cooldownUntil = 0;
@@ -121,6 +143,9 @@ export class AccountSessionGovernor {
   }
 
   async execute<T>(requestClass: GovernorRequestClass, operation: () => Promise<T>): Promise<T> {
+    if (this.shouldPauseBackgroundWork()) {
+      throw new GovernorPausedError(this.status, this.breaker);
+    }
     await this.acquire(requestClass);
     try {
       const result = await operation();
@@ -132,18 +157,37 @@ export class AccountSessionGovernor {
     }
   }
 
+  async executeProbe<T>(operation: () => Promise<T>): Promise<T> {
+    await this.acquire('job');
+    try {
+      const result = await operation();
+      this.incrementOutcome('job', 'ok');
+      this.recordProbeResult(true);
+      return result;
+    } catch (error) {
+      const outcome = outcomeFromErrorCode(error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined);
+      this.incrementOutcome('job', outcome);
+      this.recordProbeResult(false);
+      throw error;
+    }
+  }
+
   recordOutcome(requestClass: GovernorRequestClass, outcome: GovernorOutcome): void {
-    this.counters[requestClass][outcome] = (this.counters[requestClass][outcome] ?? 0) + 1;
+    this.incrementOutcome(requestClass, outcome);
     if (outcome === 'ok') {
-      this.breaker = 'closed';
-      this.status = 'active';
-      this.breakerTrips = 0;
-      this.cooldownUntil = 0;
+      if (this.breaker === 'closed' && this.status !== 'needs-login' && this.status !== 'degraded') {
+        this.setStatus('active');
+        this.breakerTrips = 0;
+      }
+      return;
+    }
+    if (outcome === 'rate-limit') {
+      this.rateLimitUntil = Math.max(this.rateLimitUntil, this.clock.now() + this.cooldownBaseMs);
       return;
     }
     if (outcome === 'auth' || outcome === 'risk') {
+      if (this.status !== 'needs-login') this.setStatus('degraded');
       this.openBreaker();
-      if (this.status !== 'needs-login') this.status = 'degraded';
     }
   }
 
@@ -158,49 +202,106 @@ export class AccountSessionGovernor {
     const now = this.clock.now();
     for (let i = 0; i < bounded; i++) this.requestTimes.push(now);
     this.pruneRequestTimes(now);
-    this.counters[requestClass].ok = (this.counters[requestClass].ok ?? 0) + bounded;
+    this.incrementOutcome(requestClass, 'ok', bounded);
     if (this.mode === 'enforce') {
       this.refill();
       this.tokens = Math.max(0, this.tokens - bounded);
     }
   }
 
+  recordPagePersisted(messagesSaved: number): void {
+    this.activityEvents.push({
+      at: this.clock.now(),
+      pagesPersisted: 1,
+      messagesSaved: Math.max(0, Math.floor(messagesSaved)),
+      breakerTrips: 0,
+      commandsFinished: 0,
+      commandLatencyMsTotal: 0,
+    });
+    this.pruneHourlyEvents(this.clock.now());
+  }
+
+  recordCommandFinished(latencyMs: number): void {
+    this.activityEvents.push({
+      at: this.clock.now(),
+      pagesPersisted: 0,
+      messagesSaved: 0,
+      breakerTrips: 0,
+      commandsFinished: 1,
+      commandLatencyMsTotal: Math.max(0, Math.floor(latencyMs)),
+    });
+    this.pruneHourlyEvents(this.clock.now());
+  }
+
   recordProbeResult(ok: boolean): AccountSessionStatus {
     if (ok) {
       this.breaker = 'half-open';
-      this.status = 'degraded';
+      this.setStatus('degraded');
+      this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
       this.cooldownUntil = 0;
+      this.emitEvent('governor.probe_result', { ok: true, sessionStatus: this.status, breakerState: this.breaker });
       return this.status;
     }
     this.breaker = 'open';
-    this.status = 'needs-login';
+    this.setStatus('needs-login');
     this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
+    this.emitEvent('governor.probe_result', { ok: false, sessionStatus: this.status, breakerState: this.breaker });
     return this.status;
   }
 
   shouldProbe(): boolean {
-    return this.breaker === 'open' && this.status !== 'needs-login' && this.clock.now() >= this.cooldownUntil;
+    return this.breaker === 'open' && this.clock.now() >= this.cooldownUntil;
   }
 
   shouldPauseBackgroundWork(): boolean {
+    if (this.mode === 'observe') return false;
     if (this.status === 'needs-login') return true;
-    if (this.mode !== 'enforce') return false;
     this.refreshBreaker();
     return this.breaker === 'open';
+  }
+
+  remainingCooldownMs(): number {
+    return Math.max(0, this.cooldownUntil - this.clock.now());
+  }
+
+  sessionFailureDelayMs(legacyFallbackMs: number): number {
+    if (this.mode === 'observe') return Math.max(0, legacyFallbackMs);
+    return this.remainingCooldownMs();
+  }
+
+  queuePacingMultiplier(): number {
+    this.refreshBreaker();
+    return this.status === 'degraded' && this.clock.now() < this.degradedUntil ? 2 : 1;
   }
 
   snapshot(): GovernorSnapshot {
     const now = this.clock.now();
     this.pruneRequestTimes(now);
+    this.pruneHourlyEvents(now);
+    const counters = emptyCounters();
+    for (const event of this.outcomeEvents) {
+      counters[event.requestClass][event.outcome] = (counters[event.requestClass][event.outcome] ?? 0) + event.count;
+    }
+    const metrics: GovernorActivityMetrics = {
+      pagesPersisted: 0,
+      messagesSaved: 0,
+      breakerTrips: 0,
+      commandsFinished: 0,
+      commandLatencyMsTotal: 0,
+    };
+    for (const event of this.activityEvents) {
+      metrics.pagesPersisted += event.pagesPersisted;
+      metrics.messagesSaved += event.messagesSaved;
+      metrics.breakerTrips += event.breakerTrips;
+      metrics.commandsFinished += event.commandsFinished;
+      metrics.commandLatencyMsTotal += event.commandLatencyMsTotal;
+    }
     return {
       sessionStatus: this.status,
       breakerState: this.breakerState,
       requestsLastMin: this.requestTimes.length,
-      counters: {
-        latest: { ...this.counters.latest },
-        command: { ...this.counters.command },
-        job: { ...this.counters.job },
-      },
+      counters,
+      metrics,
     };
   }
 
@@ -209,12 +310,24 @@ export class AccountSessionGovernor {
     const exponent = Math.min(this.breakerTrips, 8);
     const cooldown = Math.min(this.cooldownBaseMs * (2 ** exponent), this.cooldownMaxMs);
     this.breakerTrips += 1;
+    this.activityEvents.push({
+      at: this.clock.now(),
+      pagesPersisted: 0,
+      messagesSaved: 0,
+      breakerTrips: 1,
+      commandsFinished: 0,
+      commandLatencyMsTotal: 0,
+    });
     this.cooldownUntil = this.clock.now() + cooldown;
+    this.emitEvent('governor.breaker_open', { cooldownMs: cooldown, breakerTrips: this.breakerTrips, sessionStatus: this.status });
   }
 
   private refreshBreaker(): void {
-    if (this.breaker === 'open' && this.status !== 'needs-login' && this.clock.now() >= this.cooldownUntil) {
-      this.breaker = 'half-open';
+    if (this.breaker === 'half-open' && this.status === 'degraded' && this.degradedUntil > 0 && this.clock.now() >= this.degradedUntil) {
+      this.breaker = 'closed';
+      this.setStatus('active');
+      this.breakerTrips = 0;
+      this.degradedUntil = 0;
     }
   }
 
@@ -222,17 +335,27 @@ export class AccountSessionGovernor {
     const now = this.clock.now();
     const elapsed = Math.max(0, now - this.lastRefillAt);
     if (elapsed <= 0) return;
-    this.tokens = Math.min(this.capacity, this.tokens + elapsed / this.refillIntervalMs);
+    this.tokens = Math.min(this.capacity, this.tokens + elapsed / this.effectiveRefillIntervalMs(now));
     this.lastRefillAt = now;
   }
 
   private delayMs(requestClass: GovernorRequestClass): number {
     this.refreshBreaker();
     if (this.breaker === 'open') return Math.max(0, this.cooldownUntil - this.clock.now());
-    const floor = requestClass === 'latest' ? 0 : this.latestHeadroom;
+    const commandHeadroom = this.latestHeadroom > 0 && this.capacity >= 3 ? 1 : 0;
+    const floor = requestClass === 'latest'
+      ? 0
+      : requestClass === 'command'
+        ? this.latestHeadroom
+        : this.latestHeadroom + commandHeadroom;
     const required = floor + 1;
     if (this.tokens >= required) return 0;
-    return Math.ceil((required - this.tokens) * this.refillIntervalMs);
+    return Math.ceil((required - this.tokens) * this.effectiveRefillIntervalMs(this.clock.now()));
+  }
+
+  private effectiveRefillIntervalMs(now: number): number {
+    const slowed = now < this.rateLimitUntil || (this.status === 'degraded' && now < this.degradedUntil);
+    return this.refillIntervalMs * (slowed ? 2 : 1);
   }
 
   private withJitter(ms: number): number {
@@ -244,6 +367,32 @@ export class AccountSessionGovernor {
   private pruneRequestTimes(now: number): void {
     const cutoff = now - 60_000;
     while (this.requestTimes.length && this.requestTimes[0] < cutoff) this.requestTimes.shift();
+  }
+
+  private incrementOutcome(requestClass: GovernorRequestClass, outcome: GovernorOutcome, count = 1): void {
+    this.outcomeEvents.push({ at: this.clock.now(), requestClass, outcome, count });
+    this.pruneHourlyEvents(this.clock.now());
+  }
+
+  private setStatus(status: AccountSessionStatus): void {
+    if (this.status === status) return;
+    const previous = this.status;
+    this.status = status;
+    this.emitEvent('session.status_changed', { previous, sessionStatus: status });
+  }
+
+  private emitEvent(event: string, fields: Record<string, unknown>): void {
+    try {
+      this.onEvent?.(event, fields);
+    } catch {
+      // Observability must never change crawler control flow.
+    }
+  }
+
+  private pruneHourlyEvents(now: number): void {
+    const cutoff = now - 60 * 60 * 1000;
+    while (this.outcomeEvents.length && this.outcomeEvents[0].at < cutoff) this.outcomeEvents.shift();
+    while (this.activityEvents.length && this.activityEvents[0].at < cutoff) this.activityEvents.shift();
   }
 }
 

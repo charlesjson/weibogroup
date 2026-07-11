@@ -47,21 +47,40 @@ export async function initSessionAndQueueGapFills(
   group: ResolvedGroup,
   fidQueue: FidWorkQueue,
   log: Logger,
+  governor?: AccountSessionGovernor,
 ): Promise<void> {
   const result = await gateway.queryMessages(group.id, '0', config.queryCount);
   const messages = result.messages || [];
   if (!messages.length) return;
 
-  // Save first page. newestMid gets MAX semantics → A_new is pinned immediately.
-  const p = await persistMessagesAtomically(db, group, messages, fidQueue, 'startup');
+  // Save the first page and its crawl-session boundary atomically. A crash must
+  // never leave persisted startup messages without the session used for gap detection.
+  let sessionId: number | undefined;
+  const p = await persistMessagesAtomically(
+    db,
+    group,
+    messages,
+    fidQueue,
+    'startup',
+    async (tx, persisted) => {
+      if (!persisted.newestMid || !persisted.oldestMid) return;
+      const session = await tx.groups.createSession(
+        group.accountId,
+        group.id,
+        persisted.newestMid,
+        persisted.oldestMid,
+      );
+      sessionId = session.id;
+    },
+  );
+  governor?.recordPagePersisted(p.saved);
   if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
 
-  if (!p.newestMid || !p.oldestMid) return;
+  if (!p.newestMid || !p.oldestMid || sessionId == null) return;
 
   // Record this startup as a new session row: A = newest now, B = oldest in first page.
   // B will decrease toward A of the previous session as the catch-up job runs.
-  const session = await db.groups.createSession(group.accountId, group.id, p.newestMid, p.oldestMid);
-  log.info({ sessionId: session.id, newest: p.newestMid, oldest: p.oldestMid }, 'session created');
+  log.info({ sessionId, newest: p.newestMid, oldest: p.oldestMid }, 'session created');
 
   // Detect gaps between every pair of adjacent sessions and queue fill jobs.
   const gaps = await db.groups.findGaps(group.accountId, group.id);
@@ -115,6 +134,7 @@ export interface HistoryQuantumContext {
   catchupIntervalMsRange?: readonly [number, number];
   profileSync?: (group: ResolvedGroup) => Promise<void>;
   profileSyncIntervalSeconds?: number;
+  onlyCanceling?: boolean;
 }
 
 export type HistoryQuantumResult = 'processed' | 'idle';
@@ -128,6 +148,10 @@ function ingestSourceForJob(jobKind: string): IngestSource {
 
 function isBackfillLike(jobKind: string): boolean {
   return jobKind === 'backfill' || jobKind === 'initial-backfill';
+}
+
+function isSessionFailure(error: unknown): error is WeiboApiError {
+  return error instanceof WeiboApiError && (error.code === 'auth' || error.code === 'risk-control');
 }
 
 function catchupDelaySeconds(range: readonly [number, number] | undefined): number {
@@ -151,9 +175,15 @@ function catchupDelaySeconds(range: readonly [number, number] | undefined): numb
  */
 export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<HistoryQuantumResult> {
   const { db, gateway, publisher, account, fidQueue, owner } = ctx;
-  if (ctx.governor?.shouldPauseBackgroundWork()) return 'idle';
+  const acquisitionPaused = ctx.governor?.shouldPauseBackgroundWork() ?? false;
   const futureReclaimGraceSeconds = Math.max(3600, SESSION_FAILURE_COOLDOWN_SECONDS + 3600);
-  const job = await db.groups.claimDueHistoryJob(account.id, owner, HISTORY_JOB_LEASE_SECONDS, futureReclaimGraceSeconds);
+  const job = await db.groups.claimDueHistoryJob(
+    account.id,
+    owner,
+    HISTORY_JOB_LEASE_SECONDS,
+    futureReclaimGraceSeconds,
+    acquisitionPaused || ctx.onlyCanceling === true,
+  );
   if (!job) return 'idle';
 
   const jobLog = ctx.log.child({ jobId: job.id, jobKind: job.jobKind });
@@ -199,6 +229,21 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       jobLog.info({ nextRunAt: next.nextRunAt }, 'profile-sync job completed and re-enqueued');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      if (isSessionFailure(error)) {
+        const cooldownSeconds = Math.max(
+          1,
+          ctx.governor
+            ? Math.ceil(ctx.governor.sessionFailureDelayMs(SESSION_FAILURE_COOLDOWN_SECONDS * 1000) / 1000)
+            : SESSION_FAILURE_COOLDOWN_SECONDS,
+        );
+        await db.groups.releaseHistoryJob(job.id, owner, {
+          nextRunAt: 0,
+          nextRunDelaySeconds: cooldownSeconds,
+          attempts: job.attempts,
+        });
+        jobLog.warn({ code: error.code, cooldownSeconds }, 'profile-sync paused for account session failure');
+        return 'processed';
+      }
       const attempts = job.attempts + 1;
       if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
         const failed = await db.groups.failHistoryJob(job.id, message);
@@ -311,6 +356,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         }
       },
     );
+    ctx.governor?.recordPagePersisted(p.saved);
     const fetchedCount = job.fetchedCount + messages.length;
     const savedCount = job.savedCount + p.saved;
     const pagesDone = job.pagesDone + 1;
@@ -347,11 +393,12 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     // Otherwise: release with the next due time. Backfill-like jobs pace via
     // their configured interval; catch-up jobs use a jittered floor; manual pages
     // keep the existing next-loop behavior.
-    const nextRunDelaySeconds = isBackfillLike(job.jobKind)
+    const baseNextRunDelaySeconds = isBackfillLike(job.jobKind)
       ? Math.max(1, job.intervalSeconds)
       : job.jobKind === 'catchup'
         ? catchupDelaySeconds(ctx.catchupIntervalMsRange)
         : 0;
+    const nextRunDelaySeconds = baseNextRunDelaySeconds * (ctx.governor?.queuePacingMultiplier() ?? 1);
     const released = await db.groups.releaseHistoryJob(job.id, owner, {
       nextRunAt: 0, nextRunDelaySeconds, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
     });
@@ -366,8 +413,13 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
     const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
     const errorText = causeMsg ? `${message} | cause: ${causeMsg}` : message;
-    if (error instanceof WeiboApiError && (error.code === 'auth' || error.code === 'risk-control')) {
-      const cooldownSeconds = Math.max(1, SESSION_FAILURE_COOLDOWN_SECONDS);
+    if (isSessionFailure(error)) {
+      const cooldownSeconds = Math.max(
+        1,
+        ctx.governor
+          ? Math.ceil(ctx.governor.sessionFailureDelayMs(SESSION_FAILURE_COOLDOWN_SECONDS * 1000) / 1000)
+          : SESSION_FAILURE_COOLDOWN_SECONDS,
+      );
       jobLog.warn({ err: message, code: error.code, cooldownSeconds }, 'history job paused for account session failure');
       await db.groups.releaseHistoryJob(job.id, owner, {
         nextRunAt: 0,

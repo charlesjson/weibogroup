@@ -325,6 +325,10 @@ Components:
    already proven in this codebase (account_onboarding_sessions).
    `send-message` stays a direct viewer call (interactive write, low volume)
    but reports its usage so the governor can account for it (§14).
+   **Completion note 2026-07-11:** `repair-fids` is also a collector command.
+   It replaces the viewer's cookie-backed fid repair path and hands work to
+   the governed per-account fid queue; this closes the residual acquisition
+   plane identified during the post-implementation architecture audit.
 5. **Transactional page persist:** one `db.transaction` wraps message/user/
    asset upserts + alert-event inserts + cursor/session advance. Redis hints
    publish after commit. The matcher's compensating backfill remains as
@@ -424,7 +428,7 @@ CREATE TABLE crawl_commands (
   id           serial PRIMARY KEY,
   account_id   text NOT NULL,
   group_id     text NOT NULL,
-  kind         text NOT NULL,            -- 'sync-latest' | 'fetch-older'
+  kind         text NOT NULL,            -- 'sync-latest' | 'fetch-older' | 'repair-fids'
   payload_json jsonb,                    -- e.g. { "count": 20 }
   status       text NOT NULL DEFAULT 'pending',
                                          -- pending|running|succeeded|failed|expired
@@ -477,6 +481,9 @@ Rollback = drop the new columns/tables.
   per account → `{ sessionStatus, breakerState, leaseOwner, lastBeatAt,
   lastRealtimeAt, lastPollOkAt, requestsLastMin, queueDepth, oldestDueAt,
   failedJobs24h, pendingCommands }`.
+- Existing `POST /api/admin/refetch-fid-meta` now enqueues one governed
+  `repair-fids` command per affected account/group and reports queued work;
+  the viewer no longer performs cookie-backed fid acquisition itself.
 
 **Collector service:** no HTTP surface added (health derives from
 heartbeats). CLI flags: `--no-history` becomes a warning no-op.
@@ -759,6 +766,15 @@ Six phases; each is one commit/PR, independently revertable, with
   **Post-review note 2026-07-06:** after the direct viewer fetch path was
   removed, the commands-only `viewerAcquisition` config key was also removed
   rather than retained as a dead rollback switch.
+  **Completion note 2026-07-11:** the final architecture audit closed the
+  remaining governor/state-machine gaps: durable `needs-login`, probe-only
+  recovery, rate-limit/degraded pacing, realtime failure accounting,
+  profile-sync session-error propagation, atomic startup-session persistence,
+  governed fid repair, sanitized transport errors, and rolling one-hour
+  crawler metrics. The additive `RealtimeOptions.onFailure` callback plus
+  removal of raw handshake/subscribe response bodies from errors are the
+  minimum approved exceptions to rule 9 needed to satisfy §15 and the auth
+  material rule; Bayeux transport behavior remains unchanged.
 
 ## 24. Acceptance criteria for each phase
 
@@ -848,7 +864,10 @@ Binding rules:
    pacing lives; it does not retune it. New defaults must match §14/§16.
 9. Do not touch: matcher, src/notify/*, telegram/discord workers,
    weibo/realtime.ts internals, normalizer/classifier, frontend components,
-   or migrations 0000–0019.
+   or migrations 0000–0019. The sole approved exception is the additive,
+   behavior-neutral `RealtimeOptions.onFailure` callback and removal of raw
+   Bayeux response bodies from handshake/subscribe errors, recorded in the
+   2026-07-11 Phase-5 completion note and required by §15 plus rule 7.
 10. Keep design.md updated: check off each phase in §23 as it lands; record
     any approved deviation inline with a dated note.
 
