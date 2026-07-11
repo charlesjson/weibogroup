@@ -73,6 +73,42 @@ describe('AccountSessionGovernor', () => {
     assert.equal(governor.sessionStatus, 'active');
   });
 
+  test('malformed opens the breaker on session-bearing paths', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+
+    await assert.rejects(governor.execute('job', async () => {
+      throw new WeiboApiError('history failed (malformed)', 'malformed');
+    }));
+
+    assert.equal(governor.sessionStatus, 'degraded');
+    assert.equal(governor.breakerState, 'open');
+  });
+
+  test('best-effort malformed (profile/fid) does not degrade the account or open the breaker', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+
+    await assert.rejects(governor.execute('job', async () => {
+      throw new WeiboApiError('profile endpoint failed (malformed)', 'malformed');
+    }, { malformedIsTransient: true }));
+
+    assert.notEqual(governor.sessionStatus, 'degraded');
+    assert.equal(governor.breakerState, 'closed');
+  });
+
+  test('best-effort mode still degrades on a genuine auth/risk-control signal', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });
+
+    await assert.rejects(governor.execute('job', async () => {
+      throw new WeiboApiError('profile blocked (risk-control)', 'risk-control');
+    }, { malformedIsTransient: true }));
+
+    assert.equal(governor.sessionStatus, 'degraded');
+    assert.equal(governor.breakerState, 'open');
+  });
+
   test('probe decisions distinguish degraded sessions from needs-login sessions', () => {
     const clock = new ManualClock();
     const governor = new AccountSessionGovernor({ mode: 'observe', cooldownBaseMs: 1000, cooldownMaxMs: 5000, clock });

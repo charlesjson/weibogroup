@@ -61,9 +61,17 @@ function emptyCounters(): Record<GovernorRequestClass, Partial<Record<GovernorOu
   };
 }
 
-function outcomeFromErrorCode(code: WeiboApiErrorCode | undefined): GovernorOutcome {
+function outcomeFromErrorCode(
+  code: WeiboApiErrorCode | undefined,
+  malformedIsTransient = false,
+): GovernorOutcome {
   if (code === 'auth') return 'auth';
-  if (code === 'risk-control' || code === 'malformed') return 'risk';
+  if (code === 'risk-control') return 'risk';
+  // An unclassifiable `malformed` is risk-class on session-bearing paths
+  // (design §15 fail-safe). Best-effort enrichment (profile/fid scraping over
+  // third-party users) opts out via malformedIsTransient: a bad profile body
+  // says nothing about the account's IM session, and must not open the breaker.
+  if (code === 'malformed') return malformedIsTransient ? 'transient' : 'risk';
   if (code === 'rate-limit') return 'rate-limit';
   return 'transient';
 }
@@ -142,7 +150,11 @@ export class AccountSessionGovernor {
     return { waitedMs };
   }
 
-  async execute<T>(requestClass: GovernorRequestClass, operation: () => Promise<T>): Promise<T> {
+  async execute<T>(
+    requestClass: GovernorRequestClass,
+    operation: () => Promise<T>,
+    options: { malformedIsTransient?: boolean } = {},
+  ): Promise<T> {
     if (this.shouldPauseBackgroundWork()) {
       throw new GovernorPausedError(this.status, this.breaker);
     }
@@ -152,7 +164,7 @@ export class AccountSessionGovernor {
       this.recordOutcome(requestClass, 'ok');
       return result;
     } catch (error) {
-      this.recordError(requestClass, error);
+      this.recordError(requestClass, error, options.malformedIsTransient);
       throw error;
     }
   }
@@ -191,9 +203,9 @@ export class AccountSessionGovernor {
     }
   }
 
-  recordError(requestClass: GovernorRequestClass, error: unknown): void {
+  recordError(requestClass: GovernorRequestClass, error: unknown, malformedIsTransient = false): void {
     const code = error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
-    this.recordOutcome(requestClass, outcomeFromErrorCode(code));
+    this.recordOutcome(requestClass, outcomeFromErrorCode(code, malformedIsTransient));
   }
 
   recordExternalRequests(count: number, requestClass: GovernorRequestClass = 'command'): void {

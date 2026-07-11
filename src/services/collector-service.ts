@@ -14,7 +14,7 @@ import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js'
 import { runCommandQuantum } from './collector/commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './collector/governor.js';
-import { initSessionAndQueueGapFills, runHistoryJobQuantum } from './collector/history.js';
+import { initSessionAndQueueGapFills, runHistoryJobQuantum, sweepDurationExpiredJobs } from './collector/history.js';
 import { createLatestScheduler } from './collector/latest-scheduler.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { recordRealtimeFailure, runRealtimeWorker } from './collector/realtime-worker.js';
@@ -225,6 +225,18 @@ async function runAccountWorker(
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'worker heartbeat write failed');
         }
         await db.accounts.updateSessionStatus(effectiveAccountId, snapshot.sessionStatus).catch(() => undefined);
+
+        // Duration-budget backstop: finalize any running job whose deadline
+        // elapsed while it was paused (e.g. an open breaker stopped the quantum
+        // that would normally enforce it). Breaker-independent by construction.
+        try {
+          const swept = await sweepDurationExpiredJobs(db, publisher, effectiveAccountId);
+          if (swept.length > 0) {
+            log.info({ jobIds: swept.map((job) => job.id) }, 'history jobs finalized by duration budget (swept)');
+          }
+        } catch (err) {
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'duration-budget sweep failed');
+        }
       });
 
       if (now >= nextSessionRefreshAt) {

@@ -202,7 +202,7 @@ export async function syncGroupMemberList(
   governor?: AccountSessionGovernor,
 ): Promise<SyncMembersResult> {
   const result = governor
-    ? await governor.execute('job', () => queryGroupMembers(page, groupId))
+    ? await governor.execute('job', () => queryGroupMembers(page, groupId), { malformedIsTransient: true })
     : await queryGroupMembers(page, groupId);
 
   const seeded = new Set<string>();
@@ -270,7 +270,7 @@ export async function scrapeUserProfiles(
     const uid = uids[i];
     try {
       const { user, career } = governor
-        ? await governor.execute('job', () => fetchProfileFromWeibo(weiboPage, uid))
+        ? await governor.execute('job', () => fetchProfileFromWeibo(weiboPage, uid), { malformedIsTransient: true })
         : await fetchProfileFromWeibo(weiboPage, uid);
       const profile = mapProfile(uid, user, career);
 

@@ -102,6 +102,25 @@ export async function initSessionAndQueueGapFills(
   }
 }
 
+/**
+ * Sweep jobs whose duration budget elapsed while they were paused (breaker open,
+ * dead worker) so they can never linger in `running` past their deadline. Runs
+ * from the maintenance pass, which fires regardless of breaker state. Returns
+ * the finalized jobs (already persisted + published).
+ */
+export async function sweepDurationExpiredJobs(
+  db: Pick<ChatDatabase, 'groups'>,
+  publisher: EventPublisher,
+  accountId: string,
+  now?: number,
+): Promise<HistoryJobRecord[]> {
+  const expired = await db.groups.expireOverdueDurationJobs(accountId, now);
+  for (const job of expired) {
+    await publishHistoryJobUpdate(publisher, job);
+  }
+  return expired;
+}
+
 async function publishHistoryJobUpdate(publisher: EventPublisher, job: HistoryJobRecord): Promise<void> {
   await publisher.publishHistoryJobUpdated({
     type: 'history-job-updated',

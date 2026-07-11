@@ -7,7 +7,7 @@ import { WeiboApiError } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import type { RuntimeAccount } from './types.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
-import { initSessionAndQueueGapFills, runHistoryJobQuantum } from './history.js';
+import { initSessionAndQueueGapFills, runHistoryJobQuantum, sweepDurationExpiredJobs } from './history.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 
 const log = pino({ level: 'silent' });
@@ -594,5 +594,84 @@ describe('runHistoryJobQuantum characterization', () => {
     const updated = await db.groups.getHistoryJob(job.id);
     assert.equal(updated?.status, 'succeeded');
     assert.equal(updated?.completionReason, 'exhausted');
+  });
+});
+
+describe('sweepDurationExpiredJobs', () => {
+  let db: ChatDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await db.accounts.upsertAccount({
+      accountId: account.id,
+      configId: account.configId,
+      profileDir: account.profileDir,
+      label: account.label,
+    });
+    await db.groups.upsertGroup(account.id, 'group-1', 'Group One');
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  // A running, unleased job whose duration budget elapsed while paused is the
+  // exact shape that used to linger in 'running' forever behind an open breaker.
+  async function makeRunningReleasedJob(durationSeconds: number): Promise<number> {
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20, durationSeconds });
+    await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
+    // Release keeps status='running' but clears the lease — the between-quanta state.
+    await db.groups.releaseHistoryJob(job.id, 'worker#sweep-test', { nextRunAt: 0, nextRunDelaySeconds: 6 });
+    return job.id;
+  }
+
+  test('finalizes an overdue, unleased running job as succeeded/duration and publishes it', async () => {
+    const jobId = await makeRunningReleasedJob(1);
+    const started = (await db.groups.getHistoryJob(jobId))!.startedAt!;
+    const publisher = createPublisherStub();
+    const now = started + 5; // past the 1s budget
+
+    const swept = await sweepDurationExpiredJobs(db, publisher, account.id, now);
+
+    assert.equal(swept.length, 1);
+    assert.equal(swept[0]?.id, jobId);
+    const updated = await db.groups.getHistoryJob(jobId);
+    assert.equal(updated?.status, 'succeeded');
+    assert.equal(updated?.completionReason, 'duration');
+    assert.ok((updated?.finishedAt ?? 0) >= started);
+    assert.equal(publisher.historyUpdates.length, 1);
+    assert.equal(publisher.historyUpdates[0]?.id, jobId);
+  });
+
+  test('leaves a running job that is still within its duration budget untouched', async () => {
+    const jobId = await makeRunningReleasedJob(3600);
+
+    const swept = await sweepDurationExpiredJobs(db, createPublisherStub(), account.id);
+
+    assert.equal(swept.length, 0);
+    assert.equal((await db.groups.getHistoryJob(jobId))?.status, 'running');
+  });
+
+  test('leaves an actively-leased overdue job to the quantum (no race)', async () => {
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20, durationSeconds: 1 });
+    // Claim and hold the lease (do not release) — a worker is actively on it.
+    await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
+    const now = Math.floor(Date.now() / 1000) + 5; // past the 1s budget, but lease is fresh
+
+    const swept = await db.groups.expireOverdueDurationJobs(account.id, now);
+
+    assert.equal(swept.length, 0);
+    assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running');
+  });
+
+  test('ignores jobs with no duration budget', async () => {
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 }); // durationSeconds defaults to 0
+    await db.groups.claimDueHistoryJob(account.id, 'worker#sweep-test', 120);
+    await db.groups.releaseHistoryJob(job.id, 'worker#sweep-test', { nextRunAt: 0, nextRunDelaySeconds: 6 });
+
+    const swept = await sweepDurationExpiredJobs(db, createPublisherStub(), account.id);
+
+    assert.equal(swept.length, 0);
+    assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running');
   });
 });

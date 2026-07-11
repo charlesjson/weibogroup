@@ -703,6 +703,40 @@ export class GroupsRepo {
   }
 
   /**
+   * Finalize running jobs whose duration budget has elapsed but which are not
+   * actively leased. The per-page quantum enforces the deadline while it runs
+   * (history.ts), but a job paused by an open circuit breaker (or a dead worker)
+   * is never claimed, so its deadline never fires and it shows `running`
+   * forever. This sweep — driven by the breaker-independent maintenance pass —
+   * closes that gap. The `lease_owner IS NULL OR lease_expires_at <= now` guard
+   * leaves any actively-processing job to the quantum, so the two never race.
+   */
+  async expireOverdueDurationJobs(
+    accountId: string,
+    now = Math.floor(Date.now() / 1000),
+  ): Promise<HistoryJobRecord[]> {
+    const result = await this.db.execute(sql`
+      UPDATE history_jobs
+      SET status = 'succeeded',
+          completion_reason = 'duration',
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          finished_at = ${now},
+          updated_at = ${now}
+      WHERE account_id = ${accountId}
+        AND status = 'running'
+        AND duration_seconds > 0
+        AND started_at IS NOT NULL
+        AND started_at + duration_seconds <= ${now}
+        AND (lease_owner IS NULL OR lease_expires_at <= ${now})
+      RETURNING id
+    `);
+    const ids = result.rows.map((row) => Number((row as { id?: number }).id)).filter((id) => Number.isFinite(id));
+    const jobs = await Promise.all(ids.map((id) => this.getHistoryJob(id)));
+    return jobs.filter((job): job is HistoryJobRecord => Boolean(job));
+  }
+
+  /**
    * Request cancellation of a job — the UI's "stop" button (a graceful Ctrl+C).
    * A queued job is canceled immediately; a running job is flipped to `canceling`
    * so the collector notices between pages, finishes the current page, and seals

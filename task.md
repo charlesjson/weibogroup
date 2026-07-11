@@ -143,3 +143,95 @@ Close the two findings the review confirmed:
 - [x] `npm test` green — 391 pass / 0 fail (incl. 3 new lease tests).
 - [x] `npm run typecheck` clean (backend + frontend + e2e tsconfigs).
 - [x] Grep: no remaining `setTimeout(resolve, 200)` fast-path in the verify tool.
+
+---
+
+# Fix: history job stuck "running" forever (breaker over-trip + un-enforced duration budget)
+
+**Date:** 2026-07-11 · **Branch:** `dev`
+Source: user report — job #331 (backfill) shows 运行中 for 22m+, progress frozen
+at 2680/2680, never stops; job #333 frozen at 100/100. Diagnosed live against
+the running stack + DB.
+
+## Root cause (two defects, one visible symptom)
+
+**Defect 1 — a benign profile-scrape miss trips the account-wide breaker.**
+`profile-sync` fetches `weibo.com/ajax/profile/*` for arbitrary group members.
+A deleted/private/garbled member makes `fetchProfileFromWeibo` throw
+`WeiboApiError('…malformed')` (`profile-scraper.ts:146`). That call runs inside
+`governor.execute('job', …)`; the governor maps `malformed → 'risk'`
+(`governor.ts:66`), which sets the account `degraded` and **opens the circuit
+breaker** (`governor.ts:188-191`). An open breaker pauses ALL background
+acquisition — every backfill/catch-up for that account
+(`shouldPauseBackgroundWork`). The session is actually healthy: the auth probe
+`queryPrimaryInfo` keeps succeeding, and a live cookie curl of the profile
+endpoint returned HTTP 200. profile-sync re-enqueues and keeps hitting the same
+benign miss, so the breaker re-trips with escalating cooldown (30→60→120→240→
+300s cap), starving backfills in widening windows.
+Evidence: jobs 327/328 (profile-sync) `error='profile endpoint failed
+(malformed)'`, both accounts `session_status='degraded'`, breaker `open`.
+
+**Defect 2 — the duration budget can't fire while a job is paused.** The
+deadline check lives INSIDE the quantum (`history.ts:298-305`). Between pages a
+backfill stays `status='running'` (`releaseHistoryJob` never resets status).
+While the breaker is open the fair loop never claims the job, so the deadline
+never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
+(`completion_reason='duration'`) once the breaker briefly closed.
+
+## Decisions (user, 2026-07-11)
+- Defect 1 → **Don't trip the breaker on best-effort profile-sync malformed.**
+  Still draw a rate token + record ok/rate-limit; a `malformed` outcome is
+  recorded as a benign `transient` (never degrades / opens breaker). Genuine
+  `auth`/`risk-control` from profile-sync still count. History/message-path
+  malformed stays risk-class (design §15 unchanged).
+- Defect 2 → **Add a duration-budget sweeper** in the maintenance pass (runs
+  regardless of breaker state): finalize running, unleased, past-deadline jobs
+  as `succeeded` + `completion_reason='duration'`.
+
+## Implementation steps
+
+### Defect 1 — scope malformed→transient to best-effort enrichment
+1. [x] `governor.ts`: `outcomeFromErrorCode(code, malformedIsTransient=false)`;
+   threaded optional `{ malformedIsTransient }` through `execute(cls, op, opts)`
+   → `recordError(cls, err, malformedIsTransient)`. Default unchanged.
+2. [x] `profile-scraper.ts`: pass `{ malformedIsTransient: true }` at both
+   governor.execute sites (member list + per-user profile fetch).
+3. [x] `fid-queue.ts`: same option at its `queryFileMeta` execute site (same
+   best-effort class, same latent bug — prevents recurrence via fid path).
+4. [x] Governor tests: best-effort malformed leaves session not-degraded +
+   breaker closed; session-bearing malformed still opens; genuine risk-control
+   still degrades even in best-effort mode (guards existing behavior).
+
+### Defect 2 — duration-budget sweeper
+5. [x] `db/repo/groups.ts`: `expireOverdueDurationJobs(accountId, now?)` — one
+   UPDATE: `status='running' AND duration_seconds>0 AND started_at IS NOT NULL
+   AND started_at+duration_seconds <= now AND (lease_owner IS NULL OR
+   lease_expires_at <= now)` → set `succeeded`, `completion_reason='duration'`,
+   `finished_at=now`, clear lease; RETURNING → full records.
+6. [x] `history.ts`: `sweepDurationExpiredJobs(db, publisher, accountId, now?)`
+   calls the repo method and publishes each via existing `publishHistoryJobUpdate`
+   (optional `now` keeps it clock-injectable for tests).
+7. [x] `collector-service.ts`: call the sweeper inside the 30s heartbeat-cadence
+   block (cheap, breaker-independent). Logs swept job ids.
+8. [x] Repo/integration tests: overdue+unleased → swept to succeeded/duration +
+   published; within-budget untouched; actively-leased untouched; no-budget
+   untouched.
+
+## Guardrails
+- Sweeper's `lease_owner IS NULL OR lease_expires_at <= now` guard prevents
+  racing an active quantum (which enforces the deadline itself); no double
+  finalize (`claimDueHistoryJob` ignores `succeeded`).
+- Job-level retry semantics unchanged: profile-sync malformed still goes to
+  `attempts++` (isSessionFailure is auth/risk-control only) — only the governor
+  recording changes.
+- No change to history/message-path malformed handling (design §15 intact).
+
+## Verification
+- [x] `npm test` (398 pass / 0 fail, +7 new) + `npm run typecheck` green.
+- [x] Governor + repo/integration tests above pass.
+- [ ] DEPLOY PENDING (user runs): rebuild collector image; confirm on the live
+  stack that backfills progress while a profile-sync miss occurs (no breaker
+  open from profile-sync), and a duration-overdue job flips to succeeded within
+  ~30s even if degraded. Note: stuck jobs 331/333 already self-cleared to
+  succeeded/duration; the fix prevents recurrence and enforces the budget on
+  time (333 took 1729s to close a 1200s budget pre-fix).

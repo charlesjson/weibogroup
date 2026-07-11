@@ -64,7 +64,7 @@ export function createFidWorkQueue(
   async function runOne(task: FidTask): Promise<void> {
     try {
       const meta = governor
-        ? await governor.execute('job', () => queryFileMeta(page, task.fid))
+        ? await governor.execute('job', () => queryFileMeta(page, task.fid), { malformedIsTransient: true })
         : await queryFileMeta(page, task.fid);
       const metaRecord = isRecord(meta) ? meta : {};
       // Prefer msget (original file) over msget_thumbnail — the thumbnail
