@@ -33,7 +33,11 @@ function toggleMembers(groupId: string): void {
             >{{ group.active ? $t('admin.ui.collecting') : $t('admin.ui.pending') }}</span>
             <span v-else class="fetch-badge off">{{ $t('admin.ui.notTracked') }}</span>
           </div>
-          <div class="muted">{{ $t('admin.ui.latestMessages', { count: group.messageCount ?? 0, time: formatTime(group.lastMessageTime) }) }}</div>
+          <div class="muted">{{ $t('admin.ui.messageCoverage', {
+            count: group.messageCount ?? 0,
+            first: formatTime(group.firstMessageTime),
+            last: formatTime(group.lastMessageTime),
+          }) }}</div>
         </div>
         <div class="group-actions">
           <button

@@ -82,6 +82,7 @@ export interface ApiGroup {
   displayOrder?: number;
   active?: boolean;
   messageCount?: number;
+  firstMessageTime?: number | null;
   lastMessageTime?: number;
 }
 

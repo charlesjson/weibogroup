@@ -105,7 +105,7 @@ export default {
         activeCollecting: 'Collecting · {count}', pendingCollecting: 'Pending · {count}', notCollecting: 'Not tracked',
         accountSettings: 'Account settings', accountLabel: 'Label', accountProfileDir: 'Profile directory', saveAccount: 'Save account',
         groupStat: '{groups} groups', messageStat: '{messages} messages', collecting: '● Collecting', pending: '◌ Pending', notTracked: '○ Not tracked',
-        latestMessages: '{count} messages · Latest {time}', showMembers: 'View members', hideMembers: 'Hide members', deleteMessages: 'Delete messages',
+        messageCoverage: '{count} messages · Earliest in database {first} · Latest {last}', showMembers: 'View members', hideMembers: 'Hide members', deleteMessages: 'Delete messages',
         membersCount: '{group} · {count} members', membersEmpty: 'No member data yet. Waiting for collection.', followers: '{count} followers', followersCompact: '{count}K followers',
         accountSection: 'Accounts', groupSection: 'Groups', fromDate: 'Start date', toDate: 'End date', format: 'Format', unlimited: 'Any time',
         exportMessages: 'Export messages', exportRequired: 'Select an account and group', downloadFailed: 'Download failed ({status})', exportSuccess: 'Export complete', networkError: 'Network error. Try again.',

@@ -188,6 +188,8 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(group.hasOpenGap, false);
     assert.equal(group.openGapCount, 0);
     assert.equal(Number(group.messageCount), 2);
+    assert.equal(Number(group.firstMessageTime), 1783209600);
+    assert.equal(Number(group.lastMessageTime), 1783296000);
 
     const originalDateNow = Date.now;
     try {
