@@ -9,6 +9,31 @@ function collectErrors(page: Page): string[] {
 }
 
 test.describe('notification center', () => {
+  test('presents channels, targets, grants and rules as structured entities', async ({ page }) => {
+    await openAdminTab(page, '通知系统');
+    const channelCard = page.locator('.channel-card').filter({ hasText: '通知机器人' });
+    await expect(channelCard).toContainText('启用');
+    await page.route('**/api/admin/channels/telegram/2/test', (route) => route.fulfill({ json: { ok: false } }));
+    await channelCard.getByRole('button', { name: /测试/ }).click();
+    await expect(channelCard.locator('.entity-notice.error')).toContainText('测试失败');
+
+    await page.getByRole('tab', { name: '推送目标' }).click();
+    await expect(page.locator('.entity-list-row')).toHaveCount(2);
+
+    await page.getByRole('tab', { name: '白名单' }).click();
+    await expect(page.getByText('授权码', { exact: true })).toBeVisible();
+    await expect(page.getByText('访问授权', { exact: true })).toBeVisible();
+
+    await page.getByRole('tab', { name: '监控规则' }).click();
+    const ruleCard = page.locator('.rule-card').filter({ hasText: '故障告警' });
+    await expect(ruleCard.locator('.rule-metric strong')).toHaveText('3');
+
+    await ruleCard.getByRole('checkbox').check();
+    await expect(page.getByRole('button', { name: '批量删除' })).toBeEnabled();
+    await page.getByLabel('平台').selectOption('discord');
+    await expect(page.getByRole('button', { name: '批量删除' })).toBeDisabled();
+  });
+
   test('walks every section without killing the pane', async ({ page }) => {
     await openAdminTab(page, '通知系统');
     const errors = collectErrors(page);
