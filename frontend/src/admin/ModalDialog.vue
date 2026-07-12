@@ -11,10 +11,15 @@ const props = withDefaults(defineProps<{
   open: boolean;
   title: string;
   width?: string;
+  formId?: string;
 }>(), {
   width: 'min(520px, 100%)',
+  formId: undefined,
 });
-const emit = defineEmits<{ (event: 'close'): void }>();
+const emit = defineEmits<{
+  (event: 'close'): void;
+  (event: 'submit'): void;
+}>();
 const { t } = useI18n({ useScope: 'global' });
 
 const dialogRef = ref<HTMLDialogElement | null>(null);
@@ -47,7 +52,10 @@ onMounted(() => syncOpenState(props.open));
       <h2>{{ title }}</h2>
       <button class="icon-btn" type="button" :aria-label="t('common.close')" @click="close">&times;</button>
     </header>
-    <section class="modal-body">
+    <form v-if="formId" :id="formId" class="modal-body" @submit.prevent="emit('submit')">
+      <slot />
+    </form>
+    <section v-else class="modal-body">
       <slot />
     </section>
     <footer v-if="$slots.footer" class="modal-foot">

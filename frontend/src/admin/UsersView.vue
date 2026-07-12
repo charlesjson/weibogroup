@@ -85,28 +85,37 @@ function fmt(n: number | undefined): string {
   <div class="users-view">
     <div class="users-toolbar">
       <div class="filters">
-        <select v-model="selectedAccountId" class="filter-select">
-          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
-          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-            {{ a.screenName ?? a.label ?? a.accountId }}
-          </option>
-        </select>
-        <select v-model="selectedGroupId" class="filter-select" :disabled="!selectedAccountId">
-          <option value="">{{ $t('admin.ui.allGroups') }}</option>
-          <option v-for="g in groups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
-        </select>
-        <input
-          v-model="searchQuery"
-          type="search"
-          :placeholder="$t('admin.ui.searchUsers')"
-          class="search-input"
-        />
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
+          <select v-model="selectedAccountId" class="filter-select admin-control">
+            <option value="">{{ $t('admin.ui.allAccounts') }}</option>
+            <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+              {{ a.screenName ?? a.label ?? a.accountId }}
+            </option>
+          </select>
+        </label>
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
+          <select v-model="selectedGroupId" class="filter-select admin-control" :disabled="!selectedAccountId">
+            <option value="">{{ $t('admin.ui.allGroups') }}</option>
+            <option v-for="g in groups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
+          </select>
+        </label>
+        <label class="admin-field search-field">
+          <span class="admin-field-label">{{ $t('admin.ui.search') }}</span>
+          <input
+            v-model="searchQuery"
+            type="search"
+            :placeholder="$t('admin.ui.searchUsers')"
+            class="search-input admin-control"
+          />
+        </label>
       </div>
       <div class="pager">
         <span class="pager-info">{{ searchQuery.trim() ? $t('admin.ui.resultCount', { filtered: filtered.length, total }) : $t('admin.ui.totalItems', { count: total }) }}</span>
-        <button :disabled="offset === 0 || loading" @click="prevPage">‹</button>
+        <button type="button" :disabled="offset === 0 || loading" @click="prevPage">‹</button>
         <span>{{ offset + 1 }}–{{ Math.min(offset + PAGE, total) }}</span>
-        <button :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
+        <button type="button" :disabled="offset + PAGE >= total || loading" @click="nextPage">›</button>
       </div>
     </div>
 
@@ -171,35 +180,20 @@ function fmt(n: number | undefined): string {
 
 .users-toolbar {
   display: flex;
-  align-items: center;
+  align-items: end;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
 }
 
 .filters {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(160px, .8fr) minmax(160px, .8fr) minmax(220px, 1.4fr);
   gap: 8px;
-  flex-wrap: wrap;
   flex: 1;
 }
 
-.filter-select, .search-input {
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  padding: 6px 10px;
-  font-size: 13px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  min-width: 0;
-}
-
-.filter-select:focus, .search-input:focus {
-  outline: 2px solid var(--color-accent-soft);
-  border-color: var(--color-accent);
-}
-
-.search-input { flex: 1; min-width: 160px; }
+.search-input { min-width: 160px; }
 
 .pager {
   display: flex;
@@ -223,6 +217,17 @@ function fmt(n: number | undefined): string {
 }
 
 .pager button:disabled { opacity: 0.4; pointer-events: none; }
+
+@media (max-width: 900px) {
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .search-field { grid-column: 1 / -1; }
+}
+
+@media (max-width: 560px) {
+  .filters { grid-template-columns: 1fr; }
+  .search-field { grid-column: auto; }
+  .pager { width: 100%; justify-content: space-between; }
+}
 
 .loading-state, .empty-state {
   text-align: center;

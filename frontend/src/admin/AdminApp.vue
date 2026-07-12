@@ -57,6 +57,8 @@ const accountEditLabel = ref('');
 const accountEditProfileDir = ref('');
 const accountEditEnabled = ref(true);
 const accountEditBusy = ref(false);
+const accountEditFeedback = ref('');
+const accountEditFailed = ref(false);
 
 function normalizeAdminPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/admin';
@@ -116,6 +118,8 @@ watch(selectedAccount, (account) => {
   accountEditLabel.value = account?.label ?? '';
   accountEditProfileDir.value = account?.profileDir ?? '';
   accountEditEnabled.value = Number(account?.enabled ?? 1) !== 0;
+  accountEditFeedback.value = '';
+  accountEditFailed.value = false;
 }, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
@@ -174,7 +178,8 @@ async function saveSelectedAccount(): Promise<void> {
   const account = selectedAccount.value;
   if (!account) return;
   accountEditBusy.value = true;
-  errorMsg.value = '';
+  accountEditFeedback.value = '';
+  accountEditFailed.value = false;
   try {
     await fetchJson(`/api/admin/accounts/${encodeURIComponent(account.accountId)}`, {
       method: 'PATCH',
@@ -187,8 +192,10 @@ async function saveSelectedAccount(): Promise<void> {
     });
     await loadAll();
     selectedAccountId.value = account.accountId;
+    accountEditFeedback.value = t('admin.ui.accountSaved');
   } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
+    accountEditFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountSaveFailed');
+    accountEditFailed.value = true;
   } finally {
     accountEditBusy.value = false;
   }
@@ -229,13 +236,16 @@ watchEffect(() => { document.title = t('admin.title'); });
 <template>
   <div class="admin-shell">
     <div v-if="needsLogin" class="admin-main" style="max-width:520px;margin:12vh auto;min-height:auto;">
-      <section class="panel" style="display:grid;gap:14px;">
+      <form class="panel admin-login-form admin-form admin-form-card" @submit.prevent="loginAdmin">
         <h2>{{ $t('admin.ui.telegram.phase1.loginTitle') }}</h2>
         <p class="header-sub">{{ $t('admin.ui.telegram.phase1.loginHelp') }}</p>
-        <input v-model="adminTokenInput" class="tg-input wide" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" @keyup.enter="loginAdmin" />
-        <div v-if="errorMsg" class="error-state">{{ errorMsg }}</div>
-        <button class="tg-btn" :disabled="loginBusy" @click="loginAdmin">{{ loginBusy ? $t('admin.ui.telegram.phase1.loggingIn') : $t('admin.ui.telegram.phase1.login') }}</button>
-      </section>
+        <label class="admin-field">
+          <span class="admin-field-label">ADMIN_TOKEN</span>
+          <input v-model="adminTokenInput" class="admin-control" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" required :aria-invalid="Boolean(errorMsg)" />
+        </label>
+        <div v-if="errorMsg" class="admin-feedback error" role="alert">{{ errorMsg }}</div>
+        <button class="admin-btn" type="submit" :disabled="loginBusy">{{ loginBusy ? $t('admin.ui.telegram.phase1.loggingIn') : $t('admin.ui.telegram.phase1.login') }}</button>
+      </form>
     </div>
 
     <template v-else>
@@ -338,26 +348,33 @@ watchEffect(() => { document.title = t('admin.title'); });
                 </button>
               </header>
 
-              <section class="account-settings">
+              <form class="account-settings" @submit.prevent="saveSelectedAccount">
                 <div class="section-kicker">{{ $t('admin.ui.accountSettings') }}</div>
                 <div class="account-settings-grid">
                   <label class="settings-field">
                     <span>{{ $t('admin.ui.accountLabel') }}</span>
-                    <input v-model="accountEditLabel" type="text" />
+                    <input v-model="accountEditLabel" class="admin-control" type="text" autocomplete="off" />
                   </label>
                   <label class="settings-field">
                     <span>{{ $t('admin.ui.accountProfileDir') }}</span>
-                    <input v-model="accountEditProfileDir" type="text" />
+                    <input v-model="accountEditProfileDir" class="admin-control" type="text" autocomplete="off" spellcheck="false" />
                   </label>
                   <label class="settings-toggle">
                     <input v-model="accountEditEnabled" type="checkbox" />
                     <span>{{ accountEditEnabled ? $t('admin.ui.telegram.enabled') : $t('admin.ui.telegram.disabled') }}</span>
                   </label>
-                  <button type="button" class="save-account-btn" :disabled="accountEditBusy" @click="saveSelectedAccount">
+                  <button type="submit" class="save-account-btn admin-btn" :disabled="accountEditBusy">
                     {{ accountEditBusy ? $t('admin.ui.telegram.saving') : $t('admin.ui.saveAccount') }}
                   </button>
+                  <div
+                    v-if="accountEditFeedback"
+                    class="account-settings-feedback admin-feedback"
+                    :class="{ error: accountEditFailed }"
+                    role="status"
+                    aria-live="polite"
+                  >{{ accountEditFeedback }}</div>
                 </div>
-              </section>
+              </form>
 
               <AccountGroupList
                 :account="selectedAccount"
@@ -418,6 +435,10 @@ watchEffect(() => { document.title = t('admin.title'); });
   width: min(100%, calc(100vw - clamp(16px, 3vw, 72px)));
   padding: clamp(16px, 1.4vw, 26px) clamp(14px, 1.5vw, 28px) clamp(20px, 1.8vw, 34px);
   margin: 0 auto;
+}
+
+.admin-login-form {
+  width: 100%;
 }
 
 .admin-topbar {
@@ -701,12 +722,6 @@ watchEffect(() => { document.title = t('admin.title'); });
 
 .settings-field input {
   min-width: 0;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  padding: 8px 10px;
-  font-size: 13px;
 }
 
 .settings-toggle {
@@ -718,20 +733,12 @@ watchEffect(() => { document.title = t('admin.title'); });
 }
 
 .save-account-btn {
-  border: none;
-  border-radius: 7px;
-  background: var(--color-ink);
-  color: var(--color-panel);
-  padding: 8px 14px;
-  font-weight: 600;
-  font-size: 13px;
-  cursor: pointer;
   white-space: nowrap;
 }
 
-.save-account-btn:disabled {
-  opacity: 0.6;
-  cursor: default;
+.account-settings-feedback {
+  grid-column: 1 / -1;
+  min-height: auto;
 }
 
 .users-panel {

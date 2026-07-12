@@ -114,25 +114,34 @@ const hovered = ref<number | null>(null);
 
 <template>
   <div class="stats-chart">
-    <div class="chart-controls">
-      <div class="period-switch">
-        <button :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
-        <button :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
-        <button :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
-      </div>
+    <div class="chart-controls admin-form-card">
+      <fieldset class="admin-fieldset">
+        <legend>{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
+        <div class="period-switch admin-segmented">
+          <button type="button" :class="{ active: period === 'daily' }" :aria-pressed="period === 'daily'" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
+          <button type="button" :class="{ active: period === 'weekly' }" :aria-pressed="period === 'weekly'" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
+          <button type="button" :class="{ active: period === 'monthly' }" :aria-pressed="period === 'monthly'" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
+        </div>
+      </fieldset>
       <div class="filter-row">
-        <select v-model="filterAccountId">
-          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
-          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-            {{ a.screenName ?? a.label ?? a.accountId }}
-          </option>
-        </select>
-        <select v-model="filterGroupId" :disabled="!filterAccountId">
-          <option value="">{{ $t('admin.ui.allGroups') }}</option>
-          <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
-            {{ g.name }}
-          </option>
-        </select>
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
+          <select v-model="filterAccountId" class="admin-control">
+            <option value="">{{ $t('admin.ui.allAccounts') }}</option>
+            <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+              {{ a.screenName ?? a.label ?? a.accountId }}
+            </option>
+          </select>
+        </label>
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
+          <select v-model="filterGroupId" class="admin-control" :disabled="!filterAccountId">
+            <option value="">{{ $t('admin.ui.allGroups') }}</option>
+            <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
+              {{ g.name }}
+            </option>
+          </select>
+        </label>
       </div>
     </div>
 
@@ -208,49 +217,21 @@ const hovered = ref<number | null>(null);
 }
 
 .chart-controls {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: auto minmax(360px, 1fr);
+  align-items: end;
   gap: 16px;
-  flex-wrap: wrap;
 }
 
 .period-switch {
-  display: flex;
-  border: 1px solid var(--color-line);
-  border-radius: 8px;
-  overflow: hidden;
+  min-width: 260px;
 }
-
-.period-switch button {
-  border: none;
-  background: transparent;
-  color: var(--color-muted);
-  padding: 5px 14px;
-  font-size: 13px;
-  font-weight: 500;
-  border-right: 1px solid var(--color-line);
-  transition: background 120ms, color 120ms;
-}
-
-.period-switch button:last-child { border-right: none; }
-.period-switch button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
-.period-switch button.active { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
 
 .filter-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(160px, 1fr));
   gap: 8px;
 }
-
-.filter-row select {
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  padding: 5px 10px;
-  font-size: 13px;
-}
-
-.filter-row select:disabled { opacity: 0.5; }
 
 .chart-wrap {
   border: 1px solid var(--color-line);
@@ -276,5 +257,14 @@ const hovered = ref<number | null>(null);
   font-size: 12px;
   color: var(--color-muted);
   text-align: right;
+}
+
+@media (max-width: 840px) {
+  .chart-controls { grid-template-columns: 1fr; }
+  .period-switch { min-width: 0; }
+}
+
+@media (max-width: 560px) {
+  .filter-row { grid-template-columns: 1fr; }
 }
 </style>

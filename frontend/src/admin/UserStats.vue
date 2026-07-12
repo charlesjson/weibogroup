@@ -54,17 +54,23 @@ function label(name: string | null, uid: string | null): string {
 
 <template>
   <div class="user-stats">
-    <div class="controls">
-      <select v-model="filterAccountId" class="filter-select">
-        <option value="">{{ $t('admin.ui.selectAccount') }}</option>
-        <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-          {{ a.screenName ?? a.label ?? a.accountId }}
-        </option>
-      </select>
-      <select v-model="filterGroupId" class="filter-select" :disabled="!filterAccountId">
-        <option value="">{{ $t('admin.ui.allGroups') }}</option>
-        <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
-      </select>
+    <div class="controls admin-form-card">
+      <label class="admin-field">
+        <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
+        <select v-model="filterAccountId" class="filter-select admin-control">
+          <option value="">{{ $t('admin.ui.selectAccount') }}</option>
+          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+            {{ a.screenName ?? a.label ?? a.accountId }}
+          </option>
+        </select>
+      </label>
+      <label class="admin-field">
+        <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
+        <select v-model="filterGroupId" class="filter-select admin-control" :disabled="!filterAccountId">
+          <option value="">{{ $t('admin.ui.allGroups') }}</option>
+          <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
+        </select>
+      </label>
     </div>
 
     <div v-if="!filterAccountId" class="empty">{{ $t('admin.ui.selectAccountForStats') }}</div>
@@ -109,18 +115,15 @@ function label(name: string | null, uid: string | null): string {
 <style scoped>
 .user-stats { display: grid; gap: 12px; }
 
-.controls { display: flex; gap: 8px; }
-
-.filter-select {
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  padding: 6px 10px;
-  font-size: 13px;
-  background: var(--color-panel);
-  color: var(--color-ink);
+.controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(180px, 320px));
+  gap: 12px;
 }
 
-.filter-select:disabled { opacity: 0.5; }
+@media (max-width: 560px) {
+  .controls { grid-template-columns: 1fr; }
+}
 
 .empty { text-align: center; padding: 40px; color: var(--color-muted); font-size: 13px; }
 .empty.error { color: var(--color-warn); }

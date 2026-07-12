@@ -17,6 +17,7 @@ const groupId = ref('');
 const groups = ref<Group[]>([]);
 const busy = ref(false);
 const message = ref('');
+const messageIsError = ref(false);
 const requestCount = ref(20);
 const intervalSeconds = ref(6);
 const durationMinutes = ref(0);
@@ -51,6 +52,7 @@ async function start(): Promise<void> {
   if (!accountId.value || !groupId.value || !configValid.value || busy.value) return;
   busy.value = true;
   message.value = '';
+  messageIsError.value = false;
   try {
     await startBackfill({
       accountId: accountId.value,
@@ -63,6 +65,7 @@ async function start(): Promise<void> {
     emit('started');
   } catch (err) {
     message.value = err instanceof Error ? err.message : t('admin.ui.startFailed');
+    messageIsError.value = true;
   } finally {
     busy.value = false;
   }
@@ -70,91 +73,86 @@ async function start(): Promise<void> {
 </script>
 
 <template>
-  <div class="start-bar">
-    <span class="start-label">{{ $t('admin.ui.startBackfill') }}</span>
-    <select v-model="accountId" class="filter-select">
-      <option value="">{{ $t('admin.ui.chooseAccount') }}</option>
-      <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-        {{ a.screenName ?? a.label ?? a.accountId }}
-      </option>
-    </select>
-    <select v-model="groupId" class="filter-select" :disabled="!accountId">
-      <option value="">{{ $t('admin.ui.chooseGroup') }}</option>
-      <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
-        {{ g.name ?? g.groupId }}
-      </option>
-    </select>
-    <label class="config-field">
-      <span>{{ $t('admin.ui.batchSize') }}</span>
-      <input v-model.number="requestCount" class="config-input" type="number" min="1" max="100">
+  <form class="start-bar admin-form-card" @submit.prevent="start">
+    <div class="start-heading">
+      <span class="start-label">{{ $t('admin.ui.startBackfill') }}</span>
+    </div>
+    <label class="admin-field account-field">
+      <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
+      <select v-model="accountId" class="filter-select admin-control" required>
+        <option value="" disabled>{{ $t('admin.ui.chooseAccount') }}</option>
+        <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+          {{ a.screenName ?? a.label ?? a.accountId }}
+        </option>
+      </select>
+    </label>
+    <label class="admin-field group-field">
+      <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
+      <select v-model="groupId" class="filter-select admin-control" :disabled="!accountId" required>
+        <option value="" disabled>{{ $t('admin.ui.chooseGroup') }}</option>
+        <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
+          {{ g.name ?? g.groupId }}
+        </option>
+      </select>
     </label>
     <label class="config-field">
-      <span>{{ $t('admin.ui.intervalSeconds') }}</span>
-      <input v-model.number="intervalSeconds" class="config-input" type="number" min="1" max="3600">
+      <span class="admin-field-label">{{ $t('admin.ui.batchSize') }}</span>
+      <input v-model.number="requestCount" class="config-input admin-control" type="number" min="1" max="100" step="1" required>
     </label>
     <label class="config-field">
-      <span>{{ $t('admin.ui.durationMinutes') }}</span>
-      <input v-model.number="durationMinutes" class="config-input config-input-wide" type="number" min="0" max="10080">
+      <span class="admin-field-label">{{ $t('admin.ui.intervalSeconds') }}</span>
+      <input v-model.number="intervalSeconds" class="config-input admin-control" type="number" min="1" max="3600" step="1" required>
+    </label>
+    <label class="config-field">
+      <span class="admin-field-label">{{ $t('admin.ui.durationMinutes') }}</span>
+      <input v-model.number="durationMinutes" class="config-input config-input-wide admin-control" type="number" min="0" max="10080" step="1" required>
     </label>
     <button
-      class="start-btn"
+      class="start-btn admin-btn"
+      type="submit"
       :disabled="!accountId || !groupId || !configValid || busy"
-      @click="start"
     >{{ busy ? $t('admin.ui.starting') : $t('admin.ui.startBackfillAction') }}</button>
-    <span v-if="message" class="start-msg">{{ message }}</span>
-  </div>
+    <span v-if="message" class="start-msg admin-feedback" :class="{ error: messageIsError }" role="status" aria-live="polite">{{ message }}</span>
+  </form>
 </template>
 
 <style scoped>
 .start-bar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 12px 14px;
-  border: 1px solid var(--color-line);
-  border-radius: 10px;
-  background: var(--color-wash);
+  display: grid;
+  grid-template-columns: auto minmax(160px, 1.2fr) minmax(160px, 1.2fr) minmax(92px, .55fr) minmax(110px, .65fr) minmax(150px, .8fr) auto;
+  align-items: end;
+  gap: 12px;
 }
 
-.start-label { font-size: 13px; font-weight: 600; color: var(--color-ink); }
+.start-heading { align-self: center; padding-right: 4px; }
+.start-label { font-size: 14px; font-weight: 700; color: var(--color-ink); white-space: nowrap; }
 
 .config-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--color-muted);
-  font-size: 12px;
-  white-space: nowrap;
+  display: grid;
+  min-width: 0;
+  gap: 7px;
 }
 
 .config-input {
-  width: 64px;
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  padding: 5px 7px;
-  font-size: 13px;
-}
-.config-input-wide { width: 78px; }
-
-.filter-select {
-  border: 1px solid var(--color-line);
-  border-radius: 7px; background: var(--color-panel);
-  color: var(--color-ink); padding: 5px 10px; font-size: 13px;
+  width: 100%;
 }
 
 .start-btn {
-  border: none;
-  border-radius: 7px;
-  background: var(--color-ink);
-  color: var(--color-panel);
-  padding: 5px 14px; font-size: 13px; font-weight: 500;
-  transition: opacity 120ms;
+  white-space: nowrap;
 }
-.start-btn:hover:not(:disabled) { opacity: 0.85; }
-.start-btn:disabled { opacity: 0.5; }
 
-.start-msg { font-size: 12px; color: var(--color-muted); }
+.start-msg { grid-column: 2 / -1; min-height: auto; }
+
+@media (max-width: 1280px) {
+  .start-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-heading { grid-column: 1 / -1; }
+  .start-btn { width: 100%; }
+  .start-msg { grid-column: 1 / -1; }
+}
+
+@media (max-width: 720px) {
+  .start-bar { grid-template-columns: 1fr; }
+  .start-heading,
+  .start-msg { grid-column: auto; }
+}
 </style>

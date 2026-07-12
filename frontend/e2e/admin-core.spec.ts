@@ -47,6 +47,12 @@ test('renders message, user and keyword analytics', async ({ page }) => {
 test('generates word cloud with account and date filters', async ({ page }) => {
   const api = await openAdminTab(page, '词云');
   await page.locator('.wordcloud-view select').first().selectOption('acc-1');
+  const dates = page.locator('.wordcloud-view input[type="date"]');
+  await dates.nth(0).fill('2026-07-10');
+  await dates.nth(1).fill('2026-07-01');
+  await expect(page.getByText('结束日期不能早于开始日期')).toBeVisible();
+  await expect(page.getByRole('button', { name: '生成词云' })).toBeDisabled();
+  expect(api.requestsFor('GET', '/api/admin/stats/wordcloud')).toHaveLength(0);
   await page.getByRole('button', { name: '近7天' }).click();
   await page.getByRole('button', { name: '生成词云' }).click();
   await expect(page.getByText('微博', { exact: true })).toBeVisible();
@@ -60,7 +66,7 @@ test('exports a selected group as CSV', async ({ page }) => {
   await selects.nth(1).selectOption('group-1');
   await page.getByRole('button', { name: 'CSV (.csv)' }).click();
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '下载 CSV' }).click();
+  await page.locator('.export-panel input[type="date"]').first().press('Enter');
   expect((await download).suggestedFilename()).toBe('messages.csv');
   await expect(page.getByText('导出成功')).toBeVisible();
 });

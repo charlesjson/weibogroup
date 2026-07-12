@@ -88,6 +88,8 @@ test.describe('notification center', () => {
 
     await dialog.getByPlaceholder('规则名').fill('新告警');
     await dialog.getByPlaceholder('关键词，逗号或换行分隔').fill('新故障');
+    await dialog.getByLabel('throttleSec').fill('30');
+    await dialog.getByLabel('每小时上限').fill('12');
     await dialog.getByLabel('停机断档补爬').check();
     await dialog.getByRole('button', { name: '创建规则' }).click();
 
@@ -97,6 +99,7 @@ test.describe('notification center', () => {
     expect(payload.keywords).toEqual(['新故障']);
     expect(payload.ingestSources).toEqual(['realtime', 'latest-poll', 'catchup']);
     expect(payload.targetId).toBe(11);
+    expect(payload.pushStrategy).toMatchObject({ throttleSec: 30, maxPerHour: 12 });
   });
 
   test('rule edit patches from the modal form', async ({ page }) => {

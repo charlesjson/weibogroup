@@ -1,5 +1,5 @@
-@import "tailwindcss";
 @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
+@import "tailwindcss";
 
 /* Reading Room (方案 D) — paper / ink / cinnabar.
    Source design study: frontend/design-d.html + design-d-admin.html.
@@ -124,6 +124,187 @@ button, input, select, textarea {
 
 button {
   cursor: pointer;
+}
+
+/* Admin form system -------------------------------------------------------
+   Data entry and filter controls used to be restyled independently by every
+   panel.  These primitives keep sizing, interaction states and responsive
+   behavior consistent without coupling components to a form library. */
+.admin-form {
+  display: grid;
+  gap: 18px;
+}
+
+.admin-form-card {
+  padding: 16px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+}
+
+.admin-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: end;
+}
+
+.admin-field,
+.admin-fieldset {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.admin-field-label,
+.admin-fieldset > legend {
+  padding: 0;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.055em;
+}
+
+.admin-field-hint {
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.admin-control {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  padding: 8px 11px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+}
+
+.admin-control::placeholder {
+  color: var(--color-muted);
+  opacity: 0.78;
+}
+
+.admin-control:hover:not(:disabled):not([aria-invalid="true"]) {
+  border-color: var(--color-muted);
+}
+
+.admin-control:focus,
+.admin-control:focus-visible {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+
+.admin-control:disabled,
+.admin-control[readonly] {
+  background: var(--color-wash);
+  color: var(--color-muted);
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.admin-control[aria-invalid="true"] {
+  border-color: var(--color-danger);
+}
+
+.admin-control[aria-invalid="true"]:focus {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-danger) 18%, transparent);
+}
+
+select.admin-control { cursor: pointer; }
+textarea.admin-control { resize: vertical; }
+
+.admin-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
+  min-height: 40px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+}
+
+.admin-segmented > button {
+  min-width: 0;
+  border: 0;
+  border-right: 1px solid var(--color-line);
+  padding: 8px 13px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.admin-segmented > button:last-child { border-right: 0; }
+.admin-segmented > button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
+.admin-segmented > button.active,
+.admin-segmented > button[aria-pressed="true"] { background: var(--color-ink); color: var(--color-panel); }
+
+.admin-form-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.admin-btn {
+  min-height: 40px;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 16px;
+  background: var(--color-ink);
+  color: var(--color-panel);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.admin-btn:hover:not(:disabled) { background: var(--color-accent); color: var(--color-accent-ink); }
+.admin-btn.secondary { border: 1px solid var(--color-line); background: var(--color-panel); color: var(--color-ink); }
+.admin-btn.secondary:hover:not(:disabled) { background: var(--color-wash); color: var(--color-ink); }
+.admin-btn:disabled { cursor: not-allowed; opacity: 0.52; }
+
+.admin-feedback {
+  min-height: 1.45em;
+  color: var(--color-ok);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.admin-feedback.error { color: var(--color-danger); }
+
+.admin-sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+@media (max-width: 720px) {
+  .admin-form-grid { grid-template-columns: 1fr; }
+  .admin-form-actions { align-items: stretch; flex-direction: column; }
+  .admin-form-actions > .admin-btn { width: 100%; }
 }
 
 h1, h2, p {

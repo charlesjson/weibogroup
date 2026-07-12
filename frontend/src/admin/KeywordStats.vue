@@ -122,12 +122,12 @@ const hovered = ref<number | null>(null);
 
 <template>
   <div class="kw-stats">
-    <div class="kw-controls">
+    <div class="kw-controls admin-form-card">
       <label class="kw-field kw-search-field">
         <span class="kw-field-label">{{ $t('admin.ui.keywordSearchLabel') }}</span>
         <input
           v-model="keyword"
-          class="kw-input"
+          class="kw-input admin-control"
           type="text"
           :placeholder="$t('admin.ui.searchKeyword')"
           @input="onKeywordInput"
@@ -135,15 +135,15 @@ const hovered = ref<number | null>(null);
       </label>
       <fieldset class="kw-field kw-period-field">
         <legend class="kw-field-label">{{ $t('admin.ui.keywordPeriodLabel') }}</legend>
-        <div class="period-switch">
-          <button type="button" :class="{ active: period === 'daily' }" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
-          <button type="button" :class="{ active: period === 'weekly' }" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
-          <button type="button" :class="{ active: period === 'monthly' }" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
+        <div class="period-switch admin-segmented">
+          <button type="button" :class="{ active: period === 'daily' }" :aria-pressed="period === 'daily'" @click="period = 'daily'">{{ $t('admin.ui.periodDaily') }}</button>
+          <button type="button" :class="{ active: period === 'weekly' }" :aria-pressed="period === 'weekly'" @click="period = 'weekly'">{{ $t('admin.ui.periodWeekly') }}</button>
+          <button type="button" :class="{ active: period === 'monthly' }" :aria-pressed="period === 'monthly'" @click="period = 'monthly'">{{ $t('admin.ui.periodMonthly') }}</button>
         </div>
       </fieldset>
       <label class="kw-field">
         <span class="kw-field-label">{{ $t('admin.ui.accountSection') }}</span>
-        <select v-model="filterAccountId" class="kw-select">
+        <select v-model="filterAccountId" class="kw-select admin-control">
           <option value="">{{ $t('admin.ui.allAccounts') }}</option>
           <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
             {{ a.screenName ?? a.label ?? a.accountId }}
@@ -152,7 +152,7 @@ const hovered = ref<number | null>(null);
       </label>
       <label class="kw-field">
         <span class="kw-field-label">{{ $t('admin.ui.groupSection') }}</span>
-        <select v-model="filterGroupId" class="kw-select" :disabled="!filterAccountId">
+        <select v-model="filterGroupId" class="kw-select admin-control" :disabled="!filterAccountId">
           <option value="">{{ $t('admin.ui.allGroups') }}</option>
           <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">
             {{ g.name }}

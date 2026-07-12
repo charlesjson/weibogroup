@@ -84,21 +84,29 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
   <div class="jobs-log">
     <BackfillForm :accounts="accounts" @started="load" />
 
-    <div class="log-controls">
-      <select v-model="filterAccountId" class="filter-select">
-        <option value="">{{ $t('admin.ui.allAccounts') }}</option>
-        <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-          {{ a.screenName ?? a.label ?? a.accountId }}
-        </option>
-      </select>
-      <div class="status-switch">
-        <button
-          v-for="opt in STATUS_OPTIONS" :key="opt.value"
-          :class="{ active: filterStatus === opt.value }"
-          @click="filterStatus = opt.value"
-        >{{ $t(opt.labelKey) }}</button>
-      </div>
-      <button class="refresh-btn" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
+    <div class="log-controls admin-form-card">
+      <label class="admin-field account-filter">
+        <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
+        <select v-model="filterAccountId" class="filter-select admin-control">
+          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
+          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
+            {{ a.screenName ?? a.label ?? a.accountId }}
+          </option>
+        </select>
+      </label>
+      <fieldset class="admin-fieldset status-field">
+        <legend>{{ $t('admin.ui.status') }}</legend>
+        <div class="status-switch admin-segmented">
+          <button
+            v-for="opt in STATUS_OPTIONS" :key="opt.value"
+            type="button"
+            :class="{ active: filterStatus === opt.value }"
+            :aria-pressed="filterStatus === opt.value"
+            @click="filterStatus = opt.value"
+          >{{ $t(opt.labelKey) }}</button>
+        </div>
+      </fieldset>
+      <button type="button" class="refresh-btn admin-btn secondary" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
       <span class="total-hint">{{ $t('admin.ui.totalItems', { count: total.toLocaleString() }) }}</span>
     </div>
 
@@ -112,9 +120,9 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
     />
 
     <div v-if="totalPages() > 1" class="pagination">
-      <button :disabled="page === 0" @click="page--; load()">{{ $t('admin.ui.previous') }}</button>
+      <button type="button" :disabled="page === 0" @click="page--; load()">{{ $t('admin.ui.previous') }}</button>
       <span>{{ page + 1 }} / {{ totalPages() }}</span>
-      <button :disabled="page >= totalPages() - 1" @click="page++; load()">{{ $t('admin.ui.next') }}</button>
+      <button type="button" :disabled="page >= totalPages() - 1" @click="page++; load()">{{ $t('admin.ui.next') }}</button>
     </div>
   </div>
 </template>
@@ -123,45 +131,21 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 .jobs-log { display: grid; gap: 14px; }
 
 .log-controls {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(180px, .8fr) minmax(420px, 2fr) auto auto;
+  align-items: end;
   gap: 10px;
-  flex-wrap: wrap;
-}
-
-.filter-select {
-  border: 1px solid var(--color-line);
-  border-radius: 7px; background: var(--color-panel);
-  color: var(--color-ink); padding: 5px 10px; font-size: 13px;
 }
 
 .status-switch {
-  display: flex;
-  border: 1px solid var(--color-line);
-  border-radius: 8px; overflow: hidden;
+  width: 100%;
 }
-
-.status-switch button {
-  border: none; background: transparent; color: var(--color-muted);
-  padding: 5px 12px; font-size: 12px; font-weight: 500;
-  border-right: 1px solid var(--color-line);
-  transition: background 120ms, color 120ms;
-}
-
-.status-switch button:last-child { border-right: none; }
-.status-switch button:hover:not(.active) { background: var(--color-wash); color: var(--color-ink); }
-.status-switch button.active { background: var(--color-accent-soft); color: var(--color-accent); font-weight: 600; }
 
 .refresh-btn {
-  border: 1px solid var(--color-line); border-radius: 7px;
-  background: var(--color-panel); color: var(--color-muted);
-  padding: 5px 12px; font-size: 12px; transition: background 120ms;
+  white-space: nowrap;
 }
 
-.refresh-btn:hover:not(:disabled) { background: var(--color-wash); color: var(--color-ink); }
-.refresh-btn:disabled { opacity: 0.5; }
-
-.total-hint { margin-left: auto; font-size: 12px; color: var(--color-muted); }
+.total-hint { align-self: center; font-size: 12px; color: var(--color-muted); white-space: nowrap; }
 
 .pagination {
   display: flex;
@@ -181,4 +165,21 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 
 .pagination button:hover:not(:disabled) { background: var(--color-wash); color: var(--color-ink); }
 .pagination button:disabled { opacity: 0.4; }
+
+@media (max-width: 1180px) {
+  .log-controls { grid-template-columns: 1fr auto auto; }
+  .status-field { grid-column: 1 / -1; grid-row: 2; }
+  .refresh-btn { grid-column: 2; grid-row: 1; }
+  .total-hint { grid-column: 3; grid-row: 1; justify-self: end; }
+}
+
+@media (max-width: 720px) {
+  .log-controls { grid-template-columns: 1fr; }
+  .account-filter,
+  .status-field,
+  .refresh-btn,
+  .total-hint { grid-column: auto; grid-row: auto; }
+  .status-switch { overflow-x: auto; }
+  .total-hint { justify-self: start; }
+}
 </style>

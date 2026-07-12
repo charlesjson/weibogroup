@@ -238,6 +238,21 @@ async function refreshVerificationImage(): Promise<void> {
   await submitVerificationAction({ type: 'refresh' });
 }
 
+async function submitCurrentStep(): Promise<void> {
+  if (step.value === 'sms-phone') await beginSms();
+  else if (step.value === 'progress' && session.value?.status === 'awaiting_code') await submitCode();
+}
+
+function showPhoneValidationError(event: Event): void {
+  event.preventDefault();
+  errorMsg.value = t('admin.ui.onboarding.invalidPhone');
+}
+
+function showCodeValidationError(event: Event): void {
+  event.preventDefault();
+  errorMsg.value = t('admin.ui.onboarding.invalidCode');
+}
+
 async function close(): Promise<void> {
   if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
     await fetchJson(`/api/admin/onboarding/${session.value.id}/cancel`, { method: 'POST' }).catch(() => undefined);
@@ -255,23 +270,23 @@ onBeforeUnmount(stopPolling);
     <div class="modal" role="dialog" aria-modal="true" :aria-label="$t('admin.ui.onboarding.title')">
       <header class="modal-head">
         <h2>{{ $t('admin.ui.onboarding.title') }}</h2>
-        <button class="icon-btn" :aria-label="$t('common.close')" @click="close">✕</button>
+        <button class="icon-btn" type="button" :aria-label="$t('common.close')" @click="close">✕</button>
       </header>
 
-      <div class="modal-body">
+      <form class="modal-body" @submit.prevent="submitCurrentStep">
         <!-- Step 1: choose method -->
         <template v-if="step === 'choose'">
           <label class="field">
             <span class="field-label">{{ $t('admin.ui.onboarding.label') }}</span>
-            <input v-model="label" :placeholder="$t('admin.ui.onboarding.labelPlaceholder')" />
+            <input v-model="label" class="admin-control" type="text" autocomplete="off" :placeholder="$t('admin.ui.onboarding.labelPlaceholder')" />
           </label>
           <div class="method-grid">
-            <button class="method-card" :disabled="busy" @click="beginQr">
+            <button class="method-card" type="button" :disabled="busy" @click="beginQr">
               <div class="method-icon">▦</div>
               <div class="method-title">{{ $t('admin.ui.onboarding.qrLogin') }}</div>
               <div class="method-sub">{{ $t('admin.ui.onboarding.qrHelp') }}</div>
             </button>
-            <button class="method-card" :disabled="busy" @click="step = 'sms-phone'">
+            <button class="method-card" type="button" :disabled="busy" @click="step = 'sms-phone'">
               <div class="method-icon">✉</div>
               <div class="method-title">{{ $t('admin.ui.onboarding.smsLogin') }}</div>
               <div class="method-sub">{{ $t('admin.ui.onboarding.smsHelp') }}</div>
@@ -283,18 +298,32 @@ onBeforeUnmount(stopPolling);
         <template v-else-if="step === 'sms-phone'">
           <label class="field">
             <span class="field-label">{{ $t('admin.ui.onboarding.phone') }}</span>
-            <input v-model="phone" inputmode="numeric" :placeholder="$t('admin.ui.onboarding.phonePlaceholder')" />
+            <input
+              v-model="phone"
+              class="admin-control"
+              type="tel"
+              inputmode="numeric"
+              autocomplete="tel"
+              minlength="6"
+              maxlength="20"
+              pattern="[0-9]{6,20}"
+              required
+              :aria-invalid="Boolean(errorMsg)"
+              :placeholder="$t('admin.ui.onboarding.phonePlaceholder')"
+              @input="errorMsg = ''"
+              @invalid="showPhoneValidationError"
+            />
           </label>
           <div class="row-actions">
-            <button class="ghost-btn" @click="step = 'choose'">{{ $t('admin.ui.onboarding.back') }}</button>
-            <button class="primary-btn" :disabled="busy" @click="beginSms">{{ $t('admin.ui.onboarding.sendCode') }}</button>
+            <button class="ghost-btn" type="button" @click="step = 'choose'">{{ $t('admin.ui.onboarding.back') }}</button>
+            <button class="primary-btn" type="submit" :disabled="busy">{{ $t('admin.ui.onboarding.sendCode') }}</button>
           </div>
         </template>
 
         <!-- Step 3: progress (QR display / code relay / result) -->
         <template v-else>
           <div class="progress">
-            <div class="status-line" :class="{ ok: session?.status === 'success' }">
+            <div class="status-line" :class="{ ok: session?.status === 'success' }" role="status" aria-live="polite">
               {{ statusText[session?.status ?? ''] ?? session?.status }}
             </div>
 
@@ -306,11 +335,25 @@ onBeforeUnmount(stopPolling);
             <div v-else-if="session?.status === 'awaiting_code'" class="code-wrap">
               <label class="field">
                 <span class="field-label">{{ $t('admin.ui.onboarding.code') }}</span>
-                <input v-model="code" inputmode="numeric" :placeholder="$t('admin.ui.onboarding.codePlaceholder')" />
+                <input
+                  v-model="code"
+                  class="admin-control"
+                  type="text"
+                  inputmode="numeric"
+                  autocomplete="one-time-code"
+                  minlength="4"
+                  maxlength="8"
+                  pattern="[0-9]{4,8}"
+                  required
+                  :aria-invalid="Boolean(errorMsg)"
+                  :placeholder="$t('admin.ui.onboarding.codePlaceholder')"
+                  @input="errorMsg = ''"
+                  @invalid="showCodeValidationError"
+                />
               </label>
               <div class="code-actions">
-                <button class="primary-btn" :disabled="busy" @click="submitCode">{{ $t('admin.ui.onboarding.submitCode') }}</button>
-                <button class="ghost-btn" :disabled="busy || resendCooldownSeconds > 0" @click="resendCode">{{ resendLabel }}</button>
+                <button class="primary-btn" type="submit" :disabled="busy">{{ $t('admin.ui.onboarding.submitCode') }}</button>
+                <button class="ghost-btn" type="button" :disabled="busy || resendCooldownSeconds > 0" @click="resendCode">{{ resendLabel }}</button>
               </div>
             </div>
 
@@ -328,7 +371,7 @@ onBeforeUnmount(stopPolling);
                 @pointercancel="onVerificationPointerCancel"
               />
               <div class="code-actions">
-                <button class="ghost-btn" :disabled="busy" @click="refreshVerificationImage">{{ $t('admin.ui.onboarding.refreshVerification') }}</button>
+                <button class="ghost-btn" type="button" :disabled="busy" @click="refreshVerificationImage">{{ $t('admin.ui.onboarding.refreshVerification') }}</button>
               </div>
               <p class="hint">{{ $t('admin.ui.onboarding.verificationHelp') }}</p>
             </div>
@@ -340,8 +383,8 @@ onBeforeUnmount(stopPolling);
           </div>
         </template>
 
-        <p v-if="errorMsg" class="error">{{ errorMsg }}</p>
-      </div>
+        <p v-if="errorMsg" class="error" role="alert" aria-live="assertive">{{ errorMsg }}</p>
+      </form>
     </div>
   </div>
 </template>
@@ -370,13 +413,6 @@ onBeforeUnmount(stopPolling);
 
 .field { display: grid; gap: 6px; }
 .field-label { font-size: 12px; color: var(--color-muted); font-weight: 700; }
-input {
-  border: 1px solid var(--color-line); border-radius: 8px;
-  background: var(--color-panel); color: var(--color-ink);
-  padding: 9px 11px; outline: none; font-size: 14px;
-}
-input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 12%, transparent); }
-
 .method-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .method-card {
   display: grid; gap: 4px; justify-items: center; text-align: center;
@@ -433,4 +469,10 @@ input:focus { border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 .error { color: var(--color-danger); font-size: 13px; text-align: center; }
+
+@media (max-width: 560px) {
+  .method-grid { grid-template-columns: 1fr; }
+  .row-actions,
+  .code-actions { flex-direction: column-reverse; }
+}
 </style>
