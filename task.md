@@ -235,3 +235,55 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
   ~30s even if degraded. Note: stuck jobs 331/333 already self-cleared to
   succeeded/duration; the fix prevents recurrence and enforces the budget on
   time (333 took 1729s to close a 1200s budget pre-fix).
+
+---
+
+# Fix: recover from inconclusive auth probes and expose paused history jobs
+
+**Date:** 2026-07-13 · **Source:** live incident for 茧房建筑师协会 / job 407
+
+## Goal and background
+
+The account stopped ingesting after `src/services/collector/governor.ts:172-183`
+treated an inconclusive `queryPrimaryInfo` failure as a confirmed login loss;
+the old boolean probe transition then latched the account in `needs-login` even
+though restarting the same browser profile recovered without new credentials.
+Separately, `/api/admin/history-jobs` at `src/viewer/routes/admin.ts:114-130`
+returned the durable job status verbatim, so
+`frontend/src/admin/jobs/JobsTable.vue:26-62` displayed `running` and kept the
+duration clock advancing after the collector heartbeat went stale.
+
+## Implementation steps
+
+1. [x] Add governor regression coverage proving malformed/timeout/HTTP/unknown
+   probe failures are inconclusive and transient, keep the account degraded but
+   acquisition-capable, and retain explicit auth/risk-control behavior.
+2. [x] Split probe transitions into explicitly named success and confirmed-auth
+   paths; inconclusive failures enter cautious half-open recovery while explicit
+   risk-control remains breaker-protected.
+3. [x] Add admin history-jobs route coverage for stale and missing worker
+   heartbeats, deriving a paused runtime status without mutating durable state.
+4. [x] Render paused jobs with a localized badge and freeze displayed elapsed
+   time at the last job update while preserving polling and cancellation.
+5. [x] Share worker-health mapping and typed history-job runtime statuses,
+   document the fixes in `CHANGELOG.md`, review, verify, and commit.
+
+## Design decisions and guardrails
+
+- A malformed/timeout/HTTP/unknown probe is inconclusive, not proof that
+  credentials are invalid. Ordinary session-bearing requests retain their
+  existing fail-safe malformed classification.
+- `history_jobs.status` remains the durable scheduler state. The API adds a
+  presentation-only runtime status based on the account worker heartbeat.
+- Heartbeat freshness uses the same 90-second threshold as crawler health.
+- Preserve all unrelated dirty-worktree changes and deploy from a clean export
+  of the committed revision so unfinished work is not included in images.
+
+## Verification
+
+- [x] Governor red/green regression tests, including transient counters.
+- [x] Stale/missing-heartbeat API tests and paused-job Playwright coverage.
+- [x] `npm run typecheck`.
+- [x] `npm test` — 416 passed / 0 failed.
+- [x] `npm run build`.
+- [x] `git diff --check` and two-axis review; all concrete findings resolved.

@@ -67,7 +67,7 @@ describe('AccountSessionGovernor', () => {
     clock.advance(1000);
     assert.equal(governor.breakerState, 'open');
 
-    governor.recordProbeResult(true);
+    governor.recordProbeSuccess();
     clock.advance(1000);
     assert.equal(governor.breakerState, 'closed');
     assert.equal(governor.sessionStatus, 'active');
@@ -116,12 +116,12 @@ describe('AccountSessionGovernor', () => {
     governor.recordOutcome('job', 'risk');
     clock.advance(1000);
     assert.equal(governor.shouldProbe(), true);
-    assert.equal(governor.recordProbeResult(false), 'needs-login');
+    assert.equal(governor.recordConfirmedAuthFailure(), 'needs-login');
     assert.equal(governor.shouldPauseBackgroundWork(), false);
 
     clock.advance(5000);
     assert.equal(governor.shouldProbe(), true);
-    assert.equal(governor.recordProbeResult(true), 'degraded');
+    assert.equal(governor.recordProbeSuccess(), 'degraded');
     assert.equal(governor.breakerState, 'half-open');
     assert.equal(governor.shouldPauseBackgroundWork(), false);
   });
@@ -137,7 +137,7 @@ describe('AccountSessionGovernor', () => {
     });
     governor.recordOutcome('job', 'auth');
     clock.advance(1000);
-    governor.recordProbeResult(false);
+    governor.recordConfirmedAuthFailure();
     clock.advance(5000);
 
     await assert.rejects(
@@ -152,8 +152,14 @@ describe('AccountSessionGovernor', () => {
     assert.equal(governor.breakerState, 'half-open');
   });
 
-  test('inconclusive malformed and timeout probes keep cautious acquisition available', async () => {
-    for (const code of ['malformed', 'timeout'] as const) {
+  test('inconclusive malformed, timeout, HTTP and unknown probes stay transient and keep acquisition available', async () => {
+    const cases = [
+      { label: 'malformed', error: new WeiboApiError('primary info probe failed (malformed)', 'malformed') },
+      { label: 'timeout', error: new WeiboApiError('primary info probe failed (timeout)', 'timeout') },
+      { label: 'http', error: new WeiboApiError('primary info probe failed (http)', 'http') },
+      { label: 'unknown', error: new Error('primary info probe failed (unknown)') },
+    ];
+    for (const { label, error } of cases) {
       const clock = new ManualClock();
       const governor = new AccountSessionGovernor({
         mode: 'enforce',
@@ -167,14 +173,16 @@ describe('AccountSessionGovernor', () => {
 
       await assert.rejects(
         governor.executeProbe(async () => {
-          throw new WeiboApiError(`primary info probe failed (${code})`, code);
+          throw error;
         }),
-        new RegExp(code),
+        new RegExp(label),
       );
 
       assert.equal(governor.sessionStatus, 'degraded');
       assert.equal(governor.breakerState, 'half-open');
       assert.equal(governor.shouldPauseBackgroundWork(), false);
+      assert.equal(governor.snapshot().counters.job.transient, 1);
+      assert.equal(governor.snapshot().counters.job.risk, undefined);
       assert.equal(await governor.execute('latest', async () => 'latest-ok'), 'latest-ok');
     }
   });
@@ -260,7 +268,7 @@ describe('AccountSessionGovernor', () => {
     const clock = new ManualClock();
     const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1000, clock });
     governor.recordOutcome('job', 'auth');
-    governor.recordProbeResult(true);
+    governor.recordProbeSuccess();
 
     assert.equal(governor.queuePacingMultiplier(), 2);
     clock.advance(1000);
@@ -366,7 +374,7 @@ describe('AccountSessionGovernor', () => {
 
     governor.recordOutcome('job', 'auth');
     clock.advance(1000);
-    governor.recordProbeResult(false);
+    governor.recordConfirmedAuthFailure();
 
     assert.deepEqual(events, [
       'session.status_changed',

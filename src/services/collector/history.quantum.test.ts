@@ -209,7 +209,7 @@ describe('runHistoryJobQuantum characterization', () => {
 
       await runHistoryJobQuantum({ ...ctx(authGateway), governor });
       assert.equal(governor.sessionStatus, 'degraded');
-      assert.equal(governor.recordProbeResult(false), 'needs-login');
+      assert.equal(governor.recordConfirmedAuthFailure(), 'needs-login');
       await db.accounts.updateSessionStatus(account.id, governor.sessionStatus);
       assert.equal(await db.accounts.getSessionStatus(account.id), 'needs-login');
 
@@ -218,7 +218,7 @@ describe('runHistoryJobQuantum characterization', () => {
       assert.equal(pausedGateway.requests.length, 0);
       assert.equal((await db.groups.getHistoryJob(authJob.id))?.status, 'running');
 
-      assert.equal(governor.recordProbeResult(true), 'degraded');
+      assert.equal(governor.recordProbeSuccess(), 'degraded');
       await forceHistoryJobDue(authJob.id);
       nowMs += 301_000;
       assert.equal(await runHistoryJobQuantum({ ...ctx(pausedGateway), governor }), 'processed');
@@ -292,7 +292,7 @@ describe('runHistoryJobQuantum characterization', () => {
     await db.groups.requestCancelHistoryJob(job.id);
     const governor = new AccountSessionGovernor({ mode: 'enforce' });
     governor.recordOutcome('job', 'auth');
-    governor.recordProbeResult(false);
+    governor.recordConfirmedAuthFailure();
 
     const result = await runHistoryJobQuantum({
       ...ctx(new ScriptedWeiboGateway([])),
@@ -402,7 +402,7 @@ describe('runHistoryJobQuantum characterization', () => {
       });
       const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 30_000 });
       governor.recordOutcome('job', 'auth');
-      governor.recordProbeResult(true);
+      governor.recordProbeSuccess();
 
       await runHistoryJobQuantum({
         ...ctx(new ScriptedWeiboGateway([

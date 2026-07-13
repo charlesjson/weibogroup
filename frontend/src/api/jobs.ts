@@ -2,27 +2,9 @@
 import { fetchJson } from '../utils/api';
 import type { HistoryJob } from '../types';
 
-export interface HistoryJobRow {
-  id: number;
-  accountId: string;
+export interface HistoryJobRow extends HistoryJob {
   accountLabel?: string;
-  groupId: string;
   groupName?: string;
-  status: string;
-  runtimeStatus?: string;
-  workerOnline?: boolean;
-  jobKind: string;
-  requestCount: number;
-  intervalSeconds: number;
-  durationSeconds: number;
-  fetchedCount: number;
-  savedCount: number;
-  exhausted: boolean;
-  error?: string;
-  createdAt: number;
-  startedAt?: number;
-  finishedAt?: number;
-  updatedAt?: number;
 }
 
 export async function listHistoryJobs(opts: {

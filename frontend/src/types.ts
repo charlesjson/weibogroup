@@ -8,6 +8,8 @@ import type { ApiMessage } from '@backend/types';
 
 export type {
   GroupUpdateEvent,
+  HistoryJobStatus,
+  HistoryJobRuntimeStatus,
   HistoryJobUpdateEvent,
   AccountStatusEvent,
   RealtimeEvent,

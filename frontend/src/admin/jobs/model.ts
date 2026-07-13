@@ -1,4 +1,5 @@
 // Labels + formatters shared by the history-jobs admin components.
+import type { HistoryJobRuntimeStatus, HistoryJobStatus } from '../../types';
 
 export const STATUS_OPTIONS = [
   { value: 'all', labelKey: 'admin.ui.jobAll' },
@@ -13,13 +14,13 @@ export const KIND_LABEL_KEY: Record<string, string> = {
   manual: 'admin.ui.jobManual', backfill: 'admin.ui.jobBackfill', catchup: 'admin.ui.jobCatchup', realtime: 'admin.ui.jobRealtime',
 };
 
-export const STATUS_LABEL_KEY: Record<string, string> = {
+export const STATUS_LABEL_KEY: Record<HistoryJobRuntimeStatus, string> = {
   queued: 'admin.ui.jobQueued', running: 'admin.ui.jobRunning', paused: 'admin.ui.jobPaused', canceling: 'admin.ui.jobCanceling', canceled: 'admin.ui.jobCanceled', succeeded: 'admin.ui.jobSucceeded', failed: 'admin.ui.jobFailed',
 };
 
 // Statuses that are still in flight — used to enable the stop button and drive the
 // live auto-refresh so the table reflects the collector's progress without a reload.
-export const ACTIVE_STATUSES = new Set(['queued', 'running', 'canceling']);
+export const ACTIVE_STATUSES = new Set<HistoryJobStatus>(['queued', 'running', 'canceling']);
 
 export function fmtTime(ts: number | undefined | null): string {
   if (!ts) return '—';

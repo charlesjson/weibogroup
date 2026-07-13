@@ -68,6 +68,22 @@ describe('viewer API + OpenAPI', () => {
     return event.id;
   }
 
+  async function createUnleasedRunningBackfill(accountId: string, workerKey: string, groupId: string) {
+    await db.accounts.upsertAccount({ accountId, configId: workerKey, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Paused Job Group');
+    const job = await db.groups.enqueueBackfillJob(accountId, groupId);
+    const owner = `${workerKey}-owner`;
+    const claimed = await db.groups.claimDueHistoryJob(accountId, owner, 120);
+    assert.equal(claimed?.id, job.id);
+    assert.equal(await db.groups.releaseHistoryJob(job.id, owner, {
+      nextRunAt: 0,
+      fetchedCount: 100,
+      savedCount: 100,
+      pagesDone: 5,
+    }), true);
+    return job;
+  }
+
   test('OpenAPI spec exposes canonical v1 query routes', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
     const paths = Object.keys(spec.paths);
@@ -134,21 +150,11 @@ describe('viewer API + OpenAPI', () => {
     const accountId = 'api-acc-paused-job';
     const workerKey = 'cfg-paused-job';
     const groupId = 'api-grp-paused-job';
-    await db.accounts.upsertAccount({ accountId, configId: workerKey, profileDir: `/tmp/${accountId}` });
-    await db.groups.upsertGroup(accountId, groupId, 'Paused Job Group');
-    const job = await db.groups.enqueueBackfillJob(accountId, groupId);
-    const claimed = await db.groups.claimDueHistoryJob(accountId, 'paused-job-worker', 120);
-    assert.equal(claimed?.id, job.id);
-    assert.equal(await db.groups.releaseHistoryJob(job.id, 'paused-job-worker', {
-      nextRunAt: 0,
-      fetchedCount: 100,
-      savedCount: 100,
-      pagesDone: 5,
-    }), true);
+    const job = await createUnleasedRunningBackfill(accountId, workerKey, groupId);
     const now = await db.groups.currentEpoch();
     await db.heartbeats.upsertHeartbeat({
       workerKey,
-      owner: 'paused-job-worker',
+      owner: `${workerKey}-owner`,
       sessionStatus: 'active',
       breakerState: 'closed',
       lastBeatAt: now - 120,
@@ -165,6 +171,23 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(row.runtimeStatus, 'paused');
     assert.equal(row.workerOnline, false);
     assert.equal(typeof row.updatedAt, 'number');
+  });
+
+  test('GET /api/admin/history-jobs marks running jobs paused when their worker heartbeat is missing', async () => {
+    const accountId = 'api-acc-missing-worker-job';
+    const workerKey = 'cfg-missing-worker-job';
+    const job = await createUnleasedRunningBackfill(accountId, workerKey, 'api-grp-missing-worker-job');
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/api/admin/history-jobs?accountId=${accountId}`,
+    });
+    assert.equal(res.statusCode, 200);
+    const row = res.json().jobs.find((item: { id: number }) => item.id === job.id);
+    assert.ok(row);
+    assert.equal(row.status, 'running');
+    assert.equal(row.runtimeStatus, 'paused');
+    assert.equal(row.workerOnline, false);
   });
 
   test('v1 message window and jump replace legacy message routes', async () => {

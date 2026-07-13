@@ -65,7 +65,7 @@ describe('collector --once regression', () => {
 test('fair acquisition tick pauses commands/jobs at needs-login and resumes after probe success', async () => {
   const governor = new AccountSessionGovernor({ mode: 'enforce', cooldownBaseMs: 1, cooldownMaxMs: 1 });
   governor.recordOutcome('job', 'auth');
-  governor.recordProbeResult(false);
+  governor.recordConfirmedAuthFailure();
   let commandCalls = 0;
   let historyCalls = 0;
   const callbacks = {

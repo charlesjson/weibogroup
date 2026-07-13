@@ -76,6 +76,13 @@ function outcomeFromErrorCode(
   return 'transient';
 }
 
+function probeOutcomeFromErrorCode(code: WeiboApiErrorCode | undefined): GovernorOutcome {
+  if (code === 'auth') return 'auth';
+  if (code === 'risk-control') return 'risk';
+  if (code === 'rate-limit') return 'rate-limit';
+  return 'transient';
+}
+
 export class AccountSessionGovernor {
   private readonly mode: GovernorMode;
   private readonly capacity: number;
@@ -174,11 +181,11 @@ export class AccountSessionGovernor {
     try {
       const result = await operation();
       this.incrementOutcome('job', 'ok');
-      this.recordProbeResult(true);
+      this.recordProbeSuccess();
       return result;
     } catch (error) {
       const code = error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
-      const outcome = outcomeFromErrorCode(code);
+      const outcome = probeOutcomeFromErrorCode(code);
       this.incrementOutcome('job', outcome);
       this.recordProbeFailure(code, outcome);
       throw error;
@@ -246,15 +253,16 @@ export class AccountSessionGovernor {
     this.pruneHourlyEvents(this.clock.now());
   }
 
-  recordProbeResult(ok: boolean): AccountSessionStatus {
-    if (ok) {
-      this.breaker = 'half-open';
-      this.setStatus('degraded');
-      this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
-      this.cooldownUntil = 0;
-      this.emitEvent('governor.probe_result', { ok: true, sessionStatus: this.status, breakerState: this.breaker });
-      return this.status;
-    }
+  recordProbeSuccess(): AccountSessionStatus {
+    this.breaker = 'half-open';
+    this.setStatus('degraded');
+    this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
+    this.cooldownUntil = 0;
+    this.emitEvent('governor.probe_result', { ok: true, sessionStatus: this.status, breakerState: this.breaker });
+    return this.status;
+  }
+
+  recordConfirmedAuthFailure(): AccountSessionStatus {
     this.breaker = 'open';
     this.setStatus('needs-login');
     this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
@@ -342,7 +350,7 @@ export class AccountSessionGovernor {
     // healthy messages endpoint can recover the account without a process
     // restart. A prior confirmed auth failure remains latched until a probe
     // actually succeeds.
-    if (code === 'auth') return this.recordProbeResult(false);
+    if (code === 'auth') return this.recordConfirmedAuthFailure();
     if (this.status === 'needs-login') {
       this.breaker = 'open';
       this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { HistoryJobRow } from '../../api/jobs';
+import type { HistoryJobRuntimeStatus } from '../../types';
 import { ACTIVE_STATUSES, KIND_LABEL_KEY, STATUS_LABEL_KEY, fmtDuration, fmtTime } from './model';
 
 defineProps<{
@@ -14,7 +15,7 @@ const emit = defineEmits<{
   stop: [job: HistoryJobRow];
 }>();
 
-function displayStatus(job: HistoryJobRow): string {
+function displayStatus(job: HistoryJobRow): HistoryJobRuntimeStatus {
   return job.runtimeStatus ?? job.status;
 }
 

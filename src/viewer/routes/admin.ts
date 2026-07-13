@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { rootLogger } from '../../logger.js';
 import { parseSafeInt, dayStartEpoch, dayEndEpoch } from '../services/common.js';
-import { isWorkerHeartbeatOnline } from '../services/crawler-health.js';
+import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { buildMessageExport, exportFilenameBase, type ExportFormat } from '../services/export.js';
 import { buildWordCloud } from '../../services/wordcloud.js';
 import type { ViewerContext } from '../context.js';
@@ -133,16 +133,11 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       context.db.accounts.listCrawlerAccounts(),
       context.db.heartbeats.listHeartbeats(),
     ]);
-    const workerKeyByAccount = new Map(accounts.map((account) => [
-      account.accountId,
-      account.configId || account.accountId,
-    ]));
-    const heartbeatByWorker = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
+    const workerHealthByAccount = buildAccountWorkerHealth(accounts, heartbeats, now);
     return {
       ...result,
       jobs: result.jobs.map((job) => {
-        const heartbeat = heartbeatByWorker.get(workerKeyByAccount.get(job.accountId) || job.accountId);
-        const workerOnline = isWorkerHeartbeatOnline(heartbeat?.lastBeatAt, now);
+        const workerOnline = workerHealthByAccount.get(job.accountId)?.online ?? false;
         const runtimeStatus = !workerOnline && (job.status === 'running' || job.status === 'canceling')
           ? 'paused'
           : job.status;

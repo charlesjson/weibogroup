@@ -42,7 +42,7 @@ describe('profile scraper failure handling', () => {
     const governor = new AccountSessionGovernor({ mode: 'enforce' });
     assert.equal(profileScrapeDelayMs(governor), 350);
     governor.recordOutcome('job', 'auth');
-    governor.recordProbeResult(true);
+    governor.recordProbeSuccess();
     assert.equal(profileScrapeDelayMs(governor), 700);
   });
 

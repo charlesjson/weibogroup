@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
-import { HEARTBEAT_STALE_SECONDS, isWorkerHeartbeatOnline } from '../services/crawler-health.js';
+import { buildAccountWorkerHealth, HEARTBEAT_STALE_SECONDS } from '../services/crawler-health.js';
 
 export function registerCrawlerStatusRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get('/health/live', async () => ({ ok: true }));
@@ -25,7 +25,7 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
     ]);
 
     const leasesByKey = new Map(leases.map((lease) => [lease.leaseKey, lease]));
-    const heartbeatsByKey = new Map(heartbeats.map((heartbeat) => [heartbeat.workerKey, heartbeat]));
+    const workerHealthByAccount = buildAccountWorkerHealth(accounts, heartbeats, now);
     const jobsByAccount = new Map(jobAggregates.map((stats) => [stats.accountId, stats]));
     const commandsByAccount = new Map(commandAggregates.map((stats) => [stats.accountId, stats]));
 
@@ -33,13 +33,14 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
       now,
       staleAfterSeconds: HEARTBEAT_STALE_SECONDS,
       accounts: accounts.map((account) => {
-        const workerKey = account.configId || account.accountId;
+        const workerHealth = workerHealthByAccount.get(account.accountId);
+        const workerKey = workerHealth?.workerKey ?? account.configId ?? account.accountId;
         const lease = leasesByKey.get(workerKey);
-        const heartbeat = heartbeatsByKey.get(workerKey);
+        const heartbeat = workerHealth?.heartbeat;
         const jobs = jobsByAccount.get(account.accountId);
         const commands = commandsByAccount.get(account.accountId);
         const leaseActive = Boolean(lease && lease.expiresAt > now);
-        const online = isWorkerHeartbeatOnline(heartbeat?.lastBeatAt, now);
+        const online = workerHealth?.online ?? false;
 
         return {
           accountId: account.accountId,
