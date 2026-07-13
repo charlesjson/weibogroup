@@ -141,7 +141,9 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { jobs: [{
         id: 21, accountId: 'acc-1', accountLabel: '测试账号', groupId: 'group-1', groupName: '产品群',
         status: 'running', jobKind: 'backfill', requestCount: 20, intervalSeconds: 6, durationSeconds: 0,
-        fetchedCount: 40, savedCount: 35, exhausted: false, createdAt: 1_700_000_000, startedAt: 1_700_000_001,
+        runtimeStatus: 'paused', workerOnline: false,
+        fetchedCount: 40, savedCount: 35, exhausted: false, createdAt: 1_700_000_000,
+        startedAt: 1_700_000_001, updatedAt: 1_700_000_061,
       }], total: 1 } });
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });

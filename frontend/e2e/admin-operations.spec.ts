@@ -3,6 +3,8 @@ import { openAdminTab } from './support/mock-api';
 
 test('starts a backfill and cancels a running history job', async ({ page }) => {
   const api = await openAdminTab(page, '抓取日志');
+  await expect(page.getByText('已暂停（采集器离线）')).toBeVisible();
+  await expect(page.locator('.jobs-table .col-dur')).toHaveText('1m0s');
   const form = page.locator('.start-bar');
   await form.locator('select').nth(0).selectOption('acc-1');
   await form.locator('select').nth(1).selectOption('group-1');

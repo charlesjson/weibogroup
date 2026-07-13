@@ -13,6 +13,14 @@ defineProps<{
 const emit = defineEmits<{
   stop: [job: HistoryJobRow];
 }>();
+
+function displayStatus(job: HistoryJobRow): string {
+  return job.runtimeStatus ?? job.status;
+}
+
+function durationEnd(job: HistoryJobRow): number | undefined {
+  return job.finishedAt ?? (displayStatus(job) === 'paused' ? job.updatedAt : undefined);
+}
 </script>
 
 <template>
@@ -28,18 +36,18 @@ const emit = defineEmits<{
         </tr>
       </thead>
       <tbody>
-        <tr v-for="job in jobs" :key="job.id" :class="`row-${job.status}`">
+        <tr v-for="job in jobs" :key="job.id" :class="`row-${displayStatus(job)}`">
           <td class="col-id">{{ job.id }}</td>
           <td>{{ job.accountLabel ?? job.accountId }}</td>
           <td>{{ job.groupName ?? job.groupId }}</td>
           <td>{{ KIND_LABEL_KEY[job.jobKind] ? $t(KIND_LABEL_KEY[job.jobKind]) : job.jobKind }}</td>
           <td>
-            <span class="status-badge" :class="`badge-${job.status}`">
-              {{ STATUS_LABEL_KEY[job.status] ? $t(STATUS_LABEL_KEY[job.status]) : job.status }}
+            <span class="status-badge" :class="`badge-${displayStatus(job)}`">
+              {{ STATUS_LABEL_KEY[displayStatus(job)] ? $t(STATUS_LABEL_KEY[displayStatus(job)]) : displayStatus(job) }}
             </span>
           </td>
           <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
-          <td class="col-dur">{{ fmtDuration(job.startedAt, job.finishedAt, nowEpoch) }}</td>
+          <td class="col-dur">{{ fmtDuration(job.startedAt, durationEnd(job), nowEpoch) }}</td>
           <td class="col-config">
             {{ $t('admin.ui.batchConfig', { count: job.requestCount, seconds: job.intervalSeconds, duration: job.durationSeconds > 0 ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) }) : $t('admin.ui.noLimit') }) }}
           </td>
@@ -101,6 +109,7 @@ const emit = defineEmits<{
 .jobs-table tr:last-child td { border-bottom: none; }
 .jobs-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 12%, var(--color-panel)); }
 .jobs-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
+.jobs-table tr.row-paused td { background: color-mix(in srgb, var(--color-warn, #b8860b) 9%, var(--color-panel)); }
 .jobs-table tr.row-succeeded td { background: color-mix(in srgb, var(--color-ok) 7%, var(--color-panel)); }
 .jobs-table tr.row-canceling td { background: color-mix(in srgb, var(--color-warn, #b8860b) 12%, var(--color-panel)); }
 .jobs-table tr.row-canceled td { background: var(--color-panel); }
@@ -122,6 +131,7 @@ const emit = defineEmits<{
 
 .badge-queued { background: var(--color-wash); color: var(--color-muted); }
 .badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
+.badge-paused { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }
 .badge-succeeded { background: var(--color-ok-soft); color: var(--color-ok); }
 .badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
 .badge-canceling { background: color-mix(in srgb, var(--color-warn, #b8860b) 18%, var(--color-panel)); color: var(--color-warn, #b8860b); }

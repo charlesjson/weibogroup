@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
-
-const HEARTBEAT_STALE_SECONDS = 90;
+import { HEARTBEAT_STALE_SECONDS, isWorkerHeartbeatOnline } from '../services/crawler-health.js';
 
 export function registerCrawlerStatusRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get('/health/live', async () => ({ ok: true }));
@@ -40,7 +39,7 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
         const jobs = jobsByAccount.get(account.accountId);
         const commands = commandsByAccount.get(account.accountId);
         const leaseActive = Boolean(lease && lease.expiresAt > now);
-        const online = Boolean(heartbeat && now - heartbeat.lastBeatAt <= HEARTBEAT_STALE_SECONDS);
+        const online = isWorkerHeartbeatOnline(heartbeat?.lastBeatAt, now);
 
         return {
           accountId: account.accountId,

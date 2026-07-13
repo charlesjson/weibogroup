@@ -9,6 +9,8 @@ export interface HistoryJobRow {
   groupId: string;
   groupName?: string;
   status: string;
+  runtimeStatus?: string;
+  workerOnline?: boolean;
   jobKind: string;
   requestCount: number;
   intervalSeconds: number;
@@ -20,6 +22,7 @@ export interface HistoryJobRow {
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
+  updatedAt?: number;
 }
 
 export async function listHistoryJobs(opts: {

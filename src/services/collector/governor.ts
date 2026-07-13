@@ -177,9 +177,10 @@ export class AccountSessionGovernor {
       this.recordProbeResult(true);
       return result;
     } catch (error) {
-      const outcome = outcomeFromErrorCode(error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined);
+      const code = error instanceof Error ? (error as { code?: WeiboApiErrorCode }).code : undefined;
+      const outcome = outcomeFromErrorCode(code);
       this.incrementOutcome('job', outcome);
-      this.recordProbeResult(false);
+      this.recordProbeFailure(code, outcome);
       throw error;
     }
   }
@@ -332,6 +333,49 @@ export class AccountSessionGovernor {
     });
     this.cooldownUntil = this.clock.now() + cooldown;
     this.emitEvent('governor.breaker_open', { cooldownMs: cooldown, breakerTrips: this.breakerTrips, sessionStatus: this.status });
+  }
+
+  private recordProbeFailure(code: WeiboApiErrorCode | undefined, outcome: GovernorOutcome): AccountSessionStatus {
+    // Only an explicit authentication response proves that credentials are no
+    // longer usable. Empty/malformed bodies, timeouts and generic HTTP errors
+    // make the probe inconclusive; allow cautious acquisition to resume so a
+    // healthy messages endpoint can recover the account without a process
+    // restart. A prior confirmed auth failure remains latched until a probe
+    // actually succeeds.
+    if (code === 'auth') return this.recordProbeResult(false);
+    if (this.status === 'needs-login') {
+      this.breaker = 'open';
+      this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
+      this.emitEvent('governor.probe_result', {
+        ok: false,
+        conclusive: false,
+        failureCode: code ?? 'unknown',
+        sessionStatus: this.status,
+        breakerState: this.breaker,
+      });
+      return this.status;
+    }
+
+    if (code === 'risk-control') {
+      this.setStatus('degraded');
+      this.openBreaker();
+    } else {
+      if (outcome === 'rate-limit') {
+        this.rateLimitUntil = Math.max(this.rateLimitUntil, this.clock.now() + this.cooldownBaseMs);
+      }
+      this.breaker = 'half-open';
+      this.setStatus('degraded');
+      this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
+      this.cooldownUntil = 0;
+    }
+    this.emitEvent('governor.probe_result', {
+      ok: false,
+      conclusive: false,
+      failureCode: code ?? 'unknown',
+      sessionStatus: this.status,
+      breakerState: this.breaker,
+    });
+    return this.status;
   }
 
   private refreshBreaker(): void {

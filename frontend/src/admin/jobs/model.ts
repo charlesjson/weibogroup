@@ -14,7 +14,7 @@ export const KIND_LABEL_KEY: Record<string, string> = {
 };
 
 export const STATUS_LABEL_KEY: Record<string, string> = {
-  queued: 'admin.ui.jobQueued', running: 'admin.ui.jobRunning', canceling: 'admin.ui.jobCanceling', canceled: 'admin.ui.jobCanceled', succeeded: 'admin.ui.jobSucceeded', failed: 'admin.ui.jobFailed',
+  queued: 'admin.ui.jobQueued', running: 'admin.ui.jobRunning', paused: 'admin.ui.jobPaused', canceling: 'admin.ui.jobCanceling', canceled: 'admin.ui.jobCanceled', succeeded: 'admin.ui.jobSucceeded', failed: 'admin.ui.jobFailed',
 };
 
 // Statuses that are still in flight — used to enable the stop button and drive the

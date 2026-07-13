@@ -152,6 +152,75 @@ describe('AccountSessionGovernor', () => {
     assert.equal(governor.breakerState, 'half-open');
   });
 
+  test('inconclusive malformed and timeout probes keep cautious acquisition available', async () => {
+    for (const code of ['malformed', 'timeout'] as const) {
+      const clock = new ManualClock();
+      const governor = new AccountSessionGovernor({
+        mode: 'enforce',
+        cooldownBaseMs: 1000,
+        cooldownMaxMs: 5000,
+        jitterRatio: 0,
+        clock,
+      });
+      governor.recordOutcome('job', 'auth');
+      clock.advance(1000);
+
+      await assert.rejects(
+        governor.executeProbe(async () => {
+          throw new WeiboApiError(`primary info probe failed (${code})`, code);
+        }),
+        new RegExp(code),
+      );
+
+      assert.equal(governor.sessionStatus, 'degraded');
+      assert.equal(governor.breakerState, 'half-open');
+      assert.equal(governor.shouldPauseBackgroundWork(), false);
+      assert.equal(await governor.execute('latest', async () => 'latest-ok'), 'latest-ok');
+    }
+  });
+
+  test('an explicit auth probe failure still latches needs-login', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      jitterRatio: 0,
+      clock,
+    });
+    governor.recordOutcome('job', 'auth');
+    clock.advance(1000);
+
+    await assert.rejects(governor.executeProbe(async () => {
+      throw new WeiboApiError('login required', 'auth');
+    }));
+
+    assert.equal(governor.sessionStatus, 'needs-login');
+    assert.equal(governor.breakerState, 'open');
+    assert.equal(governor.shouldPauseBackgroundWork(), true);
+  });
+
+  test('an explicit risk-control probe remains degraded behind the breaker', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      jitterRatio: 0,
+      clock,
+    });
+    governor.recordOutcome('job', 'risk');
+    clock.advance(1000);
+
+    await assert.rejects(governor.executeProbe(async () => {
+      throw new WeiboApiError('verification required', 'risk-control');
+    }));
+
+    assert.equal(governor.sessionStatus, 'degraded');
+    assert.equal(governor.breakerState, 'open');
+    assert.equal(governor.shouldPauseBackgroundWork(), true);
+  });
+
   test('rate-limit and degraded states double the refill interval during cooldown', async () => {
     const clock = new ManualClock();
     const governor = new AccountSessionGovernor({

@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-13]
+
+### Fixed
+
+- **Collector recovery after inconclusive auth probes.** A malformed, timed-out,
+  or otherwise inconclusive `query_primary_info` probe no longer latches the
+  account in `needs-login`. Only an explicit authentication failure does so;
+  inconclusive probes now resume acquisition cautiously in degraded/half-open
+  mode, allowing latest polling to recover without restarting the collector.
+  Explicit risk-control responses remain protected by the circuit breaker.
+- **Offline history jobs no longer look actively running.** The admin history-job
+  API derives a `paused` runtime state when an account's collector heartbeat is
+  stale, while preserving the durable scheduler status. The Jobs table displays
+  a localized collector-offline badge and freezes elapsed time at the job's last
+  update instead of continuing to count through downtime.
+
 ## [2026-07-10]
 
 ### Added
