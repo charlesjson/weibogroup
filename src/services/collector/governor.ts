@@ -354,17 +354,7 @@ export class AccountSessionGovernor {
     if (this.status === 'needs-login') {
       this.breaker = 'open';
       this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
-      this.emitEvent('governor.probe_result', {
-        ok: false,
-        conclusive: false,
-        failureCode: code ?? 'unknown',
-        sessionStatus: this.status,
-        breakerState: this.breaker,
-      });
-      return this.status;
-    }
-
-    if (code === 'risk-control') {
+    } else if (code === 'risk-control') {
       this.setStatus('degraded');
       this.openBreaker();
     } else {
