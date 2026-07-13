@@ -3,11 +3,11 @@ import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
-import { dayEndEpoch, dayStartEpoch, formatZonedDateTime } from '../time.js';
+import { formatZonedDateTime, rangeBoundaryEpoch } from '../time.js';
 import { minMessageId } from '../utils/message-id.js';
 import { randInt } from '../utils/random.js';
 import { createCookieWeiboGateway } from '../weibo/gateway.js';
-import type { WeiboMessage } from '../weibo/api.js';
+import { WeiboApiError, type WeiboMessage } from '../weibo/api.js';
 
 function getArg(name: string): string | undefined {
   const eqArg = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -32,6 +32,47 @@ function localDatabaseUrl(databaseUrl: string): string {
 
 function messageId(message: WeiboMessage): string {
   return String(message.id ?? message.mid ?? '');
+}
+
+/** Filesystem-safe boundary for the output filename; date-only inputs pass through unchanged. */
+export function boundaryFileSlug(input: string): string {
+  return input.trim().replace(/[T ]/, 'T').replace(/:/g, '');
+}
+
+export const TRANSIENT_RETRY_DELAYS_MS = [10_000, 30_000, 90_000];
+
+/**
+ * A page fetch worth retrying: socket-level failures (undici surfaces them as
+ * `TypeError: fetch failed`), timeouts, transient HTTP errors, and rate limits.
+ * Auth, risk-control, and malformed responses are not retried — hammering a
+ * rejected session is exactly what gets an account flagged.
+ */
+export function isTransientQueryError(error: unknown): boolean {
+  if (error instanceof WeiboApiError) {
+    return error.code === 'timeout' || error.code === 'http' || error.code === 'rate-limit';
+  }
+  return error instanceof TypeError;
+}
+
+export async function queryPageWithRetry<T>(
+  fetchPage: () => Promise<T>,
+  renewLease: () => Promise<boolean>,
+  delaysMs: readonly number[] = TRANSIENT_RETRY_DELAYS_MS,
+): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fetchPage();
+    } catch (error) {
+      if (attempt >= delaysMs.length || !isTransientQueryError(error)) throw error;
+      const delay = delaysMs[attempt];
+      const detail = error instanceof Error ? error.message : String(error);
+      console.warn(`  transient fetch failure (${detail}); retry ${attempt + 1}/${delaysMs.length} in ${Math.round(delay / 1000)}s`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      // Backoffs can outlive the lease TTL; a lost lease means another owner
+      // may be crawling, so abort instead of racing it.
+      if (!(await renewLease())) throw error;
+    }
+  }
 }
 
 type Queryable = Pick<Pool, 'query'>;
@@ -98,14 +139,14 @@ async function main(): Promise<void> {
   const maxDelayMs = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
 
   if (!fromDate || !toDate) {
-    throw new Error('Usage: tsx src/tools/verify-range-cookies.ts --from YYYY-MM-DD --to YYYY-MM-DD [--account <id>] [--group <name-or-id>] [--min-delay <s>] [--max-delay <s>]');
+    throw new Error('Usage: tsx src/tools/verify-range-cookies.ts --from "YYYY-MM-DD[ HH:mm[:ss]]" --to "YYYY-MM-DD[ HH:mm[:ss]]" [--account <id>] [--group <name-or-id>] [--min-delay <s>] [--max-delay <s>]');
   }
 
   const config = loadConfig();
-  const parsedFromTs = dayStartEpoch(fromDate, config.timezone);
-  const parsedToTs = dayEndEpoch(toDate, config.timezone);
+  const parsedFromTs = rangeBoundaryEpoch(fromDate, 'start', config.timezone);
+  const parsedToTs = rangeBoundaryEpoch(toDate, 'end', config.timezone);
   if (parsedFromTs == null || parsedToTs == null || parsedFromTs > parsedToTs) {
-    throw new Error('Invalid date range. Use YYYY-MM-DD format.');
+    throw new Error('Invalid date range. Use YYYY-MM-DD or "YYYY-MM-DD HH:mm[:ss]" (times in the configured timezone).');
   }
   const fromTs = parsedFromTs;
   const toTs = parsedToTs;
@@ -195,7 +236,7 @@ async function main(): Promise<void> {
               stoppedReason = 'lease-lost';
               break;
             }
-            const page = await gateway.queryMessages(groupId, cursor, pageSize);
+            const page = await queryPageWithRetry(() => gateway.queryMessages(groupId, cursor, pageSize), lease.renew);
             const messages = page.messages || [];
             if (messages.length === 0) {
               stoppedReason = 'empty-page';
@@ -261,7 +302,7 @@ async function main(): Promise<void> {
     await db.close();
   }
 
-  const output = `verify-range-${fromDate}-${toDate}.json`;
+  const output = `verify-range-${boundaryFileSlug(fromDate)}-${boundaryFileSlug(toDate)}.json`;
   writeFileSync(output, JSON.stringify({ checkedAt, checkedAtEpoch, fromDate, toDate, timeZone: config.timezone, results }, null, 2));
 
   const totalMissing = results.reduce((sum, result) => sum + Number(result.missingCount || 0), 0);

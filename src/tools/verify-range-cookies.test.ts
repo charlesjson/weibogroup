@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { acquireVerificationLease, selectVerificationStartCursor } from './verify-range-cookies.js';
+import { WeiboApiError } from '../weibo/api.js';
+import {
+  acquireVerificationLease, boundaryFileSlug, isTransientQueryError,
+  queryPageWithRetry, selectVerificationStartCursor,
+} from './verify-range-cookies.js';
 
 function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null } = {}) {
   const calls: Array<{ method: string; args: unknown[] }> = [];
@@ -89,5 +93,64 @@ describe('verify-range-cookies', () => {
 
     assert.equal(lease, undefined);
     assert.equal(calls.filter((call) => call.method === 'releaseAccountLease').length, 0);
+  });
+
+  test('classifies socket failures, timeouts, and rate limits as transient but not session rejections', () => {
+    assert.equal(isTransientQueryError(new TypeError('fetch failed')), true);
+    assert.equal(isTransientQueryError(new WeiboApiError('t', 'timeout')), true);
+    assert.equal(isTransientQueryError(new WeiboApiError('h', 'http')), true);
+    assert.equal(isTransientQueryError(new WeiboApiError('r', 'rate-limit')), true);
+    assert.equal(isTransientQueryError(new WeiboApiError('a', 'auth')), false);
+    assert.equal(isTransientQueryError(new WeiboApiError('rc', 'risk-control')), false);
+    assert.equal(isTransientQueryError(new WeiboApiError('m', 'malformed')), false);
+    assert.equal(isTransientQueryError(new Error('boom')), false);
+  });
+
+  test('retries transient page fetches with backoff and renews the lease between attempts', async () => {
+    let calls = 0;
+    let renewals = 0;
+    const result = await queryPageWithRetry(
+      async () => {
+        calls += 1;
+        if (calls < 3) throw new TypeError('fetch failed');
+        return 'page';
+      },
+      async () => { renewals += 1; return true; },
+      [1, 1, 1],
+    );
+    assert.equal(result, 'page');
+    assert.equal(calls, 3);
+    assert.equal(renewals, 2);
+  });
+
+  test('gives up after exhausting retries and rethrows non-transient errors immediately', async () => {
+    let transientCalls = 0;
+    await assert.rejects(
+      queryPageWithRetry(async () => { transientCalls += 1; throw new TypeError('fetch failed'); }, async () => true, [1]),
+      TypeError,
+    );
+    assert.equal(transientCalls, 2);
+
+    let authCalls = 0;
+    await assert.rejects(
+      queryPageWithRetry(async () => { authCalls += 1; throw new WeiboApiError('a', 'auth'); }, async () => true, [1, 1]),
+      (error: unknown) => error instanceof WeiboApiError && error.code === 'auth',
+    );
+    assert.equal(authCalls, 1);
+  });
+
+  test('aborts the retry loop when the lease cannot be renewed during backoff', async () => {
+    let calls = 0;
+    await assert.rejects(
+      queryPageWithRetry(async () => { calls += 1; throw new TypeError('fetch failed'); }, async () => false, [1, 1, 1]),
+      TypeError,
+    );
+    assert.equal(calls, 1);
+  });
+
+  test('output filename slug keeps date-only boundaries unchanged and flattens datetimes', () => {
+    assert.equal(boundaryFileSlug('2026-06-15'), '2026-06-15');
+    assert.equal(boundaryFileSlug('2026-06-15 12:00'), '2026-06-15T1200');
+    assert.equal(boundaryFileSlug('2026-06-15T13:00:59'), '2026-06-15T130059');
   });
 });

@@ -44,16 +44,57 @@ export function zoneOffsetSeconds(instantMs: number, timeZone: string): number {
   return Math.round((asUtc - instantMs) / 1000);
 }
 
+/** Epoch-seconds of a wall-clock instant in `timeZone` (DST-aware, two-pass). */
+function zonedWallClockEpoch(
+  year: number, month: number, day: number,
+  hour: number, minute: number, second: number,
+  timeZone: string,
+): number {
+  const wallUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  const guess = Math.floor(wallUtc / 1000) - zoneOffsetSeconds(wallUtc, timeZone);
+  return Math.floor(wallUtc / 1000) - zoneOffsetSeconds(guess * 1000, timeZone);
+}
+
 /** Resolve `YYYY-MM-DD` to epoch-seconds of the day's start/end wall-clock in `timeZone`. */
 function zonedDayEpoch(day: string, endOfDay: boolean, timeZone: string): number | undefined {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return undefined;
   const [, y, m, d] = match;
-  const wallUtc = Date.UTC(Number(y), Number(m) - 1, Number(d), endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0);
-  let epoch = Math.floor(wallUtc / 1000) - zoneOffsetSeconds(wallUtc, timeZone);
-  const corrected = Math.floor(wallUtc / 1000) - zoneOffsetSeconds(epoch * 1000, timeZone);
-  epoch = corrected;
-  return epoch;
+  return zonedWallClockEpoch(
+    Number(y), Number(m), Number(d),
+    endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0,
+    timeZone,
+  );
+}
+
+const RANGE_BOUNDARY_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+
+/**
+ * Resolve a range boundary written as `YYYY-MM-DD`, `YYYY-MM-DD HH:mm[:ss]`,
+ * or the `T`-separated equivalent to epoch-seconds in `timeZone`. Omitted
+ * trailing fields expand to the widest range — start boundaries fill with
+ * their minimum, end boundaries with their maximum — so a bare date keeps the
+ * existing 00:00:00/23:59:59 day semantics and an end of `HH:mm` covers the
+ * whole minute.
+ */
+export function rangeBoundaryEpoch(
+  input: string | undefined,
+  boundary: 'start' | 'end',
+  timeZone: string,
+): number | undefined {
+  if (!input) return undefined;
+  const match = RANGE_BOUNDARY_RE.exec(input.trim());
+  if (!match) return undefined;
+  const end = boundary === 'end';
+  const [, y, mo, d, h, mi, s] = match;
+  const month = Number(mo);
+  const day = Number(d);
+  const hour = h == null ? (end ? 23 : 0) : Number(h);
+  const minute = mi == null ? (end ? 59 : 0) : Number(mi);
+  const second = s == null ? (end ? 59 : 0) : Number(s);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
+  return zonedWallClockEpoch(Number(y), month, day, hour, minute, second, timeZone);
 }
 
 /** Convert a `YYYY-MM-DD` day to the epoch-seconds of its start (00:00:00) in `timeZone`. */

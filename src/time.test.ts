@@ -1,0 +1,49 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { dayEndEpoch, dayStartEpoch, rangeBoundaryEpoch } from './time.js';
+
+const TZ = 'Asia/Shanghai'; // fixed UTC+8, no DST
+
+function utc(y: number, mo: number, d: number, h: number, mi: number, s: number): number {
+  return Date.UTC(y, mo - 1, d, h, mi, s) / 1000;
+}
+
+describe('rangeBoundaryEpoch', () => {
+  test('a bare date keeps the day-start/day-end semantics', () => {
+    assert.equal(rangeBoundaryEpoch('2026-06-15', 'start', TZ), utc(2026, 6, 14, 16, 0, 0));
+    assert.equal(rangeBoundaryEpoch('2026-06-15', 'end', TZ), utc(2026, 6, 15, 15, 59, 59));
+    assert.equal(rangeBoundaryEpoch('2026-06-15', 'start', TZ), dayStartEpoch('2026-06-15', TZ));
+    assert.equal(rangeBoundaryEpoch('2026-06-15', 'end', TZ), dayEndEpoch('2026-06-15', TZ));
+  });
+
+  test('HH:mm boundaries expand seconds to the widest range', () => {
+    assert.equal(rangeBoundaryEpoch('2026-06-15 12:00', 'start', TZ), utc(2026, 6, 15, 4, 0, 0));
+    assert.equal(rangeBoundaryEpoch('2026-06-15 13:00', 'end', TZ), utc(2026, 6, 15, 5, 0, 59));
+  });
+
+  test('HH:mm:ss boundaries are exact', () => {
+    assert.equal(rangeBoundaryEpoch('2026-06-15 12:30:05', 'start', TZ), utc(2026, 6, 15, 4, 30, 5));
+    assert.equal(rangeBoundaryEpoch('2026-06-15 12:30:05', 'end', TZ), utc(2026, 6, 15, 4, 30, 5));
+  });
+
+  test('accepts a T separator and surrounding whitespace', () => {
+    assert.equal(
+      rangeBoundaryEpoch('2026-06-15T12:00', 'start', TZ),
+      rangeBoundaryEpoch(' 2026-06-15 12:00 ', 'start', TZ),
+    );
+  });
+
+  test('rejects malformed or out-of-range input', () => {
+    for (const bad of ['2026-06-15 25:00', '2026-06-15 12:60', '2026-06-15 12:00:60',
+      '2026-13-01', '2026-06-32', '2026-06-15 12', '15-06-2026', 'garbage', '']) {
+      assert.equal(rangeBoundaryEpoch(bad, 'start', TZ), undefined, bad);
+      assert.equal(rangeBoundaryEpoch(bad, 'end', TZ), undefined, bad);
+    }
+    assert.equal(rangeBoundaryEpoch(undefined, 'start', TZ), undefined);
+  });
+
+  test('day helpers stay date-only so API query params keep rejecting datetimes', () => {
+    assert.equal(dayStartEpoch('2026-06-15 12:00', TZ), undefined);
+    assert.equal(dayEndEpoch('2026-06-15T12:00', TZ), undefined);
+  });
+});
