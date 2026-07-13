@@ -58,6 +58,7 @@ describe('collector --once regression', () => {
     assert.equal(initial?.cursorMid, '250');
     const profile = await db.groups.getActiveHistoryJobForKind('acc-once', 'group-once', 'profile-sync');
     assert.equal(profile?.status, 'queued');
+    assert.equal(profile?.intervalSeconds, 24 * 60 * 60);
   });
 });
 

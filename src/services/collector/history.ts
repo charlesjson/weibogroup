@@ -23,7 +23,7 @@ const SESSION_FAILURE_COOLDOWN_SECONDS = Number(process.env.WEIBO_SESSION_FAILUR
 /** Capability the history pipeline actually needs from the database. */
 type HistoryDb = Pick<ChatDatabase, 'groups' | 'messages' | 'alerts' | 'withTransaction'>;
 
-const DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS = 60 * 60;
+const DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
   return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);

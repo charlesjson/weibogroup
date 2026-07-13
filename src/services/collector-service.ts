@@ -160,7 +160,7 @@ async function runAccountWorker(
       );
     }
 
-    const PROFILE_SYNC_INTERVAL_SECONDS = 60 * 60;
+    const PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
     const HEARTBEAT_INTERVAL_MS = 30_000;
     const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
     let nextPollAt = monotonicNowMs() + config.pollIntervalMs;

@@ -508,7 +508,7 @@ export class GroupsRepo {
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
     if (existing) return existing;
 
-    const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 3600), 86_400));
+    const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 86_400), 86_400));
     const nextRunAt = options.nextRunDelaySeconds != null
       ? sql<number>`${nowEpochSql} + ${Math.max(0, Math.floor(options.nextRunDelaySeconds))}`
       : options.nextRunAt ?? nowEpochSql;

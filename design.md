@@ -573,7 +573,7 @@ onboarding flow) → next successful probe flips back to `active`.
   queued behind backfills; they pass only through the token bucket, which
   reserves headroom for them.
 - **Recurring jobs** (profile-sync) re-enqueue themselves on completion with
-  `next_run_at = now + PROFILE_SYNC_INTERVAL` (hourly default). No cron
+  `next_run_at = now + PROFILE_SYNC_INTERVAL` (daily default). No cron
   subsystem.
 - The token bucket is the **cross-kind backstop**, not the scheduler: with
   floors correctly set it should rarely block; when many concerns fire at
