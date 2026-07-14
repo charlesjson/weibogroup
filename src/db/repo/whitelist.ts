@@ -4,7 +4,13 @@ import { authCodes, whitelistGrants } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
-export type PermissionLevel = 'owner' | 'admin' | 'viewer';
+export const PERMISSION_LEVELS = ['owner', 'admin', 'viewer'] as const;
+
+export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
+
+export function isPermissionLevel(value: unknown): value is PermissionLevel {
+  return typeof value === 'string' && PERMISSION_LEVELS.some((level) => level === value);
+}
 
 export interface GrantInput {
   platform: string;
@@ -20,6 +26,8 @@ export interface GrantInput {
   enabled?: boolean;
   verifiedAt?: number | null;
 }
+
+export type GrantPatch = Partial<Pick<GrantInput, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>>;
 
 export class WhitelistRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -88,7 +96,7 @@ export class WhitelistRepo {
     return rows[0];
   }
 
-  async updateGrant(id: number, patch: Partial<Pick<GrantInput, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>>): Promise<void> {
+  async updateGrant(id: number, patch: GrantPatch): Promise<void> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.level !== undefined) update.level = patch.level;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;

@@ -93,4 +93,34 @@ describe('persistMessages ingest policy characterization', () => {
     assert.equal((await db.alerts.claimPendingAlertEvents(10)).length, 0);
     assert.deepEqual(await db.groups.getState('acc-policy', 'group-policy'), {});
   });
+
+  test('multi-message persist sequences alert inserts', async () => {
+    type InsertAlertEvent = typeof db.alerts.insertAlertEvent;
+    const originalInsertAlertEvent: InsertAlertEvent = db.alerts.insertAlertEvent.bind(db.alerts);
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const instrumentedInsertAlertEvent: InsertAlertEvent = async (input) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return await originalInsertAlertEvent(input);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+    db.alerts.insertAlertEvent = instrumentedInsertAlertEvent;
+    try {
+      await persistMessages(
+        db,
+        { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' },
+        Array.from({ length: 20 }, (_, index) => rawWeiboMessage(`parallel-${index}`, 3_000 + index)),
+        undefined,
+        'catchup',
+      );
+      assert.equal(maxInFlight, 1);
+    } finally {
+      db.alerts.insertAlertEvent = originalInsertAlertEvent;
+    }
+  });
 });

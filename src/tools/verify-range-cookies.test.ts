@@ -4,9 +4,13 @@ import { WeiboApiError } from '../weibo/api.js';
 import {
   acquireVerificationLease, boundaryFileSlug, isTransientQueryError,
   queryPageWithRetry, selectVerificationStartCursor,
+  type VerificationCursorQuery, type VerificationLeaseDb,
 } from './verify-range-cookies.js';
 
-function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null } = {}) {
+function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null } = {}): {
+  db: VerificationLeaseDb;
+  calls: Array<{ method: string; args: unknown[] }>;
+} {
   const calls: Array<{ method: string; args: unknown[] }> = [];
   const accounts = {
     async getAccount(accountId: string) {
@@ -25,20 +29,20 @@ function fakeLeaseDb(overrides: { acquired?: boolean; configId?: string | null }
       calls.push({ method: 'releaseAccountLease', args });
     },
   };
-  return { db: { accounts } as any, calls };
+  return { db: { accounts }, calls };
 }
 
 describe('verify-range-cookies', () => {
   test('starts from the oldest known DB message newer than the requested range', async () => {
     const calls: Array<{ sql: string; params: unknown[] }> = [];
-    const pool = {
+    const pool: VerificationCursorQuery = {
       async query(_sql: string, params: unknown[]) {
         calls.push({ sql: _sql, params });
         return { rows: [{ message_id: 'cursor-above-range' }] };
       },
     };
 
-    const cursor = await selectVerificationStartCursor(pool as any, 'acc', 'group', 1_783_671_999);
+    const cursor = await selectVerificationStartCursor(pool, 'acc', 'group', 1_783_671_999);
 
     assert.equal(cursor, 'cursor-above-range');
     assert.deepEqual(calls[0]?.params, ['acc', 'group', 1_783_671_999]);
@@ -48,13 +52,13 @@ describe('verify-range-cookies', () => {
   });
 
   test('falls back to the latest API page when no DB message is newer than the range', async () => {
-    const pool = {
+    const pool: VerificationCursorQuery = {
       async query() {
         return { rows: [] };
       },
     };
 
-    assert.equal(await selectVerificationStartCursor(pool as any, 'acc', 'group', 1), '0');
+    assert.equal(await selectVerificationStartCursor(pool, 'acc', 'group', 1), '0');
   });
 
   test('acquires the account lease keyed on configId and wires renew/release to the same key+owner', async () => {

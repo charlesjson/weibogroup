@@ -15,6 +15,10 @@ export interface TargetInput {
   enabled?: boolean;
 }
 
+export type TargetPatch = Partial<Omit<TargetInput, 'platform' | 'channelConfigId' | 'chatId'>> & {
+  chatId?: string;
+};
+
 export class TargetsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
@@ -76,7 +80,7 @@ export class TargetsRepo {
     return rows[0];
   }
 
-  async updateTarget(id: number, patch: Partial<Omit<TargetInput, 'platform' | 'channelConfigId' | 'chatId'>> & { chatId?: string }): Promise<void> {
+  async updateTarget(id: number, patch: TargetPatch): Promise<void> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.chatId !== undefined) update.chatId = patch.chatId;
     if (patch.chatType !== undefined) update.chatType = patch.chatType;

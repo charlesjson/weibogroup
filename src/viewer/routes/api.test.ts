@@ -405,6 +405,49 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(grants.json().grants.some((row: { chatId: string; userId: string; level: string }) => row.chatId === '222' && row.userId === '333' && row.level === 'owner'));
   });
 
+  test('admin permission writes reject explicit invalid levels without changing grants', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/whitelist',
+      payload: {
+        platform: 'discord',
+        channelConfigId: 1,
+        chatId: 'permission-validation-chat',
+        userId: 'permission-validation-user',
+        level: 'owner',
+      },
+    });
+    assert.equal(created.statusCode, 200);
+    const grantId = created.json().id as number;
+
+    const invalidCreate = await app.inject({
+      method: 'POST',
+      url: '/api/admin/whitelist',
+      payload: {
+        platform: 'discord',
+        channelConfigId: 1,
+        chatId: 'invalid-permission-chat',
+        level: 'superuser',
+      },
+    });
+    assert.equal(invalidCreate.statusCode, 400);
+
+    const invalidPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/whitelist/${grantId}`,
+      payload: { level: 'superuser' },
+    });
+    assert.equal(invalidPatch.statusCode, 400);
+    assert.equal((await db.whitelist.getGrant(grantId))?.level, 'owner');
+
+    const invalidAuthCode = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth-codes',
+      payload: { level: 'superuser' },
+    });
+    assert.equal(invalidAuthCode.statusCode, 400);
+  });
+
   test('admin notification stats, whitelist overview, and import preview/apply work through notify API', async () => {
     const channel = await app.inject({
       method: 'POST',

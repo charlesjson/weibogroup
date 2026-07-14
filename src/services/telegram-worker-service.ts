@@ -1,4 +1,4 @@
-import { Telegraf } from 'telegraf';
+import { Context, Telegraf } from 'telegraf';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
@@ -44,6 +44,12 @@ interface RunningPoller {
 interface StartingPoller {
   botToken: string;
   fingerprint: string;
+}
+
+interface InlineKeyboardExtra {
+  reply_markup: {
+    inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+  };
 }
 
 type EnabledTelegramBotRow = Awaited<ReturnType<ChatDatabase['telegram']['listEnabledTelegramBots']>>[number];
@@ -139,14 +145,14 @@ export async function startTelegramWorker(): Promise<void> {
     if (startingPollers.has(botRow.id)) return;
 
     const proxy = toProxyConfig(botRow.proxyType, botRow.proxyHost, botRow.proxyPort, botRow.proxyUsername, botRow.proxyPassword);
-    const telegrafOpts: Record<string, unknown> = {};
+    const telegrafOpts: Partial<Telegraf.Options<Context>> = {};
     if (proxy || botRow.apiRoot) {
       telegrafOpts.telegram = {
         ...(proxy ? { agent: createAgent(proxy) } : {}),
         ...(botRow.apiRoot ? { apiRoot: botRow.apiRoot } : {}),
       };
     }
-    const bot = new Telegraf(botRow.botToken, telegrafOpts as any);
+    const bot: Telegraf<Context> = new Telegraf<Context>(botRow.botToken, telegrafOpts);
     const emergencyAllowlist = parseAdminOverride(process.env.TELEGRAM_ADMIN_OVERRIDE || '');
     startingPollers.set(botRow.id, { botToken: botRow.botToken, fingerprint });
     startingTokenOwners.set(botRow.botToken, botRow.id);
@@ -156,10 +162,10 @@ export async function startTelegramWorker(): Promise<void> {
     });
 
     const arg = (text: string | undefined): string => (text ?? '').replace(/^\/\w+(@\w+)?\s*/, '');
-    const text = (ctx: any, key: BotTextKey, params?: Record<string, unknown>): string => {
+    const text = (ctx: Context, key: BotTextKey, params?: Record<string, unknown>): string => {
       return botText(botLocale(ctx.from?.language_code), key, params);
     };
-    const keyboardExtra = (buttons: CommandKeyboard['buttons']): Record<string, unknown> | undefined => {
+    const keyboardExtra = (buttons: CommandKeyboard['buttons']): InlineKeyboardExtra | undefined => {
       if (!buttons.length) return undefined;
       return {
         reply_markup: {
@@ -167,10 +173,10 @@ export async function startTelegramWorker(): Promise<void> {
         },
       };
     };
-    const chatType = (ctx: any): string => telegramBindingChatType(ctx.chat);
-    const displayName = (ctx: any): string => telegramBindingDisplayName(ctx.chat);
+    const chatType = (ctx: Context): string => telegramBindingChatType(ctx.chat);
+    const displayName = (ctx: Context): string => telegramBindingDisplayName(ctx.chat);
 
-    async function scopeFor(ctx: any, write = false): Promise<CommandScope | undefined> {
+    async function scopeFor(ctx: Context, write = false): Promise<CommandScope | undefined> {
       if (!ctx.chat?.id) {
         if (ctx.reply) await ctx.reply(text(ctx, 'telegram.missingChat'));
         return undefined;
@@ -210,20 +216,21 @@ export async function startTelegramWorker(): Promise<void> {
       });
     }
 
-    async function upsertCurrentTarget(ctx: any): Promise<void> {
+    async function upsertCurrentTarget(ctx: Context): Promise<void> {
       if (!ctx.chat?.id) return;
+      const username: string = 'username' in ctx.chat && ctx.chat.username ? '@' + ctx.chat.username : '';
       await db.targets.upsertTarget({
         platform: 'telegram',
         channelConfigId: botRow.id,
         chatId: String(ctx.chat.id),
         chatType: chatType(ctx),
         displayName: displayName(ctx),
-        username: ctx.chat.username ? '@' + ctx.chat.username : '',
+        username,
         source: 'bot',
       });
     }
 
-    async function bindCurrentChat(ctx: any, rawCode: string): Promise<void> {
+    async function bindCurrentChat(ctx: Context, rawCode: string): Promise<void> {
       const code = normalizeAuthCode(rawCode);
       if (!code) {
         await ctx.reply(text(ctx, 'telegram.bind.usage'));
@@ -276,7 +283,7 @@ export async function startTelegramWorker(): Promise<void> {
       const scope = await scopeFor(ctx);
       if (!scope) return;
       const result = await cmdRulesCore(db, scope);
-      await ctx.reply(result.text, keyboardExtra(result.buttons) as any);
+      await ctx.reply(result.text, keyboardExtra(result.buttons));
       await audit(scope, 'cmd./rules');
     });
     bot.command('addrule', async (ctx) => {
@@ -345,13 +352,13 @@ export async function startTelegramWorker(): Promise<void> {
           await cmdSetRuleMutedCore(db, scope, String(ruleId), action === 'mute');
           const card = await cmdRuleCardCore(db, scope, ruleId);
           await ctx.answerCbQuery(action === 'mute' ? '已静音' : '已恢复');
-          await ctx.editMessageText(card.text, keyboardExtra(card.buttons) as any);
+          await ctx.editMessageText(card.text, keyboardExtra(card.buttons));
           await audit(scope, 'cmd.callback.' + action);
           return;
         }
         const card = await cmdRuleCardCore(db, scope, ruleId);
         await ctx.answerCbQuery();
-        await ctx.editMessageText(card.text, keyboardExtra(card.buttons) as any);
+        await ctx.editMessageText(card.text, keyboardExtra(card.buttons));
         await audit(scope, 'cmd.callback.rule');
       } catch (err) {
         log.warn({ err: err instanceof Error ? err.message : String(err), botId: botRow.id }, 'telegram rule callback failed');
@@ -359,9 +366,9 @@ export async function startTelegramWorker(): Promise<void> {
       }
     });
 
-    bot.on('channel_post', async (ctx: any) => {
-      const text = ctx.channelPost?.text || '';
-      const match = text.match(/^\/bind(?:@\w+)?\s+(.+)$/);
+    bot.on('channel_post', async (ctx) => {
+      const postText: string = 'text' in ctx.channelPost ? ctx.channelPost.text : '';
+      const match = postText.match(/^\/bind(?:@\w+)?\s+(.+)$/);
       if (match) await bindCurrentChat(ctx, match[1]);
     });
 

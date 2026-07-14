@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import type { ChatDatabase } from '../db/index.js';
-import type { PermissionLevel } from '../db/repo/whitelist.js';
+import { isPermissionLevel, type PermissionLevel } from '../db/repo/whitelist.js';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const LEVEL_RANK: Record<PermissionLevel, number> = { viewer: 1, admin: 2, owner: 3 };
@@ -42,7 +42,7 @@ export async function issueAuthCode(db: ChatDatabase, input: {
   const expiresAt = Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
     ? requestedExpiresAt
     : now + DEFAULT_AUTH_CODE_TTL_SECONDS;
-  const level = (['owner', 'admin', 'viewer'].includes(String(input.level)) ? input.level : 'admin') as PermissionLevel;
+  const level: PermissionLevel = isPermissionLevel(input.level) ? input.level : 'admin';
   const requestedMaxUses = Math.floor(Number(input.maxUses ?? 1));
   const maxUses = Number.isFinite(requestedMaxUses) && requestedMaxUses > 0 ? requestedMaxUses : 1;
   for (let attempts = 0; attempts < 5; attempts += 1) {
@@ -79,7 +79,7 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
   const now = Math.floor(Date.now() / 1000);
   const codeRow = await db.whitelist.redeemAuthCode(code, now);
   if (!codeRow) return { ok: false, reason: 'invalid' };
-  const level = (['owner', 'admin', 'viewer'].includes(codeRow.level) ? codeRow.level : 'viewer') as PermissionLevel;
+  const level: PermissionLevel = isPermissionLevel(codeRow.level) ? codeRow.level : 'viewer';
   const grant = await db.whitelist.upsertGrant({
     platform: input.platform,
     channelConfigId: input.channelConfigId,
@@ -116,7 +116,7 @@ export async function getPermission(db: ChatDatabase, scope: {
   const rows = await db.whitelist.findEnabledGrants(scope);
   const levels: PermissionLevel[] = [];
   for (const row of rows) {
-    const level = (['owner', 'admin', 'viewer'].includes(row.level) ? row.level : 'viewer') as PermissionLevel;
+    const level: PermissionLevel = isPermissionLevel(row.level) ? row.level : 'viewer';
     if (row.userId) levels.push(level);
     else if (!scope.write) levels.push(level === 'owner' || level === 'admin' ? 'viewer' : level);
   }

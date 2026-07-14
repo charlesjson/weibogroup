@@ -1,6 +1,7 @@
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
 import { sendMessageUrl } from '../../../weibo/urls.js';
+import { isRecord } from '../../../utils/helpers.js';
 import { cookieHeaderFor } from './cookies.js';
 
 const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000;
@@ -69,7 +70,7 @@ export async function fetchWeiboJson(
   accountId: string,
   requestUrl: URL,
   init?: { method?: string; body?: string; contentType?: string },
-): Promise<any> {
+): Promise<unknown> {
   const account = await context.db.accounts.getAccount(accountId);
   if (!account) throw new Error('Account not found');
 
@@ -89,14 +90,17 @@ export async function fetchWeiboJson(
   });
 
   const raw = await response.text();
-  let parsed: any = null;
+  let parsed: unknown = null;
   try {
     parsed = raw ? JSON.parse(raw) : null;
   } catch {
     throw new Error(raw || `HTTP ${response.status} ${response.statusText}`);
   }
 
-  if (!response.ok) throw new Error(parsed?.error || `HTTP ${response.status} ${response.statusText}`);
+  if (!response.ok) {
+    const upstreamError: unknown = isRecord(parsed) ? parsed.error : undefined;
+    throw new Error(upstreamError == null ? `HTTP ${response.status} ${response.statusText}` : String(upstreamError));
+  }
   return parsed;
 }
 
@@ -138,11 +142,12 @@ export async function sendGroupTextMessage(context: ViewerContext, accountId: st
     annotations: JSON.stringify({}),
   });
 
-  const result = await fetchWeiboJson(context, accountId, url, {
+  const responseBody: unknown = await fetchWeiboJson(context, accountId, url, {
     method: 'POST',
     body: body.toString(),
     contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
   });
+  const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
 
   if (result?.error) throw new Error(String(result.error));
   await recordExternalWeiboRequest(context, accountId);

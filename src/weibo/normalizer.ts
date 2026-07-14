@@ -111,11 +111,9 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     // raw.page_info, raw.data, raw.annotations etc. are depth=0 calls
     // with isRoot=false and ARE scanned for asset fields.
     if (!isRoot) {
-      const fid = asStr(value.fid ?? value.fidstr);
-      if (fid && !fid.endsWith('_mblog')) {
-        add({ assetType: 'fid', assetKey: fid, rawJson: value });
-      }
-
+      // MSS upload attachments are declared only by the message's top-level
+      // `fids` array (handled above). A nested `status.fid` belongs to a linked
+      // Weibo status and is not reliably addressable through mss/meta_query.
       const pid = asStr(value.pid);
       const originalPic = asStr(value.original_pic);
       const thumbnailPic = asStr(value.thumbnail_pic);

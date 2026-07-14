@@ -1,6 +1,7 @@
 import { Telegram } from 'telegraf';
 import { rootLogger } from '../logger.js';
 import { renderTelegramAlert } from '../notify/render.js';
+import { isRecord } from '../utils/helpers.js';
 import { createAgent, type ProxyConfig } from './telegram/proxy.js';
 
 export type { ProxyConfig } from './telegram/proxy.js';
@@ -50,15 +51,16 @@ function getTelegramClient(botToken: string, proxy?: ProxyConfig, apiRoot?: stri
     : `${botToken}\0${apiRoot ?? ''}`;
   const cached = telegramCache.get(cacheKey);
   if (cached) return cached;
-  const opts: Record<string, unknown> = {};
-  if (agent) opts.agent = agent as any;
+  const opts: NonNullable<ConstructorParameters<typeof Telegram>[1]> = {};
+  if (agent) opts.agent = agent;
   if (apiRoot?.trim()) opts.apiRoot = apiRoot.trim();
   const tg = new Telegram(botToken, opts);
   telegramCache.set(cacheKey, tg);
   return tg;
 }
 
-export function telegramChatMetadataFromChat(chat: Record<string, unknown>): TelegramChatMetadata {
+export function telegramChatMetadataFromChat(value: unknown): TelegramChatMetadata {
+  const chat: Record<string, unknown> = isRecord(value) ? value : {};
   const rawType = String(chat.type || '');
   const chatType = rawType === 'private'
     ? 'user'
@@ -89,7 +91,7 @@ export async function fetchTelegramChatMetadata(
 ): Promise<TelegramChatMetadata> {
   const tg = getTelegramClient(botToken, proxy, apiRoot);
   const chat = await tg.getChat(chatId);
-  return telegramChatMetadataFromChat(chat as unknown as Record<string, unknown>);
+  return telegramChatMetadataFromChat(chat);
 }
 
 /**

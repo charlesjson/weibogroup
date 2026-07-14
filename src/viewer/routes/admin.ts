@@ -10,6 +10,12 @@ const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
 const accountIdParam = { type: 'string' as const };
 const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
+const TIME_SERIES_PERIODS = ['daily', 'weekly', 'monthly'] as const;
+type TimeSeriesPeriod = (typeof TIME_SERIES_PERIODS)[number];
+
+function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
+  return TIME_SERIES_PERIODS.find((period: TimeSeriesPeriod) => period === value) ?? 'daily';
+}
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Stats
@@ -40,7 +46,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     },
   }, async (request) => {
     const { period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as any) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const p: TimeSeriesPeriod = timeSeriesPeriod(period);
     return { buckets: await context.db.messages.getMessageTimeSeries(p, accountId, groupId) };
   });
 
@@ -57,7 +63,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     },
   }, async (request) => {
     const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const p = (['daily', 'weekly', 'monthly'] as const).includes(period as any) ? (period as 'daily' | 'weekly' | 'monthly') : 'daily';
+    const p: TimeSeriesPeriod = timeSeriesPeriod(period);
     return { buckets: await context.db.keywords.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
   });
 

@@ -16,11 +16,20 @@ import {
 } from '../../notify/commands-core.js';
 import type { NotificationMessage, NotificationProvider, NotificationTarget } from '../../notify/provider.js';
 import { renderDiscordAlert, type NotifyAlert } from '../../notify/render.js';
-import { rootLogger } from '../../logger.js';
-import { createAgent, toProxyConfig, type ProxyConfig } from '../../notify/proxy.js';
+import { rootLogger, type Logger } from '../../logger.js';
+import { toProxyConfig, type ProxyConfig } from '../../notify/proxy.js';
 import { resolveDiscordTarget } from './targets.js';
+import { createDiscordDispatcher } from './proxy.js';
+import type {
+  Channel,
+  ChatInputCommandInteraction,
+  Client,
+  ClientOptions,
+  Interaction,
+} from 'discord.js';
+import { fetch as undiciFetch, type Dispatcher } from 'undici';
 
-type DiscordModule = Record<string, any>;
+type DiscordModule = typeof import('discord.js');
 
 async function importDiscord(): Promise<DiscordModule> {
   try {
@@ -55,23 +64,28 @@ export interface DiscordProviderOptions {
 }
 
 export class DiscordProvider implements NotificationProvider {
-  private client: any;
+  private client: Client | undefined;
   private discord: DiscordModule | undefined;
-  private readonly log;
+  private dispatcher: Dispatcher | undefined;
+  private readonly log: Logger;
 
   constructor(private db: ChatDatabase, private options: DiscordProviderOptions) {
     this.log = rootLogger.child({ component: 'discord-provider', configId: options.id });
   }
 
   async validateCredentials(): Promise<{ ok: boolean; error?: string }> {
+    const dispatcher = this.options.proxy ? createDiscordDispatcher(this.options.proxy) : undefined;
     try {
-      const response = await fetch(apiBase(this.options.apiBase || '') + '/users/@me', {
+      const response = await undiciFetch(apiBase(this.options.apiBase || '') + '/users/@me', {
         headers: { authorization: botAuth(this.options.botToken) },
+        dispatcher,
       });
       if (!response.ok) return { ok: false, error: 'discord ' + response.status };
       return { ok: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally {
+      await dispatcher?.close();
     }
   }
 
@@ -84,7 +98,7 @@ export class DiscordProvider implements NotificationProvider {
   async sendMessage(target: NotificationTarget, message: NotificationMessage): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
     try {
       const channel = await this.fetchChannel(target.chatId);
-      if (!channel || typeof channel.send !== 'function') return { ok: false, errorCode: 404, description: 'discord channel not found or not sendable' };
+      if (!channel?.isSendable()) return { ok: false, errorCode: 404, description: 'discord channel not found or not sendable' };
       await channel.send({ content: message.text.slice(0, 2000), allowedMentions: { parse: [] } });
       return { ok: true };
     } catch (error) {
@@ -105,8 +119,9 @@ export class DiscordProvider implements NotificationProvider {
   async start(): Promise<void> {
     this.discord = await importDiscord();
     const { Client, GatewayIntentBits, Partials } = this.discord;
-    const agent = this.options.proxy ? createAgent(this.options.proxy) : undefined;
-    this.client = new Client({
+    const dispatcher = this.options.proxy ? createDiscordDispatcher(this.options.proxy) : undefined;
+    this.dispatcher = dispatcher;
+    const clientOptions: ClientOptions = {
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
@@ -115,28 +130,41 @@ export class DiscordProvider implements NotificationProvider {
       partials: Partials?.Channel ? [Partials.Channel] : undefined,
       rest: {
         api: apiBase(this.options.apiBase || ''),
-        agent,
+        agent: dispatcher,
       },
-      ws: agent ? { agent } : undefined,
-    });
+    };
+    const client: Client = new Client(clientOptions);
+    this.client = client;
 
-    this.client.once('ready', async () => {
+    client.once('ready', async () => {
       this.log.info({ label: this.options.label }, 'discord gateway client ready');
       await this.registerSlashCommands().catch((error) => this.log.warn({ err: error }, 'discord slash-command registration failed'));
       await this.backfillTargetMetadata().catch((error) => this.log.warn({ err: error }, 'discord target metadata backfill failed'));
     });
-    this.client.on('interactionCreate', (interaction: any) => {
+    client.on('interactionCreate', (interaction: Interaction) => {
       this.handleInteraction(interaction).catch((error) => this.log.warn({ err: error }, 'discord interaction failed'));
     });
-    await this.client.login(this.options.botToken);
+    try {
+      await client.login(this.options.botToken);
+    } catch (error) {
+      client.destroy();
+      this.client = undefined;
+      await dispatcher?.close();
+      this.dispatcher = undefined;
+      throw error;
+    }
   }
 
   async stop(): Promise<void> {
-    if (this.client?.destroy) await this.client.destroy();
+    this.client?.destroy();
+    this.client = undefined;
+    await this.dispatcher?.close();
+    this.dispatcher = undefined;
   }
 
-  private async fetchChannel(chatId: string): Promise<any> {
+  private async fetchChannel(chatId: string): Promise<Channel | null> {
     if (!this.client) await this.start();
+    if (!this.client) throw new Error('discord client did not start');
     return this.client.channels.fetch(chatId);
   }
 
@@ -161,12 +189,10 @@ export class DiscordProvider implements NotificationProvider {
 
   private async registerSlashCommands(): Promise<void> {
     if (!this.options.applicationId) return;
-    const response = await fetch(`${apiBase(this.options.apiBase || '')}/applications/${this.options.applicationId}/commands`, {
-      method: 'PUT',
-      headers: { authorization: botAuth(this.options.botToken), 'content-type': 'application/json' },
-      body: JSON.stringify(this.slashCommands()),
+    if (!this.client) throw new Error('discord client did not start');
+    await this.client.rest.put(`/applications/${this.options.applicationId}/commands`, {
+      body: this.slashCommands(),
     });
-    if (!response.ok) throw new Error('discord command registration failed: ' + response.status);
   }
 
   private async backfillTargetMetadata(): Promise<void> {
@@ -178,7 +204,7 @@ export class DiscordProvider implements NotificationProvider {
           channelConfigId: this.options.id,
           chatId: target.chatId,
           chatType: channel?.type != null ? String(channel.type) : '',
-          displayName: channel?.name || channel?.recipient?.username || '',
+          displayName: this.channelDisplayName(channel),
         });
       } catch {
         // Metadata is opportunistic; failed fetches must not stop the worker.
@@ -186,11 +212,18 @@ export class DiscordProvider implements NotificationProvider {
     }
   }
 
-  private option(interaction: any, name: string): string {
-    return String(interaction.options?.getString?.(name) || '');
+  private channelDisplayName(channel: Channel | null): string {
+    if (!channel) return '';
+    if ('name' in channel && typeof channel.name === 'string') return channel.name;
+    if ('recipient' in channel && channel.recipient) return channel.recipient.username;
+    return '';
   }
 
-  private async scopeFor(interaction: any, write = false): Promise<CommandScope> {
+  private option(interaction: ChatInputCommandInteraction, name: string): string {
+    return interaction.options.getString(name) || '';
+  }
+
+  private async scopeFor(interaction: ChatInputCommandInteraction, write = false): Promise<CommandScope> {
     const chatId = String(interaction.channelId || '');
     const userId = String(interaction.user?.id || '');
     const actorLevel = await getPermission(this.db, {
@@ -222,13 +255,13 @@ export class DiscordProvider implements NotificationProvider {
     });
   }
 
-  private hasGuildBindPermission(interaction: any): boolean {
+  private hasGuildBindPermission(interaction: ChatInputCommandInteraction): boolean {
     if (!interaction.guildId) return true;
     const permissions = interaction.memberPermissions;
     return Boolean(permissions?.has?.('Administrator') || permissions?.has?.('ManageGuild'));
   }
 
-  private async bind(interaction: any): Promise<string> {
+  private async bind(interaction: ChatInputCommandInteraction): Promise<string> {
     if (!this.hasGuildBindPermission(interaction)) return '⛔ 需要 Manage Server 或 Administrator 权限';
     const code = normalizeAuthCode(this.option(interaction, 'code'));
     if (!code) return '用法：/bind code:<授权码>';
@@ -238,7 +271,7 @@ export class DiscordProvider implements NotificationProvider {
       channelConfigId: this.options.id,
       chatId: String(interaction.channelId),
       chatType: interaction.guildId ? 'guild_text' : 'dm',
-      displayName: channel?.name || interaction.user?.username || '',
+      displayName: this.channelDisplayName(channel) || interaction.user.username,
       source: 'bot',
     });
     const result = await redeemAuthCode(this.db, {
@@ -247,17 +280,17 @@ export class DiscordProvider implements NotificationProvider {
       channelConfigId: this.options.id,
       chatId: String(interaction.channelId),
       chatType: interaction.guildId ? 'guild_text' : 'dm',
-      displayName: channel?.name || interaction.user?.username || '',
-      userId: String(interaction.user?.id || ''),
-      userName: interaction.user?.username || '',
+      displayName: this.channelDisplayName(channel) || interaction.user.username,
+      userId: interaction.user.id,
+      userName: interaction.user.username,
       source: 'bot',
     });
     return result.ok ? '✅ 绑定成功，当前权限：' + result.level : '⚠️ 授权码无效或已过期。请在后台重新生成。';
   }
 
-  private async handleInteraction(interaction: any): Promise<void> {
-    if (!interaction.isChatInputCommand?.()) return;
-    const name = String(interaction.commandName || '');
+  private async handleInteraction(interaction: Interaction): Promise<void> {
+    if (!interaction.isChatInputCommand()) return;
+    const name: string = interaction.commandName;
     const writeCommands = new Set(['addrule', 'setrule', 'mute', 'unmute', 'delrule', 'grant', 'revoke']);
     const scope = await this.scopeFor(interaction, writeCommands.has(name));
     let text = '';

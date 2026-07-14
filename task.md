@@ -287,3 +287,55 @@ duration clock advancing after the collector heartbeat went stale.
 - [x] `npm test` — 416 passed / 0 failed.
 - [x] `npm run build`.
 - [x] `git diff --check` and two-axis review; all concrete findings resolved.
+
+# Fix: classify FID assets correctly and remove untyped escape hatches
+
+**Date:** 2026-07-14 · **Source:** live collector FID/pg warning incident and follow-up type-safety request
+
+## Goal and background
+
+The collector repeatedly logged `failed to fetch fid meta` because
+`src/weibo/normalizer.ts` classified nested linked-status `fid` values as WebIM
+upload attachments. MSS returned permanent file-not-found responses for those
+IDs. The same log window exposed overlapping pg Client queries caused by
+parallel alert-outbox inserts inside one transaction. The follow-up requirement
+is to replace explicit `any` variables, parameters, return values and assertions
+with concrete SDK/domain types or `unknown` plus narrowing.
+
+## Implementation steps
+
+1. [x] Add red/green regressions for linked-status FID classification and
+   overlapping transaction-client queries.
+2. [x] Restrict MSS attachments to top-level `message.fids`; add migration 0025
+   to remove unresolved/confirmed-error nested FID assets while preserving
+   messages, top-level FIDs and already-resolved historical previews.
+3. [x] Sequence alert-outbox writes on the transaction client.
+4. [x] Replace all 36 explicit-any sites under `src/` and `frontend/` with
+   Pino, Telegraf, Discord, repository patch, permission, rule, cursor-query and
+   JSON boundary types.
+5. [x] Re-run static, targeted, full-suite and live collector verification.
+
+## Design decisions and guardrails
+
+- Do not alter message/history cursors, history-job scheduling, catch-up pacing
+  or fetch-older semantics.
+- Top-level WebIM `fids` remain fully enriched; nested linked-status assets keep
+  their independent status/image/URL extraction.
+- External JSON is `unknown` until narrowed; dynamic SDK loading retains
+  concrete imported types.
+- Repository patch methods accept named domain patch types instead of raw
+  request bodies.
+- Preserve all unrelated dirty-worktree changes and stage only this task's
+  files/hunks.
+
+## Verification
+
+- [x] Static explicit-any scan: 36 → 0.
+- [x] `npm run typecheck` (backend, frontend and frontend e2e configs).
+- [x] Type-change targeted tests: 54 passed / 0 failed.
+- [x] Crawler-path targeted tests: 67 passed / 0 failed.
+- [x] `npm test`: 419 passed / 0 failed.
+- [x] `git diff --check`.
+- [x] Live collector smoke: realtime subscriptions and latest polls active,
+  top-level FID enrichment successful, repair command successful, zero FID
+  failures and zero pg overlap warnings.

@@ -47,15 +47,14 @@ function getRootLogger(): Logger {
   return _rootLogger ?? createRootLogger();
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const loggerProxy: Logger = new Proxy({} as any, {
-  get(_, prop) {
-    return (getRootLogger() as any)[prop];
+const loggerProxyTarget: Logger = {} as Logger;
+const loggerProxy: Logger = new Proxy<Logger>(loggerProxyTarget, {
+  get(_target: Logger, prop: string | symbol): unknown {
+    const logger: Logger = getRootLogger();
+    const property: unknown = Reflect.get(logger, prop, logger);
+    return property;
   },
-  apply(_, thisArg, args) {
-    return (getRootLogger() as any).apply(thisArg, args);
-  },
-}) as unknown as Logger;
+});
 
 export const rootLogger: Logger = loggerProxy;
 

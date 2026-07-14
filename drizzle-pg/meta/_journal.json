@@ -176,6 +176,13 @@
       "when": 1790301200000,
       "tag": "0024_group_display_order",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1790301300000,
+      "tag": "0025_remove_nested_fid_assets",
+      "breakpoints": true
     }
   ]
 }

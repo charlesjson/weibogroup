@@ -86,8 +86,11 @@ export async function persistMessages(
         };
       });
     if (alertMessages.length > 0) {
-      await Promise.all(alertMessages.map((msg) => (
-        db.alerts.insertAlertEvent({
+      // withTransaction() gives every repo the same pg Client. Concurrent
+      // client.query() calls are deprecated (and unsupported in pg 9), so keep
+      // outbox writes in the same explicit sequence as the message writes.
+      for (const msg of alertMessages) {
+        await db.alerts.insertAlertEvent({
           accountId: group.accountId,
           groupId: group.id,
           messageId: msg.messageId,
@@ -99,8 +102,8 @@ export async function persistMessages(
             messageTime: msg.messageTime,
             groupName: group.name,
           }),
-        })
-      )));
+        });
+      }
       collectorLog.info({ groupId: group.id, inserted: alertMessages.length }, 'collector queued alert_events');
     }
   }

@@ -75,7 +75,9 @@ export async function queryPageWithRetry<T>(
   }
 }
 
-type Queryable = Pick<Pool, 'query'>;
+export interface VerificationCursorQuery {
+  query(sql: string, params: unknown[]): Promise<{ rows: Array<{ message_id: string }> }>;
+}
 
 // Same defaults and lease TTL as the CLI history crawler (history-crawl-core.ts):
 // this tool talks to Weibo, so it must hold the account lease and keep human pacing.
@@ -83,7 +85,14 @@ const VERIFY_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120
 const DEFAULT_MIN_DELAY_MS = 6_000;
 const DEFAULT_MAX_DELAY_MS = 18_000;
 
-type LeaseDb = Pick<ChatDatabase, 'accounts'>;
+export interface VerificationLeaseDb {
+  accounts: {
+    getAccount(accountId: string): Promise<{ configId?: string | null } | undefined>;
+    acquireAccountLease(accountId: string, owner: string, ttlSeconds: number): Promise<boolean>;
+    renewAccountLease(accountId: string, owner: string, ttlSeconds: number): Promise<boolean>;
+    releaseAccountLease(accountId: string, owner: string): Promise<void>;
+  };
+}
 
 export interface VerificationLease {
   leaseKey: string;
@@ -97,7 +106,7 @@ export interface VerificationLease {
  * history crawler: the collector owns the account while it holds the lease, so
  * an unavailable lease means "skip this account", never "walk anyway".
  */
-export async function acquireVerificationLease(db: LeaseDb, accountId: string): Promise<VerificationLease | undefined> {
+export async function acquireVerificationLease(db: VerificationLeaseDb, accountId: string): Promise<VerificationLease | undefined> {
   const account = await db.accounts.getAccount(accountId);
   const leaseKey = String(account?.configId || accountId);
   const owner = `${hostname()}#${process.pid}:verify-range`;
@@ -112,12 +121,12 @@ export async function acquireVerificationLease(db: LeaseDb, accountId: string): 
 }
 
 export async function selectVerificationStartCursor(
-  pool: Queryable,
+  pool: VerificationCursorQuery,
   accountId: string,
   groupId: string,
   toTs: number,
 ): Promise<string> {
-  const startRow = await pool.query<{ message_id: string }>(
+  const startRow = await pool.query(
     `SELECT message_id
      FROM messages
      WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
@@ -221,7 +230,9 @@ async function main(): Promise<void> {
             [accountId, groupId, fromTs, toTs],
           );
           const knownIds = new Set(knownRows.rows.map((row) => String(row.message_id)));
-          let cursor = await selectVerificationStartCursor(pool, accountId, groupId, toTs);
+          let cursor = await selectVerificationStartCursor({
+            query: async (sql: string, params: unknown[]) => pool.query<{ message_id: string }>(sql, params),
+          }, accountId, groupId, toTs);
           const seenApiIds = new Set<string>();
           const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
           let apiInRange = 0;
