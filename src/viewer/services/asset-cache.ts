@@ -35,13 +35,13 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       url: redisUrl,
       socket: { reconnectStrategy: (retries) => Math.min(1000 * retries, 5000) },
     }) as RedisClientType;
-    client.on('error', (err) => {
+    client.on('error', (err: unknown) => {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis error');
     });
     try {
       await Promise.race([
         client.connect(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), connectTimeoutMs)),
+        new Promise<void>((_, reject: (reason?: unknown) => void) => setTimeout(() => reject(new Error('timeout')), connectTimeoutMs)),
       ]);
       redis = client;
       log.info('redis connected for asset caching');

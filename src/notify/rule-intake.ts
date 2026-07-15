@@ -18,7 +18,10 @@ export function isRuleMatchType(value: unknown): value is RuleMatchType {
 
 /** The one list splitter: arrays pass through, strings split on comma/newline; all trimmed, empties dropped. */
 export function splitList(value: unknown): string[] {
-  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  if (Array.isArray(value)) {
+    const items: unknown[] = value;
+    return items.map((item) => String(item).trim()).filter(Boolean);
+  }
   if (typeof value === 'string') return value.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
   return [];
 }

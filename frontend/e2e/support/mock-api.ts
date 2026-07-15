@@ -5,6 +5,10 @@ export interface MockApi {
   requestsFor(method: string, path: string): Request[];
 }
 
+export function requestJson<T extends Record<string, unknown>>(request: Request): T {
+  return request.postDataJSON() as T;
+}
+
 export const account = {
   accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
   messageCount: 3, online: true,
@@ -175,7 +179,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { buckets: [] } });
     }
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
-      const mode = request.postDataJSON().mode as 'qr' | 'sms';
+      const mode = requestJson<{ mode: 'qr' | 'sms' }>(request).mode;
       return route.fulfill({ json: { session: {
         id: 55, mode, status: mode === 'sms' ? 'awaiting_code' : 'awaiting_scan',
         qrImage: mode === 'qr' ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' : null,

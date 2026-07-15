@@ -95,7 +95,8 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
     if (depth > MAX_DEPTH) return;
 
     if (Array.isArray(value)) {
-      for (const item of value) visit(item, false, depth + 1, seen);
+      const items: unknown[] = value;
+      for (const item of items) visit(item, false, depth + 1, seen);
       return;
     }
 

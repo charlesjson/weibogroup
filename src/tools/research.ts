@@ -182,7 +182,7 @@ async function main(): Promise<void> {
   await new Promise(() => {});
 }
 
-main().catch((error) => {
+main().catch((error: unknown) => {
   log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'research crashed');
   process.exit(1);
 });

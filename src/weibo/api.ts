@@ -272,7 +272,8 @@ export async function queryGroupMembers(page: Page, groupId: string): Promise<Gr
   }
   const memberInfos: unknown[] = Array.isArray(group.member_infos) ? group.member_infos : [];
   // Flat list of every member uid — superset of member_infos (some uids carry no info).
-  const allUids: string[] = (Array.isArray(group.members) ? group.members : [])
+  const rawMembers: unknown[] = Array.isArray(group.members) ? group.members : [];
+  const allUids: string[] = rawMembers
     .map((v) => String(v))
     .filter((v) => v && v !== 'undefined');
   const memberCount = typeof group.member_count === 'number'
@@ -308,7 +309,7 @@ export async function queryFileMeta(page: Page, fid: string): Promise<unknown> {
 
   return page.evaluate(
     ({ requestUrl, callbackName }) =>
-      new Promise((resolve, reject) => {
+      new Promise<unknown>((resolve, reject: (reason?: unknown) => void) => {
         const script = document.createElement('script');
         const timeout = window.setTimeout(() => {
           script.remove();

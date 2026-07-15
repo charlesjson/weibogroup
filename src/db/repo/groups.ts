@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import {
@@ -864,7 +864,7 @@ export class GroupsRepo {
   }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
     const lim = Math.min(opts.limit ?? 50, 200);
     const off = opts.offset ?? 0;
-    const conditions = [];
+    const conditions: SQL[] = [];
     if (opts.accountId) conditions.push(eq(historyJobs.accountId, opts.accountId));
     if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));
     const where = conditions.length ? and(...conditions) : undefined;

@@ -50,7 +50,8 @@ export interface PushStrategyDecision {
 
 function toArray(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
-  return value.map((item) => String(item).trim()).filter(Boolean);
+  const items: unknown[] = value;
+  return items.map((item) => String(item).trim()).filter(Boolean);
 }
 
 function includesNormalized(values: string[], candidate: string | undefined): boolean {

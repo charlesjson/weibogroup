@@ -37,7 +37,7 @@ export function botLocale(languageCode?: string): BotLocale {
 }
 
 export function botText(locale: BotLocale, key: BotTextKey, params: Record<string, unknown> = {}): string {
-  return messages[locale][key].replace(/\{(\w+)\}/g, (match, name) => (
+  return messages[locale][key].replace(/\{(\w+)\}/g, (match: string, name: string) => (
     Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match
   ));
 }

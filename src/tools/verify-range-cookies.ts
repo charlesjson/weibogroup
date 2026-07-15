@@ -79,6 +79,12 @@ export interface VerificationCursorQuery {
   query(sql: string, params: unknown[]): Promise<{ rows: Array<{ message_id: string }> }>;
 }
 
+interface VerificationStatsRow {
+  count: number | string;
+  first: number | string | null;
+  last: number | string | null;
+}
+
 // Same defaults and lease TTL as the CLI history crawler (history-crawl-core.ts):
 // this tool talks to Weibo, so it must hold the account lease and keep human pacing.
 const VERIFY_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -215,7 +221,7 @@ async function main(): Promise<void> {
           const groupId = String(group.group_id);
           const groupName = String(group.name);
 
-          const dbStats = await pool.query(
+          const dbStats = await pool.query<VerificationStatsRow>(
             `SELECT count(*)::int AS count, min(message_time) AS first, max(message_time) AS last
              FROM messages
              WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
@@ -323,7 +329,7 @@ async function main(): Promise<void> {
 }
 
 if (/verify-range-cookies\.[tj]s$/.test(process.argv[1] ?? '')) {
-  main().catch((error) => {
+  main().catch((error: unknown) => {
     console.error(error);
     process.exit(1);
   });

@@ -36,7 +36,7 @@ async function acquireFetchSlot(): Promise<void> {
     activeFetches += 1;
     return;
   }
-  await new Promise<void>((resolve, reject) => {
+  await new Promise<void>((resolve, reject: (reason?: unknown) => void) => {
     const waiter: FetchWaiter = {
       settled: false,
       // Assigned synchronously below; the setTimeout callback only runs on a

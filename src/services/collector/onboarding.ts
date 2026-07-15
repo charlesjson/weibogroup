@@ -158,7 +158,7 @@ export async function runOnboardingLoop(
         continue;
       }
       log.info({ id: session.id, mode: session.mode }, 'claimed onboarding session');
-      await driveOnboarding({ db, config, onReady }, session, shouldStop, log).catch(async (err) => {
+      await driveOnboarding({ db, config, onReady }, session, shouldStop, log).catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
         log.warn({ id: session.id, err: message }, 'onboarding session failed');
         await db.onboarding.update(session.id, { status: 'failed', error: message }).catch(() => undefined);
@@ -543,7 +543,7 @@ async function runManualVerification(
 
     if (Date.now() - lastSnapshotAt > 1000) {
       lastSnapshotAt = Date.now();
-      await publishManualVerificationSnapshot(db, session.id, page).catch((err) => {
+      await publishManualVerificationSnapshot(db, session.id, page).catch((err: unknown) => {
         log.warn({ id: session.id, err: err instanceof Error ? err.message : String(err) }, 'verification screenshot capture failed');
       });
     }

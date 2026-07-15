@@ -42,7 +42,8 @@ export async function syncContactGroups(
   }
 
   let groupCount = 0;
-  for (const contact of contacts.contacts) {
+  const contactList: unknown[] = contacts.contacts;
+  for (const contact of contactList) {
     if (!isRecord(contact) || !isRecord(contact.user)) continue;
     const user = contact.user;
     const id = user.idstr ?? user.id;

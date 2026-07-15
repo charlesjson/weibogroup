@@ -69,7 +69,7 @@ function dispatchGroupEvent(
     .then(async () => {
       await options.onGroupEvent(event);
     })
-    .catch((eventError) => {
+    .catch((eventError: unknown) => {
       options.log?.warn({ err: errorMessage(eventError) }, 'realtime group event handler failed');
     })
     .finally(() => {
@@ -318,7 +318,7 @@ export async function runRealtimeListener(page: Page, options: RealtimeOptions):
         await (options.recoverPage
           ? options.recoverPage()
           : page.reload({ waitUntil: 'domcontentloaded', timeout: options.connectTimeoutMs })
-        ).catch((recoveryError) => {
+        ).catch((recoveryError: unknown) => {
           options.log?.warn({ err: errorMessage(recoveryError) }, 'realtime page recovery failed');
           if (page.isClosed()) return;
           recoveryFailed = true;

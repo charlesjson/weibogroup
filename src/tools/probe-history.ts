@@ -42,7 +42,7 @@ async function main() {
   }
 }
 
-main().catch((error) => {
+main().catch((error: unknown) => {
   log.fatal({ err: error instanceof Error ? error.message : String(error) }, 'probe-history crashed');
   process.exit(1);
 });

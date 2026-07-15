@@ -5,11 +5,11 @@ import { pgTable, text, integer, jsonb, primaryKey, index, unique, serial, custo
 // Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
 // NOT { mode: 'boolean' } — to preserve the exact return shapes consumers expect.
 
-const pgBytea = customType<{ data: Buffer; driverData: Buffer }>({
+const pgBytea = <TName extends string>(dbName: TName) => customType<{ data: Buffer; driverData: Buffer }>({
   dataType() {
     return 'bytea';
   },
-});
+})(dbName);
 
 export const accounts = pgTable('accounts', {
   accountId: text('account_id').primaryKey(),

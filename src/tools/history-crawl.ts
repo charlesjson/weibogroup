@@ -3,7 +3,7 @@ import { runHistoryCrawler } from './history-crawl-core.js';
 
 const mode = process.env.SERVICE_NAME === 'history-crawler' ? 'full' : 'simple';
 
-runHistoryCrawler(mode).catch((error) => {
+runHistoryCrawler(mode).catch((error: unknown) => {
   if (process.exitCode === 2) return;
   const message = error instanceof Error ? error.message : String(error);
   const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;

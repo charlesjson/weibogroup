@@ -32,7 +32,7 @@ function createRedis(url: string, onError?: (message: string) => void): RedisCli
   });
   // Attach error handler immediately — before any async operation can emit an
   // error that would otherwise become an unhandled 'error' event and crash the process.
-  client.on('error', (error) => {
+  client.on('error', (error: unknown) => {
     onError?.(`redis error: ${error instanceof Error ? error.message : String(error)}`);
   });
   return client;
@@ -41,7 +41,7 @@ function createRedis(url: string, onError?: (message: string) => void): RedisCli
 async function connectWithTimeout(client: RedisClientType, timeoutMs: number): Promise<void> {
   await Promise.race([
     client.connect(),
-    new Promise((_, reject) => {
+    new Promise<void>((_, reject: (reason?: unknown) => void) => {
       setTimeout(() => reject(new Error(`Redis connect timeout after ${timeoutMs}ms`)), timeoutMs);
     }),
   ]);

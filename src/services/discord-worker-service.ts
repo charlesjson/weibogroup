@@ -138,12 +138,12 @@ export async function startDiscordWorker(): Promise<void> {
 
   await refreshClients();
   const pollerRefreshLoop = setInterval(() => {
-    refreshClients().catch((error) => {
+    refreshClients().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'discord worker failed to refresh gateway clients');
     });
   }, 10_000);
   const sendLoop = setInterval(() => {
-    pump.run().catch((error) => {
+    pump.run().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'discord worker send loop failed');
     });
   }, 2_000);

@@ -36,7 +36,7 @@ function normalizeVerificationAction(input: unknown): Record<string, unknown> | 
     return { type, xRatio, yRatio };
   }
   if (type === 'drag') {
-    const rawPoints = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
+    const rawPoints: unknown[] = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
     const points = rawPoints.map((point) => {
       if (!point || typeof point !== 'object') return undefined;
       const p = point as Record<string, unknown>;

@@ -138,7 +138,7 @@ describe('chromium profile lock recovery', () => {
         { argv0: 'google-chrome-stable', stdio: 'ignore' },
       );
       assert.ok(owner.pid);
-      const ownerExited = once(owner, 'exit');
+      const ownerExited: Promise<[code: number | null, signal: NodeJS.Signals | null]> = once(owner, 'exit') as Promise<[number | null, NodeJS.Signals | null]>;
       await symlink(`${hostname()}-${owner.pid}`, join(profileDir, 'SingletonLock'));
       await writeFile(join(profileDir, 'SingletonCookie'), 'cookie');
       await writeFile(join(profileDir, 'SingletonSocket'), 'socket');
@@ -148,7 +148,7 @@ describe('chromium profile lock recovery', () => {
       assert.equal(result, 'terminated-owner');
       await Promise.race([
         ownerExited,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('profile owner did not exit')), 5000)),
+        new Promise<void>((_, reject: (reason?: unknown) => void) => setTimeout(() => reject(new Error('profile owner did not exit')), 5000)),
       ]);
       assert.equal(await exists(join(profileDir, 'SingletonLock')), false);
       assert.equal(await exists(join(profileDir, 'SingletonCookie')), false);

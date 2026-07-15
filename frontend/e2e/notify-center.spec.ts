@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { openAdminTab } from './support/mock-api';
+import { openAdminTab, requestJson } from './support/mock-api';
 
 function collectErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -87,7 +87,7 @@ test.describe('notification center', () => {
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/targets/parse').length).toBe(1);
     await expect.poll(() => api.requestsFor('POST', '/api/admin/targets').length).toBe(1);
-    expect(api.requestsFor('POST', '/api/admin/targets')[0].postDataJSON().chatId).toBe('8258536521');
+    expect(requestJson(api.requestsFor('POST', '/api/admin/targets')[0]).chatId).toBe('8258536521');
     await expect(dialog).toBeHidden();
   });
 
@@ -119,7 +119,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '创建规则' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
-    const payload = api.requestsFor('POST', '/api/admin/rules')[0].postDataJSON();
+    const payload = requestJson(api.requestsFor('POST', '/api/admin/rules')[0]);
     expect(payload.name).toBe('新告警');
     expect(payload.keywords).toEqual(['新故障']);
     expect(payload.ingestSources).toEqual(['realtime', 'latest-poll', 'catchup']);
@@ -145,7 +145,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
-    const payload = api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON();
+    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
     expect(payload.name).toBe('改名告警');
     expect(payload.ingestSources).toEqual(['realtime', 'catchup']);
     expect(payload.targetId).toBe(12);
@@ -162,11 +162,11 @@ test.describe('notification center', () => {
     await dialog.getByPlaceholder('JSON 数组，或 CSV: chatId,name,keywords,matchType').fill('8258536521,导入告警,故障,contains');
     await dialog.getByRole('button', { name: '预览导入' }).click();
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules/import').length).toBe(1);
-    expect(api.requestsFor('POST', '/api/admin/rules/import')[0].postDataJSON()).not.toHaveProperty('apply');
+    expect(requestJson(api.requestsFor('POST', '/api/admin/rules/import')[0])).not.toHaveProperty('apply');
 
     await dialog.getByRole('button', { name: '确认导入' }).click();
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules/import').length).toBe(2);
-    expect(api.requestsFor('POST', '/api/admin/rules/import')[1].postDataJSON().apply).toBe(true);
+    expect(requestJson(api.requestsFor('POST', '/api/admin/rules/import')[1]).apply).toBe(true);
     await expect(dialog).toBeHidden();
   });
 
@@ -182,7 +182,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '添加' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/whitelist').length).toBe(1);
-    const payload = api.requestsFor('POST', '/api/admin/whitelist')[0].postDataJSON();
+    const payload = requestJson(api.requestsFor('POST', '/api/admin/whitelist')[0]);
     expect(payload.chatId).toBe('8258536521');
     expect(payload.userId).toBe('999');
     await expect(dialog).toBeHidden();
@@ -222,7 +222,7 @@ test.describe('notification center', () => {
     await dialog.getByRole('button', { name: '生成授权码' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/auth-codes').length).toBe(1);
-    expect(api.requestsFor('POST', '/api/admin/auth-codes')[0].postDataJSON().note).toBe('测试授权');
+    expect(requestJson(api.requestsFor('POST', '/api/admin/auth-codes')[0]).note).toBe('测试授权');
     await expect(dialog).toContainText('AUTH-GENERATED');
     await expect(dialog).toBeVisible();
   });
@@ -241,7 +241,7 @@ test.describe('notification center', () => {
     await page.getByPlaceholder('渠道名称').fill('改名机器人');
     await page.getByRole('button', { name: '更新渠道' }).click();
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/channels/telegram/2').length).toBe(1);
-    const payload = api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0].postDataJSON();
+    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0]);
     expect(payload.label).toBe('改名机器人');
     expect(payload).not.toHaveProperty('botToken');
 
@@ -255,7 +255,7 @@ test.describe('notification center', () => {
     await page.getByPlaceholder('Bot Token（留空则保持不变）').fill('999:new-token');
     await page.getByRole('button', { name: '更新渠道' }).click();
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/channels/telegram/2').length).toBe(1);
-    expect(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0].postDataJSON().botToken).toBe('999:new-token');
+    expect(requestJson(api.requestsFor('PATCH', '/api/admin/channels/telegram/2')[0]).botToken).toBe('999:new-token');
   });
 
   test('channel modal close discards edit state', async ({ page }) => {

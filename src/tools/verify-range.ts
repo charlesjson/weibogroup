@@ -10,6 +10,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 import { join } from 'node:path';
 import { Pool } from 'pg';
 import { loadConfig } from '../config.js';
+import { isRecord } from '../utils/helpers.js';
 
 // ── CLI ────────────────────────────────────────────────────────────────────────
 
@@ -29,11 +30,66 @@ function fmt(epoch: number): string {
 const PAGE_SIZE = 50;
 
 interface ApiMessage {
-  id: string;
+  id: string | number;
   time: number;
   content?: string;
   from_uid?: number | string;
   from_user?: { screen_name?: string };
+}
+
+interface AccountRow {
+  account_id: string;
+}
+
+interface GroupRow {
+  group_id: string;
+  name: string;
+}
+
+interface RangeCountRow {
+  cnt: number | string;
+  first: number | string | null;
+  last: number | string | null;
+}
+
+interface MessageIdRow {
+  message_id: string | number;
+}
+
+interface CheckpointData {
+  checkpoint?: string;
+  missing: ApiMessage[];
+}
+
+function parseApiMessage(value: unknown): ApiMessage | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = value.id;
+  const time = value.time;
+  if ((typeof id !== 'string' && typeof id !== 'number') || typeof time !== 'number') return undefined;
+
+  const fromUser = isRecord(value.from_user)
+    ? { screen_name: typeof value.from_user.screen_name === 'string' ? value.from_user.screen_name : undefined }
+    : undefined;
+  return {
+    id,
+    time,
+    content: typeof value.content === 'string' ? value.content : undefined,
+    from_uid: typeof value.from_uid === 'string' || typeof value.from_uid === 'number' ? value.from_uid : undefined,
+    from_user: fromUser,
+  };
+}
+
+function parseCheckpointFile(raw: string): CheckpointData {
+  const parsed: unknown = JSON.parse(raw);
+  if (!isRecord(parsed)) return { missing: [] };
+
+  const rawMissing: unknown[] = Array.isArray(parsed.missing) ? parsed.missing : [];
+  return {
+    checkpoint: typeof parsed.checkpoint === 'string' ? parsed.checkpoint : undefined,
+    missing: rawMissing
+      .map(parseApiMessage)
+      .filter((message): message is ApiMessage => message !== undefined),
+  };
 }
 
 async function fetchPage(page: Page, groupId: string, maxMid: string, count: number): Promise<ApiMessage[]> {
@@ -81,12 +137,12 @@ async function main() {
   });
 
   // ── Resolve account ─────────────────────────────────────────────────────────
-  const accRows = await pool.query('SELECT account_id FROM accounts ORDER BY updated_at DESC LIMIT 1');
+  const accRows = await pool.query<AccountRow>('SELECT account_id FROM accounts ORDER BY updated_at DESC LIMIT 1');
   if (accRows.rows.length === 0) { console.error('No accounts in database.'); process.exit(1); }
   const accountId = String(accRows.rows[0].account_id);
 
   // ── Resolve group ───────────────────────────────────────────────────────────
-  const grpRows = await pool.query(
+  const grpRows = await pool.query<GroupRow>(
     'SELECT group_id, name FROM groups WHERE account_id = $1 AND tracked = 1 ORDER BY name',
     [accountId],
   );
@@ -106,20 +162,20 @@ async function main() {
   console.log(`Range   : ${fromDate} → ${toDate}  (${fmt(fromTs)} → ${fmt(toTs)})\n`);
 
   // ── 1. DB baseline ──────────────────────────────────────────────────────────
-  const dbResult = await pool.query(
+  const dbResult = await pool.query<RangeCountRow>(
     `SELECT count(*)::int AS cnt, min(message_time) AS first, max(message_time) AS last
      FROM messages
      WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
        AND message_time >= $3 AND message_time <= $4`,
     [accountId, groupId, fromTs, toTs],
   );
-  const dbCount = dbResult.rows[0].cnt;
-  const dbFirst = dbResult.rows[0].first != null ? Number(dbResult.rows[0].first) : null;
-  const dbLast = dbResult.rows[0].last != null ? Number(dbResult.rows[0].last) : null;
+  const dbCount = Number(dbResult.rows[0]?.cnt ?? 0);
+  const dbFirst = dbResult.rows[0]?.first != null ? Number(dbResult.rows[0].first) : null;
+  const dbLast = dbResult.rows[0]?.last != null ? Number(dbResult.rows[0].last) : null;
   console.log(`DB in range : ${dbCount} messages  (${dbFirst ? fmt(dbFirst) : '?'} → ${dbLast ? fmt(dbLast) : '?'})`);
 
   // Build Set of known IDs for O(1) lookup
-  const idRows = await pool.query(
+  const idRows = await pool.query<MessageIdRow>(
     `SELECT message_id FROM messages
      WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
        AND message_time >= $3 AND message_time <= $4`,
@@ -135,7 +191,7 @@ async function main() {
   let saved: ApiMessage[] = [];
   try {
     const raw = readFileSync(missingFile, 'utf8');
-    saved = JSON.parse(raw).missing || [];
+    saved = parseCheckpointFile(raw).missing;
     if (saved.length > 0) console.log(`Resuming — already found ${saved.length} missing message(s).`);
   } catch { /* no previous run */ }
 
@@ -146,8 +202,7 @@ async function main() {
   // If we have a previous checkpoint cursor, resume from there.
   let resumeCursor = '';
   try {
-    const j = JSON.parse(readFileSync(missingFile, 'utf8'));
-    if (j.checkpoint) resumeCursor = j.checkpoint;
+    resumeCursor = parseCheckpointFile(readFileSync(missingFile, 'utf8')).checkpoint ?? '';
   } catch { /* no checkpoint */ }
 
   // Restore seenApiIds from the checkpoint so we don't double-count on resume.
@@ -179,19 +234,20 @@ async function main() {
     // ── 4. Walk the API ────────────────────────────────────────────────────
     // Start from the latest DB message so we skip everything newer than what we
     // already have.  Then walk backwards until we pass the range start.
-    const startMid = resumeCursor || (await pool.query(
-      `SELECT message_id FROM messages
-       WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
+    const startCursorRow = await pool.query<MessageIdRow>(
+       `SELECT message_id FROM messages
+        WHERE account_id = $1 AND group_id = $2 AND is_deleted = 0
          AND message_time >= $3 AND message_time <= $4
        ORDER BY message_time DESC, message_id DESC LIMIT 1`,
       [accountId, groupId, fromTs, toTs],
-    )).rows[0]?.message_id || '0';
+    );
+    const startMid = resumeCursor || String(startCursorRow.rows[0]?.message_id ?? '0');
 
     console.log(`Cursor  : ${startMid}`);
     console.log(`Walking API pages (${PAGE_SIZE} msgs/req) ...\n`);
 
     const startTime = Date.now();
-    let cursor = startMid;
+    let cursor: string = startMid;
     let pageNo = 0;
     let apiInRange = 0;
 
@@ -275,7 +331,7 @@ async function main() {
   await pool.end();
 }
 
-main().catch((err) => {
+main().catch((err: unknown) => {
   console.error(err);
   process.exit(1);
 });

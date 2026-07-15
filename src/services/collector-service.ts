@@ -202,7 +202,7 @@ async function runAccountWorker(
           .catch(() => leaseHeld);
         if (!leaseHeld) log.error({ leaseKey }, 'account lease lost; stopping worker');
         const externalRequests = await db.heartbeats.consumeExternalRequests(leaseKey)
-          .catch((err) => {
+          .catch((err: unknown) => {
             log.warn({ err: err instanceof Error ? err.message : String(err) }, 'external request accounting read failed');
             return 0;
           });
@@ -301,17 +301,17 @@ async function runAccountWorker(
     };
     while (!shouldStop() && leaseHeld) {
       const quantum = await runFairAcquisitionTick(governor, {
-        runCanceling: () => runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch((error) => {
+        runCanceling: () => runHistoryJobQuantum({ ...historyCtx, onlyCanceling: true }).catch((error: unknown) => {
           const msg = error instanceof Error ? error.message : String(error);
           log.warn({ err: msg }, 'history cancellation quantum error');
           return 'idle' as const;
         }),
-        runCommand: () => runCommandQuantum(commandCtx).catch((error) => {
+        runCommand: () => runCommandQuantum(commandCtx).catch((error: unknown) => {
           const msg = error instanceof Error ? error.message : String(error);
           log.warn({ err: msg }, 'command quantum error');
           return 'idle' as const;
         }),
-        runHistory: () => runHistoryJobQuantum(historyCtx).catch((error) => {
+        runHistory: () => runHistoryJobQuantum(historyCtx).catch((error: unknown) => {
             const msg = error instanceof Error ? error.message : String(error);
             log.warn({ err: msg }, 'history quantum error');
             return 'idle' as const;
@@ -441,7 +441,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
       config,
       () => supervisor.reconcile(),
       () => shuttingDown,
-    ).catch((err) => rootLogger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop crashed'));
+    ).catch((err: unknown) => rootLogger.error({ err: err instanceof Error ? err.message : String(err) }, 'onboarding loop crashed'));
 
     // Periodically reconcile so UI enable/disable is picked up without a restart.
     while (!shuttingDown) {

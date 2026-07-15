@@ -38,7 +38,7 @@ export class AlertRepo {
   // notify/alert-payload.ts#buildAlertEventPayload — same keys, same meaning;
   // alert-payload.test.ts asserts the two stay identical.
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
-    const result = await this.pool.query(
+    const result = await this.pool.query<{ readonly __unused?: never }>(
       `
         INSERT INTO alert_events (
           account_id, group_id, message_id, source, payload_json,

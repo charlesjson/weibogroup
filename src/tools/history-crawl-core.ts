@@ -9,7 +9,7 @@ import { ChatDatabase as Database } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { queryPrimaryInfo } from '../weibo/api.js';
 import { createPageWeiboGateway } from '../weibo/gateway.js';
-import { fetchHistoryPage } from '../weibo/history-walk.js';
+import { fetchHistoryPage, type HistoryPageResult } from '../weibo/history-walk.js';
 import { linearBackoffMs } from '../utils/backoff.js';
 import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
@@ -359,7 +359,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
     const gateway = createPageWeiboGateway(page);
 
     while (!shouldStop.value) {
-      let historyPage;
+      let historyPage: HistoryPageResult;
       try {
         historyPage = await fetchHistoryPage(gateway, target.groupId, maxMid, pageSize, {
           beforeRetry: async () => {

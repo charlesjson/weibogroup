@@ -18,6 +18,22 @@ const config = {
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
 } as unknown as AppConfig;
 
+interface HistoryJobApiRow {
+  id: number;
+  status: string;
+  runtimeStatus: string;
+  workerOnline: boolean;
+  updatedAt?: number;
+}
+
+interface HistoryJobsResponse {
+  jobs: HistoryJobApiRow[];
+}
+
+interface GroupsResponse {
+  groups: Array<Record<string, unknown>>;
+}
+
 describe('viewer API + OpenAPI', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
@@ -165,7 +181,8 @@ describe('viewer API + OpenAPI', () => {
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const row = res.json().jobs.find((item: { id: number }) => item.id === job.id);
+    const body = res.json() as HistoryJobsResponse;
+    const row = body.jobs.find((item) => item.id === job.id);
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -183,7 +200,8 @@ describe('viewer API + OpenAPI', () => {
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const row = res.json().jobs.find((item: { id: number }) => item.id === job.id);
+    const body = res.json() as HistoryJobsResponse;
+    const row = body.jobs.find((item) => item.id === job.id);
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -243,7 +261,8 @@ describe('viewer API + OpenAPI', () => {
 
     const groupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
     assert.equal(groupsRes.statusCode, 200);
-    const group = groupsRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
+    const groupBody = groupsRes.json() as GroupsResponse;
+    const group = groupBody.groups.find((row) => row.groupId === 'api-grp-query');
     assert.ok(group);
     assert.equal(group.hasOpenGap, false);
     assert.equal(group.openGapCount, 0);
@@ -257,7 +276,9 @@ describe('viewer API + OpenAPI', () => {
       Date.now = () => originalDateNow() + 8 * 60 * 60 * 1000;
       const activeGroupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
       assert.equal(activeGroupsRes.statusCode, 200);
-      const activeGroup = activeGroupsRes.json().groups.find((row: Record<string, unknown>) => row.groupId === 'api-grp-query');
+      const activeGroupBody = activeGroupsRes.json() as GroupsResponse;
+      const activeGroup = activeGroupBody.groups.find((row) => row.groupId === 'api-grp-query');
+      assert.ok(activeGroup);
       assert.equal(activeGroup.active, true);
     } finally {
       Date.now = originalDateNow;

@@ -26,7 +26,7 @@ function asNumber(value: unknown): number | undefined {
 
 function safeParseObject(raw: string): Record<string, unknown> | undefined {
   try {
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     return isRecord(parsed) ? parsed : undefined;
   } catch {
     return undefined;

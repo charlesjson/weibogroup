@@ -107,7 +107,7 @@ async function tryRefreshLoginSession(page: Page, config: AppConfig): Promise<vo
     await refreshLoginSession(page, config);
   } catch (err) {
     collectorLog.warn({ err: err instanceof Error ? err.message : String(err) }, 'Weibo session refresh during login failed');
-    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch((recoverErr) => {
+    await gotoWithRetry(page, config.chatUrl, 2, 'collector-login-refresh-recover').catch((recoverErr: unknown) => {
       collectorLog.warn({ err: recoverErr instanceof Error ? recoverErr.message : String(recoverErr) }, 'Weibo chat recovery after login refresh failed');
     });
   }
@@ -248,7 +248,7 @@ export async function refreshSessionViaWeibo(
     refreshPage = await context.newPage();
     await refreshPage.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
     await refreshPage.waitForTimeout(randomInt(4000, 8000));
-    const browsedPosts = await browseRandomWeiboPosts(refreshPage, log).catch((err) => {
+    const browsedPosts = await browseRandomWeiboPosts(refreshPage, log).catch((err: unknown) => {
       log.warn({ err: err instanceof Error ? err.message : String(err) }, 'random weibo browsing failed');
       return 0;
     });

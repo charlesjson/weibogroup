@@ -10,7 +10,7 @@ export function useWebSocket(onEvent: (event: RealtimeEvent) => void) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
 
-    socket.addEventListener('message', (event) => {
+    socket.addEventListener('message', (event: MessageEvent<unknown>) => {
       try {
         const payload = JSON.parse(event.data as string) as RealtimeEvent;
         if (

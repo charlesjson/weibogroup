@@ -24,7 +24,7 @@ async function connectTlsSocket(
   socket: import('node:net').Socket,
   options: buildConnector.Options,
 ): Promise<TLSSocket> {
-  return new Promise<TLSSocket>((resolve, reject) => {
+  return new Promise<TLSSocket>((resolve, reject: (reason?: unknown) => void) => {
     const secureSocket = connectTls({
       socket,
       servername: options.servername || options.hostname,

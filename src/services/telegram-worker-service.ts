@@ -68,7 +68,7 @@ export async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): P
   });
   const settled = promise.then<SettledWithin<T>, SettledWithin<T>>(
     (value) => ({ status: 'fulfilled', value }),
-    (reason) => ({ status: 'rejected', reason }),
+    (reason: unknown) => ({ status: 'rejected', reason }),
   );
   const result = await Promise.race([settled, timeout]);
   if (timer) clearTimeout(timer);
@@ -157,7 +157,7 @@ export async function startTelegramWorker(): Promise<void> {
     startingPollers.set(botRow.id, { botToken: botRow.botToken, fingerprint });
     startingTokenOwners.set(botRow.botToken, botRow.id);
 
-    bot.telegram.setMyCommands(COMMAND_DEFS).catch((error) => {
+    bot.telegram.setMyCommands(COMMAND_DEFS).catch((error: unknown) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
     });
 
@@ -402,7 +402,7 @@ export async function startTelegramWorker(): Promise<void> {
       const launchPromise = bot.launch({ dropPendingUpdates: true });
       pollers.set(botRow.id, { bot, botToken: botRow.botToken, fingerprint });
       tokenOwners.set(botRow.botToken, botRow.id);
-      launchPromise.catch((error) => {
+      launchPromise.catch((error: unknown) => {
         const running = pollers.get(botRow.id);
         if (running?.bot === bot) {
           pollers.delete(botRow.id);
@@ -484,17 +484,17 @@ export async function startTelegramWorker(): Promise<void> {
   // Command polling depends on Telegram getMe/getUpdates and can be slow or
   // unavailable. It must not block the durable outbound push queue.
   await refreshBotCache();
-  refreshPollers().catch((error) => {
+  refreshPollers().catch((error: unknown) => {
     log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker failed initial poller refresh');
   });
   const pollerRefreshLoop = setInterval(() => {
-    refreshPollers().catch((error) => {
+    refreshPollers().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker failed to refresh bot pollers');
     });
   }, 10_000);
 
   const sendLoop = setInterval(() => {
-    pump.run().catch((error) => {
+    pump.run().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker send loop failed');
     });
   }, 2_000);

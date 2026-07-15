@@ -11,7 +11,7 @@
  */
 
 import type { ChatDatabase } from '../db/index.js';
-import { normalizeMessage } from './normalizer.js';
+import { normalizeMessage, type NormalizedMessage } from './normalizer.js';
 import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
@@ -69,7 +69,7 @@ export async function persistBatch(
     // A single malformed message (missing id, unexpected shape) must not abort
     // the whole page — that would stall the cursor and wedge the crawler into
     // re-fetching the same page forever. Skip and log instead.
-    let normalized;
+    let normalized: NormalizedMessage;
     try {
       normalized = normalizeMessage(accountId, groupId, raw);
     } catch (error) {

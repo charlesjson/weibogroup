@@ -82,7 +82,7 @@ export interface Deferred<T> {
 export function createDeferred<T>(): Deferred<T> {
   let resolve!: (value: T | PromiseLike<T>) => void;
   let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
+  const promise = new Promise<T>((res, rej: (reason?: unknown) => void) => {
     resolve = res;
     reject = rej;
   });

@@ -138,11 +138,11 @@ export class DiscordProvider implements NotificationProvider {
 
     client.once('ready', async () => {
       this.log.info({ label: this.options.label }, 'discord gateway client ready');
-      await this.registerSlashCommands().catch((error) => this.log.warn({ err: error }, 'discord slash-command registration failed'));
-      await this.backfillTargetMetadata().catch((error) => this.log.warn({ err: error }, 'discord target metadata backfill failed'));
+      await this.registerSlashCommands().catch((error: unknown) => this.log.warn({ err: error }, 'discord slash-command registration failed'));
+      await this.backfillTargetMetadata().catch((error: unknown) => this.log.warn({ err: error }, 'discord target metadata backfill failed'));
     });
     client.on('interactionCreate', (interaction: Interaction) => {
-      this.handleInteraction(interaction).catch((error) => this.log.warn({ err: error }, 'discord interaction failed'));
+      this.handleInteraction(interaction).catch((error: unknown) => this.log.warn({ err: error }, 'discord interaction failed'));
     });
     try {
       await client.login(this.options.botToken);

@@ -73,7 +73,7 @@ export async function startMatcher(): Promise<void> {
   }
 
   const loop = setInterval(() => {
-    runOnce().catch((error) => {
+    runOnce().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher loop failed');
     });
   }, 5000);
@@ -82,7 +82,7 @@ export async function startMatcher(): Promise<void> {
     Promise.all([
       backfillOutbox(),
       db.activity.pruneOlderThan(Math.floor(Date.now() / 1000) - 90 * 24 * 60 * 60),
-    ]).catch((error) => {
+    ]).catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher reconcile loop failed');
     });
   }, 30_000);
