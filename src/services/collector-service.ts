@@ -14,7 +14,7 @@ import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js'
 import { runCommandQuantum } from './collector/commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './collector/governor.js';
-import { initSessionAndQueueGapFills, runHistoryJobQuantum, sweepDurationExpiredJobs } from './collector/history.js';
+import { initSessionAndQueueGapFills, runHistoryJobQuantum, sweepClockSkewedJobs, sweepDurationExpiredJobs } from './collector/history.js';
 import { createLatestScheduler } from './collector/latest-scheduler.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { recordRealtimeFailure, runRealtimeWorker } from './collector/realtime-worker.js';
@@ -204,10 +204,17 @@ async function runAccountWorker(
       const now = monotonicNowMs();
       const clockSample = { wallMs: Date.now(), monotonicMs: now };
       const suspendedMs = detectHostSuspendMs(previousClockSample, clockSample);
+      const wallStepMs = clockSample.wallMs - previousClockSample.wallMs;
       previousClockSample = clockSample;
       if (suspendedMs !== undefined) {
         resumeRecoveryPending = true;
         log.warn({ suspendedMs }, 'host suspend/resume detected; latest gap recovery queued');
+      }
+      if (wallStepMs < -HOST_SUSPEND_MIN_DRIFT_MS) {
+        // Backward NTP step (e.g. bad RTC at boot corrected later). No message
+        // gap opens — no time passed — but rows persisted before the step carry
+        // future timestamps; the clock-skew sweep below repairs them durably.
+        log.warn({ rolledBackMs: -wallStepMs }, 'backward wall-clock step detected');
       }
 
       if (resumeRecoveryPending && !governor.shouldPauseBackgroundWork()) {
@@ -289,6 +296,18 @@ async function runAccountWorker(
           }
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'duration-budget sweep failed');
+        }
+
+        // Clock-anomaly backstop: repair active jobs stamped under a wrong host
+        // clock (future created/started/next-run, far-future leases), so a
+        // corrected clock never leaves jobs wedged behind future schedules.
+        try {
+          const repaired = await sweepClockSkewedJobs(db, publisher, effectiveAccountId);
+          if (repaired.length > 0) {
+            log.warn({ jobIds: repaired.map((job) => job.id) }, 'history jobs repaired after clock anomaly (swept)');
+          }
+        } catch (err) {
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'clock-skew sweep failed');
         }
       });
 

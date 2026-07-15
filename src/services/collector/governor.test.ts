@@ -383,4 +383,52 @@ describe('AccountSessionGovernor', () => {
       'governor.probe_result',
     ]);
   });
+
+  test('a backward wall-clock step re-anchors refill instead of starving the bucket', async () => {
+    const clock = new ManualClock();
+    clock.current = 8 * 60 * 60 * 1000; // process ran 8h on a wrong (fast) wall clock
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 2,
+      refillIntervalMs: 1000,
+      latestHeadroom: 0,
+      jitterRatio: 0,
+      clock,
+    });
+    await governor.acquire('job');
+    await governor.acquire('job'); // bucket drained under the wrong clock
+
+    clock.current = 0; // NTP steps the clock back eight hours
+
+    // Pre-fix, refill() clamped elapsed to 0 without re-anchoring lastRefillAt,
+    // so this acquire slept until the wall clock caught back up (~8 hours).
+    const { waitedMs } = await governor.acquire('job');
+    assert.ok(waitedMs <= 2000, `expected prompt refill after rollback, waited ${waitedMs}ms`);
+  });
+
+  test('a backward wall-clock step caps pre-step cooldown windows at their maxima', async () => {
+    const clock = new ManualClock();
+    clock.current = 8 * 60 * 60 * 1000;
+    const governor = new AccountSessionGovernor({
+      mode: 'enforce',
+      burst: 2,
+      refillIntervalMs: 1000,
+      latestHeadroom: 0,
+      jitterRatio: 0,
+      cooldownBaseMs: 1000,
+      cooldownMaxMs: 5000,
+      clock,
+    });
+    governor.recordOutcome('job', 'rate-limit'); // rateLimitUntil anchored pre-step
+
+    clock.current = 0;
+
+    // The doubled (rate-limited) refill interval must not persist for the width
+    // of the step: one acquire triggers the re-anchor, after which the slowdown
+    // window is at most cooldownBaseMs from the corrected clock.
+    await governor.acquire('job');
+    await governor.acquire('job');
+    const { waitedMs } = await governor.acquire('job');
+    assert.ok(waitedMs <= 4000, `expected capped slowdown after rollback, waited ${waitedMs}ms`);
+  });
 });

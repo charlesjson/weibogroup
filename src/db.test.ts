@@ -725,6 +725,81 @@ describe('history jobs', () => {
     await db.close();
   });
 
+  test('claimDueHistoryJob reclaims expired-lease running jobs with suspicious future nextRunAt', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const skewedFuture = await db.groups.currentEpoch() + 8 * 60 * 60;
+    const job = await db.groups.enqueueProfileSyncJob('acc1', 'g1', {
+      intervalSeconds: 3600,
+      nextRunAt: skewedFuture,
+    });
+    // Claim with a 1s lease and let it lapse: the 2026-07-15 clock-rollback
+    // shape — running, lease expired but still owned, nextRunAt hours ahead.
+    const claimed = await db.groups.claimDueHistoryJob('acc1', 'w1', 1);
+    assert.equal(claimed?.id, job.id);
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+
+    const reclaimed = await db.groups.claimDueHistoryJob('acc1', 'w2');
+    assert.equal(reclaimed?.id, job.id);
+    assert.equal(reclaimed?.leaseOwner, 'w2');
+    await db.close();
+  });
+
+  test('reconcileClockSkewedHistoryJobs repairs rows stamped under a wrong host clock', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueBackfillJob('acc1', 'g1');
+    await db.groups.claimDueHistoryJob('acc1', 'w1');
+
+    // Simulate the −8h NTP step by reconciling with "now" eight hours before
+    // the rows were written: from the corrected clock every stamp is future.
+    const rollbackNow = await db.groups.currentEpoch() - 8 * 60 * 60;
+    const repaired = await db.groups.reconcileClockSkewedHistoryJobs('acc1', rollbackNow);
+
+    assert.equal(repaired.length, 1);
+    assert.equal(repaired[0].id, job.id);
+    assert.ok(repaired[0].createdAt <= rollbackNow);
+    assert.ok((repaired[0].startedAt ?? 0) <= rollbackNow);
+    assert.ok(repaired[0].nextRunAt <= rollbackNow);
+    assert.equal(repaired[0].leaseOwner, undefined); // far-future lease cleared
+    // Due immediately under the corrected clock, so another worker resumes it.
+    const resumed = await db.groups.claimDueHistoryJob('acc1', 'w2');
+    assert.equal(resumed?.id, job.id);
+    await db.close();
+  });
+
+  test('reconcileClockSkewedHistoryJobs leaves legitimate future schedules untouched', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const now = await db.groups.currentEpoch();
+    const job = await db.groups.enqueueProfileSyncJob('acc1', 'g1', {
+      intervalSeconds: 86_400,
+      nextRunAt: now + 86_400,
+    });
+
+    const repaired = await db.groups.reconcileClockSkewedHistoryJobs('acc1');
+
+    assert.equal(repaired.length, 0);
+    assert.equal((await db.groups.getHistoryJob(job.id))?.nextRunAt, now + 86_400);
+    await db.close();
+  });
+
+  test('reconcileClockSkewedHistoryJobs clamps schedules beyond the legitimate horizon', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const now = await db.groups.currentEpoch();
+    await db.groups.enqueueProfileSyncJob('acc1', 'g1', {
+      intervalSeconds: 3600,
+      nextRunAt: now + 8 * 60 * 60,
+    });
+
+    const repaired = await db.groups.reconcileClockSkewedHistoryJobs('acc1');
+
+    assert.equal(repaired.length, 1);
+    assert.ok(repaired[0].nextRunAt <= now + 5);
+    await db.close();
+  });
+
   test('releaseHistoryJob is owner-checked (a stale worker cannot clobber a reclaimed job)', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import type { WeiboApiErrorCode } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 
@@ -48,8 +49,12 @@ export class GovernorPausedError extends Error {
   }
 }
 
+// All governor state is in-memory and compared only against itself, so it must
+// ride a monotonic clock: an NTP step of the wall clock (2026-07-15: −8h at
+// boot) once froze Date.now()-anchored token refill for the whole step width,
+// wedging every account worker inside acquire().
 const defaultClock: GovernorClock = {
-  now: () => Date.now(),
+  now: () => performance.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, ms))),
 };
 
@@ -387,7 +392,18 @@ export class AccountSessionGovernor {
 
   private refill(): void {
     const now = this.clock.now();
-    const elapsed = Math.max(0, now - this.lastRefillAt);
+    if (now < this.lastRefillAt) {
+      // The clock stepped backward (only possible with an injected wall clock).
+      // Re-anchor instead of waiting for the clock to catch up, and cap every
+      // cooldown window at its configured maximum so a pre-step timestamp
+      // cannot pause acquisition for the width of the step.
+      this.lastRefillAt = now;
+      this.cooldownUntil = Math.min(this.cooldownUntil, now + this.cooldownMaxMs);
+      this.rateLimitUntil = Math.min(this.rateLimitUntil, now + this.cooldownBaseMs);
+      this.degradedUntil = Math.min(this.degradedUntil, now + this.cooldownBaseMs);
+      return;
+    }
+    const elapsed = now - this.lastRefillAt;
     if (elapsed <= 0) return;
     this.tokens = Math.min(this.capacity, this.tokens + elapsed / this.effectiveRefillIntervalMs(now));
     this.lastRefillAt = now;

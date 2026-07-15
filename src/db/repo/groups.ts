@@ -590,7 +590,10 @@ export class GroupsRepo {
             OR next_run_at <= clock.now_epoch
             OR (
               status IN ('queued', 'running')
-              AND (status = 'queued' OR lease_owner IS NULL)
+              -- Reclaimable when nobody is actively working it: released between
+              -- pages (lease cleared) or crashed/wedged (lease expired). A live
+              -- unexpired foreign lease still blocks via the outer lease guard.
+              AND (status = 'queued' OR lease_owner IS NULL OR lease_expires_at <= clock.now_epoch)
               AND next_run_at > clock.now_epoch + CASE
                 WHEN job_kind = 'catchup' THEN ${suspiciousFutureGraceSeconds}
                 WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ${suspiciousFutureGraceSeconds}
@@ -729,6 +732,70 @@ export class GroupsRepo {
         AND started_at IS NOT NULL
         AND started_at + duration_seconds <= ${now}
         AND (lease_owner IS NULL OR lease_expires_at <= ${now})
+      RETURNING id
+    `);
+    const ids = result.rows.map((row) => Number((row as { id?: number }).id)).filter((id) => Number.isFinite(id));
+    const jobs = await Promise.all(ids.map((id) => this.getHistoryJob(id)));
+    return jobs.filter((job): job is HistoryJobRecord => Boolean(job));
+  }
+
+  /**
+   * Repair active jobs whose persisted timestamps came from a wrong host clock.
+   *
+   * DB `now()` is the durable time source, but when the whole host boots with a
+   * bad clock (2026-07-15: RTC held local time, read as UTC, NTP stepped −8h)
+   * PostgreSQL itself writes future epochs. `created_at`/`started_at`/
+   * `updated_at` are write-time stamps that can never legitimately exceed now;
+   * finding one in the future proves the row was written under a bad clock, so
+   * its schedule from the same regime is clamped due as well. `next_run_at`
+   * alone is otherwise only clamped beyond the same kind-specific horizon
+   * `claimDueHistoryJob` treats as suspicious, so legitimate periodic schedules
+   * (profile-sync +24h) are never touched. Far-future leases are cleared for
+   * the same reason. Runs on the breaker-independent maintenance cadence.
+   */
+  async reconcileClockSkewedHistoryJobs(
+    accountId: string,
+    now?: number,
+    graceSeconds = 3600,
+  ): Promise<HistoryJobRecord[]> {
+    const writeAllowanceSeconds = 60;
+    const grace = Math.max(60, Math.floor(graceSeconds));
+    const result = await this.db.execute(sql`
+      WITH clock AS (
+        SELECT coalesce(${now ?? null}::bigint, ${nowEpochSql}) AS now_epoch
+      )
+      UPDATE history_jobs
+      SET created_at = least(created_at, clock.now_epoch),
+          started_at = CASE WHEN started_at > clock.now_epoch THEN clock.now_epoch ELSE started_at END,
+          next_run_at = CASE
+            WHEN created_at > clock.now_epoch + ${writeAllowanceSeconds}
+              OR started_at > clock.now_epoch + ${writeAllowanceSeconds}
+              OR updated_at > clock.now_epoch + ${writeAllowanceSeconds}
+              OR next_run_at > clock.now_epoch + CASE
+                WHEN job_kind = 'catchup' THEN ${grace}
+                WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ${grace}
+                ELSE greatest(interval_seconds, 3600) + ${grace}
+              END
+            THEN least(next_run_at, clock.now_epoch)
+            ELSE next_run_at
+          END,
+          lease_owner = CASE WHEN lease_expires_at > clock.now_epoch + ${grace} THEN NULL ELSE lease_owner END,
+          lease_expires_at = CASE WHEN lease_expires_at > clock.now_epoch + ${grace} THEN NULL ELSE lease_expires_at END,
+          updated_at = clock.now_epoch
+      FROM clock
+      WHERE account_id = ${accountId}
+        AND status IN ('queued', 'running', 'canceling')
+        AND (
+          created_at > clock.now_epoch + ${writeAllowanceSeconds}
+          OR started_at > clock.now_epoch + ${writeAllowanceSeconds}
+          OR updated_at > clock.now_epoch + ${writeAllowanceSeconds}
+          OR next_run_at > clock.now_epoch + CASE
+            WHEN job_kind = 'catchup' THEN ${grace}
+            WHEN job_kind IN ('manual', 'initial-backfill', 'backfill') THEN greatest(interval_seconds, 1) + ${grace}
+            ELSE greatest(interval_seconds, 3600) + ${grace}
+          END
+          OR lease_expires_at > clock.now_epoch + ${grace}
+        )
       RETURNING id
     `);
     const ids = result.rows.map((row) => Number((row as { id?: number }).id)).filter((id) => Number.isFinite(id));

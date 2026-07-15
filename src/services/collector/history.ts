@@ -125,6 +125,20 @@ export async function sweepDurationExpiredJobs(
   return expired;
 }
 
+/** Repair active jobs stamped under a wrong host clock; publishes each repaired job. */
+export async function sweepClockSkewedJobs(
+  db: Pick<ChatDatabase, 'groups'>,
+  publisher: EventPublisher,
+  accountId: string,
+  now?: number,
+): Promise<HistoryJobRecord[]> {
+  const repaired = await db.groups.reconcileClockSkewedHistoryJobs(accountId, now);
+  for (const job of repaired) {
+    await publishHistoryJobUpdate(publisher, job);
+  }
+  return repaired;
+}
+
 async function publishHistoryJobUpdate(publisher: EventPublisher, job: HistoryJobRecord): Promise<void> {
   await publisher.publishHistoryJobUpdated({
     type: 'history-job-updated',

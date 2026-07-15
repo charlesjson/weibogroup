@@ -1,7 +1,156 @@
+# Feature: show each group's earliest database message in account management
+
+**Date:** 2026-07-12
+
+## Goal
+
+In the account-management group list, show the timestamp of the earliest
+non-deleted message currently stored for every group, alongside the existing
+message count/latest timestamp.
+
+## Background
+
+- `src/db/repo/groups.ts:98-133` already returns `firstMessageTime` from
+  `min(messages.message_time)` and excludes soft-deleted rows in the join.
+- `src/viewer/routes/v1.ts:159-168` already exposes that row through
+  `GET /api/v1/groups`; no new query or endpoint is needed.
+- `src/types.ts:78-86` omits `firstMessageTime` from the shared `ApiGroup` wire
+  type, while `frontend/src/admin/AccountGroupList.vue:36` currently renders
+  only count and latest time.
+
+## Steps
+
+1. [x] Add `firstMessageTime` to the shared group API type.
+2. [x] Assert the v1 groups response includes both coverage boundaries.
+3. [x] Add localized account-management coverage text for earliest/latest.
+4. [x] Render it for every group; empty groups use the existing unknown-time
+   formatter behavior.
+5. [x] Run focused API test, typecheck, frontend build, full tests, review, and
+   commit the completed change.
+
+## Guardrails
+
+- Reuse the existing aggregate; do not add per-group queries.
+- Keep the ordinary viewer group column unchanged—the request is specifically
+  for account management.
+- No new frontend test framework solely for one text binding; the correct seams
+  are the API boundary assertion plus strict Vue/TypeScript compilation.
+
+---
+
 # Fix: Chrome profile lock deadlock after container recreate
 
 **Date:** 2026-07-10 · **Branch:** `dev`
 (Prior v1-API-review plan archived at `scratchpad/task.v1-api-review.bak.md`.)
+
+---
+
+# Audit: earlier daytime collection gaps resembling suspend/resume
+
+**Date:** 2026-07-12
+
+## Goal
+
+Inspect earlier dates for suspicious daytime message discontinuities (especially
+days whose visible messages appear to stop around 09:00 or 10:00), correlate
+them with collector log freezes/restarts and durable catch-up history, and
+recover any still-open omissions.
+
+## Steps
+
+1. [ ] Inventory per-group/per-day message counts and first/last timestamps.
+2. [ ] List large daytime gaps with adjacent message IDs and ingest sources.
+3. [ ] Correlate candidates with collector log discontinuities, crawl sessions,
+   catch-up jobs, and current open-gap state.
+4. [ ] For ambiguous candidates, verify against the upstream history walk rather
+   than assuming that quiet chat time means missing data.
+5. [ ] Queue/recover confirmed omissions and report exact dates/counts.
+
+## Guardrails / verification
+
+- Distinguish message timestamp from database insertion timestamp.
+- A time gap alone is not proof of missing messages; require upstream pagination
+  continuity or a durable session/job boundary.
+- Do not disturb the currently healthy collector/account lease.
+
+---
+
+# Fix: host suspend/resume leaves an unfilled latest-message gap
+
+**Date:** 2026-07-12 · **Branch:** `dev`
+
+## Goal
+
+When the laptop/Docker VM is suspended long enough for more than one Weibo API
+page of messages to arrive, detect the resume and durably queue a catch-up walk
+instead of keeping only the newest page. Recover the already-missing 2026-07-12
+messages as part of verification.
+
+## Observed production evidence
+
+- `logs/collector/collector.log:87997` jumps from `2026-07-11T19:10:32.499Z`
+  (2026-07-12 03:10:32 Asia/Taipei) to `2026-07-12T04:25:17.570Z`
+  (12:25:17), a 33,285-second process freeze with no collector restart.
+- PostgreSQL has `茧房建筑师协会` message `5319678068261855` at 02:12:29,
+  then `5319822734789643` at 11:47:20. The resume poll inserted exactly its
+  newest 20-message page at 12:25:38.
+- The newest `crawl_sessions` row for that group is session 330 created at
+  01:52:55. No resume session or catch-up job exists after the freeze.
+- `src/services/collector-service.ts:166-187` uses monotonic deadlines for the
+  fallback timer, but a due fallback calls only `scheduler.triggerAll()`.
+- `src/services/collector/latest-scheduler.ts:50-74` routes `triggerAll()` to
+  `pollLatest()`, which always requests `max_mid=0` once.
+- `src/services/collector/history.ts:45-100` is the only path that snapshots a
+  new crawl session, compares adjacent boundaries, and enqueues catch-up jobs;
+  today it is called only from the account startup pass.
+
+## Feedback loop / regression seam
+
+- Add a deterministic in-memory DB test which creates a pre-suspend session,
+  feeds a full newer page whose oldest ID is still newer than the prior session
+  boundary, runs the resume recovery pass, and asserts that a catch-up job is
+  queued from the new page's oldest ID toward the prior session's newest ID.
+- Command: `node --import tsx --test --test-concurrency=1
+  src/services/collector-service.test.ts`.
+
+## Implementation steps
+
+1. [x] Add and run the red regression test for a >20-message suspend gap.
+2. [x] Add a suspend detector based on the difference between wall-clock and
+   monotonic elapsed time, so ordinary delayed loop ticks do not create a crawl
+   session every poll.
+3. [x] On detected resume, run the existing atomic session snapshot + gap queue
+   path for every tracked group before normal fallback polling resumes.
+4. [x] Keep resume recovery best-effort per group/account; structured logs must
+   show detection, session/job creation, and failures without killing workers.
+5. [x] Run focused tests, full `npm test`, typecheck, and `git diff --check`.
+6. [x] Rebuild/restart the collector if needed, trigger a one-time recovery
+   snapshot for the live gap, and verify DB continuity/catch-up completion.
+
+## Design decisions and guardrails
+
+- Reuse `initSessionAndQueueGapFills`; do not introduce a second pagination or
+  gap algorithm.
+- A wall-clock-only timer is insufficient because normal event-loop work can be
+  delayed. Compare wall and monotonic elapsed time and require a conservative
+  suspend threshold.
+- Startup behavior, normal realtime/fallback alert semantics, account leases,
+  API governor, idempotent persistence, and per-page history pacing remain
+  unchanged.
+- Catch-up remains durable and restart-safe through `history_jobs`; no unbounded
+  synchronous crawl in the wake handler.
+
+## Verification
+
+- [x] Red test failed on the exact missing catch-up symptom before the fix
+  (`sessions.length`: expected 2, actual 1).
+- [x] Same test passes after the fix and validates job cursor/target.
+- [x] Existing collector/history/scheduler suites pass.
+- [x] Full suite passes (400/400), typecheck passes, `git diff --check` clean.
+- [x] Live catch-up job 358 succeeded at 13:00:54 (`target-reached`, 7 pages,
+  140 fetched/saved); 114 previously absent rows from 03:31:13 through 11:47:07
+  were inserted, directly adjoining the former 11:47:20 boundary. Session 333
+  is sealed and the group has zero open gaps.
 
 ## Goal
 Collector account workers crash-loop on launch with
@@ -238,6 +387,214 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
 
 ---
 
+# Admin UI: unify and improve all form experiences
+
+**Date:** 2026-07-12 · **Source:** user request — “优化一下后端的各个表单”
+
+## Goal and background
+
+The management UI currently implements each form/filter bar independently. As
+a result, controls have inconsistent heights, focus/disabled states and mobile
+layouts; several filter selects have no accessible label; action buttons inside
+form-like groups do not declare their type; and data-entry flows such as export,
+word-cloud generation, account onboarding and history backfill do not use native
+form submission semantics. Representative seams are `ExportPanel.vue:47-104`,
+`WordCloud.vue:75-98`, `jobs/BackfillForm.vue:72-106`, and
+`AdminApp.vue:344-359`.
+
+## Implementation steps
+
+1. [x] Add a shared admin form design layer in `frontend/src/style.css`: field
+   labels, 40px controls, segmented choices, primary/secondary buttons,
+   disabled/invalid/focus states, feedback regions, and responsive form grids.
+2. [x] Convert the account login/settings and onboarding flows to semantic
+   `<form>` submission, complete input metadata (`autocomplete`, `inputmode`,
+   bounds), explicit button types, and accessible live error/status feedback.
+3. [x] Rework export and word-cloud forms into labeled responsive cards; add
+   date-range validation, keyboard submission, deterministic feedback tone,
+   and retain all current API/download behavior.
+4. [x] Rework the backfill form into a responsive labeled grid with native
+   numeric validity, explicit loading/feedback state, and unchanged job payload.
+5. [x] Normalize analytics, users and job filter bars with shared controls,
+   field labels/ARIA names, segmented-group semantics and mobile wrapping.
+6. [x] Add/adjust frontend E2E coverage for keyboard form submission and invalid
+   date-range prevention; preserve existing selectors where practical.
+7. [x] Run frontend typecheck, targeted admin Playwright tests, full typecheck,
+   then the complete test suite. Review the diff for visual/accessibility
+   regressions before committing only the form-related files.
+
+## Design decisions and guardrails
+
+- “后端” is interpreted as the existing management/admin UI (`/admin.html`),
+  not server-side database schemas.
+- Use native HTML form validation and semantics rather than adding a form
+  library or changing backend APIs.
+- Preserve every current API payload, query parameter, tab route and E2E-facing
+  user-visible label.
+- Keep the Reading Room theme tokens and dark-mode behavior; shared styles use
+  only existing `--color-*`, radius and font tokens.
+- Do not touch the unrelated in-progress collector/history changes already in
+  the working tree.
+
+## Verification
+
+- [x] `npm run typecheck`
+- [x] `npx playwright test frontend/e2e/admin-core.spec.ts frontend/e2e/notify-center.spec.ts frontend/e2e/admin-operations.spec.ts --grep-invert 'keyword alerts|Telegram bot'` — 25 passed. The two excluded legacy tests target tabs/components removed before this change (`关键词提醒` / `Telegram 配置`); running the unfiltered pair produces only those two pre-existing navigation timeouts.
+- [x] `npm test` — 400 passed / 0 failed.
+- [x] `npm run build`
+- [x] `git diff --check`
+- [x] Two-axis review completed. Fixed the reviewers' concrete findings:
+  numeric notification limits are normalized before payload construction;
+  export feedback clears on edits; notification dialogs now submit through
+  native forms; onboarding inputs carry native bounds/patterns; account saves
+  report success/failure in a local live region. The remaining low-severity
+  period-switch markup duplication is backed by the shared form CSS and can be
+  extracted if a third analytics period control is introduced.
+
+---
+
+# Notification center: redesign entity forms and lists
+
+**Date:** 2026-07-12 · **Source:** user feedback — the Channels, Push targets,
+Whitelist and Monitor rules sections look visually poor.
+
+## Goal and diagnosis
+
+The four notification-management sections currently render domain entities as
+raw dot-separated sentences or oversized pill chips (`NotifyPhase1.vue:746-871`).
+Actions have equal visual weight, fields lack hierarchy, and the two-column
+`editor-grid` wastes horizontal space on a repeated section label. The result
+looks like debug output rather than an operator console even though the modal
+forms themselves now use consistent controls.
+
+## Implementation steps
+
+1. [x] Replace each repeated `editor-grid` wrapper with a full-width section
+   shell: title/count/description on the left and primary actions on the right.
+2. [x] Render channels as responsive entity cards with identity, platform,
+   state badge, masked token, optional metadata, test feedback and grouped
+   secondary/destructive actions.
+3. [x] Render push targets and whitelist grants as structured list rows with
+   an avatar/icon block, primary/secondary metadata, state badge and compact
+   action groups; split auth codes and grants into clearly titled subsections.
+4. [x] Render monitor rules as readable cards with selection, name/status,
+   target, hit count, keyword/source chips, and a distinct batch-action bar.
+5. [x] Add bilingual copy for section descriptions, counts and metadata labels;
+   keep every API call, confirmation and existing E2E locator usable.
+6. [x] Add responsive rules for desktop/tablet/mobile and verify dark-theme
+   tokens, keyboard focus, typecheck, notification-center E2E, build and diff.
+
+## Guardrails
+
+- This is a presentation/information-architecture change; mutation behavior,
+  payloads and authorization remain unchanged.
+- Primary creation actions are visually prominent; delete/revoke actions are
+  visually destructive but do not bypass existing confirmation dialogs.
+- Do not touch the unrelated collector/history work already in the tree.
+
+## Verification
+
+- [x] `npm run typecheck`
+- [x] `npx playwright test frontend/e2e/notify-center.spec.ts` — 17 passed.
+- [x] `npm run build`
+- [x] `npm test` — 400 passed / 0 failed.
+- [x] `git diff --check`
+- [x] Visual inspection at 1440×1000 for all four sections. Two-axis review
+  findings resolved: semantic channel-test tones, scoped batch selection,
+  contextual action labels, decorative avatars, localized metadata, auth-code
+  empty state, pluralized English counts and 44px mobile action targets.
+
+# Task: verify crawl completeness for 茧房建筑师协会 (2026-06-05 → 2026-07-13)
+
+**Date:** 2026-07-13
+
+## Goal
+
+Confirm no messages were missed by the crawler for group 茧房建筑师协会
+(account 8014516591) between 2026-06-05 and now.
+
+## Background
+
+- `src/tools/verify-range-cookies.ts` walks the Weibo API page-by-page via the
+  cookie gateway and diffs message IDs against the DB; writes
+  `verify-range-<from>-<to>.json`.
+- `verify-range-2026-06-26-2026-07-10.json` already covers 06-26 → 07-10
+  (checked 07-10 16:33, missing=0), so only 06-05→06-25 and 07-10→07-13 need
+  walking.
+- The tool requires the per-account lease (`default` for 8014516591), which the
+  running collector holds continuously (`collector-service.ts:111`), so the
+  collector container must be paused for the run.
+- DB-side daily counts show no empty days in the whole range (283–1353 msg/day).
+
+## Steps
+
+1. [x] Stop `weibogroup-collector-1`; wait for lease release (second
+   attempt — first failed on a stale cookie snapshot; collector restart
+   re-synced cookies).
+2. [x] Verify 2026-07-10 → 2026-07-13 — 47 pages, 2315 msgs, 0 missing.
+3. [x] Verify 2026-06-05 → 2026-06-25 — first attempt crashed ~page 50+ on a
+   transient TLS ECONNRESET after clearing Jun 23 13:50 → Jun 25 (0 missing);
+   added transient-error retry with backoff to the tool
+   (`queryPageWithRetry`, verify-range-cookies.ts), then resumed the
+   remainder as 2026-06-05 → "2026-06-23 13:50" using the new datetime
+   boundaries.
+4. [x] Restart `weibogroup-collector-1` regardless of outcome.
+5. [x] Report findings: **131 missing messages, all on 2026-06-05 evening**
+   (20:27–20:57 ×36, 21:50–22:47 ×95; predates the 07-10 clock-skew fix).
+   Every other day June 5 → July 13 verified clean (0 missing across ~32k
+   API messages). Recovered via manual history job 410 (cursor at first
+   post-gap message, 8×50 pages); all 131 IDs confirmed present in DB.
+
+## Guardrails
+
+- Use the cookie-gateway tool (holds lease, 6–18s page pacing) — not the
+  browser-profile `verify-range.ts`, which would fight the collector profile.
+- Collector restart must happen even if verification errors (script `trap`).
+
+# Feature: time-of-day precision for verify-range-cookies
+
+**Date:** 2026-07-13
+
+## Goal
+
+Allow verifying crawl completeness for a sub-day window (e.g. 12:00–13:00),
+because suspected gaps are often narrower than a day and walking whole days
+costs hundreds of human-paced API pages.
+
+## Background
+
+- `src/tools/verify-range-cookies.ts:105-106` resolves `--from`/`--to` via
+  `dayStartEpoch`/`dayEndEpoch` (`src/time.ts:60-67`), which only accept
+  `YYYY-MM-DD` and pin boundaries to 00:00:00 / 23:59:59.
+- The API walk itself (`selectVerificationStartCursor` + backward paging) is
+  already boundary-agnostic — it works off epoch seconds, so only argument
+  parsing and the output filename need to change.
+- `src/viewer/routes/v1.ts` also uses the day helpers; their signatures and
+  semantics must not change.
+
+## Steps
+
+1. [x] Add `rangeBoundaryEpoch(input, boundary, timeZone)` to `src/time.ts`
+   accepting `YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm`, and
+   `YYYY-MM-DD HH:mm:ss`; omitted fields expand to the widest range
+   (start→minimum, end→maximum), matching existing day semantics.
+   Refactor `zonedDayEpoch` onto the same wall-clock→epoch core.
+2. [x] Use it in `verify-range-cookies.ts`; sanitize datetimes in the output
+   filename (`2026-06-15T1200`) so date-only runs keep their old filenames.
+3. [x] Unit tests: new `src/time.test.ts` for the parser (expansion, T/space
+   separators, invalid inputs, DST-free Asia/Shanghai wall-clock math) and the
+   day-helper equivalence.
+4. [x] Typecheck (backend clean) + full test run (407 pass, 0 fail).
+
+## Guardrails
+
+- No behavior change for date-only invocations (filenames included).
+- Reject malformed/out-of-range times (25:00, 12:60) with the existing
+  "Invalid date range" error path.
+- Do not touch the legacy browser-profile `verify-range.ts`.
+
+---
+
 # Fix: recover from inconclusive auth probes and expose paused history jobs
 
 **Date:** 2026-07-13 · **Source:** live incident for 茧房建筑师协会 / job 407
@@ -246,47 +603,58 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
 
 The account stopped ingesting after `src/services/collector/governor.ts:172-183`
 treated an inconclusive `queryPrimaryInfo` failure as a confirmed login loss;
-the old boolean probe transition then latched the account in `needs-login` even
-though restarting the same browser profile recovered without new credentials.
-Separately, `/api/admin/history-jobs` at `src/viewer/routes/admin.ts:114-130`
-returned the durable job status verbatim, so
-`frontend/src/admin/jobs/JobsTable.vue:26-62` displayed `running` and kept the
-duration clock advancing after the collector heartbeat went stale.
+`recordProbeResult(false)` at `governor.ts:248-262` then latched the account in
+`needs-login` even though restarting the same browser profile recovered without
+new credentials. Separately, `/api/admin/history-jobs` at
+`src/viewer/routes/admin.ts:114-130` returns the durable job status verbatim, so
+`frontend/src/admin/jobs/JobsTable.vue:26-62` displays `running` and keeps the
+duration clock advancing after the collector heartbeat has gone stale.
 
 ## Implementation steps
 
-1. [x] Add governor regression coverage proving malformed/timeout/HTTP/unknown
-   probe failures are inconclusive and transient, keep the account degraded but
-   acquisition-capable, and retain explicit auth/risk-control behavior.
-2. [x] Split probe transitions into explicitly named success and confirmed-auth
-   paths; inconclusive failures enter cautious half-open recovery while explicit
-   risk-control remains breaker-protected.
-3. [x] Add admin history-jobs route coverage for stale and missing worker
-   heartbeats, deriving a paused runtime status without mutating durable state.
-4. [x] Render paused jobs with a localized badge and freeze displayed elapsed
-   time at the last job update while preserving polling and cancellation.
-5. [x] Share worker-health mapping and typed history-job runtime statuses,
-   document the fixes in `CHANGELOG.md`, review, verify, and commit.
+1. [x] Add a governor regression test proving malformed/timeout probe failures
+   are inconclusive, keep the account degraded but acquisition-capable, and do
+   not enter `needs-login`; retain confirmed-auth behavior.
+2. [x] Change probe failure handling so only explicit auth failures latch
+   `needs-login`; transient/malformed/HTTP failures enter a cautious half-open
+   recovery state, while explicit risk-control remains breaker-protected.
+3. [x] Add an admin history-jobs route regression test for a stale worker
+   heartbeat and expose a derived paused runtime status without mutating the
+   durable job state.
+4. [x] Render paused jobs with a dedicated localized badge and freeze their
+   displayed elapsed time at the last job update; keep polling and cancellation
+   behavior intact so a resumed collector is reflected automatically.
+5. [x] Document both fixes in `CHANGELOG.md`, run targeted tests/typecheck/full
+   tests, perform the required two-axis review, and commit only this task's
+   hunks/files.
 
 ## Design decisions and guardrails
 
-- A malformed/timeout/HTTP/unknown probe is inconclusive, not proof that
-  credentials are invalid. Ordinary session-bearing requests retain their
-  existing fail-safe malformed classification.
+- A malformed/timeout probe is evidence that the probe is inconclusive, not
+  evidence that credentials are invalid. Ordinary session-bearing requests
+  still retain their existing fail-safe malformed classification.
 - `history_jobs.status` remains the durable scheduler state. The API adds a
-  presentation-only runtime status based on the account worker heartbeat.
+  derived runtime presentation state based on the account's worker heartbeat;
+  it does not rewrite jobs merely because a worker is temporarily offline.
 - Heartbeat freshness uses the same 90-second threshold as crawler health.
-- Preserve all unrelated dirty-worktree changes and deploy from a clean export
-  of the committed revision so unfinished work is not included in images.
+- Preserve all unrelated dirty-worktree changes, including the active
+  `verify-range-cookies` run; do not restart collector until that lease-owning
+  verification process finishes.
 
 ## Verification
 
-- [x] Governor red/green regression tests, including transient counters.
-- [x] Stale/missing-heartbeat API tests and paused-job Playwright coverage.
+- [x] Governor targeted test red then green.
+- [x] Admin history-jobs API and frontend jobs-table targeted tests red then green.
 - [x] `npm run typecheck`.
 - [x] `npm test` — 416 passed / 0 failed.
+- [x] Relevant Playwright test.
 - [x] `npm run build`.
-- [x] `git diff --check` and two-axis review; all concrete findings resolved.
+- [x] `git diff --check` and two-axis code review. Review findings resolved:
+  probe-specific transient counters cover malformed/timeout/HTTP/unknown;
+  missing-heartbeat behavior is tested; probe transitions are explicitly named;
+  worker-health mapping and runtime-status types are shared.
+
+---
 
 # Fix: classify FID assets correctly and remove untyped escape hatches
 
@@ -339,6 +707,98 @@ with concrete SDK/domain types or `unknown` plus narrowing.
 - [x] Live collector smoke: realtime subscriptions and latest polls active,
   top-level FID enrichment successful, repair command successful, zero FID
   failures and zero pg overlap warnings.
+
+# Fix: host clock rollback wedges collector and strands stale jobs (415/418/419)
+
+**Date:** 2026-07-15 · **Branch:** `dev`
+Source: `docs/bug-2026-07-15-rtc-clock-rollback-stale-jobs.md` (RTC contained local
+time, kernel read it as UTC, NTP stepped the clock back 8h at 08:07:51 UTC).
+
+## Goal
+
+Make the collector resilient to a large backward wall-clock step and durably
+repair the contaminated `history_jobs` rows, then recover the live stack
+(jobs 415/418/419 are still stale and both account workers are wedged now).
+
+## Live diagnosis (confirmed against the running stack)
+
+- `governor.ts:52` clocks the governor with `Date.now()`; `refill()`
+  (`governor.ts:388-394`) clamps negative elapsed to 0 **without re-anchoring
+  `lastRefillAt`**, so after the rollback the token bucket refills nothing for
+  ~8h and `acquire()` (`governor.ts:148-155`) spins in short sleeps forever.
+  Both account-worker loops are wedged inside that spin: worker heartbeats and
+  account-lease renewals stopped at the rollback second (DB deltas ~+27.6ks),
+  while browser-push realtime events (separate path) keep flowing.
+- Job 419: `running`, lease expired, future `next_run_at` (+114ks). The
+  suspicious-future reclaim in `claimDueHistoryJob` (`groups.ts:592-599`)
+  requires `lease_owner IS NULL`, so this shape is unreclaimable until
+  `next_run_at` passes (~31h).
+- Jobs 415/418: future `created_at`/`started_at`/`updated_at`/`next_run_at`
+  persisted from DB `now()` while the whole host clock was wrong. The 07-10
+  fix (DB time as source of truth) cannot help when PostgreSQL itself is wrong;
+  nothing repairs the rows afterward.
+
+## Implementation steps
+
+1. [x] Governor: default clock uses `performance.now()` (monotonic; immune to
+   wall steps in both directions). Harden `refill()` to re-anchor
+   `lastRefillAt` and clamp `cooldownUntil`/`rateLimitUntil`/`degradedUntil`
+   when an (injected) clock steps backward. Regression test with a
+   backward-stepping ManualClock proving `acquire()` still refills.
+2. [x] `claimDueHistoryJob`: widen the suspicious-future reclaim to accept
+   running jobs whose lease has **expired** (not only `lease_owner IS NULL`).
+   Regression test constructing the job-419 shape via a 1s lease.
+3. [x] New repo method `reconcileClockSkewedHistoryJobs(accountId, now?)`:
+   one UPDATE over active jobs that clamps impossible-future
+   `created_at`/`started_at`/`updated_at` to now, clamps `next_run_at` to now
+   for contaminated rows or rows beyond the kind-specific legitimate horizon
+   (mirrors the claim thresholds), and clears far-future leases. Wrapper
+   `sweepClockSkewedJobs` in `history.ts` publishes repaired jobs; called from
+   the 30s heartbeat-cadence maintenance block (breaker-independent), same as
+   the duration sweeper.
+4. [x] Backward-step observability: log a warning from the account maintenance
+   pass when wall time steps backward across a tick (mirror of the existing
+   suspend detector; no recovery action — the reconciler handles durable
+   repair and message continuity is unaffected by a backward step).
+5. [x] Tests: governor rollback test; repo tests for the expired-lease reclaim
+   and the reconciler (contaminated rows repaired; legitimate future schedules
+   untouched); full `npm test` + `npm run typecheck`.
+6. [x] Deploy: rebuild collector image, restart the wedged collector. Verify
+   live: fresh heartbeats/lease renewals, jobs 415/418/419 repaired and
+   claimable, catch-up 418 resumes from its stored cursor (180 saved messages
+   preserved), audit query returns no active row beyond its legitimate
+   schedule, open sessions eventually sealed.
+7. [x] Record the resolution in the bug doc; commit only this task's hunks
+   (the finished 07-12 suspend/resume WIP was committed first as its own
+   commit, since this fix's rollback logging builds on its clock sampling).
+
+## Design decisions and guardrails
+
+- The governor is in-memory, relative-time state — a monotonic clock is the
+  correct source; no durable timestamps flow out of it.
+- Do NOT add an application NTP client (07-10 decision stands); host-level
+  RTC/NTP hygiene is documented in the bug doc as ops work.
+- The reconciler treats `created_at`/`started_at`/`updated_at` in the future
+  (beyond a 60s allowance) as proof of clock contamination and clamps
+  `next_run_at` too; otherwise `next_run_at` is only clamped beyond the same
+  kind-specific horizon `claimDueHistoryJob` uses, so legitimate periodic
+  schedules (e.g. profile-sync +24h) are never touched.
+- Preserve unrelated dirty-worktree changes (suspend/resume WIP, .dockerignore).
+
+## Verification
+
+- [x] Red→green regression tests: both governor rollback tests fail against the
+  old `refill()` (verified by temporary revert) and pass with the fix; new repo
+  tests pass; full suite 425/425, typecheck clean.
+- [x] Live recovery: after rebuild+restart the new workers stole the stale
+  future account leases; the clock-skew sweep repaired 415/418/419 within one
+  30s cadence; catch-up 418 resumed from its cursor (180 preserved → 300 saved,
+  `target-reached`); startup catch-up 420 sealed the wedged window (380 saved,
+  `target-reached`); profile-syncs 415/419 completed and re-queued daily
+  successors 421/422; heartbeats/leases fresh; audit query shows only
+  legitimate +24h schedules; zero open crawl-session gaps.
+
+---
 
 # Follow-up: close inferred `any` gaps at typed boundaries
 
