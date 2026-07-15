@@ -183,6 +183,13 @@
       "when": 1790301300000,
       "tag": "0025_remove_nested_fid_assets",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1790301400000,
+      "tag": "0026_catchup_integrity",
+      "breakpoints": true
     }
   ]
 }

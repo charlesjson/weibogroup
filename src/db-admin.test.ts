@@ -279,6 +279,19 @@ describe('getKeywordTimeSeries', () => {
 // ---------------------------------------------------------------------------
 
 describe('listHistoryJobsAdmin', () => {
+  async function failJob(db: ChatDatabase, accountId: string, jobId: number, error: string): Promise<void> {
+    const owner = `admin-test#${jobId}`;
+    const claimed = await db.groups.claimDueHistoryJob(accountId, owner);
+    assert.equal(claimed?.id, jobId);
+    assert.ok(claimed);
+    await db.groups.failHistoryJob(
+      jobId,
+      error,
+      {},
+      { owner, claimGeneration: claimed.claimGeneration },
+    );
+  }
+
   test('returns empty result when no jobs exist', async () => {
     const db = await makeDb();
     const { jobs, total } = await db.groups.listHistoryJobsAdmin({});
@@ -292,7 +305,7 @@ describe('listHistoryJobsAdmin', () => {
     await seedAccount(db, 'acc1'); await seedGroup(db, 'acc1', 'g1');
     await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.failHistoryJob(j1.id, 'error!');
+    await failJob(db, 'acc1', j1.id, 'error!');
     await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
 
     const { jobs, total } = await db.groups.listHistoryJobsAdmin({});
@@ -307,7 +320,7 @@ describe('listHistoryJobsAdmin', () => {
     await seedAccount(db, 'acc2'); await seedGroup(db, 'acc2', 'g2');
     await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
     const j2 = await db.groups.enqueueHistoryJob('acc2', 'g2', 20);
-    await db.groups.failHistoryJob(j2.id, 'err');
+    await failJob(db, 'acc2', j2.id, 'err');
 
     const { jobs, total } = await db.groups.listHistoryJobsAdmin({ accountId: 'acc1' });
     assert.equal(total, 1);
@@ -319,7 +332,7 @@ describe('listHistoryJobsAdmin', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.failHistoryJob(j1.id, 'bad');
+    await failJob(db, 'acc1', j1.id, 'bad');
 
     // now enqueue another (g1 is free again)
     await seedGroup(db, 'acc1', 'g2', 'Group2');
@@ -341,7 +354,7 @@ describe('listHistoryJobsAdmin', () => {
     for (let i = 1; i <= 5; i++) {
       await seedGroup(db, 'acc1', `g${i}`, `Group${i}`);
       const j = await db.groups.enqueueHistoryJob('acc1', `g${i}`, 20);
-      await db.groups.failHistoryJob(j.id, 'done'); // complete so next enqueue works
+      await failJob(db, 'acc1', j.id, 'done'); // complete so next enqueue works
     }
 
     const page1 = await db.groups.listHistoryJobsAdmin({ limit: 2, offset: 0 });
@@ -378,7 +391,7 @@ describe('listHistoryJobsAdmin', () => {
     await seedAccount(db);
     await seedGroup(db, 'acc1', 'g1'); await seedGroup(db, 'acc1', 'g2', 'G2');
     const j1 = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
-    await db.groups.failHistoryJob(j1.id, 'done');
+    await failJob(db, 'acc1', j1.id, 'done');
     const j2 = await db.groups.enqueueHistoryJob('acc1', 'g2', 20);
 
     const { jobs } = await db.groups.listHistoryJobsAdmin({});

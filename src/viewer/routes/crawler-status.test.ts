@@ -72,9 +72,17 @@ describe('crawler status and health routes', () => {
         requestsLastMin: 7,
         countersJson: { job: { ok: 1 }, command: { ok: 1 } },
       });
-      await db.groups.enqueueHistoryJob('acc-status', 'grp-active', 20, 1);
       const failed = await db.groups.enqueueHistoryJob('acc-status', 'grp-failed', 20, 1);
-      await db.groups.failHistoryJob(failed.id, 'test failure');
+      const failedClaim = await db.groups.claimDueHistoryJob('acc-status', 'crawler-status-test');
+      assert.equal(failedClaim?.id, failed.id);
+      assert.ok(failedClaim);
+      await db.groups.failHistoryJob(
+        failed.id,
+        'test failure',
+        {},
+        { owner: 'crawler-status-test', claimGeneration: failedClaim.claimGeneration },
+      );
+      await db.groups.enqueueHistoryJob('acc-status', 'grp-active', 20, 1);
       await db.commands.enqueueCommand({ accountId: 'acc-status', groupId: 'grp-active', kind: 'fetch-older' });
 
       registerAdminAuthHook(app, config);

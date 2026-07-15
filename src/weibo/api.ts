@@ -257,8 +257,8 @@ export interface GroupMembersResult {
   allUids: string[];
 }
 
-export async function queryGroupMembers(page: Page, groupId: string): Promise<GroupMembersResult> {
-  const result = await fetchJsonInPage<unknown>(page, queryGroupMembersUrl(groupId).toString());
+export async function queryGroupMembers(page: Page, groupId: string, timeoutMs?: number): Promise<GroupMembersResult> {
+  const result = await fetchJsonInPage<unknown>(page, queryGroupMembersUrl(groupId).toString(), timeoutMs);
   const data = isRecord(result) ? result : {};
   // Response may wrap in a 'group' key or be flat
   const group = isRecord(data.group) ? data.group : data;

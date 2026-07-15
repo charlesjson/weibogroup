@@ -174,6 +174,11 @@ export const historyJobs = pgTable(
     // Crash recovery = lease expiry; no bulk status reset needed.
     leaseOwner: text('lease_owner'),
     leaseExpiresAt: integer('lease_expires_at'),
+    // Fencing token: bumped on every claim. A stale worker whose lease expired and
+    // was re-claimed by another worker carries an older generation, so its terminal
+    // transition (complete/fail/cancel/progress) is rejected instead of clobbering
+    // the new owner's state (bug-2026-07-15 defect 2).
+    claimGeneration: integer('claim_generation').notNull().default(0),
     nextRunAt: integer('next_run_at').notNull().default(0),
     attempts: integer('attempts').notNull().default(0),
     pagesDone: integer('pages_done').notNull().default(0),
@@ -255,7 +260,10 @@ export const crawlSessions = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
-    index('idx_crawl_sessions_account_group').on(t.accountId, t.groupId, t.createdAt),
+    // Authoritative chronological order = the monotonic insert sequence (id), which
+    // survives a backward host-clock step that a created_at ordering does not
+    // (bug-2026-07-15 defect 1). created_at is display/audit metadata only.
+    index('idx_crawl_sessions_account_group_id').on(t.accountId, t.groupId, t.id),
   ],
 );
 

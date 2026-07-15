@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-15]
+
+### Fixed
+
+- **Catch-up gaps are now lease-fenced and continuously recoverable.** Crawl
+  sessions use monotonic ID order, every claimed job mutation carries an owner +
+  generation fence, and target completion seals its gap in the same transaction.
+  Empty or stalled upstream history is reported as `source-exhausted` instead of
+  false success; partial cursors are preserved and open gaps are requeued with
+  bounded backoff.
+- **Profile work can no longer starve collector liveness.** Profile sync is split
+  into resumable small batches with fetch/navigation deadlines and cancellation
+  checks. Heartbeats, account-lease renewal, clock/duration repair and gap
+  reconciliation now run in an independent watchdog, while long polling outages
+  create a recovery-session boundary for multi-page catch-up.
+
 ## [2026-07-13]
 
 ### Fixed

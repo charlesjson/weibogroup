@@ -12,6 +12,8 @@ import type { FidWorkQueue } from './fid-queue.js';
 import type { AccountSessionGovernor } from './governor.js';
 import { persistMessagesAtomically, publishLatestUpdate, type IngestSource } from './messages.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
+import type { HistoryJobFence } from '../../db/repo/groups.js';
+import { isRecord } from '../../utils/helpers.js';
 
 /** How long one claimed page may take before another worker may reclaim the job. */
 const HISTORY_JOB_LEASE_SECONDS = Number(process.env.HISTORY_JOB_LEASE_SEC || 120);
@@ -24,6 +26,51 @@ const SESSION_FAILURE_COOLDOWN_SECONDS = Number(process.env.WEIBO_SESSION_FAILUR
 type HistoryDb = Pick<ChatDatabase, 'groups' | 'messages' | 'alerts' | 'withTransaction'>;
 
 const DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
+
+/** How soon a resumable profile-sync continues its next batch (well under the lease TTL). */
+const PROFILE_SYNC_BATCH_DELAY_SECONDS = Number(process.env.PROFILE_SYNC_BATCH_DELAY_SEC || 3);
+
+/** Longest a starved open gap waits before the reconciler requeues it again. */
+const GAP_REQUEUE_MAX_DELAY_SECONDS = 6 * 60 * 60;
+/** First requeue delay for a freshly-terminated catch-up; doubles per prior terminal job. */
+const GAP_REQUEUE_BASE_DELAY_SECONDS = 30;
+
+/** Phases of a resumable profile-sync job (defect 4: bounded, cancelable quanta). */
+export type ProfileSyncPhase = 'members' | 'scrape';
+export interface ProfileSyncProgress {
+  phase: ProfileSyncPhase;
+  uids: string[];
+  index: number;
+}
+export interface ProfileSyncBatchOutcome {
+  /** True when the whole group is synced; the job then completes + re-queues periodically. */
+  done: boolean;
+  /** Persisted so the next quantum resumes exactly where this one stopped. */
+  next?: ProfileSyncProgress;
+  /** The handler observed an operator cancellation and stopped between users. */
+  canceled?: boolean;
+}
+export interface ProfileSyncBatchControls {
+  /** Hard upper bound for the browser quantum; always shorter than the job lease. */
+  deadlineMs: number;
+  /** Allows the scraper to stop between users when the job becomes canceling. */
+  shouldCancel: () => Promise<boolean>;
+}
+export type ProfileSyncHandler = (
+  group: ResolvedGroup,
+  batch: ProfileSyncProgress,
+  controls: ProfileSyncBatchControls,
+) => Promise<ProfileSyncBatchOutcome>;
+
+function readProfileSyncProgress(payloadJson: unknown): ProfileSyncProgress {
+  const payload = isRecord(payloadJson) ? payloadJson : {};
+  const phase: ProfileSyncPhase = payload.phase === 'scrape' ? 'scrape' : 'members';
+  const uids = Array.isArray(payload.uids) ? payload.uids.filter((u): u is string => typeof u === 'string') : [];
+  const index = typeof payload.index === 'number' && Number.isFinite(payload.index)
+    ? Math.max(0, Math.floor(payload.index))
+    : 0;
+  return { phase, uids, index };
+}
 
 export function shouldStopCatchupAt(oldestMid: string, targetMid: string | undefined): boolean {
   return Boolean(targetMid && compareMessageId(oldestMid, targetMid) <= 0);
@@ -109,7 +156,7 @@ export async function initSessionAndQueueGapFills(
 /**
  * Sweep jobs whose duration budget elapsed while they were paused (breaker open,
  * dead worker) so they can never linger in `running` past their deadline. Runs
- * from the maintenance pass, which fires regardless of breaker state. Returns
+ * from the independent watchdog, which fires regardless of breaker state. Returns
  * the finalized jobs (already persisted + published).
  */
 export async function sweepDurationExpiredJobs(
@@ -137,6 +184,57 @@ export async function sweepClockSkewedJobs(
     await publishHistoryJobUpdate(publisher, job);
   }
   return repaired;
+}
+
+/**
+ * Continuous gap→job invariant (defect 3 & 5): every open gap (a non-first crawl
+ * session with `gap_filled_at IS NULL`) that has no active catch-up job gets one
+ * requeued. This is what makes a gap heal automatically after a catch-up
+ * exhausted its upstream, failed, was canceled, or was never re-enqueued — the
+ * account loop no longer needs to re-run gap discovery for recovery.
+ *
+ * Requeues back off by the number of prior terminal catch-up jobs for the same
+ * session (capped at 6 h), so a permanently-unavailable upstream gap retries
+ * forever but cheaply instead of hammering a dead endpoint. Runs from the
+ * breaker-independent watchdog, so acquisition work can never starve it.
+ */
+export async function reconcileOpenGapCatchups(
+  db: Pick<ChatDatabase, 'groups'>,
+  publisher: EventPublisher,
+  accountId: string,
+  requestCount: number,
+  log: Logger,
+): Promise<HistoryJobRecord[]> {
+  const groups = await db.groups.listGroupsWithOpenGaps(accountId);
+  const queued: HistoryJobRecord[] = [];
+  for (const { groupId } of groups) {
+    const gaps = await db.groups.findGaps(accountId, groupId);
+    for (const gap of gaps) {
+      const active = await db.groups.getActiveCatchupJobForSession(gap.sessionId);
+      if (active) continue;
+      const priorTerminal = await db.groups.countTerminalCatchupJobsForSession(gap.sessionId);
+      const delaySeconds = Math.min(
+        GAP_REQUEUE_MAX_DELAY_SECONDS,
+        GAP_REQUEUE_BASE_DELAY_SECONDS * 2 ** Math.min(Math.max(0, priorTerminal - 1), 20),
+      );
+      const job = await db.groups.enqueueCatchupJob({
+        accountId,
+        groupId,
+        cursorMid: gap.cursorMid,
+        targetMid: gap.targetMid,
+        sessionId: gap.sessionId,
+        requestCount,
+        nextRunDelaySeconds: priorTerminal > 0 ? delaySeconds : 0,
+      });
+      await publishHistoryJobUpdate(publisher, job);
+      queued.push(job);
+      log.warn(
+        { groupId, sessionId: gap.sessionId, target: gap.targetMid, cursor: gap.cursorMid, priorTerminal, delaySeconds, jobId: job.id },
+        'open gap had no active catch-up job; requeued by reconciler',
+      );
+    }
+  }
+  return queued;
 }
 
 async function publishHistoryJobUpdate(publisher: EventPublisher, job: HistoryJobRecord): Promise<void> {
@@ -169,7 +267,8 @@ export interface HistoryQuantumContext {
   log: Logger;
   governor?: AccountSessionGovernor;
   catchupIntervalMsRange?: readonly [number, number];
-  profileSync?: (group: ResolvedGroup) => Promise<void>;
+  /** Resumable, batched profile sync — one bounded batch per quantum (defect 4). */
+  profileSync?: ProfileSyncHandler;
   profileSyncIntervalSeconds?: number;
   onlyCanceling?: boolean;
 }
@@ -225,6 +324,11 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
 
   const jobLog = ctx.log.child({ jobId: job.id, jobKind: job.jobKind });
 
+  // Lease-fencing credential for this quantum's terminal transitions: if our lease
+  // expires mid-page and another worker re-claims (bumping the generation), our
+  // complete/fail/cancel is rejected instead of clobbering their state (defect 2).
+  const fence: HistoryJobFence = { owner, claimGeneration: job.claimGeneration };
+
   // The operator's "stop" button flipped this job to `canceling`; the claim gives
   // it top priority so the stop is sealed before any new page work starts.
   if (job.status === 'canceling') {
@@ -232,10 +336,12 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       fetchedCount: job.fetchedCount,
       savedCount: job.savedCount,
       cursorMid: job.cursorMid,
-    });
+    }, fence);
     if (stopped) {
       await publishHistoryJobUpdate(publisher, stopped);
       jobLog.info({ fetched: stopped.fetchedCount, saved: stopped.savedCount }, 'history job canceled by operator');
+    } else {
+      jobLog.warn('cancel seal lost its lease; another worker owns the job');
     }
     return 'processed';
   }
@@ -248,22 +354,72 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
   };
 
   if (job.jobKind === 'profile-sync') {
+    const profileSyncIntervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
+    const requeuePeriodic = async (): Promise<void> => {
+      const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, {
+        intervalSeconds: profileSyncIntervalSeconds,
+        nextRunDelaySeconds: profileSyncIntervalSeconds,
+      });
+      await publishHistoryJobUpdate(publisher, next);
+      jobLog.info({ nextRunAt: next.nextRunAt }, 'profile-sync periodic successor queued');
+    };
     try {
       if (!ctx.profileSync) throw new Error('profile-sync job has no profileSync handler');
-      await ctx.profileSync(group);
-      const completed = await db.groups.completeHistoryJob(job.id, {
-        fetchedCount: job.fetchedCount,
-        savedCount: job.savedCount,
-        exhausted: false,
-        cursorMid: job.cursorMid,
-        pagesDone: job.pagesDone + 1,
-        completionReason: 'page-limit',
+      // One BOUNDED batch per quantum: `members` syncs the roster once, `scrape`
+      // handles a small fixed batch of profiles. Progress persists in payload_json
+      // so a crash/reclaim resumes in the profile list instead of restarting (defect 4).
+      const progress = readProfileSyncProgress(job.payloadJson);
+      const outcome = await ctx.profileSync(group, progress, {
+        // Leave a safety margin for persisting/releasing after the browser work.
+        // This remains correct when HISTORY_JOB_LEASE_SEC is configured below
+        // the default 120 seconds.
+        deadlineMs: Math.max(250, Math.floor(HISTORY_JOB_LEASE_SECONDS * 1_000 * 0.8)),
+        shouldCancel: async () => await db.groups.getHistoryJobStatus(job.id) === 'canceling',
       });
-      if (completed) await publishHistoryJobUpdate(publisher, completed);
-      const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
-      const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunDelaySeconds: intervalSeconds });
-      await publishHistoryJobUpdate(publisher, next);
-      jobLog.info({ nextRunAt: next.nextRunAt }, 'profile-sync job completed and re-enqueued');
+      const cancellationRequested = outcome.canceled
+        || await db.groups.getHistoryJobStatus(job.id) === 'canceling';
+      if (cancellationRequested) {
+        const stopped = await db.groups.markHistoryJobCanceled(job.id, {
+          fetchedCount: job.fetchedCount,
+          savedCount: job.savedCount,
+          cursorMid: job.cursorMid,
+        }, fence);
+        if (stopped) await publishHistoryJobUpdate(publisher, stopped);
+        else jobLog.warn('profile-sync cancellation lost its lease; another worker owns the job');
+      } else if (outcome.done) {
+        const completed = await db.groups.completeHistoryJob(job.id, {
+          fetchedCount: job.fetchedCount,
+          savedCount: job.savedCount,
+          exhausted: false,
+          cursorMid: job.cursorMid,
+          pagesDone: job.pagesDone + 1,
+          completionReason: 'page-limit',
+        }, fence);
+        if (completed) {
+          await publishHistoryJobUpdate(publisher, completed);
+          await requeuePeriodic();
+        } else {
+          jobLog.warn('profile-sync completion lost its lease; another worker owns the job');
+        }
+      } else if (outcome.next) {
+        const basePayload = isRecord(job.payloadJson) ? job.payloadJson : {};
+        const released = await db.groups.releaseHistoryJob(job.id, fence, {
+          nextRunAt: 0,
+          nextRunDelaySeconds: PROFILE_SYNC_BATCH_DELAY_SECONDS,
+          pagesDone: job.pagesDone + 1,
+          attempts: 0,
+          payloadJson: { ...basePayload, intervalSeconds: profileSyncIntervalSeconds, ...outcome.next },
+        });
+        if (released) {
+          const updated = await db.groups.getHistoryJob(job.id);
+          if (updated) await publishHistoryJobUpdate(publisher, updated);
+          jobLog.info({ phase: outcome.next.phase, index: outcome.next.index, total: outcome.next.uids.length }, 'profile-sync batch persisted; continuing');
+        } else {
+          jobLog.warn('profile-sync batch release lost its lease; another worker owns the job');
+        }
+      } else {
+        throw new Error('profile-sync handler returned neither done nor resumable progress');
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (isSessionFailure(error)) {
@@ -273,7 +429,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
             ? Math.ceil(ctx.governor.sessionFailureDelayMs(SESSION_FAILURE_COOLDOWN_SECONDS * 1000) / 1000)
             : SESSION_FAILURE_COOLDOWN_SECONDS,
         );
-        await db.groups.releaseHistoryJob(job.id, owner, {
+        await db.groups.releaseHistoryJob(job.id, fence, {
           nextRunAt: 0,
           nextRunDelaySeconds: cooldownSeconds,
           attempts: job.attempts,
@@ -283,14 +439,12 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       }
       const attempts = job.attempts + 1;
       if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
-        const failed = await db.groups.failHistoryJob(job.id, message);
+        const failed = await db.groups.failHistoryJob(job.id, message, { attempts }, fence);
         if (failed) await publishHistoryJobUpdate(publisher, failed);
-        const intervalSeconds = Math.max(1, ctx.profileSyncIntervalSeconds ?? job.intervalSeconds ?? DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS);
-        const next = await db.groups.enqueueProfileSyncJob(account.id, job.groupId, { intervalSeconds, nextRunDelaySeconds: intervalSeconds });
-        await publishHistoryJobUpdate(publisher, next);
-        jobLog.warn({ nextRunAt: next.nextRunAt }, 'profile-sync job failed permanently; next periodic sync queued');
+        await requeuePeriodic();
+        jobLog.warn({ attempts }, 'profile-sync job failed permanently; next periodic sync queued');
       } else {
-        await db.groups.releaseHistoryJob(job.id, owner, {
+        await db.groups.releaseHistoryJob(job.id, fence, {
           nextRunAt: 0,
           nextRunDelaySeconds: historyJobRetryDelaySeconds(attempts),
           attempts,
@@ -305,11 +459,24 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     pagesDone: number; completionReason: NonNullable<HistoryJobRecord['completionReason']>;
     lastMessageTime?: number;
   }): Promise<void> => {
-    const completed = await db.groups.completeHistoryJob(job.id, patch);
+    const completed = await db.withTransaction(async (tx) => {
+      const applied = await tx.groups.completeHistoryJob(job.id, patch, fence);
+      if (applied && patch.completionReason === 'target-reached' && job.sessionId != null) {
+        // Keep the fenced terminal transition and gap seal in one commit. Without
+        // this transaction, a crash or reconciler pass between the two writes can
+        // leave a green target-reached job beside an open/requeued gap.
+        await tx.groups.sealGap(job.sessionId);
+      }
+      return applied;
+    });
+    if (!completed) {
+      // Fence lost: our lease expired mid-page and another worker re-claimed. It
+      // now owns the job and will drive it to completion — we must NOT seal the
+      // gap or announce success on its behalf (defect 2).
+      jobLog.warn({ reason: patch.completionReason }, 'history job terminal update lost its lease; skipping seal/publish');
+      return;
+    }
     if (patch.completionReason === 'target-reached' && job.sessionId != null) {
-      // Catch-up reached the previous session: seal gap_filled_at so findGaps()
-      // stops treating this pair as a gap.
-      await db.groups.sealGap(job.sessionId);
       jobLog.info({ sessionId: job.sessionId, target: job.targetMid }, 'gap sealed');
     }
     if (patch.savedCount > 0) {
@@ -322,22 +489,86 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         source: job.jobKind === 'catchup' ? 'catchup-job' : 'history-job',
       });
     }
-    if (completed) {
-      await publishHistoryJobUpdate(publisher, completed);
-      jobLog.info(
-        { fetched: completed.fetchedCount, saved: completed.savedCount, reason: patch.completionReason },
-        'history job finished',
+    await publishHistoryJobUpdate(publisher, completed);
+    jobLog.info(
+      { fetched: completed.fetchedCount, saved: completed.savedCount, reason: patch.completionReason },
+      'history job finished',
+    );
+  };
+
+  // A catch-up that hit an empty page or a non-advancing cursor BEFORE reaching its
+  // target has NOT filled its gap. Treating that as `succeeded/exhausted` is the
+  // false-success bug (defect 3): the job goes green while the gap stays open and
+  // nothing requeues it. Instead retry with backoff, and only after max attempts
+  // terminate as `failed/source-exhausted` — cursor + gap preserved — so the
+  // continuous reconciler owns getting it filled.
+  const catchupStall = async (progress: {
+    fetchedCount: number; savedCount: number; pagesDone: number; cursorMid: string;
+  }): Promise<void> => {
+    const attempts = job.attempts + 1;
+    if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
+      const failed = await db.groups.failHistoryJob(
+        job.id,
+        'catch-up could not reach target: upstream returned no further history',
+        {
+          completionReason: 'source-exhausted',
+          cursorMid: progress.cursorMid,
+          fetchedCount: progress.fetchedCount,
+          savedCount: progress.savedCount,
+          pagesDone: progress.pagesDone,
+          attempts,
+        },
+        fence,
       );
+      if (failed) {
+        await publishHistoryJobUpdate(publisher, failed);
+        jobLog.warn(
+          { sessionId: job.sessionId, target: job.targetMid, cursor: progress.cursorMid, attempts },
+          'catch-up source-exhausted; gap left OPEN for reconciler requeue',
+        );
+      } else {
+        jobLog.warn('catch-up source-exhausted terminal update lost its lease; another worker owns the job');
+      }
+      return;
+    }
+    const delaySeconds = historyJobRetryDelaySeconds(attempts);
+    const released = await db.groups.releaseHistoryJob(job.id, fence, {
+      nextRunAt: 0, nextRunDelaySeconds: delaySeconds,
+      fetchedCount: progress.fetchedCount, savedCount: progress.savedCount,
+      pagesDone: progress.pagesDone, attempts, cursorMid: progress.cursorMid,
+    });
+    if (released) {
+      jobLog.info({ attempts, retryInSeconds: delaySeconds }, 'catch-up empty/stalled before target; will retry');
+      const updated = await db.groups.getHistoryJob(job.id);
+      if (updated) await publishHistoryJobUpdate(publisher, updated);
+    } else {
+      jobLog.warn('catch-up stall release lost its lease; another worker owns the job');
     }
   };
 
   // A configured duration expires the job even if pages remain.
   const deadlineMs = historyJobDeadlineMs(job.startedAt, job.durationSeconds);
   if (deadlineMs !== undefined && await db.groups.currentEpoch() * 1000 >= deadlineMs) {
-    await finish({
-      fetchedCount: job.fetchedCount, savedCount: job.savedCount, exhausted: false,
-      cursorMid: job.cursorMid, pagesDone: job.pagesDone, completionReason: 'duration',
-    });
+    if (job.jobKind === 'catchup') {
+      const failed = await db.groups.failHistoryJob(
+        job.id,
+        'catch-up duration budget elapsed before target was reached',
+        {
+          completionReason: 'duration',
+          cursorMid: job.cursorMid,
+          fetchedCount: job.fetchedCount,
+          savedCount: job.savedCount,
+          pagesDone: job.pagesDone,
+        },
+        fence,
+      );
+      if (failed) await publishHistoryJobUpdate(publisher, failed);
+    } else {
+      await finish({
+        fetchedCount: job.fetchedCount, savedCount: job.savedCount, exhausted: false,
+        cursorMid: job.cursorMid, pagesDone: job.pagesDone, completionReason: 'duration',
+      });
+    }
     return 'processed';
   }
 
@@ -360,10 +591,35 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       : job.cursorMid || state.oldestMid
   ) || oldestStoredMid || '0';
 
+  // A prior quantum may have durably advanced the cursor/session to the target
+  // and then lost its lease before the fenced terminal transition. Do not ask
+  // the upstream for another page (which may now be empty); the persisted cursor
+  // is already proof that the boundary was reached.
+  if (job.jobKind === 'catchup' && shouldStopCatchupAt(cursor, job.targetMid)) {
+    await finish({
+      fetchedCount: job.fetchedCount,
+      savedCount: job.savedCount,
+      exhausted: true,
+      cursorMid: job.targetMid,
+      pagesDone: job.pagesDone,
+      completionReason: 'target-reached',
+    });
+    return 'processed';
+  }
+
   try {
     const page = await fetchHistoryPage(gateway, group.id, cursor, job.requestCount);
     const messages = page.messages;
     if (!messages.length) {
+      // Empty upstream page. For a catch-up short of its target this is a stall,
+      // not the end of history — retry rather than falsely succeed (defect 3).
+      if (job.jobKind === 'catchup') {
+        await catchupStall({
+          fetchedCount: job.fetchedCount, savedCount: job.savedCount,
+          pagesDone: job.pagesDone, cursorMid: cursor,
+        });
+        return 'processed';
+      }
       await finish({
         fetchedCount: job.fetchedCount, savedCount: job.savedCount, exhausted: true,
         cursorMid: cursor, pagesDone: job.pagesDone, completionReason: 'exhausted',
@@ -399,8 +655,24 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     const pagesDone = job.pagesDone + 1;
     jobLog.info({ page: pagesDone, fetched: messages.length, saved: p.saved, oldest: p.oldestMid }, 'history job page');
 
-    // Cursor did not advance → the true beginning of history.
+    // Cursor did not advance. For a backfill this is the true beginning of
+    // history (legitimate exhaustion). For a catch-up short of its target it is a
+    // stall — the upstream stopped paginating before the gap closed — so retry
+    // instead of sealing a false success (defect 3).
     if (!p.oldestMid || p.oldestMid === cursor) {
+      if (job.jobKind === 'catchup') {
+        if (!shouldStopCatchupAt(p.oldestMid || cursor, job.targetMid)) {
+          await catchupStall({ fetchedCount, savedCount, pagesDone, cursorMid: p.oldestMid || cursor });
+          return 'processed';
+        }
+        // A repeated boundary page can legitimately fail to advance while still
+        // containing the target MID. That is target-reached, never exhausted.
+        await finish({
+          fetchedCount, savedCount, exhausted: true, cursorMid: job.targetMid,
+          pagesDone, completionReason: 'target-reached', lastMessageTime: p.lastMessageTime,
+        });
+        return 'processed';
+      }
       await finish({
         fetchedCount, savedCount, exhausted: true, cursorMid: p.oldestMid || cursor,
         pagesDone, completionReason: 'exhausted', lastMessageTime: p.lastMessageTime,
@@ -436,7 +708,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         ? catchupDelaySeconds(ctx.catchupIntervalMsRange)
         : 0;
     const nextRunDelaySeconds = baseNextRunDelaySeconds * (ctx.governor?.queuePacingMultiplier() ?? 1);
-    const released = await db.groups.releaseHistoryJob(job.id, owner, {
+    const released = await db.groups.releaseHistoryJob(job.id, fence, {
       nextRunAt: 0, nextRunDelaySeconds, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
     });
     if (!released) {
@@ -458,7 +730,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
           : SESSION_FAILURE_COOLDOWN_SECONDS,
       );
       jobLog.warn({ err: message, code: error.code, cooldownSeconds }, 'history job paused for account session failure');
-      await db.groups.releaseHistoryJob(job.id, owner, {
+      await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,
         nextRunDelaySeconds: cooldownSeconds,
         attempts: job.attempts,
@@ -470,12 +742,12 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
 
     if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
       jobLog.warn({ err: message, cause: causeMsg, attempts }, 'history job failed permanently');
-      const failed = await db.groups.failHistoryJob(job.id, errorText);
+      const failed = await db.groups.failHistoryJob(job.id, errorText, { attempts }, fence);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
     } else {
       const delaySeconds = historyJobRetryDelaySeconds(attempts);
       jobLog.warn({ err: message, cause: causeMsg, attempts, retryInSeconds: delaySeconds }, 'history job page failed; will retry');
-      await db.groups.releaseHistoryJob(job.id, owner, {
+      await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,
         nextRunDelaySeconds: delaySeconds,
         attempts,

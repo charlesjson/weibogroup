@@ -9,13 +9,24 @@ import { sleepInterruptibly } from '../utils/navigation.js';
 import { queryPrimaryInfo } from '../weibo/api.js';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
-import { runGroupProfileSync } from './profile-scraper.js';
+import { runProfileSyncBatch } from './profile-scraper.js';
 import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js';
 import { runCommandQuantum } from './collector/commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
 import { AccountSessionGovernor, withGovernor } from './collector/governor.js';
-import { initSessionAndQueueGapFills, runHistoryJobQuantum, sweepClockSkewedJobs, sweepDurationExpiredJobs } from './collector/history.js';
-import { createLatestScheduler } from './collector/latest-scheduler.js';
+import {
+  initSessionAndQueueGapFills,
+  reconcileOpenGapCatchups,
+  runHistoryJobQuantum,
+  sweepClockSkewedJobs,
+  sweepDurationExpiredJobs,
+  type ProfileSyncBatchControls,
+  type ProfileSyncProgress,
+} from './collector/history.js';
+import {
+  createLatestScheduler,
+  triggerFallbackPollWithRecovery,
+} from './collector/latest-scheduler.js';
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { recordRealtimeFailure, runRealtimeWorker } from './collector/realtime-worker.js';
 import { pollLatest } from './collector/messages.js';
@@ -25,6 +36,7 @@ import type { ResolvedGroup, RuntimeAccount } from './collector/types.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
+const WATCHDOG_INTERVAL_MS = 30_000;
 
 /** Stable identity of this collector process for account + job leases. */
 const WORKER_OWNER = `${hostname()}#${process.pid}`;
@@ -76,15 +88,17 @@ export async function runFairAcquisitionTick(
   return callbacks.runHistory();
 }
 
-export async function runCadencedMaintenance(
-  now: number,
-  nextRunAt: number,
-  intervalMs: number,
-  task: () => Promise<void>,
-): Promise<number> {
-  if (now < nextRunAt) return nextRunAt;
-  await task();
-  return now + intervalMs;
+export async function runIndependentWatchdog(options: {
+  intervalMs: number;
+  shouldStop: () => boolean;
+  runPass: () => Promise<void>;
+  sleep?: (ms: number, shouldStop: () => boolean) => Promise<unknown>;
+}): Promise<void> {
+  const sleep = options.sleep ?? sleepInterruptibly;
+  while (!options.shouldStop()) {
+    await options.runPass();
+    await sleep(options.intervalMs, options.shouldStop);
+  }
 }
 
 async function runAccountWorker(
@@ -99,6 +113,8 @@ async function runAccountWorker(
   let context: BrowserContext | undefined;
   let realtimePage: Page | undefined;
   let realtimeDone: Promise<void> | undefined;
+  let watchdogDone: Promise<void> | undefined;
+  let stopWatchdog = false;
   let stopRealtime = false;
   let fidQueue: FidWorkQueue | undefined;
   let effectiveAccountId = account.id;
@@ -113,6 +129,22 @@ async function runAccountWorker(
     return;
   }
   let leaseHeld = true;
+  // Start renewing immediately: browser launch/login and the startup snapshot can
+  // themselves exceed the account TTL. The pass is upgraded to the full
+  // heartbeat/reconciliation watchdog once the authenticated runtime is ready.
+  let watchdogPass: () => Promise<void> = async () => {
+    leaseHeld = await db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
+      .catch(() => leaseHeld);
+    if (!leaseHeld) log.error({ leaseKey }, 'account lease lost during startup');
+  };
+  watchdogDone = runIndependentWatchdog({
+    intervalMs: WATCHDOG_INTERVAL_MS,
+    shouldStop: () => stopWatchdog || shouldStop() || !leaseHeld,
+    runPass: () => watchdogPass(),
+  }).catch((err: unknown) => {
+    leaseHeld = false;
+    log.error({ err: err instanceof Error ? err.message : String(err) }, 'watchdog loop crashed; releasing account');
+  });
 
   try {
     context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
@@ -120,6 +152,7 @@ async function runAccountWorker(
     const page = ctx.pages()[0] || await ctx.newPage();
     log.info('waiting for login');
     await waitForLogin(page, config);
+    if (!leaseHeld) throw new Error('account lease lost while waiting for login');
     log.info('login confirmed');
     await syncAccountCookies(db, context, account.id, log);
     const governor = new AccountSessionGovernor({
@@ -159,7 +192,18 @@ async function runAccountWorker(
     await scheduler.refreshGroups();
     const groups = scheduler.groups();
     log.info({ count: groups.length }, 'tracking groups');
-    await runStartupCollectionPass({ db, gateway: jobGateway, config, publisher, groups, fidQueue, log, shouldStop, governor });
+    await runStartupCollectionPass({
+      db,
+      gateway: jobGateway,
+      config,
+      publisher,
+      groups,
+      fidQueue,
+      log,
+      shouldStop: () => shouldStop() || !leaseHeld,
+      governor,
+    });
+    if (!leaseHeld) return;
 
     if (options.runOnce) {
       await runLatestPollPass({ db, gateway: latestGateway, config, publisher, groups, fidQueue, log, shouldStop, governor });
@@ -186,20 +230,21 @@ async function runAccountWorker(
     }
 
     const PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
-    const HEARTBEAT_INTERVAL_MS = 30_000;
     const SESSION_REFRESH_INTERVAL_MS = 20 * 60 * 1000;
+    // A stall longer than this (worker alive but not polling) triggers a recovery
+    // session capture on the next poll so the window becomes a catch-up-covered gap.
+    const OUTAGE_CAPTURE_THRESHOLD_MS = Math.max(3 * config.pollIntervalMs, 10 * 60 * 1000);
     let nextPollAt = monotonicNowMs() + config.pollIntervalMs;
-    let nextHeartbeatAt = monotonicNowMs() + HEARTBEAT_INTERVAL_MS;
     let nextSessionRefreshAt = 0; // run once immediately after startup
     let lastPollOkAt: number | undefined;
+    let lastPollOkMonoMs = monotonicNowMs();
     let previousClockSample: ClockSample = { wallMs: Date.now(), monotonicMs: monotonicNowMs() };
     let resumeRecoveryPending = false;
 
-    // Account maintenance runs on wall-clock timers. The account loop below
-    // alternates one history-job page quantum with one maintenance pass, so a
-    // long backfill can never starve heartbeats, fallback polling, session
-    // refresh, or profile sync (P0-2, now structural). Each branch fires only
-    // when its timer is due, so calling this every loop tick is cheap.
+    // Browser-bound maintenance stays in the acquisition loop: fallback polling,
+    // recovery snapshots, session refresh and probes share the authenticated page.
+    // DB-only liveness work (heartbeats, leases and reconcilers) runs separately
+    // in the watchdog below, so a blocked browser operation cannot starve it.
     const runMaintenance = async (): Promise<void> => {
       const now = monotonicNowMs();
       const clockSample = { wallMs: Date.now(), monotonicMs: now };
@@ -224,6 +269,7 @@ async function runAccountWorker(
         try {
           await scheduler.triggerAll('resume-recovery', { captureSession: true });
           lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
+          lastPollOkMonoMs = monotonicNowMs();
           resumeRecoveryPending = false;
           nextPollAt = now + config.pollIntervalMs;
           log.info('resume recovery snapshot completed');
@@ -238,29 +284,89 @@ async function runAccountWorker(
       if (!resumeRecoveryPending && now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
         if (!governor.shouldPauseBackgroundWork()) {
+          // Outage-recovery capture (defect 5): if a full poll interval was
+          // missed for longer than the outage threshold — e.g. acquisition or the
+          // browser stalled while the worker stayed alive — more than one page may
+          // have arrived. Escalate this poll to snapshot a new crawl-session
+          // boundary so the stall window becomes a durable, catch-up-covered gap
+          // instead of a silently skipped range.
+          const outageMs = now - lastPollOkMonoMs;
           log.info('fallback poll triggered');
           await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
           await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
-          await scheduler.triggerAll('fallback-timer')
-            .then(async () => {
+          await triggerFallbackPollWithRecovery(
+            scheduler,
+            lastPollOkMonoMs,
+            now,
+            OUTAGE_CAPTURE_THRESHOLD_MS,
+          )
+            .then(async (capturedRecoverySession) => {
+              if (capturedRecoverySession) {
+                log.warn({ outageMs }, 'acquisition outage exceeded threshold; recovery session captured');
+              }
               lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
+              lastPollOkMonoMs = monotonicNowMs();
             })
             .catch(() => undefined);
         }
       }
 
-      nextHeartbeatAt = await runCadencedMaintenance(now, nextHeartbeatAt, HEARTBEAT_INTERVAL_MS, async () => {
+      if (now >= nextSessionRefreshAt) {
+        nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
+        if (!governor.shouldPauseBackgroundWork()) {
+          await governor.execute(
+            'job',
+            () => refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
+          ).catch(() => undefined);
+        }
+      }
+
+      if (governor.shouldProbe()) {
+        let sessionStatus = governor.sessionStatus;
+        try {
+          await governor.executeProbe(() => queryPrimaryInfo(page));
+          sessionStatus = governor.sessionStatus;
+          log.info({ sessionStatus, breakerState: governor.breakerState }, 'governor auth probe succeeded');
+        } catch (error) {
+          sessionStatus = governor.sessionStatus;
+          log.warn(
+            { err: error instanceof Error ? error.message : String(error), sessionStatus },
+            'governor auth probe failed',
+          );
+        }
+        await db.accounts.updateSessionStatus(effectiveAccountId, sessionStatus).catch(() => undefined);
+        await publisher.publishAccountStatus({
+          type: 'account-status',
+          accountId: effectiveAccountId,
+          online: true,
+          sessionStatus,
+        }).catch(() => undefined);
+      }
+
+    };
+
+    // Independent watchdog (defects 4/5/6): heartbeat, account-lease renewal, and
+    // the DB-only reconcilers run on their OWN timer as a separate concurrent task,
+    // so a slow/stalled acquisition quantum — a wedged profile sync, a hung browser
+    // op — can never starve the very machinery that detects and repairs it. None of
+    // this work touches the browser page, so it stays live while the main loop is
+    // blocked on Weibo I/O.
+    const runWatchdogPass = async (): Promise<void> => {
+      try {
         await publisher.publishAccountStatus({
           type: 'account-status',
           accountId: effectiveAccountId,
           online: true,
           sessionStatus: governor.sessionStatus,
         }).catch(() => undefined);
-        // Renew the account lease on the heartbeat cadence. If another process
-        // stole it (we were presumed dead), stop driving this account.
+        // Renew the account lease. If another process stole it (we were presumed
+        // dead), stop driving this account — the main loop sees leaseHeld=false.
         leaseHeld = await db.accounts.renewAccountLease(leaseKey, WORKER_OWNER, ACCOUNT_LEASE_TTL_SECONDS)
           .catch(() => leaseHeld);
-        if (!leaseHeld) log.error({ leaseKey }, 'account lease lost; stopping worker');
+        if (!leaseHeld) {
+          log.error({ leaseKey }, 'account lease lost; stopping worker');
+          return;
+        }
         const externalRequests = await db.heartbeats.consumeExternalRequests(leaseKey)
           .catch((err: unknown) => {
             log.warn({ err: err instanceof Error ? err.message : String(err) }, 'external request accounting read failed');
@@ -299,8 +405,7 @@ async function runAccountWorker(
         }
 
         // Clock-anomaly backstop: repair active jobs stamped under a wrong host
-        // clock (future created/started/next-run, far-future leases), so a
-        // corrected clock never leaves jobs wedged behind future schedules.
+        // clock (future created/started/next-run, far-future leases).
         try {
           const repaired = await sweepClockSkewedJobs(db, publisher, effectiveAccountId);
           if (repaired.length > 0) {
@@ -309,41 +414,24 @@ async function runAccountWorker(
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'clock-skew sweep failed');
         }
-      });
 
-      if (now >= nextSessionRefreshAt) {
-        nextSessionRefreshAt = now + SESSION_REFRESH_INTERVAL_MS;
-        if (!governor.shouldPauseBackgroundWork()) {
-          await governor.execute(
-            'job',
-            () => refreshSessionViaWeibo(ctx, db, effectiveAccountId, log, SESSION_REFRESH_INTERVAL_MS),
-          ).catch(() => undefined);
-        }
-      }
-
-      if (governor.shouldProbe()) {
-        let sessionStatus = governor.sessionStatus;
+        // Continuous gap→job invariant (defects 3/5): every open crawl-session
+        // gap without an active catch-up job gets one requeued. This is what
+        // heals a gap after a source-exhausted / failed / never-requeued
+        // catch-up, independent of startup gap discovery.
         try {
-          await governor.executeProbe(() => queryPrimaryInfo(page));
-          sessionStatus = governor.sessionStatus;
-          log.info({ sessionStatus, breakerState: governor.breakerState }, 'governor auth probe succeeded');
-        } catch (error) {
-          sessionStatus = governor.sessionStatus;
-          log.warn(
-            { err: error instanceof Error ? error.message : String(error), sessionStatus },
-            'governor auth probe failed',
-          );
+          const requeued = await reconcileOpenGapCatchups(db, publisher, effectiveAccountId, config.queryCount, log);
+          if (requeued.length > 0) {
+            log.warn({ jobIds: requeued.map((job) => job.id) }, 'open gaps requeued by reconciler');
+          }
+        } catch (err) {
+          log.warn({ err: err instanceof Error ? err.message : String(err) }, 'gap reconciler failed');
         }
-        await db.accounts.updateSessionStatus(effectiveAccountId, sessionStatus).catch(() => undefined);
-        await publisher.publishAccountStatus({
-          type: 'account-status',
-          accountId: effectiveAccountId,
-          online: true,
-          sessionStatus,
-        }).catch(() => undefined);
+      } catch (err) {
+        log.warn({ err: err instanceof Error ? err.message : String(err) }, 'watchdog pass failed');
       }
-
     };
+    watchdogPass = runWatchdogPass;
 
     // Flat fair scheduler: one history page quantum, one maintenance pass, short
     // sleep. History pacing lives in the job queue (next_run_at), not in worker
@@ -359,7 +447,16 @@ async function runAccountWorker(
       governor,
       catchupIntervalMsRange: config.catchupIntervalMsRange,
       profileSyncIntervalSeconds: PROFILE_SYNC_INTERVAL_SECONDS,
-      profileSync: (group: ResolvedGroup) => runGroupProfileSync(db, page, effectiveAccountId, { id: group.id, name: group.name }, governor),
+      profileSync: (group: ResolvedGroup, batch: ProfileSyncProgress, controls: ProfileSyncBatchControls) =>
+        runProfileSyncBatch(
+          db,
+          page,
+          effectiveAccountId,
+          { id: group.id, name: group.name },
+          batch,
+          governor,
+          controls,
+        ),
     };
     const commandCtx = {
       db,
@@ -396,6 +493,8 @@ async function runAccountWorker(
     }
   } finally {
     stopRealtime = true;
+    stopWatchdog = true;
+    await watchdogDone?.catch(() => undefined);
     await fidQueue?.drain();
     await realtimeDone?.catch(() => undefined);
     await realtimePage?.close().catch(() => undefined);

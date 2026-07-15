@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { createLatestScheduler } from './latest-scheduler.js';
+import { createLatestScheduler, triggerFallbackPollWithRecovery } from './latest-scheduler.js';
 import type { RuntimeAccount } from './types.js';
 import { createDeferred, createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 
@@ -134,6 +134,40 @@ describe('LatestScheduler characterization', () => {
     assert.equal(sessions[1].sessionOldest, '181');
     const catchup = await db.groups.getActiveCatchupJobForSession(sessions[1].id);
     assert.equal(catchup?.cursorMid, '181');
+    assert.equal(catchup?.targetMid, '100');
+  });
+
+  test('a long live fallback outage captures a session and queues its gap', async () => {
+    await db.groups.createSession(account.id, 'group-1', '100', '81');
+    const recoveredPage = Array.from(
+      { length: 20 },
+      (_, index) => rawWeiboMessage(String(300 - index), (300 - index) * 1000),
+    );
+    const scheduler = createLatestScheduler(
+      db,
+      {} as never,
+      new ScriptedWeiboGateway([{ messages: recoveredPage }]),
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account,
+      log,
+    );
+
+    const captured = await triggerFallbackPollWithRecovery(
+      scheduler,
+      1_000,
+      601_000,
+      600_000,
+    );
+
+    assert.equal(captured, true);
+    const sessions = await db.groups.listSessions(account.id, 'group-1');
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[1]?.sessionNewest, '300');
+    assert.equal(sessions[1]?.sessionOldest, '281');
+    const catchup = await db.groups.getActiveCatchupJobForSession(sessions[1]!.id);
+    assert.equal(catchup?.cursorMid, '281');
     assert.equal(catchup?.targetMid, '100');
   });
 });

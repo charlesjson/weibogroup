@@ -1,3 +1,119 @@
+# Refactor: catch-up fetching robustness — no historical message may be lost
+
+**Date:** 2026-07-15 · **Branch:** `dev`
+**Source:** `docs/bug-2026-07-15-catchup-integrity-defects.md`
+
+## Goal
+
+Repair the catch-up control plane so that every detected gap is guaranteed to
+eventually be filled (or explicitly reported unavailable), independent of clock
+anomalies, stale workers, empty API pages, or a stalled profile sync.
+
+## Background (file:line anchors)
+
+- Sessions ordered by wall clock: `src/db/repo/groups.ts:196-216` (`latestSession`,
+  `listSessions`), `:271-292` (`getOpenGapCounts` row_number). `findGaps` (`:256`)
+  pairs adjacent sessions in that order → wrong topology after clock rollback.
+- Unfenced terminal transitions: `completeHistoryJob` (`groups.ts:672`),
+  `failHistoryJob` (`:695`), `markHistoryJobCanceled` (`:850`) update by id only,
+  while `releaseHistoryJob` (`:634`) is owner-checked. Called only from
+  `src/services/collector/history.ts`.
+- False success on empty pages: `runHistoryJobQuantum` completes a catch-up as
+  `succeeded/exhausted` when a page is empty (`history.ts:366-372`) or the cursor
+  stops advancing (`:403-409`), leaving `gap_filled_at IS NULL` with no active job
+  and nothing that requeues it.
+- Monolithic profile-sync quantum: `history.ts:250-301` runs the whole
+  `runGroupProfileSync` (`src/services/profile-scraper.ts:309-358`) in one quantum
+  with no fetch timeout, no lease renewal — blocks the whole account loop.
+- Heartbeat/lease renewal/sweeps live inside the acquisition loop's maintenance
+  (`src/services/collector-service.ts:203-346`), so a stalled quantum starves them.
+- Gap discovery only happens at startup/resume (`initSessionAndQueueGapFills`);
+  there is no continuous "every open gap has an active catch-up job" invariant.
+
+## Design decisions
+
+1. **Session order = `id`** (monotonic sequence). `created_at` becomes
+   display/audit metadata only. No data migration needed — id order is already
+   correct for existing rows. Pruning retains the immediate predecessor of every
+   open session because that row is the gap's durable target.
+2. **Fencing = lease owner + claim generation.** New `claim_generation` column
+   (migration 0026) incremented by every claim. Every claimed mutation
+   (`release`, `complete`, `fail`, `markCanceled`, `updateProgress`) requires the
+   owner, matching generation, an unexpired lease, and an allowed active status.
+   Claims return the incremented generation from the same SQL statement (no
+   post-claim read race). `finish()` commits completion and gap seal atomically.
+3. **Catch-up never reports false success.** An empty page / non-advancing cursor
+   before the target is a *retryable* condition: release with `attempts+1` and
+   backoff; after max attempts the job terminates as `failed` with new
+   completion reason `source-exhausted` (cursor preserved, gap stays open).
+4. **Continuous gap reconciler.** `reconcileOpenGapCatchups()` — every open gap
+   with no active catch-up job gets a job requeued, with a requeue delay that
+   backs off by the number of prior terminal catch-up jobs for that session
+   (capped at 6 h) so an upstream-unavailable gap retries forever but cheaply.
+   Runs from the watchdog (below), so it cannot be starved by acquisition work.
+5. **Profile-sync becomes resumable batched quanta.** Phase `members` syncs the
+   roster and persists `uidsNeedingScrape` into `payload_json`; phase `scrape`
+   handles ≤8 users per quantum (well under the 120 s lease TTL), persisting the
+   index after every batch. Browser fetches use `AbortController`; navigation,
+   roster writes and scrape batches have hard deadlines capped at 80% of the
+   configured job lease, cancellation is checked between small batches, and a
+   deadline persists the completed prefix for the next quantum.
+6. **Independent watchdog loop** in `runAccountWorker`: heartbeat publish +
+   upsert, account lease renewal, duration sweep, clock-skew sweep, and gap
+   reconciler run on their own timer, never blocked by acquisition. Lease renewal
+   starts before browser launch/login; browser maintenance stays in the main loop.
+7. **Outage-recovery session capture.** The fallback-poll branch escalates to a
+   `captureSession` poll when the last successful poll is older than an outage
+   threshold (max(3× poll interval, 10 min)), turning any live stall window into
+   a durable, catch-up-covered gap.
+
+## Steps
+
+1. [x] Migration `0026_catchup_integrity.sql`: `history_jobs.claim_generation`
+   int not null default 0; replace the wall-clock session index with
+   `idx_crawl_sessions_account_group_id` on `(account_id, group_id, id)`. Schema
+   + types updated. (Hand-authored + journal
+   entry — `drizzle-kit generate` needs a TTY and the repo keeps no meta
+   snapshots past 0002, so all migrations are hand-authored.)
+2. [x] `groups.ts`: order sessions by `id` (latestSession, listSessions,
+   getOpenGapCounts); make session cursor updates monotonic; claim bumps
+   and atomically returns `claim_generation`; require `HistoryJobFence` for release/complete/fail/
+   markCanceled/updateProgress; reject green catch-up completion unless it is
+   `target-reached`; preserve open-gap predecessors during pruning; add
+   delayed/race-safe catch-up enqueue and open-gap queries.
+3. [x] `history.ts`: thread owner+generation through terminal calls; catch-up
+   empty/stalled-cursor → `catchupStall` retry/backoff → `source-exhausted`
+   failure; add `reconcileOpenGapCatchups`; preserve partial cursors; make
+   target completion + gap sealing one transaction.
+4. [x] `profile-scraper.ts` + `history.ts`: resumable batched `runProfileSyncBatch`
+   (members → scrape ≤8/quantum, progress in `payload_json`) + browser-fetch
+   AbortSignal + `withDeadline` races; new `ProfileSyncHandler` wired in
+   collector-service.
+5. [x] `collector-service.ts`: independent `runWatchdog` task (heartbeat, lease
+   renewal, duration + clock-skew sweeps, gap reconciler); outage-triggered
+   `captureSession`; browser-bound maintenance (poll, session refresh, probe,
+   suspend/backward-step detection) stays in the acquisition loop.
+6. [x] Tests: session ordering across a backward clock step (db.test.ts
+   defect 1); stale complete/fail/release/progress, cancellation and cursor
+   monotonicity; atomic seal rollback; empty/partial source exhaustion and
+   automatic requeue; profile timeout/cancellation/batching; watchdog isolation;
+   live-outage fallback wiring and multi-page recovery with all API-visible MIDs
+   stored; combined host-clock rollback across jobs, sessions and leases.
+7. [x] Verification (2026-07-15): `npm run typecheck`; `npm test` — 449 passed /
+   0 failed; `npm run build`; `git diff --check`.
+
+## Guardrails
+
+- Message insert path (`persistMessagesAtomically`) is correct — do not touch.
+- Preserve cursors on every failure path; never delete or regress
+  `cursor_mid`/`session_oldest`.
+- `requestCancelHistoryJob` stays operator-facing (id-only): cancellation must
+  work even when no lease exists.
+- Keep public admin/viewer APIs backward compatible (`completionReason` is
+  additive).
+
+---
+
 # Feature: show each group's earliest database message in account management
 
 **Date:** 2026-07-12

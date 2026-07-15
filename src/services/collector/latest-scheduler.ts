@@ -24,6 +24,29 @@ export interface LatestScheduler {
   groups(): ResolvedGroup[];
 }
 
+export function shouldCaptureAcquisitionOutage(
+  lastSuccessfulPollMonoMs: number,
+  nowMonoMs: number,
+  thresholdMs: number,
+): boolean {
+  return nowMonoMs - lastSuccessfulPollMonoMs >= Math.max(1, thresholdMs);
+}
+
+export async function triggerFallbackPollWithRecovery(
+  scheduler: Pick<LatestScheduler, 'triggerAll'>,
+  lastSuccessfulPollMonoMs: number,
+  nowMonoMs: number,
+  thresholdMs: number,
+): Promise<boolean> {
+  const captureSession = shouldCaptureAcquisitionOutage(
+    lastSuccessfulPollMonoMs,
+    nowMonoMs,
+    thresholdMs,
+  );
+  await scheduler.triggerAll('fallback-timer', captureSession ? { captureSession: true } : undefined);
+  return captureSession;
+}
+
 export function createLatestScheduler(
   db: ChatDatabase,
   page: Page,

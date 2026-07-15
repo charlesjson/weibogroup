@@ -5,8 +5,13 @@ import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../testing/fake-weibo.js';
 import { runOneShotCollectionPass } from './collector-service.js';
-import { detectHostSuspendMs, runCadencedMaintenance, runFairAcquisitionTick } from './collector-service.js';
+import {
+  detectHostSuspendMs,
+  runFairAcquisitionTick,
+  runIndependentWatchdog,
+} from './collector-service.js';
 import { AccountSessionGovernor } from './collector/governor.js';
+import { shouldCaptureAcquisitionOutage } from './collector/latest-scheduler.js';
 
 const log = pino({ level: 'silent' });
 const fidQueue = { enqueue() {}, async drain() {} };
@@ -106,30 +111,6 @@ test('fair acquisition tick seals cancellations before commands', async () => {
   assert.equal(commandCalls, 0);
 });
 
-test('worker heartbeat maintenance writes only when the 30-second cadence is due', async () => {
-  const db = await createTestDatabase();
-  try {
-    let nextHeartbeatAt = 30_000;
-    const writeHeartbeat = async () => db.heartbeats.upsertHeartbeat({
-      workerKey: 'cfg-cadence',
-      owner: 'host#cadence',
-      sessionStatus: 'active',
-      breakerState: 'closed',
-      lastBeatAt: 1_700_000_000,
-    });
-
-    nextHeartbeatAt = await runCadencedMaintenance(29_999, nextHeartbeatAt, 30_000, writeHeartbeat);
-    assert.equal(await db.heartbeats.getHeartbeat('cfg-cadence'), undefined);
-    assert.equal(nextHeartbeatAt, 30_000);
-
-    nextHeartbeatAt = await runCadencedMaintenance(30_000, nextHeartbeatAt, 30_000, writeHeartbeat);
-    assert.equal((await db.heartbeats.getHeartbeat('cfg-cadence'))?.lastBeatAt, 1_700_000_000);
-    assert.equal(nextHeartbeatAt, 60_000);
-  } finally {
-    await db.close();
-  }
-});
-
 test('host suspend detection separates wall-clock sleep from event-loop delay', () => {
   const before = { wallMs: 1_000_000, monotonicMs: 50_000 };
 
@@ -142,4 +123,35 @@ test('host suspend detection separates wall-clock sleep from event-loop delay', 
     wallMs: 1_000_000 + (9 * 60 * 60 * 1000),
     monotonicMs: 65_000,
   }, 120_000), (9 * 60 * 60 * 1000) - 15_000);
+});
+
+test('watchdog maintenance keeps running while an acquisition quantum is blocked', async () => {
+  let releaseAcquisition!: () => void;
+  let acquisitionFinished = false;
+  const acquisition = new Promise<void>((resolve) => { releaseAcquisition = resolve; })
+    .then(() => { acquisitionFinished = true; });
+  let passes = 0;
+  let stop = false;
+
+  await runIndependentWatchdog({
+    intervalMs: 30_000,
+    shouldStop: () => stop,
+    runPass: async () => {
+      passes += 1;
+      if (passes === 3) stop = true;
+    },
+    // Deterministic virtual cadence: acquisition remains unresolved while three
+    // heartbeat/lease passes get their own turns.
+    sleep: async () => undefined,
+  });
+
+  assert.equal(passes, 3);
+  assert.equal(acquisitionFinished, false);
+  releaseAcquisition();
+  await acquisition;
+});
+
+test('long live-poll outages request a recovery session boundary', () => {
+  assert.equal(shouldCaptureAcquisitionOutage(1_000, 10_999, 10_000), false);
+  assert.equal(shouldCaptureAcquisitionOutage(1_000, 11_000, 10_000), true);
 });

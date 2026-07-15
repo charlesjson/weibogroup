@@ -89,7 +89,8 @@ describe('viewer API + OpenAPI', () => {
     const owner = `${workerKey}-owner`;
     const claimed = await db.groups.claimDueHistoryJob(accountId, owner, 120);
     assert.equal(claimed?.id, job.id);
-    assert.equal(await db.groups.releaseHistoryJob(job.id, owner, {
+    assert.ok(claimed);
+    assert.equal(await db.groups.releaseHistoryJob(job.id, { owner, claimGeneration: claimed.claimGeneration }, {
       nextRunAt: 0,
       fetchedCount: 100,
       savedCount: 100,

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import {
@@ -22,6 +22,25 @@ import {
 } from '../types.js';
 import { messageIdOrderExpr } from '../utils.js';
 import type { MessagesRepo } from './messages.js';
+
+/**
+ * Lease-fencing credential for a terminal history-job transition. Carries the
+ * claiming worker's identity and the claim generation it was handed, so a stale
+ * worker cannot mutate a job another worker has since re-claimed (defect 2).
+ */
+export interface HistoryJobFence {
+  owner: string;
+  claimGeneration: number;
+}
+
+export interface HistoryJobFailureOptions {
+  completionReason?: HistoryJobCompletionReason;
+  cursorMid?: string;
+  fetchedCount?: number;
+  savedCount?: number;
+  pagesDone?: number;
+  attempts?: number;
+}
 
 export class GroupsRepo {
   constructor(
@@ -194,21 +213,26 @@ export class GroupsRepo {
   // ── Crawl Sessions ─────────────────────────────────────────────────────────
 
   async latestSession(accountId: string, groupId: string): Promise<CrawlSessionRecord | undefined> {
+    // Order by the monotonic insert sequence (id), NOT wall-clock created_at: a
+    // backward host-clock step can stamp a newer session with a smaller created_at
+    // and make an older session look latest (bug-2026-07-15 defect 1).
     const rows = await this.db
       .select()
       .from(crawlSessions)
       .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
-      .orderBy(desc(crawlSessions.createdAt), desc(crawlSessions.id))
+      .orderBy(desc(crawlSessions.id))
       .limit(1);
     return mapCrawlSessionRow(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
   async listSessions(accountId: string, groupId: string): Promise<CrawlSessionRecord[]> {
+    // id order is the authoritative chronological order; findGaps() pairs adjacent
+    // sessions in this order, so it must be clock-step-proof (defect 1).
     const rows = await this.db
       .select()
       .from(crawlSessions)
       .where(and(eq(crawlSessions.accountId, accountId), eq(crawlSessions.groupId, groupId)))
-      .orderBy(asc(crawlSessions.createdAt), asc(crawlSessions.id))
+      .orderBy(asc(crawlSessions.id))
       .execute();
     return rows
       .map((row) => mapCrawlSessionRow(row as unknown as Record<string, unknown>))
@@ -231,7 +255,17 @@ export class GroupsRepo {
   async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {
     await this.db
       .update(crawlSessions)
-      .set({ sessionOldest, updatedAt: nowEpochSql })
+      .set({
+        // Catch-up page persistence can outlive its job lease. If the replacement
+        // owner advances the session first, the stale page must not move this
+        // durable cursor back toward newer messages when it eventually returns.
+        sessionOldest: sql`CASE
+          WHEN ${messageIdOrderExpr(sessionOldest)} < ${messageIdOrderExpr(crawlSessions.sessionOldest)}
+          THEN ${sessionOldest}
+          ELSE ${crawlSessions.sessionOldest}
+        END`,
+        updatedAt: nowEpochSql,
+      })
       .where(eq(crawlSessions.id, sessionId))
       .execute();
   }
@@ -240,7 +274,15 @@ export class GroupsRepo {
     const sessions = await this.listSessions(accountId, groupId);
     if (sessions.length <= keepCount) return;
     const candidates = sessions.slice(0, sessions.length - keepCount);
-    const idsToDelete = candidates.filter((s) => s.gapFilledAt != null).map((s) => s.id);
+    const idsToDelete = candidates
+      .filter((session, index) => (
+        session.gapFilledAt != null
+        // An open session needs its immediate predecessor as the durable target.
+        // Deleting that predecessor would make the open session row_number=1,
+        // hiding the gap from both findGaps() and the reconciler forever.
+        && sessions[index + 1]?.gapFilledAt != null
+      ))
+      .map((session) => session.id);
     if (idsToDelete.length === 0) return;
     await this.db.delete(crawlSessions).where(inArray(crawlSessions.id, idsToDelete)).execute();
   }
@@ -277,7 +319,7 @@ export class GroupsRepo {
           account_id,
           group_id,
           gap_filled_at,
-          row_number() OVER (PARTITION BY account_id, group_id ORDER BY created_at ASC, id ASC) AS rn
+          row_number() OVER (PARTITION BY account_id, group_id ORDER BY id ASC) AS rn
         FROM crawl_sessions
         WHERE (${accountFilter}::text IS NULL OR account_id = ${accountFilter})
       ) sessions
@@ -531,24 +573,84 @@ export class GroupsRepo {
 
   async enqueueCatchupJob(opts: {
     accountId: string; groupId: string; cursorMid: string; targetMid: string;
-    sessionId: number; requestCount: number;
+    sessionId: number; requestCount: number; nextRunDelaySeconds?: number;
   }): Promise<HistoryJobRecord> {
-    const existing = await this.getActiveCatchupJobForSession(opts.sessionId);
-    if (existing) return existing;
+    // The reconciler backs off requeues of a gap the upstream keeps starving, so a
+    // permanently-unavailable gap retries forever but cheaply (defect 3/5).
+    const nextRunAt = opts.nextRunDelaySeconds != null
+      ? sql<number>`${nowEpochSql} + ${Math.max(0, Math.floor(opts.nextRunDelaySeconds))}`
+      : nowEpochSql;
+    // A concurrent worker can insert and finish between our ON CONFLICT and
+    // follow-up read. Retry the invariant a few times instead of returning an
+    // unsound `undefined as HistoryJobRecord`; the watchdog will retry the whole
+    // pass if extreme churn persists.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const existing = await this.getActiveCatchupJobForSession(opts.sessionId);
+      if (existing) return existing;
+      const [inserted] = await this.db
+        .insert(historyJobs)
+        .values({
+          accountId: opts.accountId, groupId: opts.groupId, status: 'queued',
+          jobKind: 'catchup', requestCount: opts.requestCount, requestedPages: 0,
+          fetchedCount: 0, savedCount: 0, exhausted: 0,
+          cursorMid: opts.cursorMid, targetMid: opts.targetMid, sessionId: opts.sessionId,
+          nextRunAt,
+          error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
+        })
+        .onConflictDoNothing()
+        .returning({ id: historyJobs.id });
+      if (inserted) {
+        const created = await this.getHistoryJob(Number(inserted.id));
+        if (created) return created;
+      }
+      const winner = await this.getActiveCatchupJobForSession(opts.sessionId);
+      if (winner) return winner;
+    }
+    throw new Error(`could not establish active catch-up job for session ${opts.sessionId}`);
+  }
 
-    const [inserted] = await this.db
-      .insert(historyJobs)
-      .values({
-        accountId: opts.accountId, groupId: opts.groupId, status: 'queued',
-        jobKind: 'catchup', requestCount: opts.requestCount, requestedPages: 0,
-        fetchedCount: 0, savedCount: 0, exhausted: 0,
-        cursorMid: opts.cursorMid, targetMid: opts.targetMid, sessionId: opts.sessionId,
-        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
-      })
-      .onConflictDoNothing()
-      .returning({ id: historyJobs.id });
-    if (!inserted) return await this.getActiveCatchupJobForSession(opts.sessionId) as HistoryJobRecord;
-    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+  /**
+   * Count catch-up jobs that reached a terminal state for a session. The gap
+   * reconciler uses this to back off requeues: a gap the upstream keeps starving
+   * (repeated `source-exhausted`) is retried on an ever-longer, capped delay
+   * instead of hammering a dead history endpoint (defect 3/5).
+   */
+  async countTerminalCatchupJobsForSession(sessionId: number): Promise<number> {
+    const rows = await this.db
+      .select({ cnt: sql<number>`count(*)` })
+      .from(historyJobs)
+      .where(and(
+        eq(historyJobs.sessionId, sessionId),
+        eq(historyJobs.jobKind, 'catchup'),
+        inArray(historyJobs.status, ['succeeded', 'failed', 'canceled']),
+      ))
+      .limit(1);
+    return Number(rows[0]?.cnt ?? 0);
+  }
+
+  /**
+   * Every (account, group) that has at least one open gap — a non-first crawl
+   * session with `gap_filled_at IS NULL`. The reconciler walks only these groups
+   * so it never scans healthy ones (defect 5: continuous gap→job invariant).
+   */
+  async listGroupsWithOpenGaps(accountId: string): Promise<Array<{ accountId: string; groupId: string }>> {
+    const result = await this.db.execute(sql`
+      SELECT DISTINCT account_id AS "accountId", group_id AS "groupId"
+      FROM (
+        SELECT
+          account_id,
+          group_id,
+          gap_filled_at,
+          row_number() OVER (PARTITION BY account_id, group_id ORDER BY id ASC) AS rn
+        FROM crawl_sessions
+        WHERE account_id = ${accountId}
+      ) sessions
+      WHERE rn > 1 AND gap_filled_at IS NULL
+    `);
+    return result.rows.map((row) => ({
+      accountId: String((row as { accountId?: unknown }).accountId),
+      groupId: String((row as { groupId?: unknown }).groupId),
+    }));
   }
 
   async getActiveCatchupJobForSession(sessionId: number): Promise<HistoryJobRecord | undefined> {
@@ -616,24 +718,54 @@ export class GroupsRepo {
       SET status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
           started_at = coalesce(started_at, clock.now_epoch),
           lease_owner = ${owner}, lease_expires_at = clock.now_epoch + ${leaseTtl},
+          -- Fencing token: every claim gets a fresh generation so a stale worker's
+          -- terminal transition (from a prior claim) no longer matches (defect 2).
+          claim_generation = claim_generation + 1,
           finished_at = NULL, error = NULL, updated_at = clock.now_epoch
       FROM clock
       WHERE id = (SELECT id FROM picked)
-      RETURNING id
+      RETURNING
+        history_jobs.id AS "id",
+        history_jobs.account_id AS "accountId",
+        history_jobs.group_id AS "groupId",
+        history_jobs.status AS "status",
+        history_jobs.job_kind AS "jobKind",
+        history_jobs.request_count AS "requestCount",
+        history_jobs.requested_pages AS "requestedPages",
+        history_jobs.interval_seconds AS "intervalSeconds",
+        history_jobs.duration_seconds AS "durationSeconds",
+        history_jobs.fetched_count AS "fetchedCount",
+        history_jobs.saved_count AS "savedCount",
+        history_jobs.exhausted AS "exhausted",
+        history_jobs.cursor_mid AS "cursorMid",
+        history_jobs.target_mid AS "targetMid",
+        history_jobs.session_id AS "sessionId",
+        history_jobs.payload_json AS "payloadJson",
+        history_jobs.error AS "error",
+        history_jobs.lease_owner AS "leaseOwner",
+        history_jobs.lease_expires_at AS "leaseExpiresAt",
+        history_jobs.claim_generation AS "claimGeneration",
+        history_jobs.next_run_at AS "nextRunAt",
+        history_jobs.attempts AS "attempts",
+        history_jobs.pages_done AS "pagesDone",
+        history_jobs.completion_reason AS "completionReason",
+        history_jobs.created_at AS "createdAt",
+        history_jobs.started_at AS "startedAt",
+        history_jobs.finished_at AS "finishedAt",
+        history_jobs.updated_at AS "updatedAt"
     `);
-    const jobId = (result.rows[0] as { id?: number } | undefined)?.id;
-    return jobId != null ? await this.getHistoryJob(Number(jobId)) : undefined;
+    return mapHistoryJobRow(result.rows[0] as Record<string, unknown> | undefined);
   }
 
   /**
    * Release a claimed job after one page: persist progress, clear the lease, and
    * schedule the next quantum via `next_run_at` (pacing lives in the queue, not
-   * in worker sleeps). Owner-checked so a worker whose lease expired mid-page
-   * cannot clobber the job after another worker reclaimed it.
+   * in worker sleeps). Owner/generation/expiry-fenced so a worker whose lease
+   * expired mid-page cannot clobber a later claim, even if the owner is reused.
    */
   async releaseHistoryJob(
     id: number,
-    owner: string,
+    fence: HistoryJobFence,
     patch: {
       nextRunAt: number;
       nextRunDelaySeconds?: number;
@@ -642,6 +774,7 @@ export class GroupsRepo {
       pagesDone?: number;
       attempts?: number;
       cursorMid?: string;
+      payloadJson?: unknown;
     },
   ): Promise<boolean> {
     const nextRunAt = patch.nextRunDelaySeconds != null
@@ -658,15 +791,33 @@ export class GroupsRepo {
         ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
         ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
         ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
+        ...(patch.payloadJson !== undefined ? { payloadJson: patch.payloadJson } : {}),
         updatedAt: nowEpochSql,
       })
-      .where(and(
-        eq(historyJobs.id, id),
-        eq(historyJobs.leaseOwner, owner),
-        inArray(historyJobs.status, ['running', 'canceling']),
-      ))
+      .where(this.historyJobFenceCondition(id, fence, ['running', 'canceling']))
       .returning({ id: historyJobs.id });
     return result.length > 0;
+  }
+
+  /**
+   * Every mutation driven by a claimed quantum carries the claiming worker's
+   * owner + generation. Requiring the fence at the type boundary prevents a new
+   * caller from accidentally re-introducing an id-only terminal transition.
+   */
+  private historyJobFenceCondition(
+    id: number,
+    fence: HistoryJobFence,
+    fencedStatuses: HistoryJobStatus[] = ['running'],
+  ): SQL {
+    return and(
+      eq(historyJobs.id, id),
+      eq(historyJobs.leaseOwner, fence.owner),
+      eq(historyJobs.claimGeneration, fence.claimGeneration),
+      // The generation protects against a later re-claim. The expiry check also
+      // rejects a stale return before the replacement worker has claimed yet.
+      gt(historyJobs.leaseExpiresAt, nowEpochSql),
+      inArray(historyJobs.status, fencedStatuses),
+    )!;
   }
 
   async completeHistoryJob(
@@ -675,33 +826,55 @@ export class GroupsRepo {
       fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string;
       error?: string; pagesDone?: number; completionReason?: HistoryJobCompletionReason;
     },
+    fence: HistoryJobFence,
   ): Promise<HistoryJobRecord | undefined> {
     const status = patch.error ? 'failed' : 'succeeded';
-    await this.db
+    const result = await this.db
       .update(historyJobs)
       .set({
         status, fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
-        exhausted: patch.exhausted ? 1 : 0, cursorMid: patch.cursorMid ?? null,
+        exhausted: patch.exhausted ? 1 : 0,
+        // An omitted cursor means "leave the durable cursor alone". Clearing it
+        // on a terminal/error path would destroy resumability.
+        ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
         ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
         completionReason: patch.completionReason ?? (patch.error ? 'error' : null),
         leaseOwner: null, leaseExpiresAt: null,
         error: patch.error ?? null, finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
-      .where(eq(historyJobs.id, id))
-      .execute();
+      .where(and(
+        this.historyJobFenceCondition(id, fence, ['running']),
+        // Repository-level invariant: an open-gap catch-up can only be green
+        // after reaching its target. Future callers cannot accidentally revive
+        // the old succeeded/exhausted false-success state.
+        or(ne(historyJobs.jobKind, 'catchup'), eq(sql`${patch.completionReason ?? null}`, 'target-reached')),
+      ))
+      .returning({ id: historyJobs.id });
+    if (result.length === 0) return undefined;
     return this.getHistoryJob(id);
   }
 
-  async failHistoryJob(id: number, error: string): Promise<HistoryJobRecord | undefined> {
-    await this.db
+  async failHistoryJob(
+    id: number,
+    error: string,
+    options: HistoryJobFailureOptions,
+    fence: HistoryJobFence,
+  ): Promise<HistoryJobRecord | undefined> {
+    const result = await this.db
       .update(historyJobs)
       .set({
-        status: 'failed', error, completionReason: 'error',
+        status: 'failed', error, completionReason: options.completionReason ?? 'error',
+        ...(options.cursorMid !== undefined ? { cursorMid: options.cursorMid } : {}),
+        ...(options.fetchedCount !== undefined ? { fetchedCount: options.fetchedCount } : {}),
+        ...(options.savedCount !== undefined ? { savedCount: options.savedCount } : {}),
+        ...(options.pagesDone !== undefined ? { pagesDone: options.pagesDone } : {}),
+        ...(options.attempts !== undefined ? { attempts: options.attempts } : {}),
         leaseOwner: null, leaseExpiresAt: null,
         finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
-      .where(eq(historyJobs.id, id))
-      .execute();
+      .where(this.historyJobFenceCondition(id, fence, ['running']))
+      .returning({ id: historyJobs.id });
+    if (result.length === 0) return undefined;
     return this.getHistoryJob(id);
   }
 
@@ -728,6 +901,7 @@ export class GroupsRepo {
           updated_at = ${now}
       WHERE account_id = ${accountId}
         AND status = 'running'
+        AND job_kind <> 'catchup'
         AND duration_seconds > 0
         AND started_at IS NOT NULL
         AND started_at + duration_seconds <= ${now}
@@ -850,17 +1024,22 @@ export class GroupsRepo {
   async markHistoryJobCanceled(
     id: number,
     patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
+    fence: HistoryJobFence,
   ): Promise<HistoryJobRecord | undefined> {
-    await this.db
+    const result = await this.db
       .update(historyJobs)
       .set({
         status: 'canceled', fetchedCount: patch.fetchedCount, savedCount: patch.savedCount,
-        cursorMid: patch.cursorMid ?? null, completionReason: 'operator',
+        // Preserve the last durable cursor when cancellation is sealed without
+        // a new cursor value.
+        ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
+        completionReason: 'operator',
         leaseOwner: null, leaseExpiresAt: null,
         finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
-      .where(eq(historyJobs.id, id))
-      .execute();
+      .where(this.historyJobFenceCondition(id, fence, ['canceling']))
+      .returning({ id: historyJobs.id });
+    if (result.length === 0) return undefined;
     return this.getHistoryJob(id);
   }
 
@@ -913,8 +1092,9 @@ export class GroupsRepo {
   async updateHistoryJobProgress(
     id: number,
     patch: { fetchedCount: number; savedCount: number; cursorMid?: string },
-  ): Promise<void> {
-    await this.db
+    fence: HistoryJobFence,
+  ): Promise<boolean> {
+    const result = await this.db
       .update(historyJobs)
       .set({
         fetchedCount: patch.fetchedCount,
@@ -922,8 +1102,9 @@ export class GroupsRepo {
         ...(patch.cursorMid !== undefined ? { cursorMid: patch.cursorMid } : {}),
         updatedAt: nowEpochSql,
       })
-      .where(and(eq(historyJobs.id, id), inArray(historyJobs.status, ['running', 'canceling'])))
-      .execute();
+      .where(this.historyJobFenceCondition(id, fence, ['running', 'canceling']))
+      .returning({ id: historyJobs.id });
+    return result.length > 0;
   }
 
   async listHistoryJobsAdmin(opts: {
@@ -951,6 +1132,7 @@ export class GroupsRepo {
         targetMid: historyJobs.targetMid, sessionId: historyJobs.sessionId,
         payloadJson: historyJobs.payloadJson, error: historyJobs.error,
         leaseOwner: historyJobs.leaseOwner, leaseExpiresAt: historyJobs.leaseExpiresAt,
+        claimGeneration: historyJobs.claimGeneration,
         nextRunAt: historyJobs.nextRunAt, attempts: historyJobs.attempts,
         pagesDone: historyJobs.pagesDone, completionReason: historyJobs.completionReason,
         createdAt: historyJobs.createdAt, startedAt: historyJobs.startedAt,

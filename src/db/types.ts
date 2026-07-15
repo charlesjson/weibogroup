@@ -190,6 +190,12 @@ export type HistoryJobCompletionReason =
   | 'duration'
   | 'operator'
   | 'error'
+  // A catch-up job that could not reach its target because the upstream API
+  // stopped returning history (empty pages / non-advancing cursor) before the
+  // gap was filled. The gap stays OPEN and the reconciler will requeue it — this
+  // is deliberately NOT `succeeded`, so a green job never masks an unfilled gap
+  // (bug-2026-07-15 defect 3).
+  | 'source-exhausted'
   | 'superseded-duplicate';
 
 export interface HistoryJobRecord {
@@ -212,6 +218,8 @@ export interface HistoryJobRecord {
   error?: string;
   leaseOwner?: string;
   leaseExpiresAt?: number;
+  /** Fencing token bumped on every claim; guards terminal transitions. */
+  claimGeneration: number;
   nextRunAt: number;
   attempts: number;
   pagesDone: number;
@@ -317,6 +325,7 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     error: row.error == null ? undefined : String(row.error),
     leaseOwner: row.leaseOwner == null ? undefined : String(row.leaseOwner),
     leaseExpiresAt: row.leaseExpiresAt == null ? undefined : Number(row.leaseExpiresAt),
+    claimGeneration: Number(row.claimGeneration || 0),
     nextRunAt: Number(row.nextRunAt || 0),
     attempts: Number(row.attempts || 0),
     pagesDone: Number(row.pagesDone || 0),
