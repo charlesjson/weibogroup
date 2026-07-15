@@ -16,32 +16,32 @@ test('starts a backfill and cancels a running history job', async ({ page }) => 
   await expect.poll(() => api.requestsFor('POST', '/api/history/jobs/21/cancel').length).toBe(1);
 });
 
-test('creates, disables and deletes keyword alerts', async ({ page }) => {
-  const api = await openAdminTab(page, '关键词提醒');
-  await expect(page.getByText('故障', { exact: true })).toBeVisible();
-  const input = page.getByPlaceholder('输入关键词…');
-  await input.fill('宕机');
-  await page.getByRole('button', { name: '添加关键词' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/keyword-alerts').length).toBe(1);
+test('disables and deletes a notification rule', async ({ page }) => {
+  const api = await openAdminTab(page, '通知系统');
+  await page.getByRole('tab', { name: '监控规则' }).click();
+  const rule = page.locator('.rule-card', { hasText: '故障告警' });
+  await rule.getByRole('button', { name: /停用.*故障告警/ }).click();
+  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
+  expect(api.requestsFor('PATCH', '/api/admin/rules/31')[0].postDataJSON()).toMatchObject({ enabled: false });
 
-  await page.getByRole('button', { name: '暂停' }).click();
-  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/keyword-alerts/7').length).toBe(1);
   page.once('dialog', (dialog) => dialog.accept());
-  await page.getByRole('button', { name: '删除' }).click();
-  await expect.poll(() => api.requestsFor('DELETE', '/api/admin/keyword-alerts/7').length).toBe(1);
+  await rule.getByRole('button', { name: /删除.*故障告警/ }).click();
+  await expect.poll(() => api.requestsFor('DELETE', '/api/admin/rules/31').length).toBe(1);
 });
 
-test('validates and creates a Telegram bot', async ({ page }) => {
-  const api = await openAdminTab(page, 'Telegram 配置');
-  await page.getByRole('button', { name: '+ 添加 Bot' }).click();
-  const form = page.locator('.bot-editor');
-  await form.getByRole('button', { name: '保存 Bot' }).click();
-  await expect(page.getByText('请输入 Bot 名称')).toBeVisible();
-  await form.getByLabel('名称').fill('新 Bot');
-  await form.getByLabel('Bot Token').fill('123456:token');
-  await form.getByRole('button', { name: '保存 Bot' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/admin/telegram-bots').length).toBe(1);
-  expect(api.requestsFor('POST', '/api/admin/telegram-bots')[0].postDataJSON()).toMatchObject({
-    label: '新 Bot', botToken: '123456:token',
+test('validates and creates a Telegram notification channel', async ({ page }) => {
+  const api = await openAdminTab(page, '通知系统');
+  await page.getByRole('button', { name: '添加渠道', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '添加渠道' });
+  await dialog.getByRole('button', { name: '添加渠道', exact: true }).click();
+  expect(api.requestsFor('POST', '/api/admin/channels')).toHaveLength(0);
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByPlaceholder('渠道名称').fill('新 Bot');
+  await dialog.getByPlaceholder('Bot Token').fill('123456:token');
+  await dialog.getByRole('button', { name: '添加渠道', exact: true }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/channels').length).toBe(1);
+  expect(api.requestsFor('POST', '/api/admin/channels')[0].postDataJSON()).toMatchObject({
+    platform: 'telegram', label: '新 Bot', botToken: '123456:token',
   });
 });

@@ -35,15 +35,23 @@ describe('rangeBoundaryEpoch', () => {
 
   test('rejects malformed or out-of-range input', () => {
     for (const bad of ['2026-06-15 25:00', '2026-06-15 12:60', '2026-06-15 12:00:60',
-      '2026-13-01', '2026-06-32', '2026-06-15 12', '15-06-2026', 'garbage', '']) {
+      '2026-13-01', '2026-06-32', '2026-02-29', '2026-02-30', '2026-04-31 12:00',
+      '2026-06-15 12', '15-06-2026', 'garbage', '']) {
       assert.equal(rangeBoundaryEpoch(bad, 'start', TZ), undefined, bad);
       assert.equal(rangeBoundaryEpoch(bad, 'end', TZ), undefined, bad);
     }
     assert.equal(rangeBoundaryEpoch(undefined, 'start', TZ), undefined);
   });
 
+  test('accepts valid leap days without normalizing them into another month', () => {
+    assert.equal(rangeBoundaryEpoch('2024-02-29', 'start', TZ), utc(2024, 2, 28, 16, 0, 0));
+    assert.equal(rangeBoundaryEpoch('2024-02-29 23:59:59', 'end', TZ), utc(2024, 2, 29, 15, 59, 59));
+  });
+
   test('day helpers stay date-only so API query params keep rejecting datetimes', () => {
     assert.equal(dayStartEpoch('2026-06-15 12:00', TZ), undefined);
     assert.equal(dayEndEpoch('2026-06-15T12:00', TZ), undefined);
+    assert.equal(dayStartEpoch('2026-02-29', TZ), undefined);
+    assert.equal(dayEndEpoch('2026-04-31', TZ), undefined);
   });
 });

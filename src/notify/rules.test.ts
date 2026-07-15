@@ -58,6 +58,19 @@ describe('notify rule engine', () => {
     assert.deepEqual(at(12, 0), { allowed: true });
   });
 
+  test('silent hours use the configured IANA timezone instead of the process timezone', () => {
+    const strategy = { silentFrom: '23:00', silentTo: '07:00' };
+    const epoch = Date.UTC(2026, 6, 15, 15, 30, 0) / 1000;
+    assert.deepEqual(
+      evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'Asia/Shanghai' }),
+      { allowed: false, reason: 'silent_hours' },
+    );
+    assert.deepEqual(
+      evaluatePushStrategy({ strategy, nowEpoch: epoch, timeZone: 'America/New_York' }),
+      { allowed: true },
+    );
+  });
+
   test('applies account, group and sender filters', () => {
     const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' };
     const payload = { content: '苹果', senderUid: 'u1', senderName: 'Alice', groupName: 'Group' };

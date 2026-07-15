@@ -6,7 +6,7 @@ import { nowEpochSql } from '../shared.js';
 
 export interface DiscordConfigInput {
   id?: number;
-  label: string;
+  label?: string;
   botToken?: string;
   applicationId?: string;
   enabled?: boolean;
@@ -82,7 +82,8 @@ export class DiscordRepo {
   async upsertDiscordConfig(config: DiscordConfigInput): Promise<{ id: number }> {
     const now = nowEpochSql;
     if (config.id != null) {
-      const update: Record<string, unknown> = { label: config.label, updatedAt: now };
+      const update: Record<string, unknown> = { updatedAt: now };
+      if (config.label !== undefined) update.label = config.label;
       if (config.botToken !== undefined && config.botToken) update.botToken = config.botToken;
       if (config.applicationId !== undefined) update.applicationId = config.applicationId;
       if (config.enabled !== undefined) update.enabled = config.enabled ? 1 : 0;
@@ -101,7 +102,7 @@ export class DiscordRepo {
     const [row] = await this.db
       .insert(discordConfigs)
       .values({
-        label: config.label,
+        label: config.label ?? 'Discord',
         botToken: config.botToken || '',
         applicationId: config.applicationId || '',
         enabled: config.enabled === false ? 0 : 1,

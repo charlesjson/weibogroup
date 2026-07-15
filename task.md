@@ -944,3 +944,181 @@ changing runtime behavior.
 - [x] `npm run build`.
 - [x] `npm test` — 419 passed / 0 failed.
 - [x] `git diff --check`.
+
+---
+
+# Review: obvious bugs in the current codebase
+
+**Date:** 2026-07-15 · **Branch:** `dev`
+
+## Goal
+
+Inspect the current backend and frontend for clear correctness defects, with
+priority on the 14 commits currently ahead of `origin/dev`, and report only
+actionable findings supported by file/line evidence.
+
+## Background
+
+- The current change range is `origin/dev...HEAD` (106 files, primarily
+  collector recovery, history-job integrity, notification-admin UI, and
+  type-boundary cleanup).
+- Existing verification commands are declared in `package.json`: `npm test`,
+  `npm run typecheck`, and `npm run build`.
+- The review must preserve the user's unrelated dirty worktree files and must
+  not make product-code changes unless explicitly requested after findings are
+  reported.
+
+## Review steps
+
+1. [x] Run automated tests, TypeScript checks, and the production build to
+   catch immediate regressions.
+2. [x] Inspect the current diff and high-risk backend paths (job claiming and
+   reconciliation, collector scheduling, time handling, profile scraping,
+   route validation) for correctness and concurrency bugs.
+3. [x] Inspect changed frontend/API integration paths for stale state,
+   validation, and request/response mismatches.
+4. [x] Reproduce or otherwise prove each candidate finding; discard purely
+   stylistic or speculative concerns.
+5. [x] Report findings by severity with precise file/line anchors and note
+   verification coverage and remaining review limits.
+
+## Guardrails
+
+- Do not overwrite or clean existing untracked/modified files.
+- Treat tests passing as evidence, not proof; focus manual inspection on
+  uncovered edge cases.
+- Do not report an issue unless the affected runtime path and failure mode are
+  concrete.
+
+## Verification
+
+- [x] `npm test` — 449 passed / 0 failed.
+- [x] `npm run typecheck`.
+- [x] `npm run build`.
+- [x] `git diff --check`.
+- [ ] `npm run test:frontend` — 37 passed / 2 failed because
+  `admin-operations.spec.ts` still looks for the removed `关键词提醒` and
+  `Telegram 配置` top-level tabs after they were consolidated into `通知系统`.
+
+## Confirmed findings
+
+1. Channel enable/disable PATCHes omit `label`, but the route substitutes
+   `Bot`/`Discord`; both repositories always persist the supplied label. A
+   toggle therefore renames the channel. Reproduced through Fastify injection:
+   `Original Label` became `Bot` after `{ enabled: false }`.
+2. Rule writes accept a `targetId` owned by a different platform/channel. The
+   schema only foreign-keys the target id and neither the route nor repository
+   verifies the target scope. Reproduced by creating a channel-A rule pointing
+   at channel-B's target; the API returned 200 and persisted the mismatch.
+3. Silent hours use the matcher process's local timezone rather than the
+   configured IANA timezone. The provided Docker service has no `TZ`, so an
+   Asia/Shanghai 23:30 instant is evaluated as UTC 15:30 and a 23:00-07:00
+   silence window incorrectly allows the push.
+4. `rangeBoundaryEpoch` validates only `day <= 31`; JavaScript normalizes
+   impossible dates. Reproduced: `2026-02-31` was accepted as
+   `2026-03-03 00:00:00`, and `2026-04-31 12:00` as May 1.
+5. The frontend E2E suite contains two obsolete admin-operation tests and is
+   currently red (37/39), even though unit tests, typecheck, and build pass.
+
+---
+
+# Fix: confirmed notification, timezone, date, and E2E defects
+
+**Date:** 2026-07-15 · **Branch:** `dev`
+
+## Goal
+
+Fix all five defects confirmed by the preceding review, add regression coverage
+at their public seams, run the complete verification suite, review the resulting
+diff, and commit only this task's tracked changes.
+
+## Background
+
+- `src/viewer/routes/notify.ts:236-277` synthesized `Bot`/`Discord` labels for
+  PATCH omissions, while `src/db/repo/telegram.ts:94-106` and
+  `src/db/repo/discord.ts:84-97` always persisted the supplied label.
+- `src/viewer/routes/notify.ts:448-470` accepted any numeric `targetId`, and
+  `src/db/schema.ts:457-480` only foreign-keyed that id without ensuring its
+  platform/channel matched the rule.
+- `src/notify/rules.ts:176-190` evaluated silent hours through process-local
+  `Date` fields even though `src/services/matcher-service.ts:13-17` already
+  loads the configured IANA timezone.
+- `src/time.ts:80-97` bounded a day at 31 but allowed JavaScript date
+  normalization to roll impossible dates into the next month.
+- `frontend/e2e/admin-operations.spec.ts:19-47` still targeted the removed
+  top-level keyword-alert and Telegram-config tabs instead of the consolidated
+  notification center.
+
+## Test seams
+
+- **Admin HTTP API:** Fastify injection in `src/viewer/routes/api.test.ts` for
+  partial channel PATCH behavior and scoped notification-rule writes.
+- **Repository invariant:** `RulesRepo` through `src/db/repo/notify.test.ts`, so
+  non-HTTP callers cannot persist a cross-channel target either.
+- **Push-strategy domain function:** `evaluatePushStrategy` in
+  `src/notify/rules.test.ts`, using a fixed epoch and configured IANA timezone.
+- **Time parser:** exported `rangeBoundaryEpoch` / day helpers in
+  `src/time.test.ts`, using known leap/non-leap calendar examples.
+- **Admin browser flow:** Playwright in `frontend/e2e/admin-operations.spec.ts`,
+  updated to the consolidated notification center and current API routes.
+
+## Implementation steps
+
+1. [x] Red: add API/repository regression tests proving state-only channel
+   PATCHes preserve labels and rule targets cannot cross platform/channel
+   boundaries (create, reassignment, and import preview/apply paths).
+2. [x] Green: make channel labels truly optional on updates; enforce the
+   `(platform, channelConfigId, targetId)` invariant in `RulesRepo`; translate
+   scope failures into HTTP 400 responses and import-preview row errors.
+3. [x] Red→green: add configured-timezone silent-hour coverage, thread
+   `config.timezone` from the matcher into push-strategy evaluation, and resolve
+   wall-clock minutes with `Intl.DateTimeFormat` rather than process-local time.
+4. [x] Red→green: reject impossible calendar dates (including non-leap Feb 29
+   and 30-day-month day 31) in both range and date-only helpers while retaining
+   valid leap days and sub-day semantics.
+5. [x] Replace the two obsolete Playwright cases with current notification-rule
+   and channel-create flows; run the targeted E2E file until green.
+6. [x] Run targeted tests after each slice, then full backend tests, typecheck,
+   production build, full frontend E2E, and `git diff --check`.
+7. [x] Review `HEAD` versus the pre-fix commit, address review findings, update
+   this plan, and commit only the intended tracked files.
+
+## Design decisions and guardrails
+
+- The rule-target scope check belongs in the repository as a final invariant;
+  route checks exist only to return a useful 400/preview error.
+- PATCH omission means "preserve existing value". Empty user-supplied labels
+  remain an input-validation concern and must not be synthesized during update.
+- Silent hours follow `AppConfig.timezone`, matching rendering and range-query
+  semantics; tests must not depend on the host/container `TZ`.
+- No schema migration is required: the target invariant is enforced before
+  writes because PostgreSQL cannot express the current cross-table composite
+  relationship with the existing columns alone.
+- Preserve `.dockerignore` and all pre-existing untracked files. Do not stage
+  generated `public/` or `test-results/` artifacts.
+
+## Verification
+
+- [x] Targeted backend regression tests — 49 passed / 0 failed across the
+  notification repo, rule engine, matcher event path, time parser, and viewer API.
+- [x] Targeted `frontend/e2e/admin-operations.spec.ts` — 3 passed / 0 failed.
+- [x] `npm test` — 454 passed / 0 failed.
+- [x] `npm run typecheck`.
+- [x] `npm run build`.
+- [x] `npm run test:frontend` — 39 passed / 0 failed.
+- [x] `git diff --check`.
+- [x] Post-implementation code review — Spec axis found no correctness or scope
+  issues. Standards findings were addressed by adding anchored background,
+  completing task state, and centralizing rule-scope HTTP error translation.
+- [x] Focused commit created and amended after review; unrelated `.dockerignore`
+  and untracked artifacts remain outside the commit.
+
+## Post-implementation review
+
+- **Spec:** no findings; all five confirmed defects and their named test seams
+  are implemented.
+- **Standards:** the missing anchored background and stale checklist state were
+  corrected. Repeated `RuleTargetScopeError` catch blocks were consolidated into
+  `runRuleWrite`. The remaining data-clump/shared-channel-adapter suggestions are
+  optional structural refactors rather than correctness defects and were not
+  expanded into this focused bug-fix change.

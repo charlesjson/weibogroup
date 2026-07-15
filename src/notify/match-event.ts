@@ -34,6 +34,7 @@ export async function processAlertEvent(
   rules: RuleWithTarget[],
   event: AlertEventRow,
   log?: Logger,
+  timeZone?: string,
 ): Promise<ProcessAlertEventResult> {
   const payload = parseAlertEventPayload(event.payloadJson);
   if (!payload || !payload.content.trim()) {
@@ -78,6 +79,7 @@ export async function processAlertEvent(
     const decision = evaluatePushStrategy({
       strategy,
       nowEpoch,
+      timeZone,
       lastSentAt: await db.rules.getLastPushActivityAtForRule(match.ruleId),
       sentInCurrentHour: await db.rules.countPushesForRuleSince(match.ruleId, hourStart),
     });

@@ -1,5 +1,6 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { TargetPatch } from '../../db/repo/targets.js';
+import { RuleTargetScopeError } from '../../db/repo/rules.js';
 import { isPermissionLevel, type GrantPatch } from '../../db/repo/whitelist.js';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { buildOverview, successRate } from '../../notify/stats.js';
@@ -129,6 +130,12 @@ async function validateImportRows(context: ViewerContext, rows: RuleImportRowInp
     else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0) result.error = '缺少 channelConfigId';
     else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
     else if (!parsed.ok) result.error = parsed.error;
+    if (!result.error && result.targetId) {
+      const target = await context.db.targets.getTarget(result.targetId);
+      if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
+        result.error = '推送目标不属于指定的平台和渠道';
+      }
+    }
     if (!result.error && !result.targetId) {
       const targets = await context.db.targets.listTargets({ platform, channelConfigId, q: chatId });
       const target = targets.find((entry) => entry.chatId === chatId);
@@ -145,6 +152,23 @@ function maskSecret(value: string): string {
   if (!value) return '';
   if (value.length <= 12) return value.slice(0, 2) + '...' + value.slice(-2);
   return value.slice(0, 8) + '...' + value.slice(-4);
+}
+
+async function runRuleWrite<T>(
+  reply: FastifyReply,
+  action: () => Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; response: FastifyReply }> {
+  try {
+    return { ok: true, value: await action() };
+  } catch (error) {
+    if (error instanceof RuleTargetScopeError) {
+      return {
+        ok: false,
+        response: reply.code(400).send({ ok: false, error: '推送目标不属于指定的平台和渠道' }),
+      };
+    }
+    throw error;
+  }
 }
 
 export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -240,7 +264,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     if (params.platform === 'discord') {
       await context.db.discord.upsertDiscordConfig({
         id,
-        label: body.label !== undefined ? String(body.label) : 'Discord',
+        label: body.label !== undefined ? String(body.label) : undefined,
         botToken: body.botToken !== undefined ? String(body.botToken) : undefined,
         applicationId: body.applicationId !== undefined ? String(body.applicationId) : undefined,
         enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
@@ -260,8 +284,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
     await context.db.telegram.upsertTelegramBot({
       id,
-      label: body.label !== undefined ? String(body.label) : 'Bot',
-      botToken: body.botToken !== undefined ? String(body.botToken) : '',
+      label: body.label !== undefined ? String(body.label) : undefined,
+      botToken: body.botToken !== undefined ? String(body.botToken) : undefined,
       enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
       proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
       proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
@@ -449,24 +473,29 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const body = request.body as Record<string, unknown>;
     const parsed = parseRuleDraft(body);
     if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
-    const result = await context.db.rules.createRule({
-      platform: String(body.platform || 'telegram'),
-      channelConfigId: Number(body.channelConfigId ?? body.channelId),
-      targetId: Number(body.targetId),
-      ...parsed.value,
-      createdBy: 'admin',
-    });
-    return { ok: true, id: result.id };
+    const write = await runRuleWrite(reply, () => context.db.rules.createRule({
+        platform: String(body.platform || 'telegram'),
+        channelConfigId: Number(body.channelConfigId ?? body.channelId),
+        targetId: Number(body.targetId),
+        ...parsed.value,
+        createdBy: 'admin',
+      }));
+    if (!write.ok) return write.response;
+    return { ok: true, id: write.value.id };
   });
 
   app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } }, body: updateRuleBodySchema } }, async (request, reply) => {
     const body = request.body as Record<string, unknown>;
     const parsed = parseRulePatch(body);
     if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
-    await context.db.rules.updateRule(Number((request.params as Record<string, string>).id), {
-      targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
-      ...parsed.value,
-    });
+    const write = await runRuleWrite(reply, () => context.db.rules.updateRule(
+      Number((request.params as Record<string, string>).id),
+      {
+        targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
+        ...parsed.value,
+      },
+    ));
+    if (!write.ok) return write.response;
     return { ok: true };
   });
 
@@ -492,25 +521,28 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     if (body.apply) {
       const invalid = results.find((row) => !row.ok || !row.targetId);
       if (invalid) return reply.code(400).send({ ok: false, error: '导入预检失败', results });
-      for (const row of results) {
-        await context.db.rules.createRule({
-          platform: row.platform,
-          channelConfigId: row.channelConfigId,
-          targetId: row.targetId!,
-          name: row.name,
-          keywords: row.keywords,
-          matchType: row.matchType,
-          sourceAccounts: row.sourceAccounts,
-          sourceGroups: row.sourceGroups,
-          sourceSenderUids: row.sourceSenderUids,
-          sourceSenderNames: row.sourceSenderNames,
-          ingestSources: row.ingestSources,
-          template: row.template,
-          pushStrategy: row.pushStrategy,
-          enabled: row.enabled,
-          createdBy: 'admin',
-        });
-      }
+      const write = await runRuleWrite(reply, async () => {
+        for (const row of results) {
+          await context.db.rules.createRule({
+            platform: row.platform,
+            channelConfigId: row.channelConfigId,
+            targetId: row.targetId!,
+            name: row.name,
+            keywords: row.keywords,
+            matchType: row.matchType,
+            sourceAccounts: row.sourceAccounts,
+            sourceGroups: row.sourceGroups,
+            sourceSenderUids: row.sourceSenderUids,
+            sourceSenderNames: row.sourceSenderNames,
+            ingestSources: row.ingestSources,
+            template: row.template,
+            pushStrategy: row.pushStrategy,
+            enabled: row.enabled,
+            createdBy: 'admin',
+          });
+        }
+      });
+      if (!write.ok) return write.response;
     }
     return { ok: true, applied: Boolean(body.apply), results };
   });

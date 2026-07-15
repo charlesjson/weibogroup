@@ -421,6 +421,132 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(grants.json().grants.some((row: { chatId: string; userId: string; level: string }) => row.chatId === '222' && row.userId === '333' && row.level === 'owner'));
   });
 
+  test('state-only channel patches preserve existing labels', async () => {
+    const telegram = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: { platform: 'telegram', label: 'Telegram preserved', botToken: '12345678:telegram-token' },
+    });
+    assert.equal(telegram.statusCode, 200);
+    const telegramId = telegram.json().id as number;
+
+    const discord = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: { platform: 'discord', label: 'Discord preserved', botToken: 'discord-token' },
+    });
+    assert.equal(discord.statusCode, 200);
+    const discordId = discord.json().id as number;
+
+    assert.equal((await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/channels/telegram/${telegramId}`,
+      payload: { enabled: false },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/channels/discord/${discordId}`,
+      payload: { enabled: false },
+    })).statusCode, 200);
+
+    const telegramRows = jsonRows(jsonObject(await app.inject({
+      method: 'GET',
+      url: '/api/admin/channels?platform=telegram',
+    })).channels);
+    const discordRows = jsonRows(jsonObject(await app.inject({
+      method: 'GET',
+      url: '/api/admin/channels?platform=discord',
+    })).channels);
+    assert.equal(telegramRows.find((row) => Number(row.id) === telegramId)?.label, 'Telegram preserved');
+    assert.equal(discordRows.find((row) => Number(row.id) === discordId)?.label, 'Discord preserved');
+  });
+
+  test('admin rule writes reject targets owned by another channel', async () => {
+    const firstChannel = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: { platform: 'telegram', label: 'Rule channel A', botToken: '12345678:rule-a' },
+    });
+    const secondChannel = await app.inject({
+      method: 'POST',
+      url: '/api/admin/channels',
+      payload: { platform: 'telegram', label: 'Rule channel B', botToken: '12345678:rule-b' },
+    });
+    const firstChannelId = firstChannel.json().id as number;
+    const secondChannelId = secondChannel.json().id as number;
+
+    const ownedTarget = await app.inject({
+      method: 'POST',
+      url: '/api/admin/targets',
+      payload: { platform: 'telegram', channelConfigId: firstChannelId, chatId: '-100-rule-a' },
+    });
+    const foreignTarget = await app.inject({
+      method: 'POST',
+      url: '/api/admin/targets',
+      payload: { platform: 'telegram', channelConfigId: secondChannelId, chatId: '-100-rule-b' },
+    });
+    const ownedTargetId = ownedTarget.json().id as number;
+    const foreignTargetId = foreignTarget.json().id as number;
+
+    const invalidCreate = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules',
+      payload: {
+        platform: 'telegram', channelConfigId: firstChannelId, targetId: foreignTargetId,
+        name: 'Wrong target', keywords: ['scope'], ingestSources: ['realtime'],
+      },
+    });
+    assert.equal(invalidCreate.statusCode, 400);
+
+    const validCreate = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules',
+      payload: {
+        platform: 'telegram', channelConfigId: firstChannelId, targetId: ownedTargetId,
+        name: 'Scoped target', keywords: ['scope'], ingestSources: ['realtime'],
+      },
+    });
+    assert.equal(validCreate.statusCode, 200);
+    const ruleId = validCreate.json().id as number;
+
+    const invalidPatch = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/rules/${ruleId}`,
+      payload: { targetId: foreignTargetId },
+    });
+    assert.equal(invalidPatch.statusCode, 400);
+
+    const preview = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules/import',
+      payload: {
+        rows: [{
+          platform: 'telegram', channelConfigId: firstChannelId, targetId: foreignTargetId,
+          name: 'Imported wrong target', keywords: ['scope'], ingestSources: ['realtime'],
+        }],
+      },
+    });
+    assert.equal(preview.statusCode, 200);
+    assert.equal(preview.json().results[0].ok, false);
+
+    const apply = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules/import',
+      payload: {
+        apply: true,
+        rows: [{
+          platform: 'telegram', channelConfigId: firstChannelId, targetId: foreignTargetId,
+          name: 'Imported wrong target', keywords: ['scope'], ingestSources: ['realtime'],
+        }],
+      },
+    });
+    assert.equal(apply.statusCode, 400);
+
+    const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: firstChannelId });
+    assert.equal(stored.id, ruleId);
+    assert.equal(stored.targetId, ownedTargetId);
+  });
+
   test('admin permission writes reject explicit invalid levels without changing grants', async () => {
     const created = await app.inject({
       method: 'POST',

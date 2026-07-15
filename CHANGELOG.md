@@ -6,6 +6,15 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **Notification configuration now preserves channel identity and scope.**
+  Enable/disable PATCHes no longer rename Telegram or Discord channels, monitor
+  rules cannot reference targets owned by another platform/channel, and silent
+  hours are evaluated in the configured IANA timezone rather than the matcher
+  container's local timezone. Admin E2E coverage now follows the consolidated
+  notification center.
+- **Range inputs reject impossible calendar dates.** Date-only and sub-day
+  boundaries now reject normalized values such as February 31 while retaining
+  valid leap days.
 - **Catch-up gaps are now lease-fenced and continuously recoverable.** Crawl
   sessions use monotonic ID order, every claimed job mutation carries an owner +
   generation fence, and target completion seals its gap in the same transaction.

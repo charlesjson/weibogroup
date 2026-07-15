@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
+import type { RuleInput } from './rules.js';
 
 async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
   const accountId = `acc-${suffix}`;
@@ -125,6 +126,48 @@ describe('notify db repos', () => {
 
     await db.targets.deleteTarget(created.id);
     assert.equal(await db.targets.getTarget(created.id), undefined);
+  });
+
+  test('rules reject push targets outside their declared platform and channel', async () => {
+    const ownedTarget = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 301,
+      chatId: '-100301',
+    });
+    const foreignChannelTarget = await db.targets.upsertTarget({
+      platform: 'telegram',
+      channelConfigId: 302,
+      chatId: '-100302',
+    });
+    const foreignPlatformTarget = await db.targets.upsertTarget({
+      platform: 'discord',
+      channelConfigId: 301,
+      chatId: '301301',
+    });
+
+    const input: Omit<RuleInput, 'targetId'> = {
+      platform: 'telegram',
+      channelConfigId: 301,
+      name: 'Scoped rule',
+      keywords: ['scope'],
+      ingestSources: ['realtime'],
+    };
+    await assert.rejects(
+      db.rules.createRule({ ...input, targetId: foreignChannelTarget.id }),
+      /target.*platform.*channel/i,
+    );
+    await assert.rejects(
+      db.rules.createRule({ ...input, targetId: foreignPlatformTarget.id }),
+      /target.*platform.*channel/i,
+    );
+
+    const created = await db.rules.createRule({ ...input, targetId: ownedTarget.id });
+    await assert.rejects(
+      db.rules.updateRule(created.id, { targetId: foreignChannelTarget.id }),
+      /target.*platform.*channel/i,
+    );
+    const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: 301 });
+    assert.equal(stored.targetId, ownedTarget.id);
   });
 
   test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {

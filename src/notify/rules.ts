@@ -36,6 +36,8 @@ export interface PreparedRuleMatch {
 export interface PushStrategyDecisionInput {
   strategy: Record<string, unknown>;
   nowEpoch: number;
+  /** IANA timezone configured for notification wall-clock policies. */
+  timeZone?: string;
   lastSentAt?: number;
   sentInCurrentHour?: number;
   /** Minute-of-day override for silent-hours checks; tests inject this so
@@ -173,6 +175,26 @@ function isWithinSilentHours(nowMinute: number, from: number, to: number): boole
   return nowMinute >= from || nowMinute < to;
 }
 
+function minuteOfDay(epochSeconds: number, timeZone?: string): number {
+  if (!timeZone) {
+    const now = new Date(epochSeconds * 1000);
+    return now.getHours() * 60 + now.getMinutes();
+  }
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hourCycle: 'h23',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).formatToParts(new Date(epochSeconds * 1000));
+  let hour = 0;
+  let minute = 0;
+  for (const part of parts) {
+    if (part.type === 'hour') hour = Number(part.value);
+    else if (part.type === 'minute') minute = Number(part.value);
+  }
+  return hour * 60 + minute;
+}
+
 export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStrategyDecision {
   const throttleSec = Number(input.strategy.throttleSec || 0);
   if (throttleSec > 0 && input.lastSentAt && input.nowEpoch - input.lastSentAt < throttleSec) {
@@ -182,11 +204,10 @@ export function evaluatePushStrategy(input: PushStrategyDecisionInput): PushStra
   const silentFrom = parseHourMinute(input.strategy.silentFrom);
   const silentTo = parseHourMinute(input.strategy.silentTo);
   if (silentFrom !== undefined && silentTo !== undefined) {
-    // Admins type "静默开始 23:00" meaning wall-clock time, so evaluate in the
-    // server's local timezone (was UTC, which shifted the window by 8h on a
-    // UTC+8 deployment).
-    const now = new Date(input.nowEpoch * 1000);
-    const nowMinute = input.nowMinuteOfDay ?? now.getHours() * 60 + now.getMinutes();
+    // Admins type "静默开始 23:00" as a configured wall-clock time. The
+    // matcher container may run in UTC, so process-local Date fields are not a
+    // stable source of that wall clock.
+    const nowMinute = input.nowMinuteOfDay ?? minuteOfDay(input.nowEpoch, input.timeZone);
     if (isWithinSilentHours(nowMinute, silentFrom, silentTo)) return { allowed: false, reason: 'silent_hours' };
   }
 

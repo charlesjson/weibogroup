@@ -79,7 +79,7 @@ export class TelegramRepo {
 
   async upsertTelegramBot(bot: {
     id?: number;
-    label: string;
+    label?: string;
     botToken?: string;
     enabled?: boolean;
     proxyType?: string;
@@ -92,7 +92,8 @@ export class TelegramRepo {
     remarks?: string;
   }): Promise<{ id: number }> {
     if (bot.id != null) {
-      const update: Record<string, unknown> = { label: bot.label, updatedAt: nowEpochSql };
+      const update: Record<string, unknown> = { updatedAt: nowEpochSql };
+      if (bot.label !== undefined) update.label = bot.label;
       if (bot.botToken) update.botToken = bot.botToken;
       if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
       if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
@@ -109,7 +110,7 @@ export class TelegramRepo {
     const [row] = await this.db
       .insert(telegramBots)
       .values({
-        label: bot.label,
+        label: bot.label ?? 'Bot',
         botToken: bot.botToken || '',
         enabled: bot.enabled === false ? 0 : 1,
         proxyType: bot.proxyType || '',

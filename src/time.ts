@@ -55,11 +55,20 @@ function zonedWallClockEpoch(
   return Math.floor(wallUtc / 1000) - zoneOffsetSeconds(guess * 1000, timeZone);
 }
 
+function isValidCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (month < 1 || month > 12 || day < 1) return false;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+}
+
 /** Resolve `YYYY-MM-DD` to epoch-seconds of the day's start/end wall-clock in `timeZone`. */
 function zonedDayEpoch(day: string, endOfDay: boolean, timeZone: string): number | undefined {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return undefined;
   const [, y, m, d] = match;
+  if (!isValidCalendarDate(Number(y), Number(m), Number(d))) return undefined;
   return zonedWallClockEpoch(
     Number(y), Number(m), Number(d),
     endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0,
@@ -92,7 +101,7 @@ export function rangeBoundaryEpoch(
   const hour = h == null ? (end ? 23 : 0) : Number(h);
   const minute = mi == null ? (end ? 59 : 0) : Number(mi);
   const second = s == null ? (end ? 59 : 0) : Number(s);
-  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  if (!isValidCalendarDate(Number(y), month, day)) return undefined;
   if (hour > 23 || minute > 59 || second > 59) return undefined;
   return zonedWallClockEpoch(Number(y), month, day, hour, minute, second, timeZone);
 }

@@ -44,7 +44,7 @@ export async function startMatcher(): Promise<void> {
 
     for (const event of events) {
       try {
-        const result = await processAlertEvent(db, ruleCache, event, log);
+        const result = await processAlertEvent(db, ruleCache, event, log, config.timezone);
         if (result.outcome === 'processed') await db.alerts.markAlertEventDone(event.id);
       } catch (error) {
         log.warn({
@@ -58,7 +58,7 @@ export async function startMatcher(): Promise<void> {
         // not leave the event stuck for the five-minute claim timeout.
         try {
           await refreshRuleCache(true);
-          const retried = await processAlertEvent(db, ruleCache, event, log);
+          const retried = await processAlertEvent(db, ruleCache, event, log, config.timezone);
           if (retried.outcome === 'processed') await db.alerts.markAlertEventDone(event.id);
           log.info({ eventId: event.id, messageId: event.messageId }, 'matcher recovered alert event after rule refresh');
         } catch (retryError) {

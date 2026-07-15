@@ -8,6 +8,17 @@ import { ruleConditionError, ruleIngestSourcesError, ruleKeywordsError } from '.
 
 export type MatchType = 'contains' | 'exact' | 'regex';
 
+export class RuleTargetScopeError extends Error {
+  constructor(
+    readonly targetId: number,
+    readonly platform: string,
+    readonly channelConfigId: number,
+  ) {
+    super(`target ${targetId} does not belong to platform ${platform} channel ${channelConfigId}`);
+    this.name = 'RuleTargetScopeError';
+  }
+}
+
 export interface RuleInput {
   platform: string;
   channelConfigId: number;
@@ -129,10 +140,26 @@ function ruleHitTimeFilters(filters: {
 export class RulesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
+  private async assertTargetScope(targetId: number, platform: string, channelConfigId: number): Promise<void> {
+    const [target] = await this.db
+      .select({
+        platform: pushTargets.platform,
+        channelConfigId: pushTargets.channelConfigId,
+      })
+      .from(pushTargets)
+      .where(eq(pushTargets.id, targetId))
+      .limit(1)
+      .execute();
+    if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
+      throw new RuleTargetScopeError(targetId, platform, channelConfigId);
+    }
+  }
+
   async createRule(input: RuleInput): Promise<{ id: number }> {
     assertRuleKeywords(input.keywords, input.matchType);
     assertRuleHasCondition(input.keywords ?? [], input.sourceSenderUids ?? [], input.sourceSenderNames ?? []);
     assertIngestSources(input.ingestSources);
+    await this.assertTargetScope(input.targetId, input.platform, input.channelConfigId);
     const [row] = await this.db
       .insert(monitorRules)
       .values({
@@ -268,6 +295,13 @@ export class RulesRepo {
       if (!Number.isInteger(patch.targetId) || patch.targetId <= 0) {
         throw new Error('targetId must be a positive integer');
       }
+      const [scope] = await this.db
+        .select({ platform: monitorRules.platform, channelConfigId: monitorRules.channelConfigId })
+        .from(monitorRules)
+        .where(eq(monitorRules.id, id))
+        .limit(1)
+        .execute();
+      if (scope) await this.assertTargetScope(patch.targetId, scope.platform, scope.channelConfigId);
       update.targetId = patch.targetId;
     }
     if (patch.name !== undefined) update.name = patch.name;
