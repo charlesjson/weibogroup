@@ -107,4 +107,33 @@ describe('LatestScheduler characterization', () => {
       ['group-1', 'group-2'],
     );
   });
+
+  test('resume recovery snapshots a full latest page and queues the unseen gap', async () => {
+    await db.groups.createSession(account.id, 'group-1', '100', '81');
+    const resumedPage = Array.from(
+      { length: 20 },
+      (_, index) => rawWeiboMessage(String(200 - index), (200 - index) * 1000),
+    );
+    const gateway = new ScriptedWeiboGateway([{ messages: resumedPage }]);
+    const scheduler = createLatestScheduler(
+      db,
+      {} as never,
+      gateway,
+      config as never,
+      createPublisherStub(),
+      fidQueue,
+      account,
+      log,
+    );
+
+    await scheduler.triggerAll('resume-recovery', { captureSession: true });
+
+    const sessions = await db.groups.listSessions(account.id, 'group-1');
+    assert.equal(sessions.length, 2);
+    assert.equal(sessions[1].sessionNewest, '200');
+    assert.equal(sessions[1].sessionOldest, '181');
+    const catchup = await db.groups.getActiveCatchupJobForSession(sessions[1].id);
+    assert.equal(catchup?.cursorMid, '181');
+    assert.equal(catchup?.targetMid, '100');
+  });
 });

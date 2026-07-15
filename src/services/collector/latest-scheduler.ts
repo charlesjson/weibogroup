@@ -9,12 +9,18 @@ import type { FidWorkQueue } from './fid-queue.js';
 import { pollLatest } from './messages.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
 import type { AccountSessionGovernor } from './governor.js';
+import { initSessionAndQueueGapFills } from './history.js';
+
+export interface LatestTriggerOptions {
+  /** Persist a new session boundary and queue any gap to the prior boundary. */
+  captureSession?: boolean;
+}
 
 export interface LatestScheduler {
   refreshGroups(): Promise<void>;
   has(groupId: string): boolean;
-  trigger(groupId: string, reason: string): Promise<void>;
-  triggerAll(reason: string): Promise<void>;
+  trigger(groupId: string, reason: string, options?: LatestTriggerOptions): Promise<void>;
+  triggerAll(reason: string, options?: LatestTriggerOptions): Promise<void>;
   groups(): ResolvedGroup[];
 }
 
@@ -32,6 +38,7 @@ export function createLatestScheduler(
   const byId = new Map<string, ResolvedGroup>();
   const running = new Set<string>();
   const pending = new Set<string>();
+  const pendingSessionCapture = new Set<string>();
 
   async function refreshGroups(): Promise<void> {
     const groups = await trackedGroups(db, page, account, log);
@@ -39,9 +46,10 @@ export function createLatestScheduler(
     for (const group of groups) byId.set(group.id, group);
   }
 
-  async function run(group: ResolvedGroup, reason: string): Promise<void> {
+  async function run(group: ResolvedGroup, reason: string, captureSession = false): Promise<void> {
     if (running.has(group.id)) {
       pending.add(group.id);
+      if (captureSession) pendingSessionCapture.add(group.id);
       return;
     }
 
@@ -49,10 +57,27 @@ export function createLatestScheduler(
     const gLog = log.child({ group: group.name });
     try {
       gLog.info({ reason }, 'latest refresh triggered');
-      await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
+      if (captureSession) {
+        await initSessionAndQueueGapFills(
+          db,
+          gateway,
+          config,
+          publisher,
+          group,
+          fidQueue,
+          gLog,
+          governor,
+          { ingestSource: 'latest-poll', publishSource: reason },
+        );
+      } else {
+        await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
+      }
     } finally {
       running.delete(group.id);
-      if (pending.delete(group.id)) await run(group, 'queued-update');
+      if (pending.delete(group.id)) {
+        const queuedCapture = pendingSessionCapture.delete(group.id);
+        await run(group, queuedCapture ? 'resume-recovery-queued' : 'queued-update', queuedCapture);
+      }
     }
   }
 
@@ -63,13 +88,13 @@ export function createLatestScheduler(
     has(groupId: string): boolean {
       return byId.has(groupId);
     },
-    async trigger(groupId: string, reason: string): Promise<void> {
+    async trigger(groupId: string, reason: string, options: LatestTriggerOptions = {}): Promise<void> {
       const group = byId.get(groupId);
-      if (group) await run(group, reason);
+      if (group) await run(group, reason, options.captureSession);
     },
-    async triggerAll(reason: string): Promise<void> {
+    async triggerAll(reason: string, options: LatestTriggerOptions = {}): Promise<void> {
       await refreshGroups();
-      for (const group of byId.values()) await run(group, reason);
+      for (const group of byId.values()) await run(group, reason, options.captureSession);
     },
     groups(): ResolvedGroup[] {
       return [...byId.values()];

@@ -29,8 +29,33 @@ const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 12
 /** Stable identity of this collector process for account + job leases. */
 const WORKER_OWNER = `${hostname()}#${process.pid}`;
 
+/** Ignore small wall-clock corrections; a real laptop sleep is much larger. */
+const HOST_SUSPEND_MIN_DRIFT_MS = Number(process.env.HOST_SUSPEND_MIN_DRIFT_MS || 120_000);
+
 function monotonicNowMs(): number {
   return performance.now();
+}
+
+export interface ClockSample {
+  wallMs: number;
+  monotonicMs: number;
+}
+
+/**
+ * Linux's monotonic clock pauses across system suspend while wall time keeps
+ * advancing. Comparing the two consecutive elapsed durations distinguishes a
+ * host sleep from an ordinary slow/blocked event-loop tick.
+ */
+export function detectHostSuspendMs(
+  previous: ClockSample,
+  current: ClockSample,
+  minDriftMs = HOST_SUSPEND_MIN_DRIFT_MS,
+): number | undefined {
+  const wallElapsed = current.wallMs - previous.wallMs;
+  const monotonicElapsed = current.monotonicMs - previous.monotonicMs;
+  if (wallElapsed < 0 || monotonicElapsed < 0) return undefined;
+  const suspendMs = wallElapsed - monotonicElapsed;
+  return suspendMs >= Math.max(1, minDriftMs) ? suspendMs : undefined;
 }
 
 type WorkQuantumResult = 'processed' | 'idle';
@@ -167,6 +192,8 @@ async function runAccountWorker(
     let nextHeartbeatAt = monotonicNowMs() + HEARTBEAT_INTERVAL_MS;
     let nextSessionRefreshAt = 0; // run once immediately after startup
     let lastPollOkAt: number | undefined;
+    let previousClockSample: ClockSample = { wallMs: Date.now(), monotonicMs: monotonicNowMs() };
+    let resumeRecoveryPending = false;
 
     // Account maintenance runs on wall-clock timers. The account loop below
     // alternates one history-job page quantum with one maintenance pass, so a
@@ -175,7 +202,33 @@ async function runAccountWorker(
     // when its timer is due, so calling this every loop tick is cheap.
     const runMaintenance = async (): Promise<void> => {
       const now = monotonicNowMs();
-      if (now >= nextPollAt) {
+      const clockSample = { wallMs: Date.now(), monotonicMs: now };
+      const suspendedMs = detectHostSuspendMs(previousClockSample, clockSample);
+      previousClockSample = clockSample;
+      if (suspendedMs !== undefined) {
+        resumeRecoveryPending = true;
+        log.warn({ suspendedMs }, 'host suspend/resume detected; latest gap recovery queued');
+      }
+
+      if (resumeRecoveryPending && !governor.shouldPauseBackgroundWork()) {
+        log.info('resume recovery triggered');
+        await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
+        await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
+        try {
+          await scheduler.triggerAll('resume-recovery', { captureSession: true });
+          lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
+          resumeRecoveryPending = false;
+          nextPollAt = now + config.pollIntervalMs;
+          log.info('resume recovery snapshot completed');
+        } catch (err) {
+          log.warn(
+            { err: err instanceof Error ? err.message : String(err) },
+            'resume recovery snapshot failed; will retry',
+          );
+        }
+      }
+
+      if (!resumeRecoveryPending && now >= nextPollAt) {
         nextPollAt = now + config.pollIntervalMs;
         if (!governor.shouldPauseBackgroundWork()) {
           log.info('fallback poll triggered');

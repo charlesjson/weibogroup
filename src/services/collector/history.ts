@@ -48,6 +48,10 @@ export async function initSessionAndQueueGapFills(
   fidQueue: FidWorkQueue,
   log: Logger,
   governor?: AccountSessionGovernor,
+  options: {
+    ingestSource?: IngestSource;
+    publishSource?: string;
+  } = {},
 ): Promise<void> {
   const result = await gateway.queryMessages(group.id, '0', config.queryCount);
   const messages = result.messages || [];
@@ -61,7 +65,7 @@ export async function initSessionAndQueueGapFills(
     group,
     messages,
     fidQueue,
-    'startup',
+    options.ingestSource ?? 'startup',
     async (tx, persisted) => {
       if (!persisted.newestMid || !persisted.oldestMid) return;
       const session = await tx.groups.createSession(
@@ -74,7 +78,7 @@ export async function initSessionAndQueueGapFills(
     },
   );
   governor?.recordPagePersisted(p.saved);
-  if (p.saved > 0) await publishLatestUpdate(publisher, group, p, 'startup');
+  if (p.saved > 0) await publishLatestUpdate(publisher, group, p, options.publishSource ?? 'startup');
 
   if (!p.newestMid || !p.oldestMid || sessionId == null) return;
 

@@ -5,7 +5,7 @@ import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../testing/fake-weibo.js';
 import { runOneShotCollectionPass } from './collector-service.js';
-import { runCadencedMaintenance, runFairAcquisitionTick } from './collector-service.js';
+import { detectHostSuspendMs, runCadencedMaintenance, runFairAcquisitionTick } from './collector-service.js';
 import { AccountSessionGovernor } from './collector/governor.js';
 
 const log = pino({ level: 'silent' });
@@ -128,4 +128,18 @@ test('worker heartbeat maintenance writes only when the 30-second cadence is due
   } finally {
     await db.close();
   }
+});
+
+test('host suspend detection separates wall-clock sleep from event-loop delay', () => {
+  const before = { wallMs: 1_000_000, monotonicMs: 50_000 };
+
+  assert.equal(detectHostSuspendMs(before, {
+    wallMs: 1_030_000,
+    monotonicMs: 80_000,
+  }, 120_000), undefined, 'equal wall/monotonic delay is not a suspend');
+
+  assert.equal(detectHostSuspendMs(before, {
+    wallMs: 1_000_000 + (9 * 60 * 60 * 1000),
+    monotonicMs: 65_000,
+  }, 120_000), (9 * 60 * 60 * 1000) - 15_000);
 });
