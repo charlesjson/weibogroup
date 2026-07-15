@@ -8,6 +8,7 @@ import { createAssetCache } from '../services/asset-cache.js';
 import { registerApiRoutes } from './api.js';
 import type { ViewerContext } from '../context.js';
 import type { AppConfig } from '../../config.js';
+import { isRecord } from '../../utils/helpers.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -18,20 +19,17 @@ const config = {
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
 } as unknown as AppConfig;
 
-interface HistoryJobApiRow {
-  id: number;
-  status: string;
-  runtimeStatus: string;
-  workerOnline: boolean;
-  updatedAt?: number;
+function jsonObject(response: { json(): unknown }): Record<string, unknown> {
+  const body: unknown = response.json();
+  if (!isRecord(body)) throw new Error('expected a JSON object response');
+  return body;
 }
 
-interface HistoryJobsResponse {
-  jobs: HistoryJobApiRow[];
-}
-
-interface GroupsResponse {
-  groups: Array<Record<string, unknown>>;
+function jsonRows(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) throw new Error('expected a JSON array response');
+  const rows: unknown[] = value;
+  if (!rows.every(isRecord)) throw new Error('expected an array of JSON objects');
+  return rows;
 }
 
 describe('viewer API + OpenAPI', () => {
@@ -181,8 +179,7 @@ describe('viewer API + OpenAPI', () => {
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const body = res.json() as HistoryJobsResponse;
-    const row = body.jobs.find((item) => item.id === job.id);
+    const row = jsonRows(jsonObject(res).jobs).find((item) => Number(item.id) === job.id);
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -200,8 +197,7 @@ describe('viewer API + OpenAPI', () => {
       url: `/api/admin/history-jobs?accountId=${accountId}`,
     });
     assert.equal(res.statusCode, 200);
-    const body = res.json() as HistoryJobsResponse;
-    const row = body.jobs.find((item) => item.id === job.id);
+    const row = jsonRows(jsonObject(res).jobs).find((item) => Number(item.id) === job.id);
     assert.ok(row);
     assert.equal(row.status, 'running');
     assert.equal(row.runtimeStatus, 'paused');
@@ -261,8 +257,7 @@ describe('viewer API + OpenAPI', () => {
 
     const groupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
     assert.equal(groupsRes.statusCode, 200);
-    const groupBody = groupsRes.json() as GroupsResponse;
-    const group = groupBody.groups.find((row) => row.groupId === 'api-grp-query');
+    const group = jsonRows(jsonObject(groupsRes).groups).find((row) => row.groupId === 'api-grp-query');
     assert.ok(group);
     assert.equal(group.hasOpenGap, false);
     assert.equal(group.openGapCount, 0);
@@ -276,8 +271,7 @@ describe('viewer API + OpenAPI', () => {
       Date.now = () => originalDateNow() + 8 * 60 * 60 * 1000;
       const activeGroupsRes = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-query' });
       assert.equal(activeGroupsRes.statusCode, 200);
-      const activeGroupBody = activeGroupsRes.json() as GroupsResponse;
-      const activeGroup = activeGroupBody.groups.find((row) => row.groupId === 'api-grp-query');
+      const activeGroup = jsonRows(jsonObject(activeGroupsRes).groups).find((row) => row.groupId === 'api-grp-query');
       assert.ok(activeGroup);
       assert.equal(activeGroup.active, true);
     } finally {

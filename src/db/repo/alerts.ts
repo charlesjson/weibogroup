@@ -5,6 +5,10 @@ import { alertEvents } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
+interface SqlCommandRow {
+  [column: string]: string | number | boolean | Buffer | null | undefined;
+}
+
 export class AlertRepo {
   constructor(
     private db: NodePgDatabase<typeof schema>,
@@ -38,7 +42,7 @@ export class AlertRepo {
   // notify/alert-payload.ts#buildAlertEventPayload — same keys, same meaning;
   // alert-payload.test.ts asserts the two stay identical.
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
-    const result = await this.pool.query<{ readonly __unused?: never }>(
+    const result = await this.pool.query<SqlCommandRow>(
       `
         INSERT INTO alert_events (
           account_id, group_id, message_id, source, payload_json,

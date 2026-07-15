@@ -5,8 +5,16 @@ export interface MockApi {
   requestsFor(method: string, path: string): Request[];
 }
 
-export function requestJson<T extends Record<string, unknown>>(request: Request): T {
-  return request.postDataJSON() as T;
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function requestJson(request: Request): Record<string, unknown> {
+  const payload: unknown = request.postDataJSON();
+  if (!isJsonObject(payload)) {
+    throw new Error(`Expected an object JSON payload for ${request.method()} ${request.url()}`);
+  }
+  return payload;
 }
 
 export const account = {
@@ -179,7 +187,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { buckets: [] } });
     }
     if (path === '/api/admin/onboarding' && request.method() === 'POST') {
-      const mode = requestJson<{ mode: 'qr' | 'sms' }>(request).mode;
+      const rawMode = requestJson(request).mode;
+      const mode: 'qr' | 'sms' = rawMode === 'sms' ? 'sms' : 'qr';
       return route.fulfill({ json: { session: {
         id: 55, mode, status: mode === 'sms' ? 'awaiting_code' : 'awaiting_scan',
         qrImage: mode === 'qr' ? 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==' : null,

@@ -339,3 +339,32 @@ with concrete SDK/domain types or `unknown` plus narrowing.
 - [x] Live collector smoke: realtime subscriptions and latest polls active,
   top-level FID enrichment successful, repair command successful, zero FID
   failures and zero pg overlap warnings.
+
+# Follow-up: close inferred `any` gaps at typed boundaries
+
+**Date:** 2026-07-15 · **Branch:** `dev`
+
+## Goal
+
+Remove inferred `any` variables and contextually untyped callback parameters
+from the checked backend, frontend, and E2E TypeScript projects without
+changing runtime behavior.
+
+## Implementation steps
+
+1. [x] Type uninitialized locals, `Array.isArray` results, JSON parsing, and
+   PostgreSQL query rows with domain or `unknown` types.
+2. [x] Type promise rejection/error callback boundaries as `unknown`.
+3. [x] Validate test JSON response/request objects before narrowing them.
+4. [x] Preserve unrelated dirty-worktree changes and commit only this task's
+   files and hunks.
+
+## Verification
+
+- [x] Compiler API scan: zero direct `any` variables/parameters in `src/`,
+  `frontend/src/*.ts`, and `frontend/e2e/*.ts` (Vue's external handler generic
+  defaults remain outside application-owned types).
+- [x] `npm run typecheck`.
+- [x] `npm run build`.
+- [x] `npm test` — 419 passed / 0 failed.
+- [x] `git diff --check`.
