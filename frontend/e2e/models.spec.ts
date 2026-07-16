@@ -67,15 +67,23 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
 test('message reply formatting matches Weibo and stays within the send limit', () => {
   const short = replyTargetDetails({
     messageId: '1', accountId: 'a', groupId: 'g', senderName: ' 张三 ', content: ' 原消息 ',
-  }, '媒体消息');
+  }, '媒体消息', '图片');
   expect(buildReplyContent(' 收到 ', short)).toBe(
-    '「原消息」\n- - - - - - - - - - - - - - -\n@张三 收到',
+    '「原消息」\n- - - - - - - - - - - - - - -\n收到',
+  );
+
+  const image = replyTargetDetails({
+    messageId: '2', accountId: 'a', groupId: 'g', senderName: '楼雨晴Lo',
+    content: '分享图片', mediaType: 1,
+  }, '媒体消息', '图片');
+  expect(buildReplyContent('可惜那会没空调', image)).toBe(
+    '「图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
   );
 
   const long = { quotedContent: '原'.repeat(MAX_MESSAGE_CONTENT_LENGTH), sender: '张三' };
-  const draft = '回'.repeat(replyDraftLimit(long));
+  const draft = '回'.repeat(replyDraftLimit());
   const content = buildReplyContent(draft, long);
   expect(content).toHaveLength(MAX_MESSAGE_CONTENT_LENGTH);
-  expect(content).toContain('…」\n- - - - - - - - - - - - - - -\n@张三 ');
+  expect(content).toContain('…」\n- - - - - - - - - - - - - - -\n');
   expect(content.endsWith(draft)).toBe(true);
 });

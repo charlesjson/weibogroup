@@ -1,25 +1,36 @@
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
-export const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
+const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
+const REPLY_SUFFIX = `」\n${REPLY_SEPARATOR}\n`;
+const REPLY_BODY_BUDGET = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
 
 export interface ReplyTargetDetails {
   quotedContent: string;
   sender: string;
 }
 
-export function replyTargetDetails(message: Message, mediaFallback: string): ReplyTargetDetails {
+function isImagePlaceholder(message: Message, content: string): boolean {
+  const hasImage = Number(message.mediaType) === 1
+    || message.assets?.some((asset) => asset.assetType === 'image');
+  return Boolean(hasImage && (!content || content === '分享图片'));
+}
+
+export function replyTargetDetails(
+  message: Message,
+  mediaFallback: string,
+  imageFallback: string,
+): ReplyTargetDetails {
+  const content = message.content?.trim() || '';
   return {
-    quotedContent: message.content?.trim() || mediaFallback.trim(),
+    quotedContent: isImagePlaceholder(message, content)
+      ? imageFallback.trim()
+      : content || mediaFallback.trim(),
     sender: message.senderName?.trim() || message.senderUid?.trim() || '',
   };
 }
 
-function replySuffix(details: ReplyTargetDetails): string {
-  return `」\n${REPLY_SEPARATOR}\n${details.sender ? `@${details.sender} ` : ''}`;
-}
-
 /** Maximum user draft length while reserving at least one character for the quote. */
-export function replyDraftLimit(details: ReplyTargetDetails): number {
-  return Math.max(0, MAX_MESSAGE_CONTENT_LENGTH - 1 - replySuffix(details).length - 1);
+export function replyDraftLimit(): number {
+  return Math.max(0, REPLY_BODY_BUDGET - 1);
 }
 
 function truncateQuote(content: string, limit: number): string {
@@ -32,8 +43,7 @@ function truncateQuote(content: string, limit: number): string {
 /** Build the plain-text quote format emitted by Weibo group-chat replies. */
 export function buildReplyContent(draft: string, details: ReplyTargetDetails): string {
   const normalizedDraft = draft.trim();
-  const suffix = replySuffix(details);
-  const quoteBudget = Math.max(0, MAX_MESSAGE_CONTENT_LENGTH - 1 - suffix.length - normalizedDraft.length);
+  const quoteBudget = Math.max(0, REPLY_BODY_BUDGET - normalizedDraft.length);
   const quotedContent = truncateQuote(details.quotedContent, quoteBudget);
-  return `「${quotedContent}${suffix}${normalizedDraft}`;
+  return `「${quotedContent}${REPLY_SUFFIX}${normalizedDraft}`;
 }

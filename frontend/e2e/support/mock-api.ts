@@ -17,13 +17,15 @@ export function requestJson(request: Request): Record<string, unknown> {
   return payload;
 }
 
+const MESSAGE_COUNT = 4;
+
 export const account = {
   accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
-  messageCount: 3, online: true,
+  messageCount: MESSAGE_COUNT, online: true,
 };
 
 export const groups = [
-  { groupId: 'group-1', name: '产品群', tracked: 1, active: true, messageCount: 3, lastMessageTime: 1_700_000_300 },
+  { groupId: 'group-1', name: '产品群', tracked: 1, active: true, messageCount: MESSAGE_COUNT, lastMessageTime: 1_700_000_400 },
   { groupId: 'group-2', name: '闲聊群', tracked: 0, active: false, messageCount: 0 },
 ];
 
@@ -48,6 +50,11 @@ export const messages = [
   {
     messageId: '1003', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
     messageTime: 1_700_000_300, messageKind: 'system_notice', isSystem: 1, content: '张三加入群聊',
+  },
+  {
+    messageId: '1004', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
+    messageTime: 1_700_000_400, senderUid: '80003', senderName: '楼雨晴Lo', content: '分享图片', mediaType: 1,
+    assets: [{ assetKey: 'image-2', assetType: 'image', url: 'https://wx1.sinaimg.cn/reply.jpg', title: '回复目标图片' }],
   },
 ];
 
@@ -117,7 +124,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
 
     if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account] } });
     if (path === '/api/admin/stats') {
-      return route.fulfill({ json: { trackedGroups: 1, totalMessages: 3, scrapedUsers: 1, totalMembers: 1 } });
+      return route.fulfill({ json: { trackedGroups: 1, totalMessages: MESSAGE_COUNT, scrapedUsers: 1, totalMembers: 1 } });
     }
     if (path === '/api/v1/groups') return route.fulfill({ json: { groups } });
     if (path === '/api/v1/users') return route.fulfill({ json: { users: [user], total: 1 } });

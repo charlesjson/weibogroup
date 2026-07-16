@@ -42,6 +42,7 @@ export default {
       replyingTo: 'Replying to {sender}',
       cancelReply: 'Cancel reply',
       replyMediaFallback: 'Media message',
+      replyImageFallback: 'Image',
       messageTooLong: 'Messages are limited to {max} characters',
       groupOrderFailed: 'Failed to save group order: {error}',
       searchPlaceholder: 'Search messages… (supports from:name)',

@@ -1,5 +1,10 @@
-import { expect, test } from 'playwright/test';
+import { expect, test, type Page } from 'playwright/test';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
+
+async function startReply(page: Page, messageId = '1001', menuLabel = '回复该消息'): Promise<void> {
+  await page.locator(`#message-${messageId}`).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: menuLabel }).click();
+}
 
 test.beforeEach(async ({ page }) => {
   await installMockApi(page);
@@ -8,7 +13,7 @@ test.beforeEach(async ({ page }) => {
 
 test('loads accounts, groups, messages, links and recalled state', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
-  await expect(page.getByText('测试账号 · 3 条消息')).toBeVisible();
+  await expect(page.getByText('测试账号 · 4 条消息')).toBeVisible();
   await expect(page.getByText('服务运行正常')).toBeVisible();
   await expect(page.getByRole('link', { name: 'https://example.com' })).toHaveAttribute('target', '_blank');
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
@@ -56,8 +61,7 @@ test('jumps by date and sends a text message', async ({ page }) => {
 test('replies to a message from its context menu', async ({ page }) => {
   const api = await installMockApi(page);
 
-  await page.locator('#message-1001').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await startReply(page);
 
   const composer = page.locator('.composer textarea');
   await expect(page.locator('.composer-reply')).toContainText('张三');
@@ -66,8 +70,7 @@ test('replies to a message from its context menu', async ({ page }) => {
 
   await page.getByRole('heading', { name: '产品群' }).click();
   await expect(composer).not.toBeFocused();
-  await page.locator('#message-1001').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await startReply(page);
   await expect(composer).toBeFocused();
 
   await composer.fill('保留这段草稿');
@@ -75,17 +78,32 @@ test('replies to a message from its context menu', async ({ page }) => {
   await expect(page.locator('.composer-reply')).toHaveCount(0);
   await expect(composer).toHaveValue('保留这段草稿');
 
-  await page.locator('#message-1001').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await startReply(page);
   await composer.fill('收到');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
   const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
-    content: '「服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n@张三 收到',
+    content: '「服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n收到',
   });
   await expect(page.locator('.composer-reply')).toHaveCount(0);
+});
+
+test('normalizes an image placeholder in a reply without mentioning its sender', async ({ page }) => {
+  const api = await installMockApi(page);
+
+  await startReply(page, '1004');
+  await expect(page.locator('.composer-reply')).toContainText('楼雨晴Lo');
+  await expect(page.locator('.composer-reply')).toContainText('图片');
+  await page.locator('.composer textarea').fill('可惜那会没空调');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
+  expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
+    content: '「图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
+  });
 });
 
 test('switches the complete viewer UI to English', async ({ page }) => {
@@ -94,13 +112,14 @@ test('switches the complete viewer UI to English', async ({ page }) => {
   await expect(page.getByText('Accounts', { exact: true })).toBeVisible();
   await expect(page.getByPlaceholder(/Search messages/)).toBeVisible();
   await expect(page).toHaveTitle('Weibo Group Messages');
+  await startReply(page, '1004', 'Reply to message');
+  await expect(page.locator('.composer-reply')).toContainText('Image');
 });
 
 test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/v1/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
-  await page.locator('#message-1001').click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await startReply(page);
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();

@@ -1215,8 +1215,10 @@ typed text using the quote/reply format already produced by Weibo group chat.
   string to the existing send endpoint, which already accepts arbitrary text up
   to 5000 characters (`src/viewer/routes/v1.ts:15,363-383`).
 - Persisted real replies use ordinary message content in the form
-  `「quoted message」`, a dashed separator, then `@sender reply`; their raw JSON
-  contains no reply/quote key. No backend or schema change is therefore needed.
+  `「quoted message」`, a dashed separator, then the reply text; their raw JSON
+  contains no reply/quote key. Sender/mention variants are plain client-generated
+  text rather than reply metadata. No backend or schema change is therefore
+  needed.
 
 ## Test seam
 
@@ -1238,7 +1240,7 @@ typed text using the quote/reply format already produced by Weibo group chat.
    navigation or explicit cancel.
 3. [x] Render an accessible compact reply preview, focus the textarea when a
    target is selected, and compose the outbound text as the observed quote +
-   separator + optional `@sender` + user draft.
+   separator + user draft without injecting a mention.
 4. [x] Add synchronized Chinese/English labels, then run the focused E2E case,
    frontend typecheck, production build, full backend tests, and full frontend
    E2E suite.
@@ -1254,7 +1256,7 @@ typed text using the quote/reply format already produced by Weibo group chat.
 - Clear the reply target only after a successful send, explicit cancel, or a
   change of account/group; a failed send must retain both target and draft.
 - System/media messages remain replyable. Missing content gets a localized media
-  fallback, and missing sender metadata omits the `@sender` prefix.
+  fallback; sender metadata is display-only and is never injected into content.
 - Preserve the pre-existing `.dockerignore` change and all untracked artifacts;
   do not stage generated `public/` or `test-results/` output.
 
@@ -1283,3 +1285,158 @@ typed text using the quote/reply format already produced by Weibo group chat.
 - Long quoted messages are truncated with an ellipsis while preserving the user
   draft and keeping the final payload within the API limit. Focus, cancel,
   success, failure, exact wire text, and maximum-length behavior are covered.
+
+---
+
+# Review: reply feature after deployment
+
+**Date:** 2026-07-16 · **Fixed point:** `2503180` · **Commit:** `45be467`
+
+## Goal
+
+Perform a fresh correctness and standards review of the deployed right-click
+Reply feature, including localized UI behavior and non-destructive live smoke
+coverage, and report any remaining defects or risks.
+
+## Background
+
+- Reply normalization, quote budgeting, and image-placeholder handling live in
+  `frontend/src/utils/messageReply.ts:11-48`.
+- The composer turns a selected target into preview and outbound content in
+  `frontend/src/viewer/Composer.vue:28-65`; both locale dictionaries carry the
+  reply labels/fallbacks at `frontend/src/i18n/locales/zh-CN.ts:38-46` and
+  `frontend/src/i18n/locales/en.ts:38-46`.
+- Browser-visible focus, cancel, failure, localization, and payload behavior are
+  exercised in `frontend/e2e/viewer.spec.ts:61-130`, backed by the fixtures at
+  `frontend/e2e/support/mock-api.ts:20-57`.
+
+## Review steps
+
+1. [x] Re-review `2503180...45be467` independently against repository standards
+   and the user-facing Reply specification.
+2. [x] Inspect reply formatting, focus/state transitions, length boundaries,
+   i18n, and API-contract sharing for uncovered edge cases.
+3. [x] Smoke-test the deployed viewer without sending a real group message:
+   verify health, Chinese/English context-menu labels, reply preview, focus,
+   cancel behavior, and account/group navigation cleanup.
+4. [x] Record findings by severity and distinguish confirmed defects from
+   residual product limitations.
+
+## Guardrails
+
+- Do not send a message to a real Weibo group during review.
+- Do not modify or stage the pre-existing `.dockerignore` or untracked files.
+- Do not change code unless a confirmed issue is found; report clean results as
+  such rather than manufacturing refactors.
+
+## Review result
+
+- The structural/spec review found no missing UI or i18n behavior, but the live
+  product semantics were wrong: the formatter automatically appended
+  `@原发送者` after the separator. The user-provided known-good reply omits that
+  mention, and the native web UI never puts automatic sender context there.
+- The failed smoke assertion initially reflected a fresh browser choosing
+  English from its locale, not an i18n defect. Both locale labels are present.
+- Review also identified small formatter/test duplication that can be removed
+  while fixing the confirmed reply-text defect.
+
+---
+
+# Fix: do not auto-mention the original sender in replies
+
+**Date:** 2026-07-16 · **Parent commit:** `45be467`
+
+## Goal
+
+Match the user's known-good persisted reply content: `「quoted message」`, the
+dashed separator, then only the user's draft. Keep the sender name in the
+composer preview, but never insert `@sender` into the outgoing message
+automatically.
+
+## Background
+
+- The deployed formatter inserted `@sender` while building the envelope in
+  `frontend/src/utils/messageReply.ts:31-48`; the composer consumes that result
+  at `frontend/src/viewer/Composer.vue:28-65`.
+- The viewer's server-side send client posts ordinary text through
+  `src/viewer/services/weibo/client.ts:135-146`. The live Playwright capture
+  confirmed no separate reply ID/annotation is required.
+- Exact text/image payloads and the 5000-character boundary are locked down in
+  `frontend/e2e/models.spec.ts:67-88` and
+  `frontend/e2e/viewer.spec.ts:61-107`; synchronized UI fallback labels live in
+  `frontend/src/i18n/locales/zh-CN.ts:38-46` and
+  `frontend/src/i18n/locales/en.ts:38-46`.
+
+## Feedback loop and test seam
+
+- `frontend/e2e/viewer.spec.ts` asserts the public POST payload after selecting
+  Reply from the rendered message context menu.
+- `frontend/e2e/models.spec.ts` asserts the pure reply formatter's exact output
+  and 5000-character boundary.
+- User-provided known-good example is the source of truth; it contains no
+  automatic mention after the separator.
+
+## Native Weibo Playwright probe
+
+- Stopped the collector, launched Chromium with `/app/profiles/chnut`, opened
+  `https://api.weibo.com/chat#/chat`, selected `茧房建筑师协会`, right-clicked
+  the real message `真好看`, and clicked the native `回复` action.
+- Entered a unique probe draft, intercepted
+  `POST https://api.weibo.com/webim/groupchat/send_message.json`, and aborted the
+  request before it reached Weibo. The collector was then restarted and resumed
+  successful latest polls for both accounts. A database search for the unique
+  probe text returned zero rows, confirming the optimistic browser bubble was
+  never delivered.
+- The form contains ordinary send fields (`content`, `id`, `media_type`,
+  `annotations`, `is_encoded`, `source`, and `setTimeout`) and no reply message
+  ID or reply annotation. Reply semantics are therefore entirely encoded in
+  `content`; the existing backend send route remains the correct integration
+  seam.
+- The current web client placed sender context inside the quoted block
+  (`「@ScaryLeopard419:真好看」`), not after the separator. Persisted replies
+  show multiple client variants, including the user's required no-sender quote,
+  so this viewer follows the explicit known-good example and injects no mention.
+- Native/persisted image replies quote `图片`; `分享图片` is the incoming
+  message's display placeholder and must not be copied into the reply envelope.
+
+## Implementation steps
+
+1. [x] Red: change both expected payloads to omit `@sender` and run the focused
+   cases to reproduce the current incorrect insertion.
+2. [x] Green: remove sender mention generation from the reply envelope while
+   retaining normalized sender data for the visible preview.
+3. [x] Centralize reply-envelope budgeting and keep the separator private;
+   deduplicate the repeated E2E “start reply” interaction, normalize image
+   placeholders to localized `图片` / `Image`, and cover both locales.
+4. [x] Run focused tests, typecheck, build, complete backend/frontend suites,
+   and review the diff against both standards and the requested behavior.
+5. [x] Commit the fix and redeploy the viewer.
+
+## Guardrails
+
+- Do not remove the sender name from the reply preview.
+- Do not strip or rewrite an `@mention` that the user typed in their own draft.
+- Preserve draft/cancel/failure behavior and the shared 5000-character limit.
+- Do not stage the pre-existing `.dockerignore` or unrelated untracked files.
+
+## Verification
+
+- [x] Correct no-mention payload was red before the fix and green afterward.
+- [x] Image reply regression was red on `「分享图片」` and green on
+  `「图片」`; focused text/image/i18n Playwright cases pass 4/4.
+- [x] `npm run typecheck`, `npm run build`, and `npm test` (454/454).
+- [x] `npm run test:frontend` (42/42).
+- [x] Post-fix standards/spec review.
+- [x] Committed as `fix: match native Weibo reply format`, rebuilt/restarted
+  `viewer`, and verified Docker health plus `/health/ready` = `{"ok":true}`.
+
+## Post-fix review
+
+- **Spec:** no findings. The final worktree preserves sender-only preview data,
+  user-written mentions, cancel/failure state, and the 5000-character limit
+  while producing the requested no-auto-mention text and image envelopes.
+- **Standards:** the first pass found missing `task.md` background anchors and a
+  stale mock admin message total. Both were corrected; the final re-review found
+  no documented-standard violations or remaining baseline smells.
+- **Deployment:** the rebuilt `weibogroup-viewer-1` container reached `healthy`;
+  the collector remained online and continued polling both configured accounts.

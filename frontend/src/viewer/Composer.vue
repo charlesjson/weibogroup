@@ -26,12 +26,16 @@ const { t, locale } = useI18n({ useScope: 'global' });
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const enabled = () => Boolean(props.accountId && props.groupId);
 const replyDetails = computed(() => props.replyTo
-  ? replyTargetDetails(props.replyTo, t('viewer.replyMediaFallback'))
+  ? replyTargetDetails(
+    props.replyTo,
+    t('viewer.replyMediaFallback'),
+    t('viewer.replyImageFallback'),
+  )
   : null);
 const replySender = computed(() => replyDetails.value?.sender || t('common.unknownSender'));
 const replyPreview = computed(() => replyDetails.value?.quotedContent || t('viewer.replyMediaFallback'));
 const draftMaxLength = computed(() => replyDetails.value
-  ? replyDraftLimit(replyDetails.value)
+  ? replyDraftLimit()
   : MAX_MESSAGE_CONTENT_LENGTH);
 
 watch([() => props.accountId, () => props.groupId, () => props.groupName, locale], () => {
