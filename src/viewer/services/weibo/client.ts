@@ -1,11 +1,44 @@
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
-import { sendMessageUrl } from '../../../weibo/urls.js';
+import { sendMessageUrl, WEIBO_SOURCE } from '../../../weibo/urls.js';
+import {
+  createWebImHandshakePayload,
+  webImHandshakeUrl,
+  type WebImHttpRequest,
+  type WebImHttpResponse,
+} from '../../../weibo/webim.js';
 import { isRecord } from '../../../utils/helpers.js';
 import { cookieHeaderFor } from './cookies.js';
+import { requestWebImHandshake } from './webimTransport.js';
 
 const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000;
 const HEARTBEAT_STALE_SECONDS = 90;
+const WEBCHAT_ORIGIN = 'https://api.weibo.com';
+const WEBCHAT_REFERER = 'https://api.weibo.com/chat';
+const WEBCHAT_REQUEST_HEADERS = {
+  origin: WEBCHAT_ORIGIN,
+  'accept-language': 'zh-CN,zh;q=0.9',
+} as const;
+
+interface WeiboFetchInit {
+  method?: string;
+  body?: string;
+  contentType?: string;
+  headers?: Record<string, string>;
+}
+
+export interface WeiboTransport {
+  request(requestUrl: URL, init: WebImHttpRequest): Promise<WebImHttpResponse>;
+}
+
+const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
+  request: async (requestUrl, init) => {
+    if (requestUrl.href === webImHandshakeUrl().href) {
+      return requestWebImHandshake(init);
+    }
+    return fetch(requestUrl, init);
+  },
+};
 
 export class CrawlCommandTimeoutError extends Error {
   readonly statusCode = 504;
@@ -69,7 +102,8 @@ export async function fetchWeiboJson(
   context: ViewerContext,
   accountId: string,
   requestUrl: URL,
-  init?: { method?: string; body?: string; contentType?: string },
+  init?: WeiboFetchInit,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
 ): Promise<unknown> {
   const account = await context.db.accounts.getAccount(accountId);
   if (!account) throw new Error('Account not found');
@@ -77,17 +111,20 @@ export async function fetchWeiboJson(
   const cookie = cookieHeaderFor(account, requestUrl);
   if (!cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');
 
-  const response = await fetch(requestUrl, {
+  const requestInit: WebImHttpRequest = {
     method: init?.method || 'GET',
     headers: {
       cookie,
-      referer: 'https://api.weibo.com/chat',
+      referer: WEBCHAT_REFERER,
       'user-agent': 'Mozilla/5.0',
       accept: 'application/json, text/plain, */*',
       ...(init?.contentType ? { 'content-type': init.contentType } : {}),
+      ...init?.headers,
     },
     body: init?.body,
-  });
+  };
+  await recordExternalWeiboRequest(context, accountId);
+  const response = await transport.request(requestUrl, requestInit);
 
   const raw = await response.text();
   let parsed: unknown = null;
@@ -102,6 +139,36 @@ export async function fetchWeiboJson(
     throw new Error(upstreamError == null ? `HTTP ${response.status} ${response.statusText}` : String(upstreamError));
   }
   return parsed;
+}
+
+async function fetchWebchatClientId(
+  context: ViewerContext,
+  accountId: string,
+  transport: WeiboTransport,
+): Promise<string> {
+  const response = await fetchWeiboJson(context, accountId, webImHandshakeUrl(), {
+    method: 'POST',
+    body: JSON.stringify(createWebImHandshakePayload()),
+    contentType: 'application/json;charset=UTF-8',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const handshake = Array.isArray(response) ? response[0] : undefined;
+  if (!isRecord(handshake) || handshake.successful !== true || typeof handshake.clientId !== 'string' || !handshake.clientId) {
+    throw new Error('WebIM handshake did not return a clientId');
+  }
+  return handshake.clientId;
+}
+
+function encodeWebFormComponent(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (character) => (
+    `%${character.charCodeAt(0).toString(16).toUpperCase()}`
+  ));
+}
+
+function encodeWebForm(fields: ReadonlyArray<readonly [string, string]>): string {
+  return fields
+    .map(([name, value]) => `${encodeWebFormComponent(name)}=${encodeWebFormComponent(value)}`)
+    .join('&');
 }
 
 export async function syncLatestGroupMessages(context: ViewerContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
@@ -131,27 +198,34 @@ export async function fetchOlderGroupMessages(
   return await waitForCommandResult(context, command.id, accountId) as { fetched: number; oldestMid?: string; exhausted: boolean };
 }
 
-export async function sendGroupTextMessage(context: ViewerContext, accountId: string, groupId: string, content: string): Promise<GroupUpdateEvent> {
-  const url = sendMessageUrl(groupId);
-
-  const body = new URLSearchParams({
-    id: groupId,
-    fids: '0',
-    content,
-    media_type: '0',
-    annotations: JSON.stringify({}),
-  });
+export async function sendGroupTextMessage(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  content: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<GroupUpdateEvent> {
+  const clientId = await fetchWebchatClientId(context, accountId, transport);
+  const url = sendMessageUrl();
+  const body = encodeWebForm([
+    ['setTimeout', '50'],
+    ['content', content],
+    ['id', groupId],
+    ['media_type', '0'],
+    ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
+    ['is_encoded', '0'],
+    ['source', WEIBO_SOURCE],
+  ]);
 
   const responseBody: unknown = await fetchWeiboJson(context, accountId, url, {
     method: 'POST',
-    body: body.toString(),
-    contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
-  });
+    body,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
   const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
 
   if (result?.error) throw new Error(String(result.error));
-  await recordExternalWeiboRequest(context, accountId);
-
   const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
     newestMessageId: result?.mid == null ? undefined : String(result.mid),
     lastMessageTime: undefined,

@@ -19,18 +19,23 @@ export function replyTargetDetails(
   mediaFallback: string,
   imageFallback: string,
 ): ReplyTargetDetails {
-  const content = message.content?.trim() || '';
+  const content = message.content || '';
+  const normalizedContent = content.trim();
   return {
-    quotedContent: isImagePlaceholder(message, content)
+    quotedContent: isImagePlaceholder(message, normalizedContent)
       ? imageFallback.trim()
-      : content || mediaFallback.trim(),
+      : normalizedContent ? content : mediaFallback.trim(),
     sender: message.senderName?.trim() || message.senderUid?.trim() || '',
   };
 }
 
+function replyQuotePrefix(details: ReplyTargetDetails): string {
+  return details.sender ? `@${details.sender}:` : '';
+}
+
 /** Maximum user draft length while reserving at least one character for the quote. */
-export function replyDraftLimit(): number {
-  return Math.max(0, REPLY_BODY_BUDGET - 1);
+export function replyDraftLimit(details: ReplyTargetDetails): number {
+  return Math.max(0, REPLY_BODY_BUDGET - replyQuotePrefix(details).length - 1);
 }
 
 function truncateQuote(content: string, limit: number): string {
@@ -42,8 +47,8 @@ function truncateQuote(content: string, limit: number): string {
 
 /** Build the plain-text quote format emitted by Weibo group-chat replies. */
 export function buildReplyContent(draft: string, details: ReplyTargetDetails): string {
-  const normalizedDraft = draft.trim();
-  const quoteBudget = Math.max(0, REPLY_BODY_BUDGET - normalizedDraft.length);
+  const prefix = replyQuotePrefix(details);
+  const quoteBudget = Math.max(0, REPLY_BODY_BUDGET - prefix.length - draft.length);
   const quotedContent = truncateQuote(details.quotedContent, quoteBudget);
-  return `「${quotedContent}${REPLY_SUFFIX}${normalizedDraft}`;
+  return `「${prefix}${quotedContent}${REPLY_SUFFIX}${draft}`;
 }

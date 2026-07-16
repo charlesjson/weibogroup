@@ -1440,3 +1440,91 @@ automatically.
   no documented-standard violations or remaining baseline smells.
 - **Deployment:** the rebuilt `weibogroup-viewer-1` container reached `healthy`;
   the collector remained online and continued polling both configured accounts.
+
+---
+
+# Match the native Weibo web send request exactly
+
+**Date:** 2026-07-16 · **Parent commit:** `6418fac`
+
+## Goal
+
+Make viewer text replies use the same quote envelope, endpoint URL, form fields,
+field order, and WebIM `clientid` source as the current Weibo web chat request
+captured by the user.
+
+## Background
+
+- The native web client builds text replies as
+  `「@sender:original content」`, then the 15-part dashed separator and the
+  user's draft. The current formatter retains `sender` but omits it from the
+  quote at `frontend/src/utils/messageReply.ts:6-48`.
+- The current server request adds `source`/`t` to the URL and posts `fids=0` plus
+  empty annotations at `src/weibo/urls.ts:66-70` and
+  `src/viewer/services/weibo/client.ts:134-149`.
+- The official `app.fcf62844.js` constructs the text body in this order:
+  `setTimeout`, `content`, `id`, `media_type`, `annotations`, `is_encoded`; its
+  Axios interceptor appends `source=209678993`. `annotations.clientid` is the
+  server-issued Bayeux/CometD client ID returned by the WebIM handshake, the same
+  mechanism already implemented in `src/weibo/realtime.ts:176-198`.
+- Formatter behavior is covered at `frontend/e2e/models.spec.ts:67-88` and the
+  browser payload seam at `frontend/e2e/viewer.spec.ts:61-107`. The backend send
+  seam is characterized in `src/viewer/services/weibo/client.test.ts:74-97`.
+
+## Implementation steps
+
+1. [x] Red: update formatter/E2E expectations to include `@sender:` inside the
+   quoted block, including a nested-reply fixture, and add a backend assertion
+   for the exact native URL/body/header contract.
+2. [x] Green: make reply budgeting include the sender prefix and preserve the
+   original message verbatim inside the outer quote.
+3. [x] Obtain a real WebIM client ID through the authenticated Bayeux handshake,
+   then post exactly the native text fields in native insertion order; remove
+   `fids`, URL `source`, and URL timestamp parameters.
+4. [x] Run focused tests, typecheck, build, all backend tests, and all frontend
+   Playwright tests; perform standards/spec review and fix all findings.
+5. [x] Commit the correction, rebuild/restart `viewer`, and verify health.
+
+## Design decisions and guardrails
+
+- Treat the user's captured successful request and the official current web
+  bundle as the source of truth; older mobile/persisted variants do not override
+  the requested web-client parity.
+- `clientid` must be server-issued, not a fabricated random string. Reuse the
+  authenticated cookies and the same Bayeux handshake payload as the collector.
+- The WebIM host currently omits its intermediate certificate. Pin that
+  intermediate only in the one-shot handshake transport, combine it with
+  Node's normal roots, close the dispatcher after reading the response, and
+  never disable TLS verification.
+- Preserve both the quoted message and the user-entered textarea value verbatim;
+  use trimming only to reject an all-whitespace send.
+- Account for the handshake and message POST as two external Weibo requests at
+  the shared fetch boundary so collector governance sees the real request load.
+- Match the normal text/reply request shown by the user. Do not add media-only
+  fields (`fids`, `return_detail`, `video_pic_fid`) to text sends.
+- Keep image quote normalization, i18n preview labels, draft retention, failed
+  send behavior, and the shared 5000-character content limit.
+- Do not send another live group message during verification. Do not stage the
+  pre-existing `.dockerignore` change or unrelated untracked files.
+
+## Verification
+
+- [x] Exact native nested reply content is red before the change and green after.
+- [x] Backend test proves exact URL and ordered form entries, including a real
+  handshake-derived `annotations.clientid`.
+- [x] `npm run typecheck`, `npm run build`, `npm test`,
+  `npm run test:frontend`, and `git diff --check`.
+- [x] Final review, commit, deployment, and `/health/ready` check.
+
+## Result
+
+- Exact native reply envelope, nested quote preservation, ordered form body,
+  RFC3986 encoding, clean POST URL, and handshake-issued `clientid` are covered
+  by focused browser/backend assertions.
+- `npm run typecheck`, `npm run build`, all 454 backend tests, all 42 frontend
+  Playwright tests, and `git diff --check` pass.
+- Standards and spec reviews report no remaining findings.
+- The scoped TLS transport succeeds against WebIM from both the host and the
+  Node 22 viewer container without disabling certificate verification.
+- The rebuilt viewer is healthy and `/health/ready` returns `{\"ok\":true}`;
+  no additional group message was sent during verification.

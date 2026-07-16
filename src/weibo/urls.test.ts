@@ -121,12 +121,9 @@ describe('queryGroupMembersUrl', () => {
 // ── sendMessageUrl ────────────────────────────────────────────────────────────
 
 test('sendMessageUrl builds correct URL', () => {
-  const url = sendMessageUrl('g42');
-  const params = getParams(url);
-
-  assert.ok(url.pathname.includes('send_message.json'));
-  assert.equal(params.source, WEIBO_SOURCE);
-  assert.ok(params.t);
+  const url = sendMessageUrl();
+  assert.equal(url.href, 'https://api.weibo.com/webim/groupchat/send_message.json');
+  assert.deepEqual(getParams(url), {});
   // Does NOT carry groupId — the caller passes it in the POST body.
 });
 

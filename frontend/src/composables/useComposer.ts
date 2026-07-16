@@ -14,8 +14,8 @@ export function useComposer() {
   });
 
   async function send(accountId: string, groupId: string, groupName: string, outgoingContent = value.value): Promise<boolean> {
-    const content = outgoingContent.trim();
-    if (!content || sending.value) return false;
+    const content = outgoingContent;
+    if (!content.trim() || sending.value) return false;
     if (content.length > MAX_MESSAGE_CONTENT_LENGTH) {
       status.value = translate('viewer.messageTooLong', { max: MAX_MESSAGE_CONTENT_LENGTH });
       return false;

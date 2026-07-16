@@ -2,6 +2,7 @@ import type { Page } from 'playwright';
 import type { Logger } from '../logger.js';
 import { expBackoffMs } from '../utils/backoff.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
+import { createWebImHandshakePayload, webImHandshakeUrl } from './webim.js';
 
 interface BayeuxMessage {
   id?: string;
@@ -50,7 +51,7 @@ export interface RealtimeOptions {
 }
 
 const endpoint = 'https://web.im.weibo.com/im/';
-const handshakeEndpoint = 'https://web.im.weibo.com/im/handshake';
+const handshakeEndpoint = webImHandshakeUrl().href;
 const connectEndpoint = 'https://web.im.weibo.com/im/connect';
 const defaultConnectAdviceTimeoutMs = 60_000;
 const connectTimeoutGraceMs = 5_000;
@@ -176,16 +177,7 @@ async function handshake(page: Page, timeoutMs: number): Promise<string> {
   const response = await postBayeux(
     page,
     handshakeEndpoint,
-    [
-      {
-        id: '1',
-        version: '1.0',
-        minimumVersion: '1.0',
-        channel: '/meta/handshake',
-        supportedConnectionTypes: ['long-polling', 'callback-polling'],
-        advice: { timeout: 60_000, interval: 0 },
-      },
-    ],
+    createWebImHandshakePayload(),
     timeoutMs,
   );
 

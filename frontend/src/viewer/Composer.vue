@@ -35,7 +35,7 @@ const replyDetails = computed(() => props.replyTo
 const replySender = computed(() => replyDetails.value?.sender || t('common.unknownSender'));
 const replyPreview = computed(() => replyDetails.value?.quotedContent || t('viewer.replyMediaFallback'));
 const draftMaxLength = computed(() => replyDetails.value
-  ? replyDraftLimit()
+  ? replyDraftLimit(replyDetails.value)
   : MAX_MESSAGE_CONTENT_LENGTH);
 
 watch([() => props.accountId, () => props.groupId, () => props.groupName, locale], () => {
@@ -49,13 +49,13 @@ function focus(): void {
 defineExpose({ focus });
 
 function outgoingContent(): string {
-  const draft = value.value.trim();
+  const draft = value.value;
   return replyDetails.value ? buildReplyContent(draft, replyDetails.value) : draft;
 }
 
 async function submit(): Promise<void> {
   if (!enabled() || !value.value.trim()) return;
-  if (value.value.trim().length > draftMaxLength.value) {
+  if (value.value.length > draftMaxLength.value) {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     return;
   }

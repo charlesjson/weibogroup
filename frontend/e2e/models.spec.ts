@@ -69,7 +69,16 @@ test('message reply formatting matches Weibo and stays within the send limit', (
     messageId: '1', accountId: 'a', groupId: 'g', senderName: ' 张三 ', content: ' 原消息 ',
   }, '媒体消息', '图片');
   expect(buildReplyContent(' 收到 ', short)).toBe(
-    '「原消息」\n- - - - - - - - - - - - - - -\n收到',
+    '「@张三: 原消息 」\n- - - - - - - - - - - - - - -\n 收到 ',
+  );
+
+  const nested = replyTargetDetails({
+    messageId: 'nested', accountId: 'a', groupId: 'g', senderName: '阿尼亚是安妮亞',
+    content: '「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit',
+  }, '媒体消息', '图片');
+  expect(buildReplyContent('刚犹豫了半天要不要买', nested)).toBe(
+    '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n'
+      + '- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买',
   );
 
   const image = replyTargetDetails({
@@ -77,13 +86,13 @@ test('message reply formatting matches Weibo and stays within the send limit', (
     content: '分享图片', mediaType: 1,
   }, '媒体消息', '图片');
   expect(buildReplyContent('可惜那会没空调', image)).toBe(
-    '「图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
+    '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
   );
 
   const long = { quotedContent: '原'.repeat(MAX_MESSAGE_CONTENT_LENGTH), sender: '张三' };
-  const draft = '回'.repeat(replyDraftLimit());
+  const draft = '回'.repeat(replyDraftLimit(long));
   const content = buildReplyContent(draft, long);
   expect(content).toHaveLength(MAX_MESSAGE_CONTENT_LENGTH);
-  expect(content).toContain('…」\n- - - - - - - - - - - - - - -\n');
+  expect(content).toContain('「@张三:…」\n- - - - - - - - - - - - - - -\n');
   expect(content.endsWith(draft)).toBe(true);
 });

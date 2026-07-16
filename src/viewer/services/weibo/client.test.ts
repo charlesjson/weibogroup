@@ -8,15 +8,14 @@ import {
   fetchOlderGroupMessages,
   sendGroupTextMessage,
   syncLatestGroupMessages,
+  type WeiboTransport,
 } from './client.js';
 
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
-  let originalFetch: typeof fetch;
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    originalFetch = globalThis.fetch;
     await db.accounts.upsertAccount({ accountId: 'acc-viewer', profileDir: '/tmp/acc-viewer' });
     await db.accounts.updateAccountCookies('acc-viewer', [
       { name: 'SUB', value: 'cookie', domain: '.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
@@ -26,7 +25,6 @@ describe('viewer Weibo client characterization', () => {
   });
 
   afterEach(async () => {
-    globalThis.fetch = originalFetch;
     await db.close();
   });
 
@@ -74,9 +72,28 @@ describe('viewer Weibo client characterization', () => {
   });
 
   test('direct viewer send reports external request usage and refreshes through a command', async () => {
-    globalThis.fetch = async () => new Response(JSON.stringify({ mid: '777' }), { status: 200 }) as never;
+    const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n'
+      + '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n'
+      + "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
+    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const transport: WeiboTransport = {
+      request: async (input, init) => {
+        const url = input.href;
+        requests.push({ url, init });
+        if (url === 'https://web.im.weibo.com/im/handshake') {
+          return new Response(JSON.stringify([{
+            id: '1', channel: '/meta/handshake', successful: true,
+            clientId: '13test-webim-client-id',
+          }]), { status: 200 }) as never;
+        }
+        if (url === 'https://api.weibo.com/webim/groupchat/send_message.json') {
+          return new Response(JSON.stringify({ mid: '777' }), { status: 200 }) as never;
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      },
+    };
 
-    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', 'hello');
+    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', content, transport);
     await new Promise((resolve) => setImmediate(resolve));
 
     let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
@@ -94,7 +111,48 @@ describe('viewer Weibo client characterization', () => {
     assert.equal(event.source, 'viewer-send');
     assert.equal(event.newestMessageId, '777');
     const heartbeat = await db.heartbeats.getHeartbeat('acc-viewer');
-    assert.equal(heartbeat?.externalRequestsPending, 1);
+    assert.equal(heartbeat?.externalRequestsPending, 2);
+
+    assert.equal(requests.length, 2);
+    const handshake = requests[0];
+    assert.equal(handshake.url, 'https://web.im.weibo.com/im/handshake');
+    assert.equal(handshake.init?.method, 'POST');
+    assert.deepEqual(JSON.parse(String(handshake.init?.body)), [{
+      id: '1',
+      version: '1.0',
+      minimumVersion: '1.0',
+      channel: '/meta/handshake',
+      supportedConnectionTypes: ['long-polling', 'callback-polling'],
+      advice: { timeout: 60_000, interval: 0 },
+    }]);
+    const handshakeHeaders = handshake.init?.headers as Record<string, string>;
+    assert.equal(handshakeHeaders['content-type'], 'application/json;charset=UTF-8');
+    assert.equal(handshakeHeaders.origin, 'https://api.weibo.com');
+    assert.equal(handshakeHeaders['accept-language'], 'zh-CN,zh;q=0.9');
+    assert.equal(handshakeHeaders.referer, 'https://api.weibo.com/chat');
+    assert.equal(handshakeHeaders.cookie, 'SUB=cookie');
+
+    const sent = requests[1];
+    assert.equal(sent.url, 'https://api.weibo.com/webim/groupchat/send_message.json');
+    assert.equal(sent.init?.method, 'POST');
+    assert.equal(
+      sent.init?.body,
+      'setTimeout=50&content=%E3%80%8C%40%E9%98%BF%E5%B0%BC%E4%BA%9A%E6%98%AF%E5%AE%89%E5%A6%AE%E4%BA%9E'
+        + '%3A%E3%80%8C%40%E6%8B%B1bot%3A%E7%84%8A%E7%94%B5%E5%AE%B9%E5%8F%AA%E6%98%AF%E7%A0%B4%E8%A7%A3'
+        + '%E7%9A%84%E4%B8%80%E7%8E%AF%E3%80%8D%0A-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-'
+        + '%0A%E5%AF%B9%EF%BC%8C%20%E8%BF%98%E9%9C%80%E8%A6%81%20exploit%E3%80%82%E3%80%8D%0A-%20-%20-%20-%20-'
+        + '%20-%20-%20-%20-%20-%20-%20-%20-%20-%20-%0A%E5%88%9A%E7%8A%B9%E8%B1%AB%E4%BA%86%E5%8D%8A%E5%A4%A9'
+        + '%26%3D%2B%25%21%27%28%29%2A'
+        + '&id=group-viewer&media_type=0'
+        + '&annotations=%7B%22webchat%22%3A1%2C%22clientid%22%3A%2213test-webim-client-id%22%7D'
+        + '&is_encoded=0&source=209678993',
+    );
+    const headers = sent.init?.headers as Record<string, string>;
+    assert.equal(headers['content-type'], 'application/x-www-form-urlencoded');
+    assert.equal(headers.origin, 'https://api.weibo.com');
+    assert.equal(headers['accept-language'], 'zh-CN,zh;q=0.9');
+    assert.equal(headers.referer, 'https://api.weibo.com/chat');
+    assert.equal(headers.cookie, 'SUB=cookie; SUBP=cookie2');
   });
 
   test('viewer command timeout is a 504 with collector heartbeat context', async () => {

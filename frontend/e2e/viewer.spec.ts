@@ -79,18 +79,18 @@ test('replies to a message from its context menu', async ({ page }) => {
   await expect(composer).toHaveValue('保留这段草稿');
 
   await startReply(page);
-  await composer.fill('收到');
+  await composer.fill(' 收到 ');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
   const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
-    content: '「服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n收到',
+    content: '「@张三:服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n 收到 ',
   });
   await expect(page.locator('.composer-reply')).toHaveCount(0);
 });
 
-test('normalizes an image placeholder in a reply without mentioning its sender', async ({ page }) => {
+test('normalizes an image placeholder inside the native sender-prefixed quote', async ({ page }) => {
   const api = await installMockApi(page);
 
   await startReply(page, '1004');
@@ -102,7 +102,7 @@ test('normalizes an image placeholder in a reply without mentioning its sender',
   const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
-    content: '「图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
+    content: '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
   });
 });
 

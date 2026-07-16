@@ -63,11 +63,8 @@ export function queryGroupMembersUrl(groupId: string): URL {
   return url;
 }
 
-export function sendMessageUrl(groupId: string): URL {
-  const url = new URL('https://api.weibo.com/webim/groupchat/send_message.json');
-  url.searchParams.set('source', WEIBO_SOURCE);
-  stamp(url);
-  return url;
+export function sendMessageUrl(): URL {
+  return new URL('https://api.weibo.com/webim/groupchat/send_message.json');
 }
 
 // ── User / profile API ───────────────────────────────────────────────────────
