@@ -1122,3 +1122,73 @@ diff, and commit only this task's tracked changes.
   `runRuleWrite`. The remaining data-clump/shared-channel-adapter suggestions are
   optional structural refactors rather than correctness defects and were not
   expanded into this focused bug-fix change.
+
+---
+
+# Audit: 2026-07-16 message-capture completeness
+
+**Date:** 2026-07-16 · **Branch:** `dev`
+
+## Goal
+
+Determine whether every message currently visible from the Weibo group API for
+today (2026-07-16, using the application's configured timezone) is present in
+PostgreSQL, and separately check whether collector/catch-up health indicates any
+unresolved ingestion gap.
+
+## Background
+
+- `src/tools/verify-range.ts:129-326` provides an API-to-database message-ID
+  comparison, but its date-only boundaries are UTC and it defaults to only the
+  most recently updated account and first tracked group.
+- `README.md:327` exposes persisted coverage and open-gap state through the
+  groups API, while `history_jobs`, `crawl_sessions`, and worker logs provide the
+  durable catch-up/health evidence.
+- The current local date is 2026-07-16 in `Asia/Singapore`; the configured
+  application timezone and tracked group/account set must be confirmed before
+  interpreting "today".
+
+## Investigation steps
+
+1. [x] Inspect runtime configuration, tracked accounts/groups, and database
+   coverage for the exact configured-timezone day boundary.
+2. [x] Inspect collector heartbeat/log tail, crawl-session gaps, and active or
+   failed history jobs for evidence of an unresolved ingestion window.
+3. [x] Run an API-to-database ID comparison for every tracked group over today's
+   exact time window (or document any verifier/runtime limitation and use the
+   strongest available direct API evidence).
+4. [x] Re-query the database after verification to account for messages arriving
+   during the audit, then report counts, latest timestamps, missing IDs, and the
+   confidence/limitations of the verdict.
+
+## Guardrails
+
+- Do not mutate message, crawl-session, or history-job data while auditing.
+- Do not alter or stage pre-existing `.dockerignore` or untracked artifacts.
+- Distinguish "all messages visible from the API at check time" from future
+  messages that may arrive later in the calendar day.
+
+## Verification
+
+- [x] Exact configured-timezone boundary: `2026-07-16 00:00:00` through
+  `2026-07-16 18:25:00`, `Asia/Shanghai` (UTC+08:00).
+- [x] Every tracked group checked rather than relying on the verifier default.
+- [x] API-visible IDs compared with stored IDs through the logged-in browser
+  profiles: `要开心鸭14群` 16 API / 16 DB, and `茧房建筑师协会`
+  648 API / 648 DB. Both had `missingCount=0` and `dbOnlyCount=0`.
+- [x] Runtime and durable gap/job health checked: zero open crawl-session gaps,
+  zero queued/running catch-up jobs, both worker heartbeats `active` with closed
+  breakers and successful polls at 18:27 local time.
+
+## Result
+
+- No message visible from either tracked group's Weibo API was missing from the
+  database at the 18:25 cutoff.
+- A post-verification database read found three newer messages in
+  `茧房建筑师协会` (651 total for the day, latest 18:27:02); the restarted
+  collector had already persisted them. `要开心鸭14群` remained at 16 messages,
+  latest 16:13:26.
+- The cookie-only verifier returned a malformed response for both accounts, so
+  the definitive comparison used the same logged-in persistent Chromium
+  profiles as production, page size 50, and walked to before midnight. The
+  temporary verifier was removed afterward.
