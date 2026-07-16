@@ -1192,3 +1192,94 @@ unresolved ingestion gap.
   the definitive comparison used the same logged-in persistent Chromium
   profiles as production, page size 50, and walked to before midnight. The
   temporary verifier was removed afterward.
+
+---
+
+# Feature: reply to a message from the viewer context menu
+
+**Date:** 2026-07-16 · **Branch:** `dev`
+
+## Goal
+
+Add a “回复该消息” action to each message's right-click menu. Selecting it should
+open a visible reply target above the composer, focus the text box, and send the
+typed text using the quote/reply format already produced by Weibo group chat.
+
+## Background
+
+- `frontend/src/viewer/ViewerApp.vue:274-293` currently builds the message
+  context menu with copy-only actions and owns the active account/group state.
+- `frontend/src/viewer/Composer.vue:1-53` owns the text draft and invokes
+  `useComposer`; it has no reply target or imperative focus behavior today.
+- `frontend/src/composables/useComposer.ts:12-38` posts a single `content`
+  string to the existing send endpoint, which already accepts arbitrary text up
+  to 5000 characters (`src/viewer/routes/v1.ts:15,363-383`).
+- Persisted real replies use ordinary message content in the form
+  `「quoted message」`, a dashed separator, then `@sender reply`; their raw JSON
+  contains no reply/quote key. No backend or schema change is therefore needed.
+
+## Test seam
+
+- Browser-visible viewer behavior in `frontend/e2e/viewer.spec.ts`: right-click
+  a rendered message, choose Reply, observe the reply preview and focused
+  composer, send a draft, and assert the public POST payload contains the exact
+  known-good Weibo quote format.
+- Pure reply-format coverage in `frontend/e2e/models.spec.ts` protects the
+  5000-character send limit. The mock browser API stubs the external Google
+  Fonts stylesheet so this user-behavior seam does not depend on public network.
+
+## Implementation steps
+
+1. [x] Red: make the viewer harness independent of the external font CDN, add a
+   focused Playwright case for the message-menu Reply flow, and run only that
+   case to prove the action/preview/payload are absent.
+2. [x] Green: keep the selected reply message in `ViewerApp`, add the context
+   menu action, pass the target into `Composer`, and clear it on group/account
+   navigation or explicit cancel.
+3. [x] Render an accessible compact reply preview, focus the textarea when a
+   target is selected, and compose the outbound text as the observed quote +
+   separator + optional `@sender` + user draft.
+4. [x] Add synchronized Chinese/English labels, then run the focused E2E case,
+   frontend typecheck, production build, full backend tests, and full frontend
+   E2E suite.
+5. [x] Review the feature diff against this plan, address findings, update this
+   checklist, and commit only the intended feature files.
+
+## Design decisions and guardrails
+
+- This is a viewer/composer feature; retain the existing send API and do not add
+  reply metadata that Weibo itself does not persist.
+- The draft remains separate from the quoted target so users can cancel Reply
+  without losing what they typed.
+- Clear the reply target only after a successful send, explicit cancel, or a
+  change of account/group; a failed send must retain both target and draft.
+- System/media messages remain replyable. Missing content gets a localized media
+  fallback, and missing sender metadata omits the `@sender` prefix.
+- Preserve the pre-existing `.dockerignore` change and all untracked artifacts;
+  do not stage generated `public/` or `test-results/` output.
+
+## Verification
+
+- [x] Focused reply E2E was red on the missing “回复该消息” menu item, then
+  green after implementation; the full viewer file passes 6/6 cases.
+- [x] `npm run typecheck`.
+- [x] `npm run build`.
+- [x] `npm test`.
+- [x] `npm run test:frontend` — 41/41 passed.
+- [x] `git diff --check` and post-implementation review.
+- [x] Rebuilt and restarted the Docker `viewer`; `/health/ready` returned
+  `{"ok":true}` and the deployed asset bundle contains “回复该消息”.
+
+## Post-implementation review
+
+- **Spec:** final re-review found no missing, incorrect, or extra user-visible
+  behavior. Re-selecting Reply for the same message now focuses the composer on
+  every invocation, and failed sends retain both the reply target and draft.
+- **Standards:** reply normalization and length budgeting were moved into
+  `frontend/src/utils/messageReply.ts`; the 5000-character API contract is a
+  single shared constant in `src/types.ts`, consumed by both backend validation
+  and frontend composition. The external-font E2E stub is documented as test
+  isolation, and the temporary failed-request diagnostic was removed.
+- Long quoted messages are truncated with an ellipsis while preserving the user
+  draft and keeping the final payload within the API limit. Focus, cancel,
+  success, failure, exact wire text, and maximum-length behavior are covered.

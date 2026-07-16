@@ -53,6 +53,41 @@ test('jumps by date and sends a text message', async ({ page }) => {
   await expect(page.getByText('已发送')).toBeVisible();
 });
 
+test('replies to a message from its context menu', async ({ page }) => {
+  const api = await installMockApi(page);
+
+  await page.locator('#message-1001').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+
+  const composer = page.locator('.composer textarea');
+  await expect(page.locator('.composer-reply')).toContainText('张三');
+  await expect(page.locator('.composer-reply')).toContainText('服务运行正常 https://example.com');
+  await expect(composer).toBeFocused();
+
+  await page.getByRole('heading', { name: '产品群' }).click();
+  await expect(composer).not.toBeFocused();
+  await page.locator('#message-1001').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await expect(composer).toBeFocused();
+
+  await composer.fill('保留这段草稿');
+  await page.getByRole('button', { name: '取消回复' }).click();
+  await expect(page.locator('.composer-reply')).toHaveCount(0);
+  await expect(composer).toHaveValue('保留这段草稿');
+
+  await page.locator('#message-1001').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '回复该消息' }).click();
+  await composer.fill('收到');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
+  expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
+    content: '「服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n@张三 收到',
+  });
+  await expect(page.locator('.composer-reply')).toHaveCount(0);
+});
+
 test('switches the complete viewer UI to English', async ({ page }) => {
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
   await expect(page.getByRole('link', { name: 'Messages' })).toBeVisible();
@@ -64,11 +99,15 @@ test('switches the complete viewer UI to English', async ({ page }) => {
 test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route('**/api/v1/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
+  await page.locator('#message-1001').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '回复该消息' }).click();
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   // fetchJson surfaces "<status> <detail>" (the status prefix is relied on by the
   // 401 login check), so the composer shows "发送失败：500 发送被拒绝".
   await expect(page.getByText(/发送失败：.*发送被拒绝/)).toBeVisible();
+  await expect(page.locator('.composer-reply')).toBeVisible();
+  await expect(composer).toHaveValue('失败消息');
   await expect(page.locator('.app-shell')).toBeVisible();
 });

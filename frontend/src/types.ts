@@ -6,6 +6,8 @@
 
 import type { ApiMessage } from '@backend/types';
 
+export { MAX_MESSAGE_CONTENT_LENGTH } from '@backend/types';
+
 export type {
   GroupUpdateEvent,
   HistoryJobStatus,

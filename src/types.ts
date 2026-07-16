@@ -42,6 +42,8 @@ export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountSt
 
 // ── API response shapes (shared subset) ───────────────────────────────────────
 
+export const MAX_MESSAGE_CONTENT_LENGTH = 5000;
+
 export interface ApiAsset {
   assetKey: string;
   assetType: string;

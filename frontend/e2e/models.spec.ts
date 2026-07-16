@@ -11,6 +11,12 @@ import {
 } from '../src/admin/telegram/model';
 import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
 import { proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset } from '../src/utils/assets';
+import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
+import {
+  buildReplyContent,
+  replyDraftLimit,
+  replyTargetDetails,
+} from '../src/utils/messageReply';
 
 const route: RouteEntry = {
   id: 1, botId: 2, label: '测试规则', targetChats: '@alerts', keywords: '故障,超时',
@@ -56,4 +62,20 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
   expect(resolvedAssetUrl(image, message)).toContain('/api/assets/proxy?accountId=a%2Fb');
   expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
   expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
+});
+
+test('message reply formatting matches Weibo and stays within the send limit', () => {
+  const short = replyTargetDetails({
+    messageId: '1', accountId: 'a', groupId: 'g', senderName: ' 张三 ', content: ' 原消息 ',
+  }, '媒体消息');
+  expect(buildReplyContent(' 收到 ', short)).toBe(
+    '「原消息」\n- - - - - - - - - - - - - - -\n@张三 收到',
+  );
+
+  const long = { quotedContent: '原'.repeat(MAX_MESSAGE_CONTENT_LENGTH), sender: '张三' };
+  const draft = '回'.repeat(replyDraftLimit(long));
+  const content = buildReplyContent(draft, long);
+  expect(content).toHaveLength(MAX_MESSAGE_CONTENT_LENGTH);
+  expect(content).toContain('…」\n- - - - - - - - - - - - - - -\n@张三 ');
+  expect(content.endsWith(draft)).toBe(true);
 });

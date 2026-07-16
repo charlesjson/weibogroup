@@ -1,6 +1,7 @@
 import { ref, onUnmounted } from 'vue';
 import { fetchJson } from '../utils/api';
 import { translate } from '../i18n';
+import { MAX_MESSAGE_CONTENT_LENGTH } from '../types';
 
 export function useComposer() {
   const value = ref('');
@@ -12,9 +13,13 @@ export function useComposer() {
     if (statusTimer !== null) clearTimeout(statusTimer);
   });
 
-  async function send(accountId: string, groupId: string, groupName: string): Promise<void> {
-    const content = value.value.trim();
-    if (!content || sending.value) return;
+  async function send(accountId: string, groupId: string, groupName: string, outgoingContent = value.value): Promise<boolean> {
+    const content = outgoingContent.trim();
+    if (!content || sending.value) return false;
+    if (content.length > MAX_MESSAGE_CONTENT_LENGTH) {
+      status.value = translate('viewer.messageTooLong', { max: MAX_MESSAGE_CONTENT_LENGTH });
+      return false;
+    }
     sending.value = true;
     status.value = translate('viewer.sending');
     try {
@@ -25,8 +30,10 @@ export function useComposer() {
       });
       value.value = '';
       status.value = translate('viewer.sent');
+      return true;
     } catch (error) {
       status.value = translate('viewer.sendFailed', { error: error instanceof Error ? error.message : String(error) });
+      return false;
     } finally {
       sending.value = false;
       if (statusTimer !== null) clearTimeout(statusTimer);

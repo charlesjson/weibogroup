@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import type { RealtimeEvent } from '../../types.js';
+import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloud } from '../../services/wordcloud.js';
 import type { MessagePageCursor, MessagePageQuery } from '../../db/types.js';
@@ -18,8 +18,6 @@ const arrayOf = (key: string) => ({
   type: 'object' as const,
   properties: { [key]: { type: 'array' as const, items: openObject } },
 });
-
-const MAX_CONTENT_LENGTH = 5000;
 
 const messageQueryProperties = {
   accountId: { type: 'string' as const },
@@ -367,7 +365,7 @@ export function registerV1Routes(
         type: 'object', required: ['accountId', 'groupId'],
         properties: { accountId: { type: 'string' }, groupId: { type: 'string' } },
       },
-      body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_CONTENT_LENGTH } } },
+      body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } } },
       response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
     },
   }, async (request) => {

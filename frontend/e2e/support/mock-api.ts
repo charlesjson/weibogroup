@@ -102,6 +102,13 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
+    // Browser behavior tests should not depend on a public font CDN.
+    if (url.hostname === 'fonts.googleapis.com') {
+      return route.fulfill({ contentType: 'text/css', body: '' });
+    }
+    if (url.hostname === 'fonts.gstatic.com') {
+      return route.fulfill({ status: 204, body: '' });
+    }
     if (!path.startsWith('/api/')) {
       await route.continue();
       return;

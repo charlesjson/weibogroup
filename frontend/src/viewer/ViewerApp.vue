@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, onBeforeUnmount, watchEffect } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, onBeforeUnmount, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AccountRail from './AccountRail.vue';
 import GroupColumn from './GroupColumn.vue';
@@ -25,6 +25,7 @@ const { t } = useI18n({ useScope: 'global' });
 const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
 const focusMessageId = ref<string | null>(null);
+const replyToMessage = ref<Message | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
 const accountRailCollapsed = ref(false);
@@ -32,6 +33,7 @@ let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
+const composerRef = ref<InstanceType<typeof Composer> | null>(null);
 
 interface ContextMenuAction {
   id: string;
@@ -274,6 +276,15 @@ function onGroupContextMenu(event: MouseEvent, group: Group): void {
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
   openContextMenu(event, [
     {
+      id: 'reply-to-message',
+      label: t('viewer.replyToMessage'),
+      action: async () => {
+        replyToMessage.value = message;
+        await nextTick();
+        composerRef.value?.focus();
+      },
+    },
+    {
       id: 'copy-message-text',
       label: t('viewer.copyMessageText'),
       disabled: !message.content,
@@ -356,6 +367,7 @@ onMounted(async () => {
 onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown));
 onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
+watch([activeAccountId, activeGroupId], () => { replyToMessage.value = null; });
 watchEffect(() => { document.title = t('viewer.title'); });
 </script>
 
@@ -417,9 +429,12 @@ watchEffect(() => { document.title = t('viewer.title'); });
             @focus-consumed="onFocusConsumed"
           />
           <Composer
+            ref="composerRef"
             :account-id="activeAccountId"
             :group-id="activeGroupId"
             :group-name="activeGroup?.name ?? ''"
+            :reply-to="replyToMessage"
+            @cancel-reply="replyToMessage = null"
             @sent="onLoadNewer(true)"
           />
         </div>
