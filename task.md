@@ -1798,3 +1798,44 @@ healthy and serves the new `/admin/api-tokens` page assets.
   `永久删除 API Token`, confirming the new localized page is live.
 - Viewer startup logs show PostgreSQL, Redis asset caching, event subscription,
   realtime broadcasting, and port 8787 initialization completed without errors.
+
+---
+
+# Verify a newly generated AI API token
+
+**Date:** 2026-07-18 · **Parent commit:** `ed00725`
+
+## Goal
+
+Confirm that the operator-provided Token is recognized by the deployed viewer
+and can call a read-only `/api/v1` endpoint, without persisting or printing the
+raw credential.
+
+## Plan
+
+1. [x] Pass the supplied secret to a short-lived process over standard input,
+   not as a command-line argument, file, task note, or console output.
+2. [x] Call `GET /api/v1/accounts` on the local viewer with the Token in the
+   `Authorization: Bearer` header; retain only status and a non-secret response
+   shape summary.
+3. [x] Call the same route with a syntactically invalid Token and require 401,
+   proving the first result was not merely the development-mode anonymous path.
+4. [x] Record only the redacted result and leave all unrelated files untouched.
+
+## Verification
+
+- [x] Supplied Token returns HTTP 200 and an `accounts` array.
+- [x] Invalid-token control returns HTTP 401 with `INVALID_API_TOKEN`.
+- [x] No raw Token appears in tracked changes, process arguments, or captured
+  response output.
+
+## Result
+
+- The supplied Token successfully called `GET /api/v1/accounts`: HTTP 200,
+  `ok=true`, and a valid `accounts` array containing two records.
+- The same deployed endpoint returned HTTP 401 and `INVALID_API_TOKEN` for a
+  deliberately malformed control credential, confirming the successful request
+  passed Token validation rather than merely using anonymous development mode.
+- The credential was passed through a no-echo standard-input channel. Only the
+  redacted response shape was printed; the raw Token was not added to any file,
+  process argument, test artifact, or tracked change.
