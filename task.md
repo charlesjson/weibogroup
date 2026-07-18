@@ -1733,3 +1733,68 @@ record the completed AI API/token work in `CHANGELOG.md`.
   build, and diff checks pass.
 - Final Standards and Spec re-reviews report no remaining in-scope findings, and
   the staged change excludes all pre-existing user files.
+
+---
+
+# Deploy the AI API-token admin page to Docker
+
+**Date:** 2026-07-18 · **Parent commit:** `b6da7d0`
+
+## Goal
+
+Build the committed admin Token-management frontend into the viewer image,
+recreate the running viewer container, and verify that the deployed service is
+healthy and serves the new `/admin/api-tokens` page assets.
+
+## Background
+
+- `docker-compose.yml:54-82` defines the `viewer` service and its readiness
+  healthcheck on `http://127.0.0.1:8787/health/ready`.
+- `docker/viewer.Dockerfile:1-10` runs `npm run build` in its builder stage and
+  copies the generated `public` directory into the runtime image.
+- The current `weibogroup-viewer-1` container predates commit `b6da7d0`, so its
+  bundled admin JavaScript cannot contain the new Token-management page.
+- Nginx depends on the viewer healthcheck and proxies the externally visible
+  service on ports 8080/8443.
+
+## Implementation steps
+
+1. [x] Build only the `viewer` Compose image from the current working tree.
+2. [x] Recreate only the `viewer` service with its existing dependencies and
+   environment; do not restart the collector or notification workers.
+3. [x] Wait for the replacement container to report healthy.
+4. [x] Verify `/health/ready`, `/admin/api-tokens`, and the deployed admin bundle
+   contains the Token-management route/translation marker.
+5. [x] Record the image/container result, keep unrelated files untouched, and
+   commit this deployment record on `dev`.
+
+## Guardrails
+
+- Preserve PostgreSQL, Redis, collector, matcher, and notification-worker
+  uptime; only the stateless viewer container should be replaced.
+- Do not use `docker compose down`, remove volumes, prune images, or alter
+  runtime environment values.
+- Do not stage the user's pre-existing `.dockerignore`, reports, backups,
+  scratchpad, or `verify-range-*.json` files.
+
+## Verification
+
+- [x] `docker compose build viewer` completes successfully.
+- [x] `docker compose up -d --no-deps viewer` recreates the viewer and it becomes
+  healthy.
+- [x] Direct and nginx readiness probes return success.
+- [x] The deployed admin HTML/bundle includes the `/admin/api-tokens` feature.
+
+## Result
+
+- Built `weibogroup-viewer:latest` (`sha256:b0b985d48150…`) and recreated only
+  `weibogroup-viewer-1`; PostgreSQL, Redis, collector, matcher, Nginx, and both
+  notification workers retained their existing containers.
+- The replacement viewer reached `healthy`, and both direct port 8787 and Nginx
+  HTTPS port 8443 return `{"ok":true}` from `/health/ready` (HTTP port 8080
+  redirects to HTTPS as configured).
+- `/admin/api-tokens` returns HTTP 200 through Nginx. The deployed admin chunks
+  contain `/admin/api-tokens`, `AI API Tokens`, `生成 API Token`, and
+  `永久删除 API Token`, confirming the new localized page is live.
+- Viewer startup logs show PostgreSQL, Redis asset caching, event subscription,
+  realtime broadcasting, and port 8787 initialization completed without errors.
