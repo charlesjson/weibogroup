@@ -5,6 +5,21 @@ export interface MockApi {
   requestsFor(method: string, path: string): Request[];
 }
 
+type MockApiTokenScope = 'api:read' | 'api:write';
+type MockApiTokenStatus = 'active' | 'expired' | 'revoked';
+
+interface MockApiTokenRecord {
+  id: number;
+  name: string;
+  prefix: string;
+  scopes: MockApiTokenScope[];
+  status: MockApiTokenStatus;
+  expiresAt: number | null;
+  lastUsedAt: number | null;
+  revokedAt: number | null;
+  createdAt: number;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -18,6 +33,12 @@ export function requestJson(request: Request): Record<string, unknown> {
 }
 
 const MESSAGE_COUNT = 4;
+const GENERATED_API_TOKEN = `wg_ai_${'Z'.repeat(43)}`;
+
+function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((scope): scope is MockApiTokenScope => scope === 'api:read' || scope === 'api:write');
+}
 
 export const account = {
   accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
@@ -57,6 +78,18 @@ export const messages = [
     assets: [{ assetKey: 'image-2', assetType: 'image', url: 'https://wx1.sinaimg.cn/reply.jpg', title: '回复目标图片' }],
   },
 ];
+
+const apiTokenFixture: MockApiTokenRecord = {
+  id: 91,
+  name: 'Claude 研究助手',
+  prefix: 'wg_ai_AbCdEf12',
+  scopes: ['api:read'],
+  status: 'active',
+  expiresAt: null,
+  lastUsedAt: 1_700_000_300,
+  revokedAt: null,
+  createdAt: 1_700_000_000,
+};
 
 export const notifyChannel = {
   id: 2, platform: 'telegram', label: '通知机器人', botToken: '87099389...qVz8',
@@ -101,6 +134,7 @@ export const notifyAuthCode = {
 
 export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
+  const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   await page.addInitScript(() => {
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
@@ -125,6 +159,42 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account] } });
     if (path === '/api/admin/stats') {
       return route.fulfill({ json: { trackedGroups: 1, totalMessages: MESSAGE_COUNT, scrapedUsers: 1, totalMembers: 1 } });
+    }
+    if (path === '/api/admin/api-tokens' && request.method() === 'GET') {
+      return route.fulfill({ json: { tokens: apiTokens } });
+    }
+    if (path === '/api/admin/api-tokens' && request.method() === 'POST') {
+      const payload = requestJson(request);
+      const record: MockApiTokenRecord = {
+        id: 92,
+        name: typeof payload.name === 'string' ? payload.name : '',
+        prefix: GENERATED_API_TOKEN.slice(0, 14),
+        scopes: mockApiTokenScopes(payload.scopes),
+        status: 'active',
+        expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : null,
+        lastUsedAt: null,
+        revokedAt: null,
+        createdAt: 1_700_000_500,
+      };
+      apiTokens.unshift(record);
+      return route.fulfill({ status: 201, json: { token: GENERATED_API_TOKEN, record } });
+    }
+    const revokeTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/revoke$/.exec(path);
+    if (revokeTokenMatch && request.method() === 'POST') {
+      const tokenId = Number.parseInt(revokeTokenMatch[1], 10);
+      const token = apiTokens.find((candidate) => candidate.id === tokenId);
+      if (!token) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      token.status = 'revoked';
+      token.revokedAt = 1_700_000_600;
+      return route.fulfill({ json: token });
+    }
+    const deleteTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)$/.exec(path);
+    if (deleteTokenMatch && request.method() === 'DELETE') {
+      const tokenId = Number.parseInt(deleteTokenMatch[1], 10);
+      const tokenIndex = apiTokens.findIndex((candidate) => candidate.id === tokenId);
+      if (tokenIndex < 0) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      apiTokens.splice(tokenIndex, 1);
+      return route.fulfill({ status: 204, body: '' });
     }
     if (path === '/api/v1/groups') return route.fulfill({ json: { groups } });
     if (path === '/api/v1/users') return route.fulfill({ json: { users: [user], total: 1 } });

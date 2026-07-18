@@ -1,5 +1,5 @@
 import { expect, test } from 'playwright/test';
-import { assertMountedWithoutErrors, installMockApi, openAdminTab } from './support/mock-api';
+import { assertMountedWithoutErrors, installMockApi, openAdminTab, requestJson } from './support/mock-api';
 
 test('account management toggles tracking, opens members and deletes messages', async ({ page }) => {
   const api = await installMockApi(page);
@@ -77,6 +77,131 @@ test('switches admin navigation and title to English', async ({ page }) => {
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
   await expect(page.getByRole('tab', { name: 'Accounts' })).toBeVisible();
   await expect(page).toHaveTitle('Weibo Group Admin');
+});
+
+test('opens the AI API token admin page and lists token metadata without its secret', async ({ page }) => {
+  const api = await openAdminTab(page, 'AI API Token');
+
+  await expect(page).toHaveURL(/\/admin\/api-tokens$/);
+  await expect(page.getByText('API 访问', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'AI API Token' })).toBeVisible();
+  await expect(page.getByText('Claude 研究助手', { exact: true })).toBeVisible();
+  await expect(page.getByText('wg_ai_AbCdEf12', { exact: true })).toBeVisible();
+  await expect.poll(() => api.requestsFor('GET', '/api/admin/api-tokens').length).toBe(1);
+  await expect(page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/)).toHaveCount(0);
+});
+
+test('opens token management directly without loading unrelated account data', async ({ page }) => {
+  await installMockApi(page);
+  await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));
+  await page.route('**/api/v1/accounts', (route) => route.fulfill({ status: 500, json: { error: 'unrelated account failure' } }));
+
+  await assertMountedWithoutErrors(page, '/admin.html');
+  await expect(page).toHaveURL(/\/admin\/api-tokens$/);
+  await expect(page.getByRole('heading', { name: 'AI API Token' })).toBeVisible();
+  await expect(page.getByText('unrelated account failure')).toHaveCount(0);
+});
+
+test.describe('AI API token creation', () => {
+  test.use({ timezoneId: 'Asia/Singapore' });
+
+  test('creates a scoped token and exposes its full value only once', async ({ page }) => {
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    const api = await openAdminTab(page, 'AI API Token');
+
+    await page.getByLabel('Token 名称').fill('OpenAI 分析助手');
+    await expect(page.getByLabel('读取 API')).toBeChecked();
+    await page.getByLabel('写入 API').check();
+    await page.getByLabel('到期时间').fill('2030-01-02T03:04');
+    await page.getByRole('button', { name: '生成 Token' }).click();
+
+    await expect.poll(() => api.requestsFor('POST', '/api/admin/api-tokens').length).toBe(1);
+    expect(requestJson(api.requestsFor('POST', '/api/admin/api-tokens')[0])).toEqual({
+      name: 'OpenAI 分析助手',
+      scopes: ['api:read', 'api:write'],
+      expiresAt: 1_893_524_640,
+    });
+
+    const secret = page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/);
+    await expect(secret).toBeVisible();
+    await expect(page.getByText('请立即复制并安全保存，关闭后无法再次查看。')).toBeVisible();
+    await page.getByRole('button', { name: '复制 Token' }).click();
+    await expect(page.getByText('已复制')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^wg_ai_[A-Za-z0-9_-]{43}$/);
+    await expect(page.getByText('OpenAI 分析助手', { exact: true })).toBeVisible();
+
+    await page.getByRole('button', { name: '我已保存' }).click();
+    await expect(secret).toHaveCount(0);
+    await expect(page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/)).toHaveCount(0);
+  });
+});
+
+test('revokes and permanently deletes an AI API token after confirmation', async ({ page }) => {
+  const api = await openAdminTab(page, 'AI API Token');
+  let tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toBe('撤销 Token「Claude 研究助手」？撤销后将立即无法调用 API。');
+    await dialog.accept();
+  });
+  await tokenRow.getByRole('button', { name: '撤销' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/api-tokens/91/revoke').length).toBe(1);
+  tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+  await expect(tokenRow.getByText('已撤销', { exact: true })).toBeVisible();
+  await expect(tokenRow.getByRole('button', { name: '撤销' })).toHaveCount(0);
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toBe('永久删除 Token「Claude 研究助手」？此操作无法撤销。');
+    await dialog.accept();
+  });
+  await tokenRow.getByRole('button', { name: '永久删除' }).click();
+  await expect.poll(() => api.requestsFor('DELETE', '/api/admin/api-tokens/91').length).toBe(1);
+  await expect(page.getByText('Claude 研究助手', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('暂无 API Token。')).toBeVisible();
+});
+
+test('localizes the AI API token management page in English', async ({ page }) => {
+  await openAdminTab(page, 'AI API Token');
+  await page.getByRole('combobox', { name: '语言' }).selectOption('en');
+
+  await expect(page.getByRole('tab', { name: 'AI API Tokens' })).toBeVisible();
+  await expect(page.getByText('API access', { exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'AI API Tokens' })).toBeVisible();
+  await expect(page.getByLabel('Token name')).toBeVisible();
+  await expect(page.getByLabel('Read API')).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Generate token' })).toBeVisible();
+  const tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+  await expect(tokenRow.getByText('Active', { exact: true })).toBeVisible();
+  await expect(tokenRow.getByRole('button', { name: 'Delete permanently' })).toBeVisible();
+});
+
+test('localizes token API failures without exposing backend error text', async ({ page }) => {
+  await installMockApi(page);
+  await page.route('**/api/admin/api-tokens', (route) => route.fulfill({
+    status: 500,
+    json: { error: 'backend token failure' },
+  }));
+  await assertMountedWithoutErrors(page, '/admin.html');
+  await page.getByRole('combobox', { name: '语言' }).selectOption('en');
+  await page.getByRole('tab', { name: 'AI API Tokens' }).click();
+
+  await expect(page.getByText('Failed to load API tokens. Try again.')).toBeVisible();
+  await expect(page.getByText('backend token failure')).toHaveCount(0);
+});
+
+test('rejects empty scopes and unsupported token expiry without broadening the request', async ({ page }) => {
+  const api = await openAdminTab(page, 'AI API Token');
+  await page.getByLabel('Token 名称').fill('边界校验');
+  await page.getByLabel('读取 API').uncheck();
+  await page.getByRole('button', { name: '生成 Token' }).click();
+  await expect(page.getByText('至少选择一个权限范围')).toBeVisible();
+  expect(api.requestsFor('POST', '/api/admin/api-tokens')).toHaveLength(0);
+
+  await page.getByLabel('读取 API').check();
+  await page.getByLabel('到期时间').fill('2040-01-01T00:00');
+  await page.getByRole('button', { name: '生成 Token' }).click();
+  await expect(page.getByText('到期时间超出支持范围')).toBeVisible();
+  expect(api.requestsFor('POST', '/api/admin/api-tokens')).toHaveLength(0);
 });
 
 test('validates SMS onboarding and submits the verification code', async ({ page }) => {

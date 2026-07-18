@@ -1625,3 +1625,111 @@ listing, revocation, destruction, expiration, and read/write scope enforcement.
   destruction without storing raw secrets.
 - Both review passes are resolved; 487 backend tests, 42 frontend tests,
   typecheck, production build, example parsing, and staged diff checks pass.
+
+---
+
+# Add the admin AI API-token management UI
+
+**Date:** 2026-07-18 · **Parent commit:** `33c6faf`
+
+## Goal
+
+Add a discoverable, localized admin page where an operator can create, inspect,
+copy once, revoke, and permanently delete the API tokens used by AI clients, and
+record the completed AI API/token work in `CHANGELOG.md`.
+
+## Background
+
+- The token lifecycle already exists at
+  `src/viewer/routes/api-tokens.ts:49-125`, but no frontend client or admin view
+  calls it.
+- Admin navigation and route/history synchronization are centralized in
+  `frontend/src/admin/AdminApp.vue:20-105`; the current `TabId`, path map, tab
+  labels, and render branches do not include API tokens.
+- Browser-level admin behavior is exercised through the public UI seam in
+  `frontend/e2e/admin-core.spec.ts:1-95`, backed by the HTTP mock boundary in
+  `frontend/e2e/support/mock-api.ts:72-270`.
+- All visible admin strings live under `admin.tabs` / `admin.ui` in both
+  `frontend/src/i18n/locales/zh-CN.ts:90-220` and
+  `frontend/src/i18n/locales/en.ts:90-220`.
+- `CHANGELOG.md:1-27` has no 2026-07-18 entry for the hardened AI API, API-token
+  lifecycle, or its admin management page.
+
+## Public test seam
+
+- Use Playwright against the admin page and the public
+  `/api/admin/api-tokens` HTTP contract. Verify rendered records, submitted
+  typed payloads, one-time secret handling, revoke/delete state transitions,
+  confirmation dialogs, navigation paths, and locale switching. Do not couple
+  tests to Vue component internals.
+
+## Implementation steps
+
+1. [x] Add an in-memory typed token lifecycle to the Playwright mock API.
+2. [x] Add one browser tracer test for opening the token tab and rendering the
+   existing token metadata; run it red, then add the minimal admin tab/page.
+3. [x] Add browser tracer coverage for creation, exact epoch-second expiry and
+   scopes payload, one-time full-secret display/copy affordance, and list
+   refresh; run red, then implement it.
+4. [x] Add browser tracer coverage for revoke and permanent delete, including
+   localized confirmation prompts; run red, then implement it.
+5. [x] Add English-locale coverage for the token page and complete matching
+   Simplified Chinese / English translations.
+6. [x] Add a strict TypeScript API client with explicit token scope/status and
+   request/response types. Keep timestamp conversion explicit and reject
+   impossible/expired local expiry values before issuing a request.
+7. [x] Add a 2026-07-18 changelog entry covering the AI-focused REST hardening,
+   one-time scoped token lifecycle, and the new admin token-management UI.
+8. [x] Run focused Playwright cycles, typecheck, production build, all frontend
+   tests, all backend tests, and `git diff --check`.
+9. [x] Run Standards and Spec reviews from `33c6faf`, repair findings, stage
+   only task-owned files, inspect the staged patch, and commit on `dev`.
+
+## Design decisions and guardrails
+
+- Full token material is held only in transient component state after creation,
+  is never put back into the list model, and is cleared when the one-time panel
+  is dismissed or another token is created.
+- The list shows only the server-provided prefix plus metadata. Active tokens
+  can be revoked; every record can be permanently deleted after confirmation.
+- `api:read` is selected by default. `api:write` is independently selectable;
+  creation always sends at least one scope and never widens scopes implicitly.
+- Convert a valid `datetime-local` value to Unix epoch seconds with an explicit
+  finite/integer check. Omit `expiresAt` only when the field is actually blank;
+  malformed or non-future values remain visible validation errors.
+- Use semantic table/form/status markup, keyboard-operable controls, live status
+  regions, responsive overflow, and existing admin visual tokens/classes.
+- Every user-visible string, including statuses, confirmations, field hints,
+  errors, and copy feedback, must exist in both locale files.
+- Do not expose the raw token in URLs, logs, HTML attributes, list responses, or
+  changelog examples. Do not change the backend token/auth contract in this UI
+  task unless a verified integration defect requires it.
+- Do not stage or modify the user's pre-existing `.dockerignore`, architecture
+  report, backups, scratchpad, review notes, or `verify-range-*.json` files.
+
+## Verification
+
+- [x] Token admin E2E tests demonstrate red → green behavior at the browser/HTTP
+  seam.
+- [x] `npm run typecheck`, `npm run build`, `npm run test:frontend`, `npm test`,
+  and `git diff --check` pass.
+- [x] Standards and Spec reviews have no unresolved findings.
+- [x] The scoped commit contains only the token-management UI, tests, i18n,
+  changelog, and this plan update.
+
+## Result
+
+- `/admin/api-tokens` is now a dedicated admin tab and direct route whose token
+  data loads independently from unrelated account/statistics endpoints.
+- The typed frontend client and localized page support list, create with strict
+  local-time-to-epoch validation, copy-once secret display, revoke, and permanent
+  deletion. Full secrets never enter the list model and are cleared on dismissal.
+- Every page label, status, confirmation, validation message, copy result, and
+  API failure state has matching Simplified Chinese and English translations;
+  backend error text is not exposed as untranslated UI.
+- Browser tests cover navigation, metadata, direct loading, exact payloads,
+  clipboard behavior, lifecycle actions, validation, failures, and English UI.
+  All 49 frontend tests and all 487 backend tests pass; typecheck, production
+  build, and diff checks pass.
+- Final Standards and Spec re-reviews report no remaining in-scope findings, and
+  the staged change excludes all pre-existing user files.

@@ -2,6 +2,42 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-18]
+
+### Added
+
+- **Scoped API tokens for AI clients.** Operators can generate one-time
+  `api:read` / `api:write` Bearer tokens with optional expiration, inspect their
+  prefix and last-use metadata, revoke them without losing the audit record, or
+  permanently delete them. Only SHA-256 hashes are persisted; raw secrets are
+  returned once at creation.
+- **Localized API-token management in the admin UI.** The new **AI API Tokens**
+  page supports creation, copy-once secret handling, status and scope display,
+  revocation, and permanent deletion in Simplified Chinese and English.
+
+### Changed
+
+- **OpenAPI is optimized for AI tool discovery.** `/api/docs` now describes a
+  bounded, read-only `/api/v1` tool surface with stable operation IDs, strict
+  request and response schemas, opaque cursor contracts, relative server
+  metadata, Bearer authentication, and machine-readable error responses.
+- **API token enforcement is deployment-configurable.** Setting
+  `API_TOKEN_REQUIRED=true` requires a valid scoped Bearer token for `/api/v1`;
+  invalid supplied tokens are rejected even while development mode leaves the
+  requirement disabled.
+
+### Fixed
+
+- **API filters no longer fail open.** Invalid calendar dates, blank or unknown
+  filters, ambiguous account/group combinations, and malformed booleans now
+  return stable 400 errors instead of silently broadening a query. The users
+  endpoint now honors `groupId` within its selected account.
+- **AI-facing results are deterministic and bounded.** Message cursors now bind
+  every ordering and filter component, nullable timestamps have a canonical
+  order, analytics use the configured timezone, exports disclose truncation and
+  neutralize CSV formulas, and asset proxy redirects, bodies, and deadlines are
+  bounded.
+
 ## [2026-07-15]
 
 ### Fixed

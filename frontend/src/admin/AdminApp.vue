@@ -11,6 +11,7 @@ import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
+import ApiTokenManager from './ApiTokenManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { fetchJson } from '../utils/api';
@@ -25,7 +26,7 @@ const needsLogin = ref(false);
 const adminTokenInput = ref('');
 const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'telegram';
+type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'telegram' | 'apiTokens';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
@@ -37,6 +38,7 @@ const TAB_PATHS: Record<TabId, string> = {
   export: '/admin/export',
   jobs: '/admin/jobs',
   telegram: '/admin/telegram',
+  apiTokens: '/admin/api-tokens',
 };
 const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
@@ -49,6 +51,7 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'export', label: t('admin.tabs.export') },
   { id: 'jobs', label: t('admin.tabs.jobs') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
+  { id: 'apiTokens', label: t('admin.tabs.apiTokens') },
 ]);
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const selectedAccountId = ref('');
@@ -59,6 +62,8 @@ const accountEditEnabled = ref(true);
 const accountEditBusy = ref(false);
 const accountEditFeedback = ref('');
 const accountEditFailed = ref(false);
+const adminDataLoaded = ref(false);
+let adminDataRequest: Promise<void> | null = null;
 
 function normalizeAdminPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/admin';
@@ -137,6 +142,28 @@ async function loadAll(): Promise<void> {
   if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';
 }
 
+async function loadAdminDataOnce(): Promise<void> {
+  if (adminDataLoaded.value) return;
+  if (adminDataRequest) return adminDataRequest;
+  const request = loadAll()
+    .then(() => { adminDataLoaded.value = true; })
+    .finally(() => {
+      if (adminDataRequest === request) adminDataRequest = null;
+    });
+  adminDataRequest = request;
+  return request;
+}
+
+async function loadAdminDataForActiveTab(): Promise<void> {
+  try {
+    await loadAdminDataOnce();
+  } catch (error) {
+    if (activeTab.value === 'apiTokens') return;
+    errorMsg.value = error instanceof Error ? error.message : String(error);
+    if (errorMsg.value.startsWith('401 ')) needsLogin.value = true;
+  }
+}
+
 async function loginAdmin(): Promise<void> {
   loginBusy.value = true;
   errorMsg.value = '';
@@ -148,7 +175,7 @@ async function loginAdmin(): Promise<void> {
     });
     needsLogin.value = false;
     adminTokenInput.value = '';
-    await loadAll();
+    if (activeTab.value !== 'apiTokens') await loadAdminDataOnce();
   } catch (error) {
     errorMsg.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -220,17 +247,19 @@ onMounted(async () => {
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath);
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  try {
-    await loadAll();
-  } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
-    if (errorMsg.value.startsWith('401 ')) needsLogin.value = true;
-  }
+  if (mountedTab !== 'apiTokens') await loadAdminDataForActiveTab();
 });
 onUnmounted(() => {
   window.removeEventListener('popstate', syncTabFromLocation);
 });
 watchEffect(() => { document.title = t('admin.title'); });
+watch(activeTab, (tab) => {
+  if (tab === 'apiTokens') {
+    errorMsg.value = '';
+    return;
+  }
+  if (!adminDataLoaded.value && !needsLogin.value) void loadAdminDataForActiveTab();
+});
 </script>
 
 <template>
@@ -417,6 +446,8 @@ watchEffect(() => { document.title = t('admin.title'); });
         <div v-else-if="activeTab === 'telegram'" class="users-panel">
           <TelegramConfig :accounts="accounts" />
         </div>
+
+        <ApiTokenManager v-else-if="activeTab === 'apiTokens'" />
       </main>
     </div>
 
