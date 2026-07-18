@@ -114,6 +114,7 @@ src/
 │   ├── services/           #   export, media/cache, Weibo client helpers
 │   └── ws/realtime.ts
 ├── mcp/                    # OpenAPI → MCP tool compiler + bounded REST executor
+│   ├── bounded-fetch.ts
 │   ├── openapi-tools.ts
 │   ├── http-tools.ts
 │   └── server.ts
@@ -543,11 +544,12 @@ Example MCP client configuration (replace the path and one-time token):
 ```
 
 Successful JSON objects are returned as both MCP text and
-`structuredContent`. Non-2xx REST responses become `isError=true`; their stable
-API error JSON remains in text and the machine code is also copied to
-`_meta.errorCode`. The adapter never writes logs to stdout (reserved for MCP
-framing), applies the same strict input schema locally before HTTP, adds the
-Bearer token automatically, and bounds time and response size.
+`structuredContent`. Non-2xx REST responses become `isError=true`; a validated
+machine error code is retained in sanitized JSON text and copied to
+`_meta.errorCode`, while upstream detail/HTML bodies are never forwarded. The
+adapter never writes logs to stdout (reserved for MCP framing), applies the same
+strict input schema locally before HTTP, adds the Bearer token automatically,
+and bounds time and response size.
 
 ## Docker
 

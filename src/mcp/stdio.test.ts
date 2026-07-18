@@ -117,7 +117,7 @@ describe('MCP stdio adapter', () => {
       assert.equal(failed.structuredContent, undefined);
       assert.deepEqual(failed.content, [{
         type: 'text',
-        text: JSON.stringify({ code: 'INVALID_REQUEST', error: 'Expected test failure' }),
+        text: JSON.stringify({ code: 'INVALID_REQUEST', error: 'REST API returned HTTP 400' }),
       }]);
       assert.deepEqual(authorizations, [
         'Bearer wg_ai_stdio-test',

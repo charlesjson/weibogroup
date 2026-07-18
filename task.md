@@ -1983,24 +1983,26 @@ operator-provided AI Token against both REST and MCP.
 
 ## Background
 
-- The generated AI contract is assembled in `src/viewer/openapi.ts` and served
-  at `/api/docs/json`; visible `/api/v1` operations already have stable unique
-  `operationId` values and strict Fastify schemas.
-- The canonical routes in `src/viewer/routes/v1.ts` now include account/group
-  cursor pagination, relevance metadata, semantic/hybrid search, and typed
-  user/message/asset batch reads.
-- AI credentials are created and audited by `src/viewer/routes/api-tokens.ts`
-  and `src/viewer/api-token-auth.ts`; an MCP adapter must never print or persist
-  the raw credential and must reserve stdout exclusively for protocol framing.
-- Production uses the Docker viewer on port 8787 and PostgreSQL migrations in
-  `drizzle-pg/`; pgvector and migrations 0028–0030 must be present before live
-  verification.
+- The generated AI contract is assembled in `src/viewer/openapi.ts:160-258`
+  and served at `/api/docs/json`; visible `/api/v1` operations already have
+  stable unique `operationId` values and strict Fastify schemas.
+- The canonical route schemas in `src/viewer/routes/v1.ts:40-119,490-1175`
+  include account/group cursor pagination, relevance metadata, semantic/hybrid
+  search, and typed user/message/asset batch reads.
+- AI credentials are created/audited in
+  `src/viewer/routes/api-tokens.ts:77-190` and enforced/audited per request in
+  `src/viewer/api-token-auth.ts:42-107`; an MCP adapter must never print or
+  persist the raw credential and must reserve stdout exclusively for framing.
+- Production topology is defined in `docker-compose.yml:1-179`; pgvector and
+  `drizzle-pg/0028_management_lifecycle.sql` through
+  `drizzle-pg/0030_semantic_search.sql` must be live before verification.
 
 ## Public test seams
 
-- OpenAPI document → MCP tool catalog, tested through exported catalog output
-  and the real generated Fastify Swagger document.
-- MCP tool call → HTTP request, tested through a local TCP server that observes
+- OpenAPI document → MCP tool catalog (`src/mcp/openapi-tools.ts:1-415`), tested
+  through exported catalog output and the real generated Swagger document.
+- MCP tool call → bounded HTTP request (`src/mcp/bounded-fetch.ts:1-120` and
+  `src/mcp/http-tools.ts:1-250`), tested through a local TCP server that observes
   method/path/query/body/Bearer behavior and returns bounded JSON/errors.
 - Full stdio protocol, tested by the official MCP client spawning the real
   `src/app/mcp.ts` entry point.
@@ -2051,10 +2053,10 @@ operator-provided AI Token against both REST and MCP.
 ## Verification
 
 - [x] `npm run typecheck`
-- [x] `npm test` — 532 passed
+- [x] `npm test` — 536 passed
 - [x] `npm run test:frontend` — 54 passed
 - [x] `npm run build`
-- [x] MCP focused tests — 12 passed, including stdio success/error smoke
+- [x] MCP focused tests — 15 passed, including stdio success/error smoke
 - [x] Generated production OpenAPI compiles to 17 MCP tools
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
 - [x] PostgreSQL retains 246,777 messages; pgvector 0.8.5 and audit/embedding

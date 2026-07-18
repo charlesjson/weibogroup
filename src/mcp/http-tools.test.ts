@@ -117,7 +117,11 @@ describe('MCP HTTP tool execution', () => {
       });
       if (request.url?.endsWith('/api/v1/messages/batch')) return json(response, 200, { received: JSON.parse(body) });
       if (request.url?.endsWith('/api/v1/fail')) {
-        return json(response, 400, { code: 'INVALID_DATE', error: 'Invalid calendar date' });
+        return json(response, 400, {
+          code: 'INVALID_DATE',
+          error: 'Invalid calendar date',
+          detail: 'sensitive postgres://user:password@example.test/database stack trace',
+        });
       }
       if (request.url?.endsWith('/api/v1/large')) return json(response, 200, { value: 'x'.repeat(4096) });
       if (request.url?.endsWith('/api/v1/slow')) {
@@ -210,7 +214,7 @@ describe('MCP HTTP tool execution', () => {
     assert.equal(result.structuredContent, undefined);
     assert.deepEqual(result.content, [{
       type: 'text',
-      text: JSON.stringify({ code: 'INVALID_DATE', error: 'Invalid calendar date' }),
+      text: JSON.stringify({ code: 'INVALID_DATE', error: 'REST API returned HTTP 400' }),
     }]);
     assert.deepEqual(result._meta, { operationId: 'failRequest', httpStatus: 400, errorCode: 'INVALID_DATE' });
   });
@@ -225,6 +229,20 @@ describe('MCP HTTP tool execution', () => {
         maxResponseBytes: 1024 * 1024,
       }),
       /invalid arguments.*limit/u,
+    );
+    assert.equal(requests.length, 0);
+  });
+
+  test('rejects path arguments that a URL parser would rewrite as dot segments', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    await assert.rejects(
+      executeMcpTool(catalog, 'listAccountMessages', { accountId: '..' }, {
+        apiBaseUrl: baseUrl,
+        apiToken: 'wg_ai_test-secret',
+        timeoutMs: 2000,
+        maxResponseBytes: 1024 * 1024,
+      }),
+      /unsafe dot-segment path argument: accountId/u,
     );
     assert.equal(requests.length, 0);
   });

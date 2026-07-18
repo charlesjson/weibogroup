@@ -7,7 +7,8 @@ import {
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
 import { buildMcpToolCatalog, type McpToolCatalog } from './openapi-tools.js';
-import { executeMcpTool, McpToolInputError, readBoundedResponse } from './http-tools.js';
+import { executeMcpTool, McpToolInputError } from './http-tools.js';
+import { boundedFetch, BoundedFetchError } from './bounded-fetch.js';
 
 const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8787';
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -110,41 +111,37 @@ export async function fetchOpenApiDocument(
   config: McpServerConfig,
   fetchImpl: typeof fetch = fetch,
 ): Promise<unknown> {
-  const controller = new AbortController();
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, config.timeoutMs);
-  let response: Response;
+  let result: Awaited<ReturnType<typeof boundedFetch>>;
   try {
     const sameOrigin = config.openApiUrl.origin === config.apiBaseUrl.origin;
-    response = await fetchImpl(config.openApiUrl, {
-      method: 'GET',
-      headers: {
-        accept: 'application/json',
-        ...(sameOrigin ? { authorization: `Bearer ${config.apiToken}` } : {}),
+    result = await boundedFetch(
+      config.openApiUrl,
+      {
+        method: 'GET',
+        headers: {
+          accept: 'application/json',
+          ...(sameOrigin ? { authorization: `Bearer ${config.apiToken}` } : {}),
+        },
       },
-      signal: controller.signal,
-    });
-  } catch {
-    clearTimeout(timeout);
-    if (timedOut) throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
-    throw new Error('OpenAPI document could not be fetched');
-  }
-
-  let responseText: string;
-  try {
-    responseText = await readBoundedResponse(response, config.maxResponseBytes);
+      {
+        timeoutMs: config.timeoutMs,
+        maxResponseBytes: config.maxResponseBytes,
+        fetch: fetchImpl,
+        shouldReadBody: (response) => response.ok,
+      },
+    );
   } catch (error) {
-    clearTimeout(timeout);
-    if (timedOut) throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
+    if (error instanceof BoundedFetchError && error.kind === 'timeout') {
+      throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
+    }
+    if (error instanceof BoundedFetchError && error.kind === 'response_too_large') {
+      throw new Error(`OpenAPI document exceeded ${config.maxResponseBytes} bytes`);
+    }
+    if (error instanceof BoundedFetchError) throw new Error('OpenAPI document could not be fetched');
     throw error;
   }
-  clearTimeout(timeout);
-  if (!response.ok) {
-    throw new Error(`OpenAPI endpoint returned HTTP ${response.status}: ${responseText.slice(0, 500)}`);
-  }
+  const { response, responseText } = result;
+  if (!response.ok) throw new Error(`OpenAPI endpoint returned HTTP ${response.status}`);
   try {
     return JSON.parse(responseText) as unknown;
   } catch {

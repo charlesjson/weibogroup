@@ -58,6 +58,13 @@ All notable changes to this project are documented here.
 - **HTTP/WebSocket client dependencies are current.** `undici` is upgraded to
   6.27 and `discord.js` to 14.27, removing the audited vulnerable Undici range
   from both direct REST/WebSocket use and Discord's transitive client stack.
+- **MCP routes cannot escape the AI API namespace.** Unsafe static templates,
+  percent/backslash normalization, and dynamic `.` / `..` path identifiers are
+  rejected before URL construction; the REST identifier schemas enforce the
+  same invariant.
+- **MCP failures do not relay upstream diagnostics.** Non-2xx responses retain
+  only a validated machine error code plus HTTP status, while REST/OpenAPI
+  detail bodies, proxy HTML, stack traces, and connection strings are discarded.
 
 ## [2026-07-18]
 

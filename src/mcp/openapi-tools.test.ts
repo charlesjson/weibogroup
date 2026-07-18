@@ -155,4 +155,24 @@ describe('OpenAPI MCP tool catalog', () => {
       },
     }), /argument name collides: accountId/u);
   });
+
+  test('rejects route templates that can normalize outside the AI API prefix', () => {
+    for (const routePath of [
+      '/api/v1/../../api/admin/api-tokens',
+      '/api/v1/%2e%2e/%2e%2e/api/admin/api-tokens',
+      '/api/v1/..\\..\\api\\admin\\api-tokens',
+    ]) {
+      assert.throws(() => buildMcpToolCatalog({
+        openapi: '3.0.3',
+        paths: {
+          [routePath]: {
+            get: {
+              operationId: 'unsafeRoute',
+              responses: { 200: { description: 'not allowed' } },
+            },
+          },
+        },
+      }), /unsafe MCP route path/u);
+    }
+  });
 });

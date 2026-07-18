@@ -41,7 +41,7 @@ const errorObject = apiErrorSchema;
 const openObject = openObjectSchema;
 const apiError = (code: string, error: string) => ({ code, error });
 const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
-const SAFE_IDENTIFIER_PATTERN = '^(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
+const SAFE_IDENTIFIER_PATTERN = '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
 const nonBlankIdentifierSchema = {
   type: 'string' as const, minLength: 1, maxLength: 512, pattern: SAFE_IDENTIFIER_PATTERN,
 };

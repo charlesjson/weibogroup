@@ -50,6 +50,23 @@ function contextError(context: string, message: string): McpCatalogError {
   return new McpCatalogError(`${context}: ${message}`);
 }
 
+function assertSafeMcpRoutePath(routePath: string): void {
+  const unsafe = (message: string): never => {
+    throw new McpCatalogError(`unsafe MCP route path ${routePath}: ${message}`);
+  };
+  if (/[\\%?#\u0000-\u001F\u007F]/u.test(routePath)) unsafe('contains URL-control characters');
+  const segments = routePath.split('/').slice(1);
+  if (segments.length < 3 || segments.some((segment) => !segment || segment === '.' || segment === '..')) {
+    unsafe('contains an empty or dot path segment');
+  }
+  for (const segment of segments) {
+    const staticPart = segment.replace(/\{[A-Za-z0-9_-]+\}/g, '');
+    if (/[{}]/u.test(staticPart) || !/^[A-Za-z0-9._~!$&'()*+,;=:@-]*$/u.test(staticPart)) {
+      unsafe(`contains an unsupported path segment: ${segment}`);
+    }
+  }
+}
+
 function nonBlankString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
 }
@@ -382,6 +399,7 @@ export function buildMcpToolCatalog(document: unknown): McpToolCatalog {
   const operations = new Map<string, McpToolOperation>();
   for (const [routePath, rawPathItem] of Object.entries(document.paths)) {
     if (!routePath.startsWith('/api/v1/') || !isRecord(rawPathItem)) continue;
+    assertSafeMcpRoutePath(routePath);
     for (const method of HTTP_METHODS) {
       const rawOperation = rawPathItem[method];
       if (rawOperation === undefined) continue;

@@ -53,4 +53,19 @@ describe('MCP server configuration', () => {
 
     assert.deepEqual(authorizations, ['Bearer wg_ai_private', null]);
   });
+
+  test('does not include an OpenAPI error body in startup errors', async () => {
+    const config = loadMcpConfig({ WEIBOGROUP_API_TOKEN: 'wg_ai_private' });
+    const fetchImpl: typeof fetch = async () => new Response(
+      'sensitive postgres://user:password@example.test/database stack trace',
+      { status: 500, headers: { 'content-type': 'text/plain' } },
+    );
+
+    await assert.rejects(
+      fetchOpenApiDocument(config, fetchImpl),
+      (error: unknown) => error instanceof Error
+        && error.message === 'OpenAPI endpoint returned HTTP 500'
+        && !error.message.includes('postgres://'),
+    );
+  });
 });

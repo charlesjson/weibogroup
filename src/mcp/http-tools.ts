@@ -1,9 +1,10 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { McpArgumentBinding, McpToolCatalog, McpToolOperation } from './openapi-tools.js';
+import { boundedFetch, BoundedFetchError } from './bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
 
 const JSON_CONTENT_TYPE = 'application/json';
-const MAX_ERROR_BODY_CHARACTERS = 2000;
+const UPSTREAM_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
 
 export interface McpHttpExecutionOptions {
   apiBaseUrl: URL;
@@ -17,13 +18,6 @@ export class McpToolInputError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'McpToolInputError';
-  }
-}
-
-class ResponseTooLargeError extends Error {
-  constructor(readonly limit: number) {
-    super(`response exceeded ${limit} bytes`);
-    this.name = 'ResponseTooLargeError';
   }
 }
 
@@ -47,13 +41,21 @@ function scalarToString(value: unknown, name: string): string {
   throw new McpToolInputError(`argument ${name} must be a string, finite number, or boolean`);
 }
 
+function pathArgumentToString(value: unknown, name: string): string {
+  const rendered = scalarToString(value, name);
+  if (rendered === '.' || rendered === '..') {
+    throw new McpToolInputError(`unsafe dot-segment path argument: ${name}`);
+  }
+  return rendered;
+}
+
 function operationUrl(baseUrl: URL, operation: McpToolOperation, args: Record<string, unknown>): URL {
   let route = operation.routePath;
   for (const binding of operation.arguments) {
     if (binding.location !== 'path') continue;
     const value = args[binding.name];
     if (value === undefined) throw new McpToolInputError(`required path argument is missing: ${binding.name}`);
-    route = route.split(`{${binding.name}}`).join(encodeURIComponent(scalarToString(value, binding.name)));
+    route = route.split(`{${binding.name}}`).join(encodeURIComponent(pathArgumentToString(value, binding.name)));
   }
   if (/\{[^{}]+\}/.test(route)) throw new McpToolInputError(`unresolved route parameter in ${operation.routePath}`);
 
@@ -62,6 +64,10 @@ function operationUrl(baseUrl: URL, operation: McpToolOperation, args: Record<st
   normalizedBase.hash = '';
   if (!normalizedBase.pathname.endsWith('/')) normalizedBase.pathname += '/';
   const url = new URL(route.replace(/^\/+/, ''), normalizedBase);
+  const expectedPathPrefix = `${normalizedBase.pathname}api/v1/`;
+  if (url.origin !== normalizedBase.origin || !url.pathname.startsWith(expectedPathPrefix)) {
+    throw new McpToolInputError(`resolved route escaped the configured AI API prefix: ${operation.routePath}`);
+  }
   for (const binding of operation.arguments) {
     if (binding.location !== 'query') continue;
     const value = args[binding.name];
@@ -95,36 +101,6 @@ function requestBody(operation: McpToolOperation, args: Record<string, unknown>)
   return body;
 }
 
-function parseContentLength(value: string | null): number | undefined {
-  if (!value || !/^\d+$/.test(value)) return undefined;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) ? parsed : undefined;
-}
-
-export async function readBoundedResponse(response: Response, maxBytes: number): Promise<string> {
-  const declaredLength = parseContentLength(response.headers.get('content-length'));
-  if (declaredLength !== undefined && declaredLength > maxBytes) {
-    await response.body?.cancel().catch(() => undefined);
-    throw new ResponseTooLargeError(maxBytes);
-  }
-  if (!response.body) return '';
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new ResponseTooLargeError(maxBytes);
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)), total).toString('utf8');
-}
-
 function textResult(
   operation: McpToolOperation,
   status: number | undefined,
@@ -149,9 +125,8 @@ function adapterError(
   code: string,
   error: string,
   status?: number,
-  details?: Record<string, unknown>,
 ): CallToolResult {
-  return textResult(operation, status, { code, error, ...(details ?? {}) }, true);
+  return textResult(operation, status, { code, error }, true);
 }
 
 function parseJson(text: string): unknown {
@@ -164,19 +139,16 @@ function upstreamHttpError(
   response: Response,
   responseText: string,
 ): CallToolResult {
+  let code = 'UPSTREAM_HTTP_ERROR';
   try {
     const parsed = parseJson(responseText);
-    if (isRecord(parsed)) return textResult(operation, response.status, parsed, true);
+    if (isRecord(parsed) && typeof parsed.code === 'string' && UPSTREAM_ERROR_CODE_PATTERN.test(parsed.code)) {
+      code = parsed.code;
+    }
   } catch {
-    // A reverse proxy may return plain text/HTML. Return a stable MCP envelope below.
+    // A reverse proxy may return plain text/HTML. Never forward that body to the AI client.
   }
-  return adapterError(
-    operation,
-    'UPSTREAM_HTTP_ERROR',
-    `REST API returned HTTP ${response.status}`,
-    response.status,
-    responseText ? { upstreamBody: responseText.slice(0, MAX_ERROR_BODY_CHARACTERS) } : undefined,
-  );
+  return adapterError(operation, code, `REST API returned HTTP ${response.status}`, response.status);
 }
 
 export async function executeMcpTool(
@@ -203,56 +175,53 @@ export async function executeMcpTool(
     throw new McpToolInputError(`arguments for ${toolName} are not JSON serializable`);
   }
 
-  const controller = new AbortController();
-  let timedOut = false;
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, options.timeoutMs);
   let response: Response;
-  try {
-    response = await (options.fetch ?? fetch)(url, {
-      method: operation.method,
-      headers: {
-        accept: JSON_CONTENT_TYPE,
-        authorization: `Bearer ${options.apiToken}`,
-        ...(serializedBody === undefined ? {} : { 'content-type': JSON_CONTENT_TYPE }),
-      },
-      ...(serializedBody === undefined ? {} : { body: serializedBody }),
-      signal: controller.signal,
-    });
-  } catch {
-    clearTimeout(timeout);
-    if (timedOut) {
-      return adapterError(operation, 'UPSTREAM_TIMEOUT', `REST API did not respond within ${options.timeoutMs} ms`);
-    }
-    return adapterError(operation, 'UPSTREAM_UNREACHABLE', 'REST API request failed before a response was received');
-  }
-
   let responseText: string;
   try {
-    responseText = await readBoundedResponse(response, options.maxResponseBytes);
+    ({ response, responseText } = await boundedFetch(
+      url,
+      {
+        method: operation.method,
+        headers: {
+          accept: JSON_CONTENT_TYPE,
+          authorization: `Bearer ${options.apiToken}`,
+          ...(serializedBody === undefined ? {} : { 'content-type': JSON_CONTENT_TYPE }),
+        },
+        ...(serializedBody === undefined ? {} : { body: serializedBody }),
+      },
+      {
+        timeoutMs: options.timeoutMs,
+        maxResponseBytes: options.maxResponseBytes,
+        fetch: options.fetch,
+      },
+    ));
   } catch (error) {
-    clearTimeout(timeout);
-    if (timedOut) {
+    if (error instanceof BoundedFetchError && error.kind === 'timeout') {
       return adapterError(
         operation,
         'UPSTREAM_TIMEOUT',
         `REST API did not finish responding within ${options.timeoutMs} ms`,
-        response.status,
+        error.status,
       );
     }
-    if (error instanceof ResponseTooLargeError) {
+    if (error instanceof BoundedFetchError && error.kind === 'response_too_large') {
       return adapterError(
         operation,
         'UPSTREAM_RESPONSE_TOO_LARGE',
-        `REST API response exceeded ${error.limit} bytes`,
-        response.status,
+        `REST API response exceeded ${error.limit ?? options.maxResponseBytes} bytes`,
+        error.status,
       );
     }
-    return adapterError(operation, 'UPSTREAM_RESPONSE_READ_FAILED', 'REST API response could not be read', response.status);
+    if (error instanceof BoundedFetchError && error.kind === 'request_failed') {
+      return adapterError(operation, 'UPSTREAM_UNREACHABLE', 'REST API request failed before a response was received');
+    }
+    return adapterError(
+      operation,
+      'UPSTREAM_RESPONSE_READ_FAILED',
+      'REST API response could not be read',
+      error instanceof BoundedFetchError ? error.status : undefined,
+    );
   }
-  clearTimeout(timeout);
 
   if (!response.ok) return upstreamHttpError(operation, response, responseText);
   let parsed: unknown;
