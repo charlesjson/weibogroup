@@ -1,6 +1,32 @@
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
 import type { OnboardingSession } from '../../db/types.js';
+import { parseVerificationAction } from '../../services/verification-action.js';
+
+const PG_INTEGER_MAX = 2_147_483_647;
+
+interface StartOnboardingBody {
+  mode: 'qr' | 'sms';
+  label?: string;
+  phone?: string;
+}
+
+interface OnboardingIdParams {
+  id: number;
+}
+
+interface OnboardingCodeBody {
+  code: string;
+}
+
+const onboardingIdParamsSchema = {
+  type: 'object' as const,
+  additionalProperties: false,
+  required: ['id'],
+  properties: {
+    id: { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX },
+  },
+};
 
 /** Shape returned to the Add Account modal — includes the QR image while pending. */
 function toDto(s: OnboardingSession): Record<string, unknown> {
@@ -23,40 +49,9 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
   };
 }
 
-function normalizeVerificationAction(input: unknown): Record<string, unknown> | undefined {
-  if (!input || typeof input !== 'object') return undefined;
-  const body = input as Record<string, unknown>;
-  const type = body.type;
-  if (type === 'refresh') return { type };
-  if (type === 'click') {
-    const xRatio = Number(body.xRatio);
-    const yRatio = Number(body.yRatio);
-    if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-    if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return undefined;
-    return { type, xRatio, yRatio };
-  }
-  if (type === 'drag') {
-    const rawPoints: unknown[] = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
-    const points = rawPoints.map((point) => {
-      if (!point || typeof point !== 'object') return undefined;
-      const p = point as Record<string, unknown>;
-      const xRatio = Number(p.xRatio);
-      const yRatio = Number(p.yRatio);
-      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-      return {
-        xRatio: Math.max(0, Math.min(1, xRatio)),
-        yRatio: Math.max(0, Math.min(1, yRatio)),
-      };
-    }).filter((point): point is { xRatio: number; yRatio: number } => !!point);
-    if (points.length < 2) return undefined;
-    return { type, points };
-  }
-  return undefined;
-}
-
 export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Start a browser-login onboarding session; the collector drives the browser.
-  app.post('/api/admin/onboarding', {
+  app.post<{ Body: StartOnboardingBody }>('/api/admin/onboarding', {
     schema: {
       body: {
         type: 'object', required: ['mode'],
@@ -68,7 +63,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
       },
     },
   }, async (request, reply) => {
-    const { mode, label, phone } = request.body as { mode: 'qr' | 'sms'; label?: string; phone?: string };
+    const { mode, label, phone } = request.body;
     if (mode === 'sms' && !phone) {
       reply.code(400);
       return { error: 'phone is required for SMS onboarding' };
@@ -78,38 +73,38 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   });
 
   // Poll session status (QR image, awaiting_code, success, …).
-  app.get('/api/admin/onboarding/:id', {
-    schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } } },
+  app.get<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id', {
+    schema: { params: onboardingIdParamsSchema },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const session = await context.db.onboarding.getSession(Number(id));
+    const { id } = request.params;
+    const session = await context.db.onboarding.getSession(id);
     if (!session) { reply.code(404); return { error: 'session not found' }; }
     return { session: toDto(session) };
   });
 
   // Relay an SMS verification code into a session awaiting one.
-  app.post('/api/admin/onboarding/:id/code', {
+  app.post<{ Params: OnboardingIdParams; Body: OnboardingCodeBody }>('/api/admin/onboarding/:id/code', {
     schema: {
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
       body: { type: 'object', required: ['code'], properties: { code: { type: 'string', pattern: '^\\d{4,8}$' } } },
     },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const { code } = request.body as { code: string };
-    const session = await context.db.onboarding.getSession(Number(id));
+    const { id } = request.params;
+    const { code } = request.body;
+    const session = await context.db.onboarding.getSession(id);
     if (!session) { reply.code(404); return { error: 'session not found' }; }
-    await context.db.onboarding.setCode(Number(id), code);
+    await context.db.onboarding.setCode(id, code);
     return { ok: true };
   });
 
   // Ask the collector-owned browser to click Weibo's SMS-code button again.
-  app.post('/api/admin/onboarding/:id/resend-code', {
+  app.post<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id/resend-code', {
     schema: {
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
     },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const session = await context.db.onboarding.requestSmsResend(Number(id));
+    const { id } = request.params;
+    const session = await context.db.onboarding.requestSmsResend(id);
     if (!session) {
       reply.code(409);
       return { error: 'SMS code can only be resent while the session is awaiting a code' };
@@ -119,31 +114,31 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
 
   // Relay an operator click/drag back to the collector-owned browser when Weibo
   // shows an image-pick, puzzle or other CAPTCHA-like manual verification.
-  app.post('/api/admin/onboarding/:id/verification-action', {
+  app.post<{ Params: OnboardingIdParams; Body: unknown }>('/api/admin/onboarding/:id/verification-action', {
     schema: {
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
       body: { type: 'object', required: ['type'], additionalProperties: true },
     },
   }, async (request, reply) => {
-    const { id } = request.params as { id: string };
-    const action = normalizeVerificationAction(request.body);
+    const { id } = request.params;
+    const action = parseVerificationAction(request.body);
     if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
-    const existing = await context.db.onboarding.getSession(Number(id));
+    const existing = await context.db.onboarding.getSession(id);
     if (!existing) { reply.code(404); return { error: 'session not found' }; }
     if (existing.status !== 'awaiting_verification') {
       reply.code(409);
       return { error: 'verification action can only be submitted while awaiting verification' };
     }
-    const session = await context.db.onboarding.setVerificationAction(Number(id), JSON.stringify(action));
+    const session = await context.db.onboarding.setVerificationAction(id, JSON.stringify(action));
     return { session: toDto(session ?? existing) };
   });
 
   // Cancel an in-flight onboarding session.
-  app.post('/api/admin/onboarding/:id/cancel', {
-    schema: { params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } } },
+  app.post<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id/cancel', {
+    schema: { params: onboardingIdParamsSchema },
   }, async (request) => {
-    const { id } = request.params as { id: string };
-    await context.db.onboarding.cancel(Number(id));
+    const { id } = request.params;
+    await context.db.onboarding.cancel(id);
     return { ok: true };
   });
 }

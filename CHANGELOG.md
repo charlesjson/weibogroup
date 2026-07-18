@@ -21,6 +21,12 @@ All notable changes to this project are documented here.
   bounded, read-only `/api/v1` tool surface with stable operation IDs, strict
   request and response schemas, opaque cursor contracts, relative server
   metadata, Bearer authentication, and machine-readable error responses.
+- **AI operations are self-describing.** Every visible operation and parameter
+  now documents provenance, defaults, bounds, date/cursor semantics, safe
+  non-live request/response examples, and stable response descriptions; empty
+  query objects no longer appear as fake Swagger `type`/`additionalProperties`
+  parameters. The README now covers the complete read surface and a recommended
+  AI calling sequence.
 - **API token enforcement is deployment-configurable.** Setting
   `API_TOKEN_REQUIRED=true` requires a valid scoped Bearer token for `/api/v1`;
   invalid supplied tokens are rejected even while development mode leaves the
@@ -37,6 +43,14 @@ All notable changes to this project are documented here.
   order, analytics use the configured timezone, exports disclose truncation and
   neutralize CSV formulas, and asset proxy redirects, bodies, and deadlines are
   bounded.
+- **API boundary failures are explicit and non-leaking.** Control characters,
+  oversized offsets/session IDs, malformed verification coordinates, and path
+  identifiers containing percent signs are rejected or handled without SQL
+  failures, implicit coercion, double decoding, or internal error disclosure.
+  User-profile offset pages now include a stable `uid` tie-breaker.
+- **Date-jump failures are no longer reported as empty dates.** The localized
+  viewer distinguishes transport/server failures from a successful null result,
+  and its tooltip now matches the endpoint's first-message semantics.
 
 ## [2026-07-15]
 

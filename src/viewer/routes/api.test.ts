@@ -122,9 +122,20 @@ describe('viewer API + OpenAPI', () => {
     type Operation = {
       operationId?: string;
       summary?: string;
+      description?: string;
       tags?: string[];
+      parameters?: Array<{
+        name?: string;
+        description?: string;
+        example?: unknown;
+        schema?: { default?: unknown };
+      }>;
       responses?: Record<string, {
-        content?: Record<string, { schema?: Record<string, unknown> }>;
+        description?: string;
+        content?: Record<string, {
+          schema?: Record<string, unknown>;
+          example?: unknown;
+        }>;
       }>;
     };
     const spec = app.swagger() as {
@@ -145,11 +156,49 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
     assert.ok(operations.every((operation) => operation.summary && operation.tags?.length));
+    assert.ok(operations.every((operation) => operation.description?.trim()), 'all AI operations explain their behavior');
+    assert.ok(operations.every((operation) => operation.parameters?.every((parameter) => parameter.description?.trim()) ?? true),
+      'all AI parameters explain how to obtain and use their value');
+    assert.ok(operations.every((operation) => operation.parameters?.every((parameter) => parameter.example !== undefined) ?? true),
+      'all AI parameters include safe, non-live examples');
     assert.ok(operations.every((operation) => {
       const secured = operation as Operation & { security?: Array<Record<string, unknown>> };
       return secured.security?.some((entry) => AI_BEARER_SECURITY_SCHEME in entry);
     }), 'all AI-visible operations declare Bearer token security');
-    assert.ok(operations.every((operation) => operation.responses?.['401'] && operation.responses?.['403']));
+    assert.ok(operations.every((operation) => (
+      operation.responses?.['401'] && operation.responses?.['403'] && operation.responses?.['500']
+    )));
+    assert.ok(operations.every((operation) => Object.values(operation.responses ?? {}).every(
+      (response) => response.description?.trim(),
+    )), 'all AI responses explain their semantics');
+    assert.ok(operations.every((operation) => (
+      operation.responses?.['200']?.content?.['application/json']?.example !== undefined
+    )), 'all AI success responses include an envelope example');
+    for (const [status, code] of [
+      ['400', 'INVALID_REQUEST'],
+      ['401', 'INVALID_API_TOKEN'],
+      ['403', 'API_TOKEN_SCOPE_REQUIRED'],
+      ['500', 'INTERNAL_ERROR'],
+    ] as const) {
+      assert.ok(operations.every((operation) => {
+        const example = operation.responses?.[status]?.content?.['application/json']?.example;
+        return isRecord(example) && example.code === code;
+      }), `all AI ${status} responses include a representative ${code} example`);
+    }
+    assert.ok(operations.every((operation) => Object.entries(operation.responses ?? {}).every(
+      ([status, response]) => status === '200'
+        || isRecord(response.content?.['application/json']?.example),
+    )), 'all AI error responses include a machine-readable example');
+
+    assert.deepEqual(spec.paths['/api/v1/accounts']?.get?.parameters ?? [], []);
+    assert.deepEqual(spec.paths['/api/v1/analytics/stats']?.get?.parameters ?? [], []);
+
+    const parameterDefault = (operation: Operation | undefined, name: string): unknown => (
+      operation?.parameters?.find((parameter) => parameter.name === name)?.schema?.default
+    );
+    assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'order'), 'desc');
+    assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'raw'), '0');
+    assert.equal(parameterDefault(spec.paths['/api/v1/messages/timeline']?.get, 'period'), 'daily');
 
     const messageOperation = spec.paths['/api/v1/messages']?.get;
     const messageEnvelope = messageOperation?.responses?.['200']?.content?.['application/json']?.schema as {
@@ -180,6 +229,24 @@ describe('viewer API + OpenAPI', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().accounts));
+  });
+
+  test('unexpected API failures return a stable error without leaking internals', async () => {
+    const listAccounts = db.accounts.listAccounts.bind(db.accounts);
+    db.accounts.listAccounts = async () => {
+      throw new Error('sensitive SQL query and connection details');
+    };
+    try {
+      const response = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
+      assert.equal(response.statusCode, 500);
+      assert.deepEqual(response.json(), {
+        code: 'INTERNAL_ERROR',
+        error: 'Internal server error',
+      });
+      assert.doesNotMatch(response.body, /sensitive|SQL|connection/i);
+    } finally {
+      db.accounts.listAccounts = listAccounts;
+    }
   });
 
   test('API tokens are one-time secrets with list, auth, revoke and destroy lifecycle', async () => {
@@ -707,6 +774,50 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
   });
 
+  test('v1 path identifiers are decoded exactly once', async () => {
+    const user = await app.inject({ method: 'GET', url: '/api/v1/users/%25' });
+    assert.equal(user.statusCode, 404);
+    assert.equal(user.json().code, 'USER_NOT_FOUND');
+
+    const members = await app.inject({
+      method: 'GET',
+      url: '/api/v1/accounts/%25/groups/%25/members',
+    });
+    assert.equal(members.statusCode, 200);
+    assert.deepEqual(members.json(), { members: [], total: 0 });
+  });
+
+  test('admin path identifiers are decoded exactly once', async () => {
+    await db.accounts.upsertAccount({ accountId: '%', profileDir: '/tmp/api-percent-account' });
+    await db.groups.upsertGroup('%', '%', 'Percent group');
+    await db.messages.upsertMessage({
+      accountId: '%', groupId: '%', messageId: 'percent-message', messageTime: 100, rawJson: {},
+    });
+
+    const account = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/accounts/%25',
+      payload: { label: 'Percent account' },
+    });
+    assert.equal(account.statusCode, 200);
+    assert.equal(account.json().account.accountId, '%');
+    assert.equal(account.json().account.label, 'Percent account');
+
+    const group = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/accounts/%25/groups/%25',
+      payload: { tracked: true },
+    });
+    assert.equal(group.statusCode, 200);
+
+    const deleted = await app.inject({
+      method: 'DELETE',
+      url: '/api/admin/accounts/%25/messages?groupId=%25',
+    });
+    assert.equal(deleted.statusCode, 200);
+    assert.equal(deleted.json().deleted, 1);
+  });
+
   test('all account-scoped AI queries reject groupId without accountId', async () => {
     const requests = [
       '/api/v1/messages?groupId=g',
@@ -766,6 +877,31 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(missingContext.statusCode, 404);
     assert.equal(missingContext.json().code, 'MESSAGE_NOT_FOUND');
+  });
+
+  test('AI query strings reject control characters before reaching PostgreSQL', async () => {
+    for (const url of [
+      '/api/v1/groups?accountId=%00',
+      '/api/v1/messages?q=%00',
+      '/api/v1/analytics/keyword-stats?keyword=%00',
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+      assert.doesNotMatch(response.body, /select |Failed query/i, url);
+    }
+  });
+
+  test('AI offsets reject values outside the database integer boundary', async () => {
+    const unsafeOffset = '999999999999999999999999';
+    for (const url of [
+      `/api/v1/users?offset=${unsafeOffset}`,
+      `/api/v1/analytics/user-messages?accountId=offset-account&offset=${unsafeOffset}`,
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+    }
   });
 
   test('AI routes reject unknown query fields instead of silently broadening a query', async () => {
@@ -949,6 +1085,46 @@ describe('viewer API + OpenAPI', () => {
     const resent = await app.inject({ method: 'POST', url: `/api/admin/onboarding/${id}/resend-code` });
     assert.equal(resent.statusCode, 200);
     assert.ok(resent.json().session.smsResendRequestedAt);
+  });
+
+  test('verification actions reject implicitly coerced coordinates', async () => {
+    for (const prefix of ['/api/admin/onboarding', '/api/v1/onboarding']) {
+      const session = await db.onboarding.createSession({ mode: 'qr' });
+      await db.onboarding.update(session.id, { status: 'awaiting_verification' });
+
+      const response = await app.inject({
+        method: 'POST',
+        url: `${prefix}/${session.id}/verification-action`,
+        payload: { type: 'click', xRatio: null, yRatio: '' },
+      });
+      assert.equal(response.statusCode, 400, prefix);
+      assert.equal((await db.onboarding.getSession(session.id))?.verificationInput, undefined, prefix);
+    }
+
+    const session = await db.onboarding.createSession({ mode: 'qr' });
+    await db.onboarding.update(session.id, { status: 'awaiting_verification' });
+    const valid = await app.inject({
+      method: 'POST',
+      url: `/api/admin/onboarding/${session.id}/verification-action`,
+      payload: { type: 'click', xRatio: 0.25, yRatio: 0.75 },
+    });
+    assert.equal(valid.statusCode, 200);
+    assert.equal(
+      (await db.onboarding.getSession(session.id))?.verificationInput,
+      JSON.stringify({ type: 'click', xRatio: 0.25, yRatio: 0.75 }),
+    );
+  });
+
+  test('onboarding session IDs reject values outside the database integer boundary', async () => {
+    const unsafeId = '999999999999999999999999';
+    for (const url of [
+      `/api/admin/onboarding/${unsafeId}`,
+      `/api/v1/onboarding/${unsafeId}`,
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+    }
   });
 
   test('admin auth-code endpoints create, mask, and revoke binding codes', async () => {

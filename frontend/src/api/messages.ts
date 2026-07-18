@@ -24,10 +24,10 @@ export async function searchMessages(params: URLSearchParams): Promise<SearchRes
   return (await listMessages<SearchResult>(params)).messages;
 }
 
-/** Resolves the newest message id on/before a date; null when none exists. */
+/** Resolves the first message id in a date range; null only when none exists. */
 export async function jumpToMessage(params: URLSearchParams): Promise<string | null> {
-  const data = await fetchJson<{ messageId: string | null }>(`/api/v1/messages/jump?${params}`).catch(() => null);
-  return data?.messageId ?? null;
+  const data = await fetchJson<{ messageId: string | null }>(`/api/v1/messages/jump?${params}`);
+  return data.messageId;
 }
 
 export async function sendGroupMessage(accountId: string, groupId: string, content: string): Promise<void> {

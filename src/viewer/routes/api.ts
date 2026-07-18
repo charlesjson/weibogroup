@@ -11,16 +11,34 @@ import { registerNotifyRoutes } from './notify.js';
 import { registerV1Routes } from './v1.js';
 import { registerApiTokenRoutes } from './api-tokens.js';
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
+import { rootLogger } from '../../logger.js';
+import { isRecord } from '../../utils/helpers.js';
 
 export async function registerApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): Promise<void> {
-  app.setErrorHandler((error, _request, reply) => {
-    if (typeof error === 'object' && error !== null && 'validation' in error) {
+  app.setErrorHandler((error, request, reply) => {
+    const errorRecord = isRecord(error) ? error : undefined;
+    if (errorRecord && 'validation' in errorRecord) {
       const message = error instanceof Error ? error.message : 'Request validation failed';
       return reply.code(400).send({ code: 'INVALID_REQUEST', error: message });
+    }
+    if (request.url.startsWith('/api/')) {
+      const statusCode = typeof errorRecord?.statusCode === 'number' ? errorRecord.statusCode : 500;
+      if (statusCode >= 400 && statusCode < 500) {
+        return reply.code(statusCode).send({
+          code: typeof errorRecord?.code === 'string' ? errorRecord.code : 'REQUEST_FAILED',
+          error: error instanceof Error ? error.message : 'Request failed',
+        });
+      }
+      rootLogger.error({
+        err: error,
+        method: request.method,
+        route: request.routeOptions.url,
+      }, 'API request failed');
+      return reply.code(500).send({ code: 'INTERNAL_ERROR', error: 'Internal server error' });
     }
     return reply.send(error);
   });

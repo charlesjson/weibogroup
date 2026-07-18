@@ -225,7 +225,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request) => {
     const { accountId } = request.params;
     const { groupId } = request.query;
-    const deleted = await context.db.messages.deleteMessages(decodeURIComponent(accountId), groupId);
+    const deleted = await context.db.messages.deleteMessages(accountId, groupId);
     rootLogger.info({ accountId, groupId: groupId ?? null, deleted }, 'messages deleted');
     return { ok: true, deleted };
   });

@@ -340,30 +340,77 @@ The viewer exposes a documented, versioned REST API for data queries:
 
 - **Swagger UI:** `http://localhost:8787/api/docs`
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
+- **Token management:** `http://localhost:8787/admin/api-tokens`
 
 The resource-oriented `/api/v1/*` surface is the canonical query surface for
-both the built-in UI and external AI/tool clients. Its OpenAPI document contains
-stable `operationId` values, strict response objects, Bearer-token security, and
-machine-readable 400/401/403 errors. Unknown query fields are rejected instead
-of ignored. Query parameters are consistent across message endpoints:
-`accountId`, `groupId`, `senderUid`, `q`, `from`, `to`, `limit`, `cursor`,
-`order`, and `raw`. Dates use `YYYY-MM-DD` in the configured application
-timezone; paged list responses return `{ messages, nextCursor }` and cursors
-must be reused with the same filters and order.
+both the built-in UI and external AI/tool clients. The generated AI contract is
+deliberately read-only: message sending, onboarding, and bulk export routes are
+implemented for the UI but hidden from tool discovery. Every visible operation
+has a stable `operationId`, strict parameters and response objects, Bearer-token
+security, documented defaults, safe non-live parameter/envelope examples, and
+machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
+blank fields are rejected instead of silently broadening a query.
 
-Useful query endpoints:
+Create a Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
+as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
+is sufficient for every operation in the generated OpenAPI document.
+`api:write` is a separate scope and does not imply `api:read`.
+
+AI-visible endpoints:
 
 | Endpoint | Purpose |
 |----------|---------|
+| `GET /api/v1/accounts` | List monitored accounts and their group/message totals. Start discovery here. |
 | `GET /api/v1/groups` | List groups with message coverage (`messageCount`, first/last message times) and crawl gap flags (`hasOpenGap`, `openGapCount`). |
-| `GET /api/v1/users` | List scraped user profiles; filter with `accountId`, `groupId`, `limit`, `offset`. |
+| `GET /api/v1/accounts/:accountId/groups/:groupId/members` | List stored member profiles for one account/group pair. |
+| `GET /api/v1/users` | List scraped user profiles globally or by account/group membership. |
+| `GET /api/v1/users/:uid` | Fetch one scraped profile by the `uid` returned in messages or member results. |
 | `GET /api/v1/messages` | Search/list messages by account, group, sender, keyword and date range; cursor-paged. |
 | `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
 | `GET /api/v1/messages/window` | Page older/newer messages around a cursor. |
+| `GET /api/v1/messages/jump` | Find the first message in an inclusive date range. |
 | `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
+| `GET /api/v1/analytics/stats` | Return global archive totals. |
 | `GET /api/v1/analytics/user-messages` | Deterministic per-user message-count pages. |
 | `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
 | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
+
+### AI calling rules
+
+- Obtain `accountId` from `listAccounts`, then `groupId` from `listGroups`;
+  never treat a `groupId` as globally unique. Supplying `groupId` without
+  `accountId` returns `ACCOUNT_ID_REQUIRED`.
+- Before summarizing a group, inspect `hasOpenGap` and `openGapCount`. An open
+  gap means archived history may be incomplete.
+- Dates are inclusive `YYYY-MM-DD` calendar dates in the configured application
+  timezone. Invalid dates and reversed ranges fail with `INVALID_DATE` or
+  `INVALID_RANGE`; they are never treated as omitted filters.
+- `searchMessages` defaults to `limit=100`, `order=desc`, and `raw=0`; its limit
+  is at most 1000. Reuse `nextCursor` only with exactly the same filters and
+  order. `raw=1` can make responses substantially larger.
+- Member/user pages default to `limit=200`, `offset=0` (maximum limit 2000).
+  Their stable order uses membership/update time plus `uid`. Per-user message
+  stats default to 100 rows (maximum 500), order by count then `uid`, and return
+  `nextOffset`.
+- Context defaults to 30 messages before and after the target (maximum 200 each);
+  windows default to 80 messages (maximum 200). Timeline and keyword buckets
+  default to `period=daily`.
+- Word-cloud output defaults to 100 words (maximum 200). It samples at most the
+  most recent 20,000 matching messages and reports `sampleSize`, `sampleLimit`,
+  and `truncated`; do not present it as a complete corpus when `truncated=true`.
+
+Recommended AI flow: `listAccounts` → `listGroups` → check crawl-gap fields →
+`searchMessages` until `nextCursor=null` → `getMessageContext` for any message
+that will be cited.
+
+Common error codes are `INVALID_REQUEST`, `INVALID_DATE`, `INVALID_RANGE`,
+`INVALID_SEARCH`, `INVALID_KEYWORD`, `ACCOUNT_ID_REQUIRED`,
+`ACCOUNT_GROUP_REQUIRED`, `AMBIGUOUS_CURSOR`, `INVALID_CURSOR`,
+`MESSAGE_NOT_FOUND`, `USER_NOT_FOUND`, `API_TOKEN_REQUIRED`,
+`INVALID_API_TOKEN`, `API_TOKEN_EXPIRED`, `API_TOKEN_REVOKED`,
+`API_TOKEN_SCOPE_REQUIRED`, and `INTERNAL_ERROR`. Clients should branch on
+`code`, not the human-readable `error` text. A 500 response is always the stable
+`INTERNAL_ERROR` envelope; internal SQL/stack details are logged only server-side.
 
 Examples:
 

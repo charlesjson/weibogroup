@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
+import { parseVerificationAction } from '../../services/verification-action.js';
 import type { MessagePageCursor, MessagePageQuery } from '../../db/types.js';
 import type { ViewerContext } from '../context.js';
 import {
@@ -9,6 +10,7 @@ import {
 } from '../services/common.js';
 import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../services/export.js';
 import { sendGroupTextMessage } from '../services/weibo/client.js';
+import { isRecord } from '../../utils/helpers.js';
 import {
   accountSchema,
   apiErrorSchema,
@@ -26,23 +28,70 @@ import {
 const errorObject = apiErrorSchema;
 const openObject = openObjectSchema;
 const apiError = (code: string, error: string) => ({ code, error });
+const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
+const SAFE_IDENTIFIER_PATTERN = '^(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
 const nonBlankIdentifierSchema = {
-  type: 'string' as const, minLength: 1, maxLength: 512, pattern: '\\S',
+  type: 'string' as const, minLength: 1, maxLength: 512, pattern: SAFE_IDENTIFIER_PATTERN,
+};
+const accountIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Account identifier returned by listAccounts.',
+};
+const groupIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Account-scoped group identifier returned by listGroups; always pair it with accountId.',
+};
+const userIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Weibo user identifier returned in message senderUid or a user/member response.',
+};
+const messageIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Message identifier returned by searchMessages or another message operation.',
+};
+const fromDaySchema = {
+  type: 'string' as const,
+  pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD).',
+};
+const toDaySchema = {
+  ...fromDaySchema,
+  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD); must not precede from.',
+};
+const periodSchema = {
+  type: 'string' as const,
+  enum: ['daily', 'weekly', 'monthly'],
+  default: 'daily',
+  description: 'Calendar bucket size in the configured application timezone.',
 };
 const PG_INTEGER_MIN = -2_147_483_648;
 const PG_INTEGER_MAX = 2_147_483_647;
+const offsetSchema = {
+  type: 'integer' as const,
+  minimum: 0,
+  maximum: PG_INTEGER_MAX,
+  default: 0,
+  description: 'Zero-based result offset; advance by the number of returned rows.',
+};
 
 const messageQueryProperties = {
-  accountId: nonBlankIdentifierSchema,
-  groupId: nonBlankIdentifierSchema,
-  senderUid: nonBlankIdentifierSchema,
-  q: { type: 'string' as const, minLength: 1, maxLength: 500, description: 'Non-blank full-text search over content and sender; supports from:<sender>' },
-  from: { type: 'string' as const, pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD)' },
-  to: { type: 'string' as const, pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD)' },
-  limit: { type: 'integer' as const, minimum: 1, maximum: 1000, default: 100, description: 'Page size' },
-  cursor: { type: 'string' as const, minLength: 1, maxLength: 4096, pattern: '\\S', description: 'Opaque cursor returned as nextCursor' },
-  order: { type: 'string' as const, enum: ['asc', 'desc'], description: 'Sort order; desc returns newest first' },
-  raw: { type: 'string' as const, enum: ['0', '1'], description: 'Include raw_json when 1' },
+  accountId: accountIdSchema,
+  groupId: groupIdSchema,
+  senderUid: userIdSchema,
+  q: {
+    type: 'string' as const, minLength: 1, maxLength: 500,
+    pattern: NO_CONTROL_CHARACTERS_PATTERN,
+    description: 'Non-blank full-text search over content and sender; supports from:<sender>',
+  },
+  from: fromDaySchema,
+  to: toDaySchema,
+  limit: { type: 'integer' as const, minimum: 1, maximum: 1000, default: 100, description: 'Maximum messages in this page.' },
+  cursor: {
+    type: 'string' as const, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$',
+    description: 'Opaque nextCursor from the preceding searchMessages response; reuse it with identical filters and order.',
+  },
+  order: { type: 'string' as const, enum: ['asc', 'desc'], default: 'desc', description: 'Message order; desc returns newest first.' },
+  raw: { type: 'string' as const, enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.' },
 };
 
 type Period = 'daily' | 'weekly' | 'monthly';
@@ -64,6 +113,29 @@ interface AccountGroupParams {
   accountId: string;
   groupId: string;
 }
+
+interface SendGroupMessageBody {
+  content: string;
+}
+
+interface StartOnboardingBody {
+  mode: 'qr' | 'sms';
+  label?: string;
+  phone?: string;
+}
+
+interface OnboardingIdParams {
+  id: number;
+}
+
+const onboardingIdParamsSchema = {
+  type: 'object' as const,
+  additionalProperties: false,
+  required: ['id'],
+  properties: {
+    id: { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX },
+  },
+};
 
 interface PaginationQuery {
   limit?: number;
@@ -160,22 +232,20 @@ function encodeMessageCursor(cursor: MessagePageCursor | undefined, query: Messa
 
 function decodeMessageCursor(cursor: string | undefined, expectedFilterKey: string): MessagePageCursor | undefined {
   if (!cursor) return undefined;
-  const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as Record<string, unknown>;
+  const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  if (!isRecord(decoded)) throw new Error('invalid cursor');
   const position = decoded.position;
   if (
     decoded.version !== 1
     || decoded.filterKey !== expectedFilterKey
-    || typeof position !== 'object'
-    || position === null
-    || Array.isArray(position)
+    || !isRecord(position)
   ) {
     throw new Error('invalid cursor');
   }
-  const fields = position as Record<string, unknown>;
-  const messageTime = fields.messageTime;
-  const messageId = typeof fields.messageId === 'string' ? fields.messageId : '';
-  const accountId = typeof fields.accountId === 'string' ? fields.accountId : '';
-  const groupId = typeof fields.groupId === 'string' ? fields.groupId : '';
+  const messageTime = position.messageTime;
+  const messageId = typeof position.messageId === 'string' ? position.messageId : '';
+  const accountId = typeof position.accountId === 'string' ? position.accountId : '';
+  const groupId = typeof position.groupId === 'string' ? position.groupId : '';
   if (
     typeof messageTime !== 'number'
     || !Number.isInteger(messageTime)
@@ -218,37 +288,6 @@ function parseMessagePageQuery(
     pageQuery,
     raw: query.raw === '1',
   };
-}
-
-function normalizeVerificationAction(input: unknown): Record<string, unknown> | undefined {
-  if (!input || typeof input !== 'object') return undefined;
-  const body = input as Record<string, unknown>;
-  const type = body.type;
-  if (type === 'refresh') return { type };
-  if (type === 'click') {
-    const xRatio = Number(body.xRatio);
-    const yRatio = Number(body.yRatio);
-    if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-    if (xRatio < 0 || xRatio > 1 || yRatio < 0 || yRatio > 1) return undefined;
-    return { type, xRatio, yRatio };
-  }
-  if (type === 'drag') {
-    const rawPoints: unknown[] = Array.isArray(body.points) ? body.points.slice(0, 80) : [];
-    const points = rawPoints.map((point) => {
-      if (!point || typeof point !== 'object') return undefined;
-      const p = point as Record<string, unknown>;
-      const xRatio = Number(p.xRatio);
-      const yRatio = Number(p.yRatio);
-      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-      return {
-        xRatio: Math.max(0, Math.min(1, xRatio)),
-        yRatio: Math.max(0, Math.min(1, yRatio)),
-      };
-    }).filter((point): point is { xRatio: number; yRatio: number } => !!point);
-    if (points.length < 2) return undefined;
-    return { type, points };
-  }
-  return undefined;
 }
 
 /**
@@ -294,7 +333,7 @@ export function registerV1Routes(
       tags: ['accounts'],
       summary: 'List monitored accounts',
       description: 'Returns account identifiers and aggregate group/message counts.',
-      querystring: { type: 'object', additionalProperties: false },
+      querystring: { type: 'object', additionalProperties: false, properties: {} },
       response: { 200: arrayEnvelopeSchema('accounts', accountSchema) },
     },
   }, async () => ({
@@ -311,7 +350,7 @@ export function registerV1Routes(
       description: 'Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
       querystring: {
         type: 'object', additionalProperties: false,
-        properties: { accountId: { ...nonBlankIdentifierSchema, description: 'Optional account scope' } },
+        properties: { accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' } },
       },
       response: { 200: arrayEnvelopeSchema('groups', groupSchema) },
     },
@@ -324,15 +363,16 @@ export function registerV1Routes(
     schema: {
       operationId: 'listGroupMembers',
       tags: ['users'], summary: 'List a group\'s members',
+      description: 'Returns one offset-based page plus the total number of stored profiles for this account/group pair.',
       params: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
-        properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+        properties: { accountId: accountIdSchema, groupId: groupIdSchema },
       },
       querystring: {
         type: 'object', additionalProperties: false,
         properties: {
-          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200 },
-          offset: { type: 'integer', minimum: 0, default: 0 },
+          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum member profiles in this page.' },
+          offset: offsetSchema,
         },
       },
       response: {
@@ -345,10 +385,8 @@ export function registerV1Routes(
   }, async (request) => {
     const { accountId, groupId } = request.params;
     const { limit = 200, offset = 0 } = request.query;
-    const aid = decodeURIComponent(accountId);
-    const gid = decodeURIComponent(groupId);
-    const members = await db.users.listUserProfiles({ accountId: aid, groupId: gid, limit, offset });
-    const total = await db.users.getGroupMemberCount(aid, gid);
+    const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset });
+    const total = await db.users.getGroupMemberCount(accountId, groupId);
     return { members, total };
   });
 
@@ -360,10 +398,10 @@ export function registerV1Routes(
       querystring: {
         type: 'object', additionalProperties: false,
         properties: {
-          accountId: nonBlankIdentifierSchema,
-          groupId: { ...nonBlankIdentifierSchema, description: 'Requires accountId because group IDs are account-scoped' },
-          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200 },
-          offset: { type: 'integer', minimum: 0, default: 0 },
+          accountId: { ...accountIdSchema, description: 'Optional account membership scope; required when groupId is present.' },
+          groupId: groupIdSchema,
+          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum user profiles in this page.' },
+          offset: offsetSchema,
         },
       },
       response: {
@@ -392,9 +430,10 @@ export function registerV1Routes(
     schema: {
       operationId: 'getUserProfile',
       tags: ['users'], summary: 'Get one scraped user profile',
+      description: 'Looks up one globally unique Weibo uid and returns 404 when no profile has been scraped.',
       params: {
         type: 'object', additionalProperties: false, required: ['uid'],
-        properties: { uid: nonBlankIdentifierSchema },
+        properties: { uid: userIdSchema },
       },
       response: {
         200: {
@@ -406,7 +445,7 @@ export function registerV1Routes(
     },
   }, async (request, reply) => {
     const { uid } = request.params;
-    const profile = await db.users.getUserProfile(decodeURIComponent(uid));
+    const profile = await db.users.getUserProfile(uid);
     if (!profile) {
       reply.code(404);
       return apiError('USER_NOT_FOUND', 'User not found');
@@ -457,14 +496,15 @@ export function registerV1Routes(
     schema: {
       operationId: 'getMessageContext',
       tags: ['messages'], summary: 'Fetch messages around a target message',
+      description: 'Returns the target plus bounded older/newer context in chronological order; use this to verify citations.',
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'messageId'],
         properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
-          messageId: nonBlankIdentifierSchema,
-          before: { type: 'integer', minimum: 0, maximum: 200, default: 30 },
-          after: { type: 'integer', minimum: 0, maximum: 200, default: 30 },
-          raw: { type: 'string', enum: ['0', '1'] },
+          accountId: accountIdSchema, groupId: groupIdSchema,
+          messageId: messageIdSchema,
+          before: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages before the target.' },
+          after: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages after the target.' },
+          raw: { type: 'string', enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload.' },
         },
       },
       response: {
@@ -498,11 +538,11 @@ export function registerV1Routes(
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
         properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
-          limit: { type: 'integer', minimum: 1, maximum: 200, default: 80 },
-          beforeMessageId: { ...nonBlankIdentifierSchema, description: 'Return older messages; mutually exclusive with afterMessageId' },
-          afterMessageId: { ...nonBlankIdentifierSchema, description: 'Return newer messages; mutually exclusive with beforeMessageId' },
-          senderUid: nonBlankIdentifierSchema,
+          accountId: accountIdSchema, groupId: groupIdSchema,
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 80, description: 'Maximum messages in this window.' },
+          beforeMessageId: { ...messageIdSchema, description: 'Return messages older than this ID; mutually exclusive with afterMessageId.' },
+          afterMessageId: { ...messageIdSchema, description: 'Return messages newer than this ID; mutually exclusive with beforeMessageId.' },
+          senderUid: { ...userIdSchema, description: 'Optional sender scope applied to both the cursor lookup and returned messages.' },
         },
       },
       response: { 200: arrayEnvelopeSchema('messages', messageSchema), 400: errorObject },
@@ -526,12 +566,13 @@ export function registerV1Routes(
     schema: {
       operationId: 'findFirstMessageInRange',
       tags: ['messages'], summary: 'Find the first message in a date range',
+      description: 'Returns the chronologically earliest matching message ID, or null when the account/group has no message in the range.',
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'from', 'to'],
         properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD)' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD)' },
+          accountId: accountIdSchema, groupId: groupIdSchema,
+          from: fromDaySchema,
+          to: toDaySchema,
         },
       },
       response: {
@@ -557,14 +598,19 @@ export function registerV1Routes(
     schema: {
       operationId: 'getMessageTimeline',
       tags: ['messages', 'analytics'], summary: 'Message volume timeline with the same filters as message search',
+      description: 'Counts matching non-deleted messages in chronological calendar buckets using the configured application timezone.',
       querystring: {
         type: 'object', additionalProperties: false,
         properties: {
-          period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema, senderUid: nonBlankIdentifierSchema,
-          q: { type: 'string', minLength: 1, maxLength: 500, description: 'Non-blank full-text search over content and sender' },
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
+          period: periodSchema,
+          accountId: accountIdSchema, groupId: groupIdSchema, senderUid: userIdSchema,
+          q: {
+            type: 'string', minLength: 1, maxLength: 500,
+            pattern: NO_CONTROL_CHARACTERS_PATTERN,
+            description: 'Non-blank full-text search over content and sender',
+          },
+          from: fromDaySchema,
+          to: toDaySchema,
         },
       },
       response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: errorObject },
@@ -597,7 +643,7 @@ export function registerV1Routes(
     };
   });
 
-  app.post('/api/v1/accounts/:accountId/groups/:groupId/messages', {
+  app.post<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>('/api/v1/accounts/:accountId/groups/:groupId/messages', {
     schema: {
       hide: true,
       operationId: 'sendGroupMessage',
@@ -610,12 +656,10 @@ export function registerV1Routes(
       response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
     },
   }, async (request) => {
-    const { accountId, groupId } = request.params as Record<string, string>;
-    const { content } = request.body as Record<string, string>;
-    const aid = decodeURIComponent(accountId);
-    const gid = decodeURIComponent(groupId);
-    rootLogger.info({ accountId: aid, groupId: gid, len: content.length }, 'v1 message send');
-    const event = await sendGroupTextMessage(context, aid, gid, content);
+    const { accountId, groupId } = request.params;
+    const { content } = request.body;
+    rootLogger.info({ accountId, groupId, len: content.length }, 'v1 message send');
+    const event = await sendGroupTextMessage(context, accountId, groupId, content);
     broadcast(event);
     return { ok: true, event };
   });
@@ -625,7 +669,8 @@ export function registerV1Routes(
     schema: {
       operationId: 'getPlatformStats',
       tags: ['analytics'], summary: 'Aggregate platform stats',
-      querystring: { type: 'object', additionalProperties: false },
+      description: 'Returns global archive totals across every monitored account; this operation accepts no filters.',
+      querystring: { type: 'object', additionalProperties: false, properties: {} },
       response: {
         200: {
           type: 'object', additionalProperties: false,
@@ -647,9 +692,13 @@ export function registerV1Routes(
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId'],
         properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
-          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
-          offset: { type: 'integer', minimum: 0, default: 0 },
+          accountId: accountIdSchema,
+          groupId: groupIdSchema,
+          limit: {
+            type: 'integer', minimum: 1, maximum: 500, default: 100,
+            description: 'Maximum user-count rows in this page.',
+          },
+          offset: offsetSchema,
         },
       },
       response: {
@@ -676,12 +725,18 @@ export function registerV1Routes(
     schema: {
       operationId: 'getKeywordStats',
       tags: ['keywords'], summary: 'Keyword hit counts over time',
+      description: 'Counts literal, case-sensitive keyword matches in chronological calendar buckets.',
       querystring: {
         type: 'object', additionalProperties: false, required: ['keyword'],
         properties: {
-          keyword: { type: 'string', minLength: 1, maxLength: 500, description: 'Non-blank literal keyword' },
-          period: { type: 'string', enum: ['daily', 'weekly', 'monthly'], default: 'daily' },
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
+          keyword: {
+            type: 'string', minLength: 1, maxLength: 500,
+            pattern: NO_CONTROL_CHARACTERS_PATTERN,
+            description: 'Non-blank literal keyword to count; this is not a regular expression.',
+          },
+          period: periodSchema,
+          accountId: accountIdSchema,
+          groupId: groupIdSchema,
         },
       },
       response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: errorObject },
@@ -716,10 +771,15 @@ export function registerV1Routes(
         type: 'object', additionalProperties: false,
         required: ['accountId', 'groupId'],
         properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema, senderUid: nonBlankIdentifierSchema,
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
+          accountId: accountIdSchema,
+          groupId: groupIdSchema,
+          senderUid: userIdSchema,
+          from: fromDaySchema,
+          to: toDaySchema,
+          limit: {
+            type: 'integer', minimum: 1, maximum: 200, default: 100,
+            description: 'Maximum number of distinct words returned after frequency ranking.',
+          },
         },
       },
       response: {
@@ -792,7 +852,7 @@ export function registerV1Routes(
   });
 
   // ── Onboarding (documented mirror of /api/admin/onboarding) ─────────────────
-  app.post('/api/v1/onboarding', {
+  app.post<{ Body: StartOnboardingBody }>('/api/v1/onboarding', {
     schema: {
       hide: true,
       operationId: 'startOnboarding',
@@ -804,51 +864,51 @@ export function registerV1Routes(
       response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject },
     },
   }, async (request, reply) => {
-    const { mode, label, phone } = request.body as { mode: 'qr' | 'sms'; label?: string; phone?: string };
+    const { mode, label, phone } = request.body;
     if (mode === 'sms' && !phone) { reply.code(400); return apiError('PHONE_REQUIRED', 'phone is required for SMS onboarding'); }
     return { session: await db.onboarding.createSession({ mode, label, phone }) };
   });
 
-  app.get('/api/v1/onboarding/:id', {
+  app.get<{ Params: OnboardingIdParams }>('/api/v1/onboarding/:id', {
     schema: {
       hide: true,
       operationId: 'getOnboarding',
       tags: ['onboarding'], summary: 'Poll an onboarding session',
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
       response: { 200: { type: 'object', properties: { session: openObject } }, 404: errorObject },
     },
   }, async (request, reply) => {
-    const session = await db.onboarding.getSession(Number((request.params as { id: string }).id));
+    const session = await db.onboarding.getSession(request.params.id);
     if (!session) { reply.code(404); return apiError('ONBOARDING_NOT_FOUND', 'session not found'); }
     return { session };
   });
 
-  app.post('/api/v1/onboarding/:id/resend-code', {
+  app.post<{ Params: OnboardingIdParams }>('/api/v1/onboarding/:id/resend-code', {
     schema: {
       hide: true,
       operationId: 'resendOnboardingCode',
       tags: ['onboarding'], summary: 'Request another SMS onboarding code',
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
       response: { 200: { type: 'object', properties: { session: openObject } }, 409: errorObject },
     },
   }, async (request, reply) => {
-    const session = await db.onboarding.requestSmsResend(Number((request.params as { id: string }).id));
+    const session = await db.onboarding.requestSmsResend(request.params.id);
     if (!session) { reply.code(409); return apiError('ONBOARDING_NOT_AWAITING_CODE', 'SMS code can only be resent while the session is awaiting a code'); }
     return { session };
   });
 
-  app.post('/api/v1/onboarding/:id/verification-action', {
+  app.post<{ Params: OnboardingIdParams; Body: unknown }>('/api/v1/onboarding/:id/verification-action', {
     schema: {
       hide: true,
       operationId: 'submitOnboardingVerification',
       tags: ['onboarding'], summary: 'Submit an operator click/drag for a manual verification challenge',
-      params: { type: 'object', required: ['id'], properties: { id: { type: 'string', pattern: '^\\d+$' } } },
+      params: onboardingIdParamsSchema,
       body: { type: 'object', required: ['type'], additionalProperties: true },
       response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject, 404: errorObject, 409: errorObject },
     },
   }, async (request, reply) => {
-    const id = Number((request.params as { id: string }).id);
-    const action = normalizeVerificationAction(request.body);
+    const { id } = request.params;
+    const action = parseVerificationAction(request.body);
     if (!action) { reply.code(400); return apiError('INVALID_VERIFICATION_ACTION', 'invalid verification action'); }
     const existing = await db.onboarding.getSession(id);
     if (!existing) { reply.code(404); return apiError('ONBOARDING_NOT_FOUND', 'session not found'); }

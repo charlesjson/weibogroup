@@ -116,7 +116,7 @@ export class UsersRepo {
         .select(USER_PROFILE_FIELDS)
         .from(scope)
         .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
-        .orderBy(desc(scope.lastSeenAt), desc(userProfiles.updatedAt))
+        .orderBy(desc(scope.lastSeenAt), desc(userProfiles.updatedAt), desc(userProfiles.uid))
         .limit(limit)
         .offset(offset)
         .execute();
@@ -124,7 +124,7 @@ export class UsersRepo {
     return this.db
       .select(USER_PROFILE_FIELDS)
       .from(userProfiles)
-      .orderBy(desc(userProfiles.updatedAt))
+      .orderBy(desc(userProfiles.updatedAt), desc(userProfiles.uid))
       .limit(limit)
       .offset(offset)
       .execute();

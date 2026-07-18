@@ -10,6 +10,10 @@ import { childLogger, type Logger } from '../../logger.js';
 import { queryPrimaryInfo } from '../../weibo/api.js';
 import { launchWeiboContext } from '../../weibo/browser.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
+import {
+  parseVerificationActionJson,
+  type VerificationAction,
+} from '../verification-action.js';
 
 const SIGNIN_URL = 'https://passport.weibo.com/sso/signin';
 const QR_SELECTOR = 'img[src*="qr.weibo"]';
@@ -95,12 +99,6 @@ interface DriveDeps {
 }
 
 type Rect = { x: number; y: number; width: number; height: number };
-type VerificationPoint = { xRatio: number; yRatio: number };
-type VerificationAction =
-  | { type: 'refresh' }
-  | { type: 'click'; xRatio: number; yRatio: number }
-  | { type: 'drag'; points: VerificationPoint[] };
-
 class HumanVerificationRequiredError extends Error {
   constructor(message = 'SMS send triggered Weibo human verification') {
     super(message);
@@ -526,7 +524,7 @@ async function runManualVerification(
     if (!fresh || fresh.status === 'canceled') throw new Error('session canceled');
 
     if (fresh.verificationInput) {
-      const action = parseVerificationAction(fresh.verificationInput);
+      const action = parseVerificationActionJson(fresh.verificationInput);
       await db.onboarding.update(session.id, { verificationInput: null }).catch(() => undefined);
       if (action?.type === 'refresh') {
         lastSnapshotAt = 0;
@@ -576,32 +574,6 @@ async function publishManualVerificationSnapshot(db: ChatDatabase, sessionId: nu
   });
 }
 
-function parseVerificationAction(raw: string): VerificationAction | undefined {
-  try {
-    const value = JSON.parse(raw) as Partial<VerificationAction> & Record<string, unknown>;
-    if (value.type === 'refresh') return { type: 'refresh' };
-    if (value.type === 'click') {
-      const xRatio = Number(value.xRatio);
-      const yRatio = Number(value.yRatio);
-      if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-      return { type: 'click', xRatio: clamp01(xRatio), yRatio: clamp01(yRatio) };
-    }
-    if (value.type === 'drag' && Array.isArray(value.points)) {
-      const points = value.points.map((point) => {
-        const p = point as Partial<VerificationPoint>;
-        const xRatio = Number(p.xRatio);
-        const yRatio = Number(p.yRatio);
-        if (!Number.isFinite(xRatio) || !Number.isFinite(yRatio)) return undefined;
-        return { xRatio: clamp01(xRatio), yRatio: clamp01(yRatio) };
-      }).filter((point): point is VerificationPoint => !!point);
-      if (points.length >= 2) return { type: 'drag', points };
-    }
-  } catch {
-    return undefined;
-  }
-  return undefined;
-}
-
 async function applyVerificationAction(page: Page, action: VerificationAction): Promise<void> {
   const size = await viewportSize(page);
   if (action.type === 'click') {
@@ -634,10 +606,6 @@ async function viewportSize(page: Page): Promise<{ width: number; height: number
     width: window.innerWidth || document.documentElement.clientWidth || 1280,
     height: window.innerHeight || document.documentElement.clientHeight || 720,
   }));
-}
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
 }
 
 async function firstVisibleLocator(page: Page, selectors: string[], timeout = 500): Promise<Locator | undefined> {

@@ -209,7 +209,15 @@ async function onJumpToDate(date: string): Promise<void> {
     from: normalizedDate,
     to: normalizedDate,
   });
-  const messageId = await jumpToMessage(params);
+  let messageId: string | null;
+  try {
+    messageId = await jumpToMessage(params);
+  } catch (error) {
+    setHint(t('viewer.jumpFailed', {
+      error: error instanceof Error ? error.message : String(error),
+    }));
+    return;
+  }
   if (!messageId) {
     setHint(t('viewer.noMessagesOnDate'));
     return;

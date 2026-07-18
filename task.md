@@ -1839,3 +1839,131 @@ raw credential.
 - The credential was passed through a no-echo standard-input channel. Only the
   redacted response shape was printed; the raw Token was not added to any file,
   process argument, test artifact, or tracked change.
+
+---
+
+# Audit and mature the AI-facing REST API
+
+**Date:** 2026-07-18 · **Parent commit:** `2b77af4`
+
+## Goal
+
+Re-audit the deployed `/api/v1` surface for critical correctness defects,
+implicit TypeScript conversion hazards, AI-tool usability, and OpenAPI/reference
+documentation completeness. Reproduce and fix every confirmed non-auth defect,
+then give an evidence-based readiness verdict.
+
+## Background
+
+- Public REST registration and AI-token enforcement meet in
+  `src/viewer/routes/api.ts:17-31`; authentication-policy completeness remains
+  intentionally outside this development-phase review.
+- The AI surface and most query parsing live in
+  `src/viewer/routes/v1.ts:1-900`, with reusable wire schemas in
+  `src/viewer/routes/v1-schemas.ts:1-260`.
+- OpenAPI assembly is centralized in `src/viewer/openapi.ts:1-85`, while the
+  production Swagger registration is in `src/services/viewer-service.ts:85-120`.
+- Contract behavior is primarily tested through Fastify injection at
+  `src/viewer/routes/api.test.ts:100-950`; repository correctness sits under
+  `src/db/repo/*.ts`.
+- Browser clients declare parallel wire contracts in `frontend/src/api/*.ts`;
+  unsafe assertions, implicit number/date conversions, and optional fallbacks at
+  this boundary can mask server drift even when backend schemas are strict.
+- The human reference currently spans `README.md` and generated `/api/docs`;
+  AI users additionally need deterministic operation IDs, explicit auth/errors,
+  pagination and limits, filter semantics, examples, and a stable way to obtain
+  the machine-readable document.
+
+## Audit axes
+
+1. **Critical behavior:** trace each discoverable operation from query/body
+   schema through route normalization to repository call and response envelope;
+   check account/group isolation, date boundaries, cursor binding, null ordering,
+   limits, truncation disclosure, and state-changing scope selection.
+2. **Type boundaries:** inventory explicit `any`, broad assertions, unchecked
+   `unknown`, string-to-number/boolean/date conversions, optional response
+   fallbacks, duplicated wire unions, and database JSON parsing in API-adjacent
+   code. Prioritize runtime boundary safety over cosmetic annotation counts.
+3. **AI usability:** verify that the discoverable surface is coherent,
+   read-oriented, bounded, deterministic, consistently enveloped, and usable
+   from operation metadata without guessing hidden defaults.
+4. **Documentation:** validate OpenAPI 3 structure, unique operation IDs,
+   path/schema references, security, tags, parameter/response descriptions,
+   examples, error contracts, cursor/range semantics, rate/size limits, and the
+   README quick-start/token workflow against the live implementation.
+
+## Public test seams
+
+- Fastify `inject()` is the behavior seam for REST input/output and stable error
+  codes; repository tests are used only where ordering/filter behavior cannot be
+  observed unambiguously through the route.
+- `/api/docs/json` (or the shared generated OpenAPI object in tests) is the
+  documentation seam. Tests should inspect the document as a client would, not
+  private schema constants.
+- `npm run typecheck` plus targeted static inventories are the TypeScript seam;
+  browser E2E is added only for a confirmed frontend contract defect.
+
+## Implementation steps
+
+1. [x] Generate a route/OpenAPI inventory and compare registered `/api/v1`
+   operations with documented, uniquely named AI operations.
+2. [x] Run focused contract tests and static type/conversion inventories; trace
+   suspicious paths into repositories and reproduce each plausible defect.
+3. [x] Add one red regression per confirmed defect before changing production
+   code; avoid tests coupled to helpers or schema implementation details.
+4. [x] Repair correctness and type-boundary defects with explicit domain types,
+   parsers, discriminated results, and stable machine error codes.
+5. [x] Complete AI-facing OpenAPI descriptions/examples/error/limit metadata and
+   update the README API reference where generated docs alone are insufficient.
+6. [x] Run focused tests, full backend/frontend suites, all TypeScript checks,
+   production build, OpenAPI structural checks, and `git diff --check`.
+7. [x] Run Standards and Spec reviews from `2b77af4`, repair findings, stage only
+   task-owned files, and commit on `dev`.
+
+## Guardrails
+
+- Continue excluding missing/unfinished API authentication policy from findings;
+  evaluate only whether the existing Token contract behaves as documented.
+- Do not broaden the discoverable AI surface merely to expose every internal or
+  state-changing admin route. A smaller complete API is preferable to a large
+  ambiguous one.
+- Do not claim that every local variable needs an explicit annotation: inferable
+  locals are type-safe. Report `any`, assertions, unchecked wire/database data,
+  implicit coercion, and lossy domain primitives that can cause runtime bugs.
+- Preserve opaque cursor compatibility unless a versioned migration is required;
+  never silently reinterpret old cursors.
+- Keep queries, exports, proxying, and response bodies bounded. Do not introduce
+  examples that expose live account IDs, raw Token material, or credentials.
+- Do not stage the user's `.dockerignore`, reports, backups, scratchpad, or
+  `verify-range-*.json` files.
+
+## Verification
+
+- [x] Every confirmed finding has a failing-then-passing public-seam regression.
+- [x] OpenAPI inventory and structural/semantic checks pass.
+- [x] `npm run typecheck`, `npm run build`, `npm test`,
+  `npm run test:frontend`, and `git diff --check` pass.
+- [x] Final Standards / Spec reviews have no unresolved in-scope findings.
+- [x] Final report distinguishes fixed defects, intentional constraints, and
+  remaining non-auth readiness gaps.
+
+## Audit result
+
+- The generated read-only AI contract contains 14 uniquely named operations;
+  every operation and parameter now has behavioral metadata, security, bounded
+  input schemas, defaults, safe non-live examples, and stable 400/401/403/500
+  response contracts with explicit response descriptions.
+- Regressions reproduced and fixed: path identifiers decoded twice, control/NUL
+  characters reaching PostgreSQL, oversized offsets and onboarding IDs reaching
+  incompatible database parameters, unexpected 500 details leaking through the
+  wire, unstable user-profile offset ordering, and non-numeric verification
+  coordinates being coerced into valid clicks.
+- The browser date jump now distinguishes a successful null result from a failed
+  request, with matching Simplified-Chinese/English strings and first-message
+  terminology.
+- Backend and frontend projects remain in TypeScript `strict` mode. The
+  AI-facing boundary contains no explicit `any`; request params/bodies and the
+  shared verification-action union are typed, while untrusted cursor/JSON values
+  are narrowed from `unknown` before use.
+- Verification passed: 495 backend tests, 50 Playwright tests, full backend +
+  frontend type checking, production Vite build, and `git diff --check`.

@@ -4,6 +4,20 @@ import type { ViewerContext } from '../context.js';
 const accountIdParam = { type: 'string' as const };
 const groupIdParam = { type: 'string' as const };
 
+interface AccountParams {
+  accountId: string;
+}
+
+interface UpdateAccountBody {
+  label?: string;
+  profileDir?: string;
+  enabled?: boolean;
+}
+
+interface GroupOrderBody {
+  groupIds: string[];
+}
+
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.post<{ Body: { accountId: string; profileDir: string; label?: string; enabled?: boolean } }>('/api/admin/accounts', {
     schema: {
@@ -28,7 +42,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true, account: await context.db.accounts.getAccount(accountId) };
   });
 
-  app.patch('/api/admin/accounts/:accountId', {
+  app.patch<{ Params: AccountParams; Body: UpdateAccountBody }>('/api/admin/accounts/:accountId', {
     schema: {
       params: {
         type: 'object', required: ['accountId'],
@@ -44,15 +58,14 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request) => {
-    const { accountId } = request.params as Record<string, string>;
-    const body = request.body as { label?: string; profileDir?: string; enabled?: boolean };
-    const id = decodeURIComponent(accountId);
-    await context.db.accounts.updateAccount(id, {
+    const { accountId } = request.params;
+    const body = request.body;
+    await context.db.accounts.updateAccount(accountId, {
       label: body.label,
       profileDir: body.profileDir,
       enabled: body.enabled,
     });
-    return { ok: true, account: await context.db.accounts.getAccount(id) };
+    return { ok: true, account: await context.db.accounts.getAccount(accountId) };
   });
 
   app.patch<{
@@ -69,12 +82,12 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
   }, async (request) => {
     const { accountId, groupId } = request.params;
     await context.db.groups.setGroupTracked(
-      decodeURIComponent(accountId), decodeURIComponent(groupId), request.body.tracked,
+      accountId, groupId, request.body.tracked,
     );
     return { ok: true };
   });
 
-  app.patch('/api/admin/accounts/:accountId/groups/order', {
+  app.patch<{ Params: AccountParams; Body: GroupOrderBody }>('/api/admin/accounts/:accountId/groups/order', {
     schema: {
       params: {
         type: 'object', required: ['accountId'],
@@ -89,9 +102,9 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request) => {
-    const { accountId } = request.params as Record<string, string>;
-    const { groupIds } = request.body as { groupIds: string[] };
-    await context.db.groups.setGroupOrder(decodeURIComponent(accountId), groupIds.map(String));
+    const { accountId } = request.params;
+    const { groupIds } = request.body;
+    await context.db.groups.setGroupOrder(accountId, groupIds);
     return { ok: true };
   });
 

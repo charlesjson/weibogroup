@@ -1337,6 +1337,38 @@ describe('user profile filters', () => {
     assert.equal(await db.users.countUserProfiles({ accountId: 'acc1', groupId: 'g1' }), 1);
     await db.close();
   });
+
+  test('profile pagination has a stable uid tie-breaker across adjacent pages', async () => {
+    const db = await makeDb();
+    try {
+      const uids = Array.from({ length: 8 }, (_, index) => `tie-user-${index + 1}`);
+      await seedAccount(db, 'tie-account');
+      await seedGroup(db, 'tie-account', 'tie-group', 'Tie group');
+      for (const uid of uids) {
+        await db.users.upsertUserProfile({ uid, screenName: uid, verified: 0 });
+        await db.users.upsertGroupMember('tie-account', 'tie-group', uid);
+      }
+
+      const allProfiles = await db.users.listUserProfiles({ limit: uids.length, offset: 0 });
+      assert.equal(
+        new Set(allProfiles.map((profile) => profile.updatedAt)).size,
+        1,
+        'fixture must exercise equal updatedAt values',
+      );
+
+      const expected = [...uids].sort((left, right) => right.localeCompare(left));
+      for (const scope of [{}, { accountId: 'tie-account', groupId: 'tie-group' }]) {
+        const pages = await Promise.all([0, 3, 6].map((offset) => db.users.listUserProfiles({
+          ...scope, limit: 3, offset,
+        })));
+        const pagedUids = pages.flatMap((page) => page.map((profile) => profile.uid));
+        assert.deepEqual(pagedUids, expected);
+        assert.equal(new Set(pagedUids).size, uids.length, 'adjacent pages must not duplicate rows');
+      }
+    } finally {
+      await db.close();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

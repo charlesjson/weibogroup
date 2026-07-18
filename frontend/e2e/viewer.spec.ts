@@ -44,7 +44,7 @@ test('jumps by date and sends a text message', async ({ page }) => {
   const api = await installMockApi(page);
   const date = page.getByTitle('跳转到指定日期');
   await date.fill('2026-07-01');
-  await page.getByTitle('跳转到该日期最新消息').click();
+  await page.getByTitle('跳转到该日期最早消息').click();
   await expect.poll(() => api.requestsFor('GET', '/api/v1/messages/jump').length).toBe(1);
 
   const composer = page.locator('.composer textarea');
@@ -56,6 +56,19 @@ test('jumps by date and sends a text message', async ({ page }) => {
     content: '浏览器测试消息',
   });
   await expect(page.getByText('已发送')).toBeVisible();
+});
+
+test('distinguishes a date-jump request failure from an empty date', async ({ page }) => {
+  await page.route('**/api/v1/messages/jump?*', (route) => route.fulfill({
+    status: 500,
+    json: { code: 'INTERNAL_ERROR', error: 'Internal server error' },
+  }));
+
+  await page.getByTitle('跳转到指定日期').fill('2026-07-01');
+  await page.getByTitle('跳转到该日期最早消息').click();
+
+  await expect(page.getByText(/跳转失败：.*500 Internal server error/)).toBeVisible();
+  await expect(page.getByText('该日期没有消息')).toHaveCount(0);
 });
 
 test('replies to a message from its context menu', async ({ page }) => {

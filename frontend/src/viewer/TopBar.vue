@@ -55,7 +55,7 @@ defineExpose({ focusSearch });
         <button
           class="jump-btn"
           :disabled="!jumpDate || !accountId || !groupId"
-          :title="$t('viewer.jumpToLatestOnDate')"
+          :title="$t('viewer.jumpToFirstOnDate')"
           @click="onJump"
         >{{ $t('viewer.jump') }}</button>
       </div>
