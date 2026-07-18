@@ -2053,16 +2053,16 @@ operator-provided AI Token against both REST and MCP.
 ## Verification
 
 - [x] `npm run typecheck`
-- [x] `npm test` — 537 passed
+- [x] `npm test` — 541 passed
 - [x] `npm run test:frontend` — 54 passed
 - [x] `npm run build`
-- [x] MCP focused tests — 16 passed, including stdio success/error smoke
+- [x] MCP focused tests — 20 passed, including stdio success/error smoke
 - [x] Generated production OpenAPI compiles to 17 MCP tools
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
 - [x] PostgreSQL retains 246,779 messages; pgvector 0.8.5 and audit/embedding
   tables are present; public migration journal contains 32 applied migrations
-- [x] Supplied Token remains active after the final HEAD deployment: 20 audited
-  calls total, with 18 successful calls and two intentional `INVALID_DATE` 400s
+- [x] Supplied Token remains active after the final HEAD deployment: 27 audited
+  calls total, with 24 successful calls and three intentional `INVALID_DATE` 400s
   used to verify MCP error-code preservation and upstream-detail sanitization.
   REST batch and MCP data calls succeed; hybrid mode explicitly reports lexical
   fallback because the embedding provider is currently disabled.
@@ -2117,7 +2117,7 @@ REST behavior.
    `allowReserved=true` (plus malformed/non-query uses) at startup.
 5. [x] Add a red HTTP execution test for an empty 2xx body and map it to the
    stable `UPSTREAM_INVALID_JSON` MCP error instead of `{}`.
-6. [ ] Run focused MCP tests, typecheck, full backend tests, production build,
+6. [x] Run focused MCP tests, typecheck, full backend tests, production build,
    `git diff --check`, final Standards/Spec review, rebuild/restart affected
    Docker services, and repeat live REST/MCP verification without exposing the
    raw Token.
@@ -2132,3 +2132,23 @@ REST behavior.
 - Keep startup/error diagnostics sanitized and stdout reserved for MCP framing.
 - No new user-visible UI strings; existing Simplified-Chinese/English i18n is
   unchanged.
+
+### Verification
+
+- [x] Focused MCP/API contract suite: 76 passed, including 20 MCP tests.
+- [x] `npm run typecheck`; `npm run build`; `npm test` — 541 passed;
+  `npm run test:frontend` — 54 passed; `git diff --check`.
+- [x] The generated production OpenAPI document still compiles to 17 tools.
+- [x] All five application images/containers were rebuilt from `8c05ba7`; the
+  viewer is healthy and `/health/ready` returns HTTP 200 with `{"ok":true}`.
+- [x] Live REST discovery/search/batch and MCP `listAccounts` pass with the
+  supplied Token. Hybrid search explicitly reports lexical fallback because no
+  semantic provider is configured; the intentional invalid-date MCP call keeps
+  `INVALID_DATE` while discarding upstream details.
+- [x] The Token remains active with 27 audited calls: 24 successful and three
+  intentional `INVALID_DATE` 400 responses. PostgreSQL contains 246,779
+  messages, 32 public migrations, and pgvector 0.8.5.
+- [x] Final Standards review reports no unresolved current-code issue. Final
+  Spec review confirms all four boundary findings are fixed; its only initial
+  follow-up finding was the then-unrecorded deployment verification completed
+  above.
