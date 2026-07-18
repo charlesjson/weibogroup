@@ -19,9 +19,20 @@ interface ApiTokenIdParams {
   id: string;
 }
 
+interface ApiTokenAuditQuery {
+  limit?: number;
+  offset?: number;
+  from?: number;
+  to?: number;
+  outcome?: 'all' | 'success' | 'error';
+}
+
 const tokenRecordSchema = {
   type: 'object', additionalProperties: false,
-  required: ['id', 'name', 'prefix', 'scopes', 'status', 'expiresAt', 'lastUsedAt', 'revokedAt', 'createdAt'],
+  required: [
+    'id', 'name', 'prefix', 'scopes', 'status', 'expiresAt', 'lastUsedAt', 'revokedAt',
+    'requestCount', 'errorCount', 'errorRate', 'averageDurationMs', 'lastStatusCode', 'createdAt',
+  ],
   properties: {
     id: { type: 'integer' },
     name: { type: 'string' },
@@ -31,6 +42,23 @@ const tokenRecordSchema = {
     expiresAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
     lastUsedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
     revokedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    requestCount: { type: 'integer' },
+    errorCount: { type: 'integer' },
+    errorRate: { type: 'number', minimum: 0, maximum: 1 },
+    averageDurationMs: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+    lastStatusCode: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    createdAt: { type: 'integer' },
+  },
+} as const;
+
+const auditRecordSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['id', 'tokenId', 'requestId', 'method', 'route', 'statusCode', 'durationMs', 'createdAt'],
+  properties: {
+    id: { type: 'integer' }, tokenId: { type: 'integer' }, requestId: { type: 'string' },
+    method: { type: 'string' }, route: { type: 'string' },
+    operationId: { type: 'string' }, accountId: { type: 'string' }, groupId: { type: 'string' },
+    statusCode: { type: 'integer' }, durationMs: { type: 'integer' }, errorCode: { type: 'string' },
     createdAt: { type: 'integer' },
   },
 } as const;
@@ -104,6 +132,45 @@ export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerCont
       },
     },
   }, async () => ({ tokens: await context.db.apiTokens.list() }));
+
+  app.get<{ Params: ApiTokenIdParams; Querystring: ApiTokenAuditQuery }>('/api/admin/api-tokens/:id/audit', {
+    schema: {
+      hide: true,
+      params: idParamsSchema,
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+          offset: { type: 'integer', minimum: 0, maximum: 2_147_483_647, default: 0 },
+          from: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+          to: { type: 'integer', minimum: 0, maximum: 2_147_483_647 },
+          outcome: { type: 'string', enum: ['all', 'success', 'error'], default: 'all' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['token', 'logs', 'total'],
+          properties: {
+            token: tokenRecordSchema,
+            logs: { type: 'array', items: auditRecordSchema },
+            total: { type: 'integer' },
+          },
+        },
+        400: apiErrorSchema,
+        404: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const id = parseTokenId(request.params.id);
+    if (id === undefined) return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
+    if (request.query.from !== undefined && request.query.to !== undefined && request.query.from > request.query.to) {
+      return reply.code(400).send({ code: 'INVALID_AUDIT_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    const token = await context.db.apiTokens.get(id);
+    if (!token) return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
+    const result = await context.db.apiTokens.listAuditLogs(id, request.query);
+    return { token, ...result };
+  });
 
   app.post<{ Params: ApiTokenIdParams }>('/api/admin/api-tokens/:id/revoke', {
     schema: { hide: true, params: idParamsSchema, response: { 200: tokenRecordSchema, 404: apiErrorSchema } },

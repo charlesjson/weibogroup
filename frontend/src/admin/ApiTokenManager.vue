@@ -4,10 +4,13 @@ import { useI18n } from 'vue-i18n';
 import {
   createApiToken,
   destroyApiToken,
+  listApiTokenAudit,
   listApiTokens,
   revokeApiToken,
   API_TOKEN_MAX_EXPIRY_SECONDS,
   type ApiTokenRecord,
+  type ApiTokenAuditRecord,
+  type ApiTokenAuditOutcome,
   type ApiTokenScope,
   type ApiTokenStatus,
   type CreateApiTokenInput,
@@ -30,6 +33,16 @@ const copyFeedbackKey = ref<CopyFeedbackKey | null>(null);
 const busyTokenId = ref<number | null>(null);
 type ActionErrorKey = 'revokeFailed' | 'destroyFailed';
 const actionErrorKey = ref<ActionErrorKey | null>(null);
+const auditToken = ref<ApiTokenRecord | null>(null);
+const auditLogs = ref<ApiTokenAuditRecord[]>([]);
+const auditTotal = ref(0);
+const auditPage = ref(0);
+const auditOutcome = ref<ApiTokenAuditOutcome>('all');
+const auditLoading = ref(false);
+const auditError = ref(false);
+const AUDIT_PAGE_SIZE = 50;
+const AUDIT_OUTCOMES = ['all', 'success', 'error'] as const satisfies readonly ApiTokenAuditOutcome[];
+let auditRequestSequence = 0;
 
 const statusKeys: Record<ApiTokenStatus, string> = {
   active: 'admin.ui.apiTokens.statusActive',
@@ -42,6 +55,12 @@ const scopeKeys: Record<ApiTokenScope, string> = {
   'api:write': 'admin.ui.apiTokens.scopeWrite',
 };
 
+const auditOutcomeKeys: Record<ApiTokenAuditOutcome, string> = {
+  all: 'admin.ui.apiTokens.auditOutcomeAll',
+  success: 'admin.ui.apiTokens.auditOutcomeSuccess',
+  error: 'admin.ui.apiTokens.auditOutcomeError',
+};
+
 function statusLabel(status: ApiTokenStatus): string {
   return t(statusKeys[status]);
 }
@@ -52,6 +71,20 @@ function scopeLabel(scope: ApiTokenScope): string {
 
 function optionalTime(seconds: number | null, emptyKey: string): string {
   return seconds === null ? t(emptyKey) : formatTime(seconds);
+}
+
+function percentage(value: number): string {
+  return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 2 : 1)}%`;
+}
+
+function duration(value: number | null): string {
+  if (value === null) return '—';
+  const fractionDigits = value < 10 ? 2 : value < 100 ? 1 : 0;
+  return `${value.toFixed(fractionDigits)} ms`;
+}
+
+function auditPages(): number {
+  return Math.max(1, Math.ceil(auditTotal.value / AUDIT_PAGE_SIZE));
 }
 
 function parseLocalExpiry(value: string): number | undefined {
@@ -175,12 +208,74 @@ async function destroyToken(token: ApiTokenRecord): Promise<void> {
   actionErrorKey.value = null;
   try {
     await destroyApiToken(token.id);
+    if (auditToken.value?.id === token.id) closeAudit();
     await loadTokens();
   } catch {
     actionErrorKey.value = 'destroyFailed';
   } finally {
     busyTokenId.value = null;
   }
+}
+
+async function loadAudit(): Promise<void> {
+  const token = auditToken.value;
+  if (!token) return;
+  const requestSequence = ++auditRequestSequence;
+  auditLoading.value = true;
+  auditError.value = false;
+  try {
+    const result = await listApiTokenAudit(token.id, {
+      limit: AUDIT_PAGE_SIZE,
+      offset: auditPage.value * AUDIT_PAGE_SIZE,
+      outcome: auditOutcome.value,
+    });
+    if (requestSequence !== auditRequestSequence || auditToken.value?.id !== token.id) return;
+    auditToken.value = result.token;
+    auditLogs.value = result.logs;
+    auditTotal.value = result.total;
+  } catch {
+    if (requestSequence !== auditRequestSequence || auditToken.value?.id !== token.id) return;
+    auditError.value = true;
+  } finally {
+    if (requestSequence === auditRequestSequence) auditLoading.value = false;
+  }
+}
+
+async function openAudit(token: ApiTokenRecord): Promise<void> {
+  auditToken.value = token;
+  auditPage.value = 0;
+  auditOutcome.value = 'all';
+  await loadAudit();
+}
+
+function closeAudit(): void {
+  auditRequestSequence += 1;
+  auditToken.value = null;
+  auditLogs.value = [];
+  auditTotal.value = 0;
+  auditPage.value = 0;
+  auditOutcome.value = 'all';
+  auditLoading.value = false;
+  auditError.value = false;
+}
+
+async function setAuditOutcome(value: ApiTokenAuditOutcome): Promise<void> {
+  if (value === auditOutcome.value || auditLoading.value) return;
+  auditOutcome.value = value;
+  auditPage.value = 0;
+  await loadAudit();
+}
+
+async function previousAuditPage(): Promise<void> {
+  if (auditLoading.value || auditPage.value === 0) return;
+  auditPage.value -= 1;
+  await loadAudit();
+}
+
+async function nextAuditPage(): Promise<void> {
+  if (auditLoading.value || auditPage.value >= auditPages() - 1) return;
+  auditPage.value += 1;
+  await loadAudit();
 }
 
 async function loadTokens(): Promise<void> {
@@ -282,6 +377,9 @@ onMounted(loadTokens);
             <th scope="col">{{ $t('admin.ui.apiTokens.createdAt') }}</th>
             <th scope="col">{{ $t('admin.ui.apiTokens.expiresAt') }}</th>
             <th scope="col">{{ $t('admin.ui.apiTokens.lastUsedAt') }}</th>
+            <th scope="col">{{ $t('admin.ui.apiTokens.requestCount') }}</th>
+            <th scope="col">{{ $t('admin.ui.apiTokens.errorRate') }}</th>
+            <th scope="col">{{ $t('admin.ui.apiTokens.averageLatency') }}</th>
             <th scope="col">{{ $t('admin.ui.apiTokens.actions') }}</th>
           </tr>
         </thead>
@@ -297,7 +395,19 @@ onMounted(loadTokens);
             <td>{{ optionalTime(token.expiresAt, 'admin.ui.apiTokens.neverExpires') }}</td>
             <td>{{ optionalTime(token.lastUsedAt, 'admin.ui.apiTokens.neverUsed') }}</td>
             <td>
+              {{ token.requestCount.toLocaleString() }}
+              <small v-if="token.lastStatusCode !== null" class="last-status">HTTP {{ token.lastStatusCode }}</small>
+            </td>
+            <td :class="{ 'metric-error': token.errorCount > 0 }">{{ percentage(token.errorRate) }}</td>
+            <td>{{ duration(token.averageDurationMs) }}</td>
+            <td>
               <div class="token-row-actions">
+                <button
+                  type="button"
+                  class="token-secondary-button"
+                  :disabled="busyTokenId === token.id"
+                  @click="openAudit(token)"
+                >{{ $t('admin.ui.apiTokens.audit') }}</button>
                 <button
                   v-if="token.status === 'active'"
                   type="button"
@@ -317,6 +427,65 @@ onMounted(loadTokens);
         </tbody>
       </table>
     </div>
+
+    <section v-if="auditToken" class="audit-panel" aria-labelledby="token-audit-title">
+      <header class="audit-head">
+        <div>
+          <div class="section-kicker">{{ $t('admin.ui.apiTokens.auditKicker') }}</div>
+          <h3 id="token-audit-title">{{ $t('admin.ui.apiTokens.auditTitle', { name: auditToken.name }) }}</h3>
+          <p>{{ $t('admin.ui.apiTokens.auditSummary', { calls: auditToken.requestCount.toLocaleString(), errors: auditToken.errorCount.toLocaleString() }) }}</p>
+        </div>
+        <button type="button" class="token-secondary-button" @click="closeAudit">{{ $t('common.close') }}</button>
+      </header>
+      <div class="audit-controls">
+        <button
+          v-for="option in AUDIT_OUTCOMES"
+          :key="option"
+          type="button"
+          :disabled="auditLoading"
+          :aria-pressed="auditOutcome === option"
+          :class="{ active: auditOutcome === option }"
+          @click="setAuditOutcome(option)"
+        >{{ $t(auditOutcomeKeys[option]) }}</button>
+        <button type="button" class="token-secondary-button" :disabled="auditLoading" @click="loadAudit">{{ $t('admin.ui.refresh') }}</button>
+      </div>
+      <div v-if="auditLoading" class="token-state">{{ $t('common.loading') }}</div>
+      <div v-else-if="auditError" class="token-state error">{{ $t('admin.ui.apiTokens.auditLoadFailed') }}</div>
+      <div v-else-if="auditLogs.length === 0" class="token-state">{{ $t('admin.ui.apiTokens.auditEmpty') }}</div>
+      <div v-else class="audit-table-wrap">
+        <table class="audit-table">
+          <thead>
+            <tr>
+              <th>{{ $t('admin.ui.apiTokens.auditTime') }}</th>
+              <th>operationId</th>
+              <th>{{ $t('admin.ui.apiTokens.auditRoute') }}</th>
+              <th>{{ $t('admin.ui.apiTokens.auditScope') }}</th>
+              <th>{{ $t('admin.ui.apiTokens.auditStatus') }}</th>
+              <th>{{ $t('admin.ui.apiTokens.auditLatency') }}</th>
+              <th>requestId</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="log in auditLogs" :key="log.id">
+              <td class="nowrap">{{ formatTime(log.createdAt) }}</td>
+              <td><code>{{ log.operationId ?? '—' }}</code></td>
+              <td><code>{{ log.method }} {{ log.route }}</code></td>
+              <td>{{ [log.accountId, log.groupId].filter(Boolean).join(' / ') || '—' }}</td>
+              <td :class="{ 'metric-error': log.statusCode >= 400 }">
+                HTTP {{ log.statusCode }}<small v-if="log.errorCode">{{ log.errorCode }}</small>
+              </td>
+              <td>{{ log.durationMs }} ms</td>
+              <td><code>{{ log.requestId }}</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="auditPages() > 1" class="audit-pager">
+        <button type="button" :disabled="auditLoading || auditPage === 0" @click="previousAuditPage">{{ $t('admin.ui.previous') }}</button>
+        <span>{{ auditPage + 1 }} / {{ auditPages() }}</span>
+        <button type="button" :disabled="auditLoading || auditPage >= auditPages() - 1" @click="nextAuditPage">{{ $t('admin.ui.next') }}</button>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -461,6 +630,16 @@ onMounted(loadTokens);
 
 .token-name { font-weight: 650; }
 .token-table code { font-family: var(--font-family-mono); font-size: 11px; }
+.last-status,
+.audit-table small {
+  display: block;
+  margin-top: 3px;
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 9.5px;
+}
+
+.metric-error { color: var(--color-danger); }
 
 .token-row-actions { display: flex; gap: 6px; }
 
@@ -490,7 +669,82 @@ onMounted(loadTokens);
 .status-expired,
 .status-revoked { color: var(--color-muted); }
 
+.audit-panel {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+}
+
+.audit-head,
+.audit-controls,
+.audit-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.audit-head { align-items: flex-start; }
+.audit-head h3 { margin-top: 3px; font-size: 17px; }
+.audit-head p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
+
+.audit-controls { justify-content: flex-start; flex-wrap: wrap; }
+.audit-controls button,
+.audit-pager button {
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  padding: 7px 11px;
+  cursor: pointer;
+}
+
+.audit-controls button.active {
+  border-color: color-mix(in srgb, var(--color-accent) 55%, var(--color-line));
+  background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel));
+  color: var(--color-accent);
+}
+
+.audit-controls button:disabled,
+.audit-pager button:disabled { cursor: default; opacity: 0.5; }
+
+.audit-table-wrap { overflow-x: auto; }
+.audit-table {
+  width: 100%;
+  min-width: 980px;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.audit-table th,
+.audit-table td {
+  padding: 10px 9px;
+  border-bottom: 1px solid var(--color-line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.audit-table th {
+  color: var(--color-muted);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.audit-table code {
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.nowrap { white-space: nowrap; }
+.audit-pager { justify-content: flex-end; color: var(--color-muted); font-size: 11px; }
+
 @media (max-width: 980px) {
   .token-form-grid { grid-template-columns: 1fr; }
+  .audit-head { flex-direction: column; }
 }
 </style>

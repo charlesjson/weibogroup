@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, lt, lte, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   parseApiTokenScopes,
@@ -6,7 +6,7 @@ import {
   type ApiTokenRecord,
   type ApiTokenScope,
 } from '../../api-token.js';
-import { apiTokens } from '../schema.js';
+import { apiTokenAuditLogs, apiTokens } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
@@ -24,7 +24,28 @@ export interface StoredApiToken extends ApiTokenRecord {
 
 type ApiTokenRow = typeof apiTokens.$inferSelect;
 
+export interface ApiTokenAuditInput {
+  tokenId: number;
+  requestId: string;
+  method: string;
+  route: string;
+  operationId?: string;
+  accountId?: string;
+  groupId?: string;
+  statusCode: number;
+  durationMs: number;
+  errorCode?: string;
+}
+
+export interface ApiTokenAuditRecord extends ApiTokenAuditInput {
+  id: number;
+  createdAt: number;
+}
+
 function mapStoredToken(row: ApiTokenRow): StoredApiToken {
+  const requestCount = row.requestCount;
+  const errorCount = row.errorCount;
+  const totalDurationMs = row.totalDurationMs;
   const base = {
     id: row.id,
     name: row.name,
@@ -33,6 +54,11 @@ function mapStoredToken(row: ApiTokenRow): StoredApiToken {
     expiresAt: row.expiresAt,
     lastUsedAt: row.lastUsedAt,
     revokedAt: row.revokedAt,
+    requestCount,
+    errorCount,
+    errorRate: requestCount > 0 ? errorCount / requestCount : 0,
+    averageDurationMs: requestCount > 0 ? Math.round((totalDurationMs / requestCount) * 100) / 100 : null,
+    lastStatusCode: row.lastStatusCode,
     createdAt: row.createdAt,
   };
   return {
@@ -74,6 +100,11 @@ export class ApiTokensRepo {
     return rows.map(publicToken);
   }
 
+  async get(id: number): Promise<ApiTokenRecord | undefined> {
+    const [row] = await this.db.select().from(apiTokens).where(eq(apiTokens.id, id)).limit(1);
+    return row ? publicToken(row) : undefined;
+  }
+
   /** Internal authentication lookup. Callers must never serialize this record. */
   async findByHash(tokenHash: string): Promise<StoredApiToken | undefined> {
     const [row] = await this.db
@@ -84,15 +115,83 @@ export class ApiTokensRepo {
     return row ? mapStoredToken(row) : undefined;
   }
 
-  async touchLastUsed(id: number, at = Math.floor(Date.now() / 1000)): Promise<void> {
-    await this.db
-      .update(apiTokens)
-      .set({ lastUsedAt: at })
-      .where(and(
-        eq(apiTokens.id, id),
-        isNull(apiTokens.revokedAt),
-        or(isNull(apiTokens.lastUsedAt), lt(apiTokens.lastUsedAt, at - 60)),
-      ));
+  /** Persist one completed API call and update the token's cheap summary counters atomically. */
+  async recordRequest(input: ApiTokenAuditInput): Promise<void> {
+    const durationMs = Number.isFinite(input.durationMs)
+      ? Math.max(0, Math.min(Math.round(input.durationMs), 2_147_483_647))
+      : 0;
+    const statusCode = Number.isInteger(input.statusCode) && input.statusCode >= 100 && input.statusCode <= 599
+      ? input.statusCode
+      : 500;
+    await this.db.transaction(async (tx) => {
+      await tx.insert(apiTokenAuditLogs).values({
+        tokenId: input.tokenId,
+        requestId: input.requestId,
+        method: input.method,
+        route: input.route,
+        operationId: input.operationId ?? null,
+        accountId: input.accountId ?? null,
+        groupId: input.groupId ?? null,
+        statusCode,
+        durationMs,
+        errorCode: input.errorCode ?? null,
+        createdAt: nowEpochSql,
+      });
+      await tx
+        .update(apiTokens)
+        .set({
+          requestCount: sql`${apiTokens.requestCount} + 1`,
+          errorCount: sql`${apiTokens.errorCount} + ${statusCode >= 400 ? 1 : 0}`,
+          totalDurationMs: sql`${apiTokens.totalDurationMs} + ${durationMs}`,
+          lastStatusCode: statusCode,
+          lastUsedAt: nowEpochSql,
+        })
+        .where(eq(apiTokens.id, input.tokenId));
+    });
+  }
+
+  async listAuditLogs(tokenId: number, options: {
+    limit?: number;
+    offset?: number;
+    from?: number;
+    to?: number;
+    outcome?: 'all' | 'success' | 'error';
+  } = {}): Promise<{ logs: ApiTokenAuditRecord[]; total: number }> {
+    const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const conditions: SQL[] = [eq(apiTokenAuditLogs.tokenId, tokenId)];
+    if (options.from !== undefined) conditions.push(gte(apiTokenAuditLogs.createdAt, options.from));
+    if (options.to !== undefined) conditions.push(lte(apiTokenAuditLogs.createdAt, options.to));
+    if (options.outcome === 'success') conditions.push(lt(apiTokenAuditLogs.statusCode, 400));
+    if (options.outcome === 'error') conditions.push(gte(apiTokenAuditLogs.statusCode, 400));
+    const where = and(...conditions);
+    const [countRows, rows] = await Promise.all([
+      this.db.select({ count: sql<number>`count(*)::int` }).from(apiTokenAuditLogs).where(where),
+      this.db
+        .select()
+        .from(apiTokenAuditLogs)
+        .where(where)
+        .orderBy(desc(apiTokenAuditLogs.createdAt), desc(apiTokenAuditLogs.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+    return {
+      logs: rows.map((row) => ({
+        id: row.id,
+        tokenId: row.tokenId,
+        requestId: row.requestId,
+        method: row.method,
+        route: row.route,
+        operationId: row.operationId ?? undefined,
+        accountId: row.accountId ?? undefined,
+        groupId: row.groupId ?? undefined,
+        statusCode: row.statusCode,
+        durationMs: row.durationMs,
+        errorCode: row.errorCode ?? undefined,
+        createdAt: row.createdAt,
+      })),
+      total: Number(countRows[0]?.count ?? 0),
+    };
   }
 
   async revoke(id: number): Promise<ApiTokenRecord | undefined> {

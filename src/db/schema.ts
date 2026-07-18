@@ -1,4 +1,4 @@
-import { pgTable, text, integer, jsonb, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
 import type { ApiTokenScope } from '../api-token.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
@@ -23,11 +23,42 @@ export const apiTokens = pgTable(
     expiresAt: integer('expires_at'),
     lastUsedAt: integer('last_used_at'),
     revokedAt: integer('revoked_at'),
+    requestCount: integer('request_count').notNull().default(0),
+    errorCount: integer('error_count').notNull().default(0),
+    totalDurationMs: bigint('total_duration_ms', { mode: 'number' }).notNull().default(0),
+    lastStatusCode: integer('last_status_code'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
     index('idx_api_tokens_created').on(t.createdAt),
     index('idx_api_tokens_active').on(t.revokedAt, t.expiresAt),
+  ],
+);
+
+export const apiTokenAuditLogs = pgTable(
+  'api_token_audit_logs',
+  {
+    id: serial('id').primaryKey(),
+    tokenId: integer('token_id').notNull(),
+    requestId: text('request_id').notNull(),
+    method: text('method').notNull(),
+    route: text('route').notNull(),
+    operationId: text('operation_id'),
+    accountId: text('account_id'),
+    groupId: text('group_id'),
+    statusCode: integer('status_code').notNull(),
+    durationMs: integer('duration_ms').notNull(),
+    errorCode: text('error_code'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_api_token_audit_token_created').on(t.tokenId, t.createdAt, t.id),
+    index('idx_api_token_audit_token_status_created').on(t.tokenId, t.statusCode, t.createdAt),
+    foreignKey({
+      columns: [t.tokenId],
+      foreignColumns: [apiTokens.id],
+      name: 'api_token_audit_token_fk',
+    }).onDelete('cascade'),
   ],
 );
 

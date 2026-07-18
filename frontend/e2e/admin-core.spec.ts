@@ -91,6 +91,27 @@ test('opens the AI API token admin page and lists token metadata without its sec
   await expect(page.getByText(/^wg_ai_[A-Za-z0-9_-]{43}$/)).toHaveCount(0);
 });
 
+test('shows API token usage metrics and filters its request audit log', async ({ page }) => {
+  const api = await openAdminTab(page, 'AI API Token');
+  const tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
+
+  await expect(tokenRow).toContainText('12');
+  await expect(tokenRow).toContainText('8.3%');
+  await expect(tokenRow).toContainText('42.5 ms');
+  await expect(tokenRow).toContainText('HTTP 200');
+  await tokenRow.getByRole('button', { name: '调用审计' }).click();
+
+  await expect.poll(() => api.requestsFor('GET', '/api/admin/api-tokens/91/audit').length).toBe(1);
+  await expect(page.getByRole('heading', { name: '“Claude 研究助手”调用审计' })).toBeVisible();
+  await expect(page.getByText('listAccounts', { exact: true })).toBeVisible();
+  await expect(page.getByText('API_TOKEN_SCOPE_REQUIRED', { exact: true })).toBeVisible();
+
+  await page.getByRole('button', { name: '错误', exact: true }).click();
+  await expect.poll(() => api.requestsFor('GET', '/api/admin/api-tokens/91/audit').length).toBe(2);
+  await expect(page.getByText('listAccounts', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('sendGroupMessage', { exact: true })).toBeVisible();
+});
+
 test('opens token management directly without loading unrelated account data', async ({ page }) => {
   await installMockApi(page);
   await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));

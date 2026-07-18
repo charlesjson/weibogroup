@@ -17,6 +17,26 @@ interface MockApiTokenRecord {
   expiresAt: number | null;
   lastUsedAt: number | null;
   revokedAt: number | null;
+  requestCount: number;
+  errorCount: number;
+  errorRate: number;
+  averageDurationMs: number | null;
+  lastStatusCode: number | null;
+  createdAt: number;
+}
+
+interface MockApiTokenAuditRecord {
+  id: number;
+  tokenId: number;
+  requestId: string;
+  method: string;
+  route: string;
+  operationId?: string;
+  accountId?: string;
+  groupId?: string;
+  statusCode: number;
+  durationMs: number;
+  errorCode?: string;
   createdAt: number;
 }
 
@@ -89,8 +109,41 @@ const apiTokenFixture: MockApiTokenRecord = {
   expiresAt: null,
   lastUsedAt: 1_700_000_300,
   revokedAt: null,
+  requestCount: 12,
+  errorCount: 1,
+  errorRate: 1 / 12,
+  averageDurationMs: 42.5,
+  lastStatusCode: 200,
   createdAt: 1_700_000_000,
 };
+
+const apiTokenAuditFixture: MockApiTokenAuditRecord[] = [
+  {
+    id: 502,
+    tokenId: 91,
+    requestId: 'req-success-502',
+    method: 'GET',
+    route: '/api/v1/accounts',
+    operationId: 'listAccounts',
+    statusCode: 200,
+    durationMs: 31,
+    createdAt: 1_700_000_300,
+  },
+  {
+    id: 501,
+    tokenId: 91,
+    requestId: 'req-error-501',
+    method: 'POST',
+    route: '/api/v1/accounts/:accountId/groups/:groupId/messages',
+    operationId: 'sendGroupMessage',
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    statusCode: 403,
+    durationMs: 54,
+    errorCode: 'API_TOKEN_SCOPE_REQUIRED',
+    createdAt: 1_700_000_200,
+  },
+];
 
 export const notifyChannel = {
   id: 2, platform: 'telegram', label: '通知机器人', botToken: '87099389...qVz8',
@@ -182,10 +235,30 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         expiresAt: typeof payload.expiresAt === 'number' ? payload.expiresAt : null,
         lastUsedAt: null,
         revokedAt: null,
+        requestCount: 0,
+        errorCount: 0,
+        errorRate: 0,
+        averageDurationMs: null,
+        lastStatusCode: null,
         createdAt: 1_700_000_500,
       };
       apiTokens.unshift(record);
       return route.fulfill({ status: 201, json: { token: GENERATED_API_TOKEN, record } });
+    }
+    const auditTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/audit$/.exec(path);
+    if (auditTokenMatch && request.method() === 'GET') {
+      const tokenId = Number.parseInt(auditTokenMatch[1], 10);
+      const token = apiTokens.find((candidate) => candidate.id === tokenId);
+      if (!token) return route.fulfill({ status: 404, json: { code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' } });
+      const outcome = url.searchParams.get('outcome');
+      const filtered = apiTokenAuditFixture.filter((entry) => entry.tokenId === tokenId).filter((entry) => {
+        if (outcome === 'success') return entry.statusCode < 400;
+        if (outcome === 'error') return entry.statusCode >= 400;
+        return true;
+      });
+      const offset = Number.parseInt(url.searchParams.get('offset') ?? '0', 10);
+      const limit = Number.parseInt(url.searchParams.get('limit') ?? '50', 10);
+      return route.fulfill({ json: { token, logs: filtered.slice(offset, offset + limit), total: filtered.length } });
     }
     const revokeTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/revoke$/.exec(path);
     if (revokeTokenMatch && request.method() === 'POST') {

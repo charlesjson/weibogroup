@@ -293,6 +293,9 @@ describe('viewer API + OpenAPI', () => {
     })).tokens).find((entry) => entry.id === tokenId);
     assert.ok(afterUse);
     assert.equal(typeof afterUse.lastUsedAt, 'number');
+    assert.equal(afterUse.requestCount, 1);
+    assert.equal(afterUse.errorCount, 0);
+    assert.equal(afterUse.lastStatusCode, 200);
 
     const insufficientScope = await app.inject({
       method: 'POST',
@@ -317,6 +320,41 @@ describe('viewer API + OpenAPI', () => {
       method: 'GET', url: '/api/v1/accounts', headers: { authorization: `Bearer ${secret}` },
     });
     assert.equal(afterRevoke.statusCode, 401);
+
+    const audit = await app.inject({
+      method: 'GET', url: `/api/admin/api-tokens/${tokenId}/audit?limit=10`,
+    });
+    assert.equal(audit.statusCode, 200);
+    const auditBody = jsonObject(audit);
+    assert.equal(auditBody.total, 3);
+    assert.ok(isRecord(auditBody.token));
+    assert.equal(auditBody.token.requestCount, 3);
+    assert.equal(auditBody.token.errorCount, 2);
+    assert.equal(auditBody.token.lastStatusCode, 401);
+    const auditLogs = jsonRows(auditBody.logs);
+    assert.deepEqual(auditLogs.map((entry) => entry.statusCode), [401, 403, 200]);
+    assert.deepEqual(auditLogs.map((entry) => entry.operationId), [
+      'listAccounts', 'sendGroupMessage', 'listAccounts',
+    ]);
+    assert.equal(auditLogs[1]?.accountId, 'a');
+    assert.equal(auditLogs[1]?.groupId, 'g');
+    assert.deepEqual(auditLogs.map((entry) => entry.errorCode), [
+      'API_TOKEN_REVOKED', 'API_TOKEN_SCOPE_REQUIRED', undefined,
+    ]);
+
+    const errorAudit = await app.inject({
+      method: 'GET', url: `/api/admin/api-tokens/${tokenId}/audit?outcome=error&limit=1&offset=1`,
+    });
+    assert.equal(errorAudit.statusCode, 200);
+    assert.equal(jsonObject(errorAudit).total, 2);
+    assert.equal(jsonRows(jsonObject(errorAudit).logs)[0]?.errorCode, 'API_TOKEN_SCOPE_REQUIRED');
+
+    const invalidAuditRange = await app.inject({
+      method: 'GET', url: `/api/admin/api-tokens/${tokenId}/audit?from=20&to=10`,
+    });
+    assert.equal(invalidAuditRange.statusCode, 400);
+    assert.equal(invalidAuditRange.json().code, 'INVALID_AUDIT_RANGE');
+
     const listedAfterRevoke = jsonRows(jsonObject(await app.inject({
       method: 'GET', url: '/api/admin/api-tokens',
     })).tokens).find((entry) => entry.id === tokenId);

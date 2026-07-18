@@ -204,6 +204,13 @@
       "when": 1790301600000,
       "tag": "0028_management_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1790301700000,
+      "tag": "0029_api_token_audit",
+      "breakpoints": true
     }
   ]
 }

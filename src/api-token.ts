@@ -18,6 +18,11 @@ export interface ApiTokenRecord {
   expiresAt: number | null;
   lastUsedAt: number | null;
   revokedAt: number | null;
+  requestCount: number;
+  errorCount: number;
+  errorRate: number;
+  averageDurationMs: number | null;
+  lastStatusCode: number | null;
   createdAt: number;
 }
 
