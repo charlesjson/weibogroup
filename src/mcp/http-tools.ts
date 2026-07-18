@@ -103,7 +103,10 @@ function parseContentLength(value: string | null): number | undefined {
 
 export async function readBoundedResponse(response: Response, maxBytes: number): Promise<string> {
   const declaredLength = parseContentLength(response.headers.get('content-length'));
-  if (declaredLength !== undefined && declaredLength > maxBytes) throw new ResponseTooLargeError(maxBytes);
+  if (declaredLength !== undefined && declaredLength > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new ResponseTooLargeError(maxBytes);
+  }
   if (!response.body) return '';
 
   const reader = response.body.getReader();

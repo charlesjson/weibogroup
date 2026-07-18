@@ -32,7 +32,7 @@ export interface CreatedMcpServer {
   catalog: McpToolCatalog;
 }
 
-function parseHttpUrl(rawValue: string, variableName: string): URL {
+function parseHttpUrl(rawValue: string, variableName: string, allowQuery = false): URL {
   let url: URL;
   try {
     url = new URL(rawValue);
@@ -44,6 +44,7 @@ function parseHttpUrl(rawValue: string, variableName: string): URL {
   }
   if (url.username || url.password) throw new Error(`${variableName} must not contain credentials`);
   if (url.hash) throw new Error(`${variableName} must not contain a URL fragment`);
+  if (!allowQuery && url.search) throw new Error(`${variableName} must not contain query parameters`);
   return url;
 }
 
@@ -81,7 +82,7 @@ export function loadMcpConfig(environment: Environment = process.env): McpServer
   );
   const configuredOpenApiUrl = environment.WEIBOGROUP_OPENAPI_URL?.trim();
   const openApiUrl = configuredOpenApiUrl
-    ? parseHttpUrl(configuredOpenApiUrl, 'WEIBOGROUP_OPENAPI_URL')
+    ? parseHttpUrl(configuredOpenApiUrl, 'WEIBOGROUP_OPENAPI_URL', true)
     : apiRelativeUrl(apiBaseUrl, 'api/docs/json');
 
   return {
@@ -117,11 +118,12 @@ export async function fetchOpenApiDocument(
   }, config.timeoutMs);
   let response: Response;
   try {
+    const sameOrigin = config.openApiUrl.origin === config.apiBaseUrl.origin;
     response = await fetchImpl(config.openApiUrl, {
       method: 'GET',
       headers: {
         accept: 'application/json',
-        authorization: `Bearer ${config.apiToken}`,
+        ...(sameOrigin ? { authorization: `Bearer ${config.apiToken}` } : {}),
       },
       signal: controller.signal,
     });

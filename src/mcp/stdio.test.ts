@@ -38,6 +38,25 @@ const openApiDocument = {
         },
       },
     },
+    '/api/v1/fail': {
+      get: {
+        operationId: 'failRequest',
+        summary: 'Return a stable API error',
+        responses: {
+          200: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['ok'],
+                  properties: { ok: { type: 'boolean' } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
 } as const;
 
@@ -49,6 +68,10 @@ describe('MCP stdio adapter', () => {
       response.setHeader('content-type', 'application/json');
       if (request.url === '/api/docs/json') return response.end(JSON.stringify(openApiDocument));
       if (request.url === '/api/v1/accounts') return response.end(JSON.stringify({ accounts: [{ accountId: 'a1' }] }));
+      if (request.url === '/api/v1/fail') {
+        response.statusCode = 400;
+        return response.end(JSON.stringify({ code: 'INVALID_REQUEST', error: 'Expected test failure' }));
+      }
       response.statusCode = 404;
       response.end(JSON.stringify({ code: 'NOT_FOUND', error: 'Not found' }));
     });
@@ -75,7 +98,7 @@ describe('MCP stdio adapter', () => {
     try {
       await client.connect(transport);
       const listed = await client.listTools();
-      assert.deepEqual(listed.tools.map((tool) => tool.name), ['listAccounts']);
+      assert.deepEqual(listed.tools.map((tool) => tool.name), ['listAccounts', 'failRequest']);
       assert.deepEqual(listed.tools[0]?.inputSchema, {
         type: 'object',
         additionalProperties: false,
@@ -89,13 +112,24 @@ describe('MCP stdio adapter', () => {
         type: 'text',
         text: JSON.stringify({ accounts: [{ accountId: 'a1' }] }),
       }]);
-      assert.deepEqual(authorizations, ['Bearer wg_ai_stdio-test', 'Bearer wg_ai_stdio-test']);
+      const failed = await client.callTool({ name: 'failRequest', arguments: {} });
+      assert.equal(failed.isError, true);
+      assert.equal(failed.structuredContent, undefined);
+      assert.deepEqual(failed.content, [{
+        type: 'text',
+        text: JSON.stringify({ code: 'INVALID_REQUEST', error: 'Expected test failure' }),
+      }]);
+      assert.deepEqual(authorizations, [
+        'Bearer wg_ai_stdio-test',
+        'Bearer wg_ai_stdio-test',
+        'Bearer wg_ai_stdio-test',
+      ]);
     } finally {
       await client.close().catch(() => undefined);
       httpServer.close();
       await once(httpServer, 'close');
     }
 
-    assert.match(Buffer.concat(stderrChunks).toString('utf8'), /ready with 1 tools/u);
+    assert.match(Buffer.concat(stderrChunks).toString('utf8'), /ready with 2 tools/u);
   });
 });

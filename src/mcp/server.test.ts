@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { loadMcpConfig } from './server.js';
+import { fetchOpenApiDocument, loadMcpConfig } from './server.js';
 
 describe('MCP server configuration', () => {
   test('uses explicit bounded defaults and preserves a reverse-proxy base path', () => {
@@ -24,7 +24,33 @@ describe('MCP server configuration', () => {
     }), /must use http or https/u);
     assert.throws(() => loadMcpConfig({
       WEIBOGROUP_API_TOKEN: 'token',
+      WEIBOGROUP_API_BASE_URL: 'https://example.test/api?token=wrong-place',
+    }), /must not contain query parameters/u);
+    assert.throws(() => loadMcpConfig({
+      WEIBOGROUP_API_TOKEN: 'token',
       WEIBOGROUP_MCP_TIMEOUT_MS: '10seconds',
     }), /must be an integer/u);
+  });
+
+  test('never forwards the API token to a cross-origin OpenAPI URL', async () => {
+    const authorizations: Array<string | null> = [];
+    const fetchImpl: typeof fetch = async (_input, init) => {
+      authorizations.push(new Headers(init?.headers).get('authorization'));
+      return new Response(JSON.stringify({ openapi: '3.0.3', paths: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const base = loadMcpConfig({
+      WEIBOGROUP_API_TOKEN: 'wg_ai_private',
+      WEIBOGROUP_API_BASE_URL: 'https://api.example.test/root',
+    });
+    await fetchOpenApiDocument(base, fetchImpl);
+    await fetchOpenApiDocument({
+      ...base,
+      openApiUrl: new URL('https://docs.example.test/openapi.json'),
+    }, fetchImpl);
+
+    assert.deepEqual(authorizations, ['Bearer wg_ai_private', null]);
   });
 });

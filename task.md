@@ -1967,3 +1967,99 @@ then give an evidence-based readiness verdict.
   are narrowed from `unknown` before use.
 - Verification passed: 495 backend tests, 50 Playwright tests, full backend +
   frontend type checking, production Vite build, and `git diff --check`.
+
+---
+
+# Expose the mature AI REST surface through MCP
+
+**Date:** 2026-07-19 · **Parent commit:** `3bb1e46`
+
+## Goal
+
+Finish the remaining AI-integration work by compiling the live read-only
+OpenAPI contract into local MCP stdio tools, documenting the complete scaled
+REST/MCP workflow, deploying all current migrations/images, and verifying the
+operator-provided AI Token against both REST and MCP.
+
+## Background
+
+- The generated AI contract is assembled in `src/viewer/openapi.ts` and served
+  at `/api/docs/json`; visible `/api/v1` operations already have stable unique
+  `operationId` values and strict Fastify schemas.
+- The canonical routes in `src/viewer/routes/v1.ts` now include account/group
+  cursor pagination, relevance metadata, semantic/hybrid search, and typed
+  user/message/asset batch reads.
+- AI credentials are created and audited by `src/viewer/routes/api-tokens.ts`
+  and `src/viewer/api-token-auth.ts`; an MCP adapter must never print or persist
+  the raw credential and must reserve stdout exclusively for protocol framing.
+- Production uses the Docker viewer on port 8787 and PostgreSQL migrations in
+  `drizzle-pg/`; pgvector and migrations 0028–0030 must be present before live
+  verification.
+
+## Public test seams
+
+- OpenAPI document → MCP tool catalog, tested through exported catalog output
+  and the real generated Fastify Swagger document.
+- MCP tool call → HTTP request, tested through a local TCP server that observes
+  method/path/query/body/Bearer behavior and returns bounded JSON/errors.
+- Full stdio protocol, tested by the official MCP client spawning the real
+  `src/app/mcp.ts` entry point.
+- Production readiness, tested through full backend/DB tests, Playwright,
+  TypeScript, Vite build, Docker health, live REST calls, and a live MCP call.
+
+## Implementation steps
+
+1. [x] Pin stable `@modelcontextprotocol/sdk` 1.x and add `npm run mcp`.
+2. [x] Compile only AI-visible `/api/v1` OpenAPI operations, using
+   `operationId` as the tool name and flattening typed path/query/JSON-body
+   inputs into strict schemas.
+3. [x] Reject missing/duplicate operation IDs, unsupported serialization,
+   unresolved/cyclic references, placeholder mismatches, and argument-name
+   collisions at startup.
+4. [x] Forward calls with a Bearer Token, preserve reverse-proxy path prefixes,
+   validate inputs without coercion, bound header/body time and response size,
+   and preserve stable REST error codes as MCP tool errors.
+5. [x] Return successful JSON as text plus `structuredContent`; keep all server
+   diagnostics on stderr so stdout remains valid MCP framing.
+6. [x] Update OpenAPI info version, README REST/MCP guidance, semantic/batch
+   calling rules, admin lifecycle/token-audit documentation, and CHANGELOG.
+7. [x] Upgrade direct/transitive Undici and Discord client versions out of the
+   audited vulnerable Undici range.
+8. [x] Run focused and complete regression suites, build production assets,
+   rebuild every Docker application image/container, and verify live migrations.
+9. [x] Call REST discovery/search/batch and MCP `listAccounts` with the supplied
+   Token, then verify aggregate and per-operation audit rows without recording
+   the raw Token.
+10. [ ] Run final Standards and Spec reviews from `3bb1e46`, repair findings,
+    and commit only task-owned files.
+
+## Guardrails
+
+- Keep all state-changing/admin routes hidden from MCP; the generated read-only
+  OpenAPI document remains the single tool-discovery source of truth.
+- Do not infer or coerce path/query/body values. Invalid values fail locally or
+  through the stable REST error envelope rather than broadening a query.
+- Never decode opaque cursors, silently change semantic ranking, or send a Token
+  to an unrelated origin.
+- Keep OpenAPI and tool responses bounded, and do not expose stack traces,
+  database details, raw credentials, or live secrets in docs/tests/log output.
+- Preserve both Simplified-Chinese and English UI text; this MCP slice adds no
+  new user-visible frontend strings.
+- Do not stage the user's `.dockerignore`, reports, backups, scratchpad, or
+  `verify-range-*.json` files.
+
+## Verification
+
+- [x] `npm run typecheck`
+- [x] `npm test` — 532 passed
+- [x] `npm run test:frontend` — 54 passed
+- [x] `npm run build`
+- [x] MCP focused tests — 12 passed, including stdio success/error smoke
+- [x] Generated production OpenAPI compiles to 17 MCP tools
+- [x] Docker viewer `/health/ready` returns `{"ok":true}`
+- [x] PostgreSQL retains 246,777 messages; pgvector 0.8.5 and audit/embedding
+  tables are present; public migration journal contains 32 applied migrations
+- [x] Supplied Token: 6 successful audited calls, 0 errors; REST batch and MCP
+  calls return expected data; hybrid mode explicitly reports lexical fallback
+  because the embedding provider is currently disabled
+- [x] `git diff --check`

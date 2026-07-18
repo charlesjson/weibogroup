@@ -31,11 +31,12 @@ All notable changes to this project are documented here.
   AI-visible OpenAPI `operationId` into a strict MCP tool, merges typed
   path/query/JSON-body inputs, validates locally, injects the Bearer token,
   returns JSON text plus successful structured output, preserves REST error
-  codes, and enforces end-to-end timeout and response-size limits.
+  codes, avoids forwarding credentials to a cross-origin OpenAPI URL, and
+  enforces end-to-end timeout and response-size limits.
 
 ### Changed
 
-- **AI API contract advanced to OpenAPI 1.1.0.** Swagger/README guidance now
+- **AI API contract version advanced to 1.1.0.** Swagger/README guidance now
   covers all visible operation IDs, batch keys, cursor invariants,
   semantic-fallback metadata, scores/highlights, recommended calling flow, and
   MCP client configuration. Ambiguous OpenAPI operations cause MCP startup to

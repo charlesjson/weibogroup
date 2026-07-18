@@ -518,7 +518,7 @@ Supported adapter environment variables:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `WEIBOGROUP_API_TOKEN` | required | Bearer token used for both OpenAPI discovery and REST tool calls. |
+| `WEIBOGROUP_API_TOKEN` | required | Bearer token used for REST tool calls; discovery receives it only when the OpenAPI URL has the same origin as the API base. |
 | `WEIBOGROUP_API_BASE_URL` | `http://127.0.0.1:8787` | Viewer base URL; a reverse-proxy path prefix is preserved. |
 | `WEIBOGROUP_OPENAPI_URL` | `<base>/api/docs/json` | Optional explicit OpenAPI document URL. |
 | `WEIBOGROUP_MCP_TIMEOUT_MS` | `30000` | End-to-end header + response-body deadline, bounded to 100–300000 ms. |
