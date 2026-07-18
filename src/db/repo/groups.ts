@@ -42,6 +42,18 @@ export interface HistoryJobFailureOptions {
   attempts?: number;
 }
 
+export interface GroupListCursor {
+  accountId: string;
+  displayOrder: number | null;
+  name: string;
+  groupId: string;
+}
+
+export interface GroupListPage {
+  groups: Array<Record<string, unknown>>;
+  nextCursor?: GroupListCursor;
+}
+
 export class GroupsRepo {
   constructor(
     private db: NodePgDatabase<typeof schema>,
@@ -150,6 +162,82 @@ export class GroupsRepo {
       )
       .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
       .execute() as Promise<Array<Record<string, unknown>>>;
+  }
+
+  /** Keyset-paginated group listing using the same stable display order. */
+  async listGroupsPage(options: {
+    accountId?: string;
+    limit: number;
+    cursor?: GroupListCursor;
+  }): Promise<GroupListPage> {
+    const limit = Math.max(1, Math.floor(options.limit));
+    const latestSessionSq = this.db
+      .select({
+        maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
+        accountId: crawlSessions.accountId,
+        groupId: crawlSessions.groupId,
+      })
+      .from(crawlSessions)
+      .groupBy(crawlSessions.accountId, crawlSessions.groupId)
+      .as('latest_sess_page');
+    const displayOrder = sql<number>`coalesce(${groups.displayOrder}, 2147483647)`;
+    const conditions: SQL[] = [];
+    if (options.accountId) conditions.push(eq(groups.accountId, options.accountId));
+    if (options.cursor) {
+      const cursorDisplayOrder = options.cursor.displayOrder ?? 2_147_483_647;
+      conditions.push(sql`(
+        ${groups.accountId}, ${displayOrder}, ${groups.name}, ${groups.groupId}
+      ) > (
+        ${options.cursor.accountId}, ${cursorDisplayOrder}, ${options.cursor.name}, ${options.cursor.groupId}
+      )`);
+    }
+    const rows = await this.db
+      .select({
+        accountId: groups.accountId,
+        groupId: groups.groupId,
+        name: groups.name,
+        tracked: groups.tracked,
+        displayOrder: groups.displayOrder,
+        messageCount: sql<number>`count(${messages.messageId})::int`,
+        firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        newestMid: crawlSessions.sessionNewest,
+        oldestMid: crawlSessions.sessionOldest,
+        lastPollAt: crawlSessions.lastPollAt,
+        gapFilledAt: crawlSessions.gapFilledAt,
+      })
+      .from(groups)
+      .leftJoin(
+        messages,
+        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+      )
+      .leftJoin(latestSessionSq, and(
+        eq(latestSessionSq.accountId, groups.accountId),
+        eq(latestSessionSq.groupId, groups.groupId),
+      ))
+      .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
+      .where(conditions.length > 0 ? and(...conditions) : undefined)
+      .groupBy(
+        groups.accountId, groups.groupId, groups.name, groups.tracked, groups.displayOrder,
+        crawlSessions.sessionNewest, crawlSessions.sessionOldest,
+        crawlSessions.lastPollAt, crawlSessions.gapFilledAt,
+      )
+      .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
+      .limit(limit + 1)
+      .execute();
+    const pageRows = rows.slice(0, limit);
+    const last = pageRows.at(-1);
+    return {
+      groups: pageRows as Array<Record<string, unknown>>,
+      nextCursor: rows.length > limit && last
+        ? {
+          accountId: last.accountId,
+          displayOrder: last.displayOrder,
+          name: last.name,
+          groupId: last.groupId,
+        }
+        : undefined,
+    };
   }
 
   async listGroupRealtimeStates(accountId?: string): Promise<GroupRealtimeState[]> {

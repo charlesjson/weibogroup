@@ -54,6 +54,21 @@ export interface ApiAsset {
   title: string | null;
 }
 
+export interface ApiSearchHighlight {
+  field: 'content' | 'senderName' | 'senderUid';
+  /** Character offset into the original field value. */
+  start: number;
+  /** Exclusive character offset into the original field value. */
+  end: number;
+  matchedText: string;
+}
+
+export interface ApiSearchMatch {
+  score: number;
+  snippet: string | null;
+  highlights: ApiSearchHighlight[];
+}
+
 export interface ApiMessage {
   messageId: string;
   accountId: string;
@@ -73,6 +88,7 @@ export interface ApiMessage {
   recallStatus: number | null;
   isRecalled: boolean;
   assets: ApiAsset[];
+  search?: ApiSearchMatch;
   rawJson?: Record<string, unknown>;
 }
 

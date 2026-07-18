@@ -28,6 +28,58 @@ export const assetSchema = {
   },
 } as const;
 
+export const messageResourceKeySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['accountId', 'groupId', 'messageId'],
+  properties: {
+    accountId: { type: 'string' },
+    groupId: { type: 'string' },
+    messageId: { type: 'string' },
+  },
+} as const;
+
+export const assetResourceKeySchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['accountId', 'groupId', 'messageId', 'assetType', 'assetKey'],
+  properties: {
+    ...messageResourceKeySchema.properties,
+    assetType: { type: 'string' },
+    assetKey: { type: 'string' },
+  },
+} as const;
+
+export const searchMatchSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['score', 'snippet', 'highlights'],
+  properties: {
+    score: {
+      type: 'number',
+      description: 'Deterministic lexical relevance score; compare scores only within the same query.',
+    },
+    snippet: {
+      anyOf: [{ type: 'string' }, { type: 'null' }],
+      description: 'Bounded plain-text content excerpt. It never contains injected HTML markup.',
+    },
+    highlights: {
+      type: 'array',
+      description: 'Character offsets into the original named message field.',
+      items: {
+        type: 'object', additionalProperties: false,
+        required: ['field', 'start', 'end', 'matchedText'],
+        properties: {
+          field: { type: 'string', enum: ['content', 'senderName', 'senderUid'] },
+          start: { type: 'integer', minimum: 0 },
+          end: { type: 'integer', minimum: 0 },
+          matchedText: { type: 'string' },
+        },
+      },
+    },
+  },
+} as const;
+
 export const messageSchema = {
   type: 'object',
   additionalProperties: false,
@@ -57,6 +109,7 @@ export const messageSchema = {
     messageKind: { type: 'string' },
     rawJson: openObjectSchema,
     assets: { type: 'array', items: assetSchema },
+    search: searchMatchSchema,
   },
 } as const;
 

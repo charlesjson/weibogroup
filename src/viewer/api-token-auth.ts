@@ -11,7 +11,8 @@ function authError(code: string, error: string): { code: string; error: string }
   return { code, error };
 }
 
-function requiredScope(method: string): ApiTokenScope {
+function requiredScope(method: string, configuredScope?: ApiTokenScope): ApiTokenScope {
+  if (configuredScope) return configuredScope;
   return method === 'GET' || method === 'HEAD' ? 'api:read' : 'api:write';
 }
 
@@ -44,7 +45,7 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
       return reply.code(401).send(authError('API_TOKEN_EXPIRED', 'The API token has expired'));
     }
 
-    const scope = requiredScope(request.method);
+    const scope = requiredScope(request.method, request.routeOptions.config.apiTokenScope);
     if (!token.scopes.includes(scope)) {
       return reply.code(403).send(authError(
         'API_TOKEN_SCOPE_REQUIRED', `The API token requires the ${scope} scope`,

@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { groupMembers, userProfiles } from '../schema.js';
 import type * as schema from '../schema.js';
@@ -91,6 +91,20 @@ export class UsersRepo {
       .where(eq(userProfiles.uid, uid))
       .limit(1);
     return rows[0];
+  }
+
+  /** Read a bounded set of profiles in the caller's UID order. */
+  async getUserProfilesByUids(uids: string[]): Promise<Array<Record<string, unknown>>> {
+    if (uids.length === 0) return [];
+    const rows = await this.db
+      .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
+      .from(userProfiles)
+      .where(inArray(userProfiles.uid, uids));
+    const byUid = new Map(rows.map((row) => [row.uid, row]));
+    return uids.flatMap((uid) => {
+      const row = byUid.get(uid);
+      return row ? [row] : [];
+    });
   }
 
   async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {

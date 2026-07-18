@@ -34,6 +34,7 @@ const AI_PARAMETER_EXAMPLES: Readonly<Record<string, string | number>> = {
   offset: 0,
   cursor: DEFAULT_CURSOR_EXAMPLE,
   order: 'desc',
+  sort: 'time',
   raw: '0',
   period: 'daily',
   before: 30,
@@ -73,12 +74,15 @@ const messageExample = {
 };
 
 const AI_SUCCESS_EXAMPLES: Readonly<Record<string, unknown>> = {
-  listAccounts: { accounts: [accountExample] },
-  listGroups: { groups: [groupExample] },
+  listAccounts: { accounts: [accountExample], nextCursor: null },
+  listGroups: { groups: [groupExample], nextCursor: null },
   listGroupMembers: { members: [userExample], total: 1 },
   listUsers: { users: [userExample], total: 1 },
   getUserProfile: { user: userExample },
+  getUsersBatch: { users: [userExample], missingUids: [] },
   searchMessages: { messages: [messageExample], nextCursor: null },
+  getMessagesBatch: { messages: [messageExample], missing: [] },
+  getAssetsBatch: { assets: [], missing: [] },
   getMessageContext: { messages: [messageExample], targetMessageId: messageExample.messageId },
   getMessageWindow: { messages: [messageExample] },
   findFirstMessageInRange: { messageId: messageExample.messageId },

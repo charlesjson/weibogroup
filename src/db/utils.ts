@@ -105,8 +105,14 @@ export async function queryMessages(
   where: SQL<unknown>,
   orderDesc: boolean,
   limit: number,
+  options: {
+    /** Optional score selected as an internal field for search presentation. */
+    searchScore?: SQL<number>;
+    /** Fully specified ordering, used by relevance-ranked queries. */
+    orderBy?: SQL[];
+  } = {},
 ): Promise<Array<Record<string, unknown>>> {
-  const order = orderDesc
+  const order: SQL[] = options.orderBy ?? (orderDesc
     ? [
       desc(messageTimeOrderExpr),
       sql`${messageIdOrderExpr(messages.messageId)} DESC`,
@@ -120,28 +126,30 @@ export async function queryMessages(
       asc(messages.messageId),
       asc(messages.accountId),
       asc(messages.groupId),
-    ];
+    ]);
+  const selection = {
+    accountId: messages.accountId,
+    groupId: messages.groupId,
+    groupName: groups.name,
+    messageId: messages.messageId,
+    messageTime: messages.messageTime,
+    senderUid: messages.senderUid,
+    senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+    senderAvatarUrl: users.avatarUrl,
+    senderProfileUrl: users.profileUrl,
+    content: messages.content,
+    messageType: messages.messageType,
+    subType: messages.subType,
+    mediaType: messages.mediaType,
+    recallStatus: messages.recallStatus,
+    isRecalled: messages.isRecalled,
+    isSystem: messages.isSystem,
+    messageKind: messages.messageKind,
+    rawJson: messages.rawJson,
+    ...(options.searchScore ? { _searchScore: options.searchScore } : {}),
+  };
   return db
-    .select({
-      accountId: messages.accountId,
-      groupId: messages.groupId,
-      groupName: groups.name,
-      messageId: messages.messageId,
-      messageTime: messages.messageTime,
-      senderUid: messages.senderUid,
-      senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
-      senderAvatarUrl: users.avatarUrl,
-      senderProfileUrl: users.profileUrl,
-      content: messages.content,
-      messageType: messages.messageType,
-      subType: messages.subType,
-      mediaType: messages.mediaType,
-      recallStatus: messages.recallStatus,
-      isRecalled: messages.isRecalled,
-      isSystem: messages.isSystem,
-      messageKind: messages.messageKind,
-      rawJson: messages.rawJson,
-    })
+    .select(selection)
     .from(messages)
     .leftJoin(groups, and(eq(groups.accountId, messages.accountId), eq(groups.groupId, messages.groupId)))
     .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))

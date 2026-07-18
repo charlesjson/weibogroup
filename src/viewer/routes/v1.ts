@@ -4,6 +4,9 @@ import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { parseVerificationAction } from '../../services/verification-action.js';
 import type { MessagePageCursor, MessagePageQuery } from '../../db/types.js';
+import type { AccountListCursor } from '../../db/repo/accounts.js';
+import type { GroupListCursor } from '../../db/repo/groups.js';
+import type { AssetResourceKey, MessageResourceKey } from '../../db/repo/messages.js';
 import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseDayRange, withActiveFlag,
@@ -11,12 +14,16 @@ import {
 import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../services/export.js';
 import { sendGroupTextMessage } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
+import { presentSearchRows } from '../services/search-presentation.js';
 import {
   accountSchema,
   apiErrorSchema,
+  assetResourceKeySchema,
+  assetSchema,
   arrayEnvelopeSchema,
   groupSchema,
   messagePageSchema,
+  messageResourceKeySchema,
   messageSchema,
   openObjectSchema,
   timeBucketSchema,
@@ -91,6 +98,12 @@ const messageQueryProperties = {
     description: 'Opaque nextCursor from the preceding searchMessages response; reuse it with identical filters and order.',
   },
   order: { type: 'string' as const, enum: ['asc', 'desc'], default: 'desc', description: 'Message order; desc returns newest first.' },
+  sort: {
+    type: 'string' as const,
+    enum: ['time', 'relevance'],
+    default: 'time',
+    description: 'time preserves chronological order; relevance requires q and ranks strongest lexical matches first.',
+  },
   raw: { type: 'string' as const, enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.' },
 };
 
@@ -106,6 +119,7 @@ interface MessageListQuery {
   limit?: number;
   cursor?: string;
   order?: 'asc' | 'desc';
+  sort?: 'time' | 'relevance';
   raw?: '0' | '1';
 }
 
@@ -140,6 +154,15 @@ const onboardingIdParamsSchema = {
 interface PaginationQuery {
   limit?: number;
   offset?: number;
+}
+
+interface CursorPaginationQuery {
+  limit?: number;
+  cursor?: string;
+}
+
+interface GroupListRequestQuery extends CursorPaginationQuery {
+  accountId?: string;
 }
 
 interface UserListQuery extends PaginationQuery {
@@ -203,6 +226,19 @@ interface MessageExportQuery extends AccountGroupParams {
   limit?: number;
 }
 
+interface MessageBatchBody {
+  keys: MessageResourceKey[];
+  raw?: boolean;
+}
+
+interface UserBatchBody {
+  uids: string[];
+}
+
+interface AssetBatchBody {
+  keys: AssetResourceKey[];
+}
+
 function parsePeriod(value: string | undefined): Period {
   return value === 'weekly' || value === 'monthly' ? value : 'daily';
 }
@@ -213,7 +249,7 @@ function textField(row: Record<string, unknown>, key: string): string | undefine
 }
 
 function messageCursorFilterKey(query: MessagePageQuery): string {
-  return JSON.stringify([
+  const key: unknown[] = [
     query.accountId ?? null,
     query.groupId ?? null,
     query.senderUid ?? null,
@@ -221,7 +257,11 @@ function messageCursorFilterKey(query: MessagePageQuery): string {
     query.fromTs ?? null,
     query.toTs ?? null,
     query.order ?? 'desc',
-  ]);
+  ];
+  // Preserve compatibility with existing chronological cursors. Relevance is
+  // a distinct ordering and therefore gets a distinct filter key.
+  if (query.sort === 'relevance') key.push('relevance');
+  return JSON.stringify(key);
 }
 
 function encodeMessageCursor(cursor: MessagePageCursor | undefined, query: MessagePageQuery): string | null {
@@ -230,7 +270,11 @@ function encodeMessageCursor(cursor: MessagePageCursor | undefined, query: Messa
     .toString('base64url');
 }
 
-function decodeMessageCursor(cursor: string | undefined, expectedFilterKey: string): MessagePageCursor | undefined {
+function decodeMessageCursor(
+  cursor: string | undefined,
+  expectedFilterKey: string,
+  sort: 'time' | 'relevance',
+): MessagePageCursor | undefined {
   if (!cursor) return undefined;
   const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
   if (!isRecord(decoded)) throw new Error('invalid cursor');
@@ -246,6 +290,7 @@ function decodeMessageCursor(cursor: string | undefined, expectedFilterKey: stri
   const messageId = typeof position.messageId === 'string' ? position.messageId : '';
   const accountId = typeof position.accountId === 'string' ? position.accountId : '';
   const groupId = typeof position.groupId === 'string' ? position.groupId : '';
+  const relevance = position.relevance;
   if (
     typeof messageTime !== 'number'
     || !Number.isInteger(messageTime)
@@ -254,10 +299,91 @@ function decodeMessageCursor(cursor: string | undefined, expectedFilterKey: stri
     || !messageId
     || !accountId
     || !groupId
+    || (sort === 'relevance' && (typeof relevance !== 'number' || !Number.isFinite(relevance)))
+    || (sort === 'time' && relevance !== undefined)
   ) {
     throw new Error('invalid cursor');
   }
-  return { messageTime, messageId, accountId, groupId };
+  return {
+    messageTime, messageId, accountId, groupId,
+    ...(sort === 'relevance' ? { relevance: relevance as number } : {}),
+  };
+}
+
+interface ResourceCursorEnvelope {
+  version: 1;
+  resource: 'accounts' | 'groups';
+  filterKey: string;
+  position: Record<string, unknown>;
+}
+
+function encodeResourceCursor(
+  resource: ResourceCursorEnvelope['resource'],
+  filterKey: string,
+  position: object | undefined,
+): string | null {
+  if (!position) return null;
+  return Buffer.from(JSON.stringify({ version: 1, resource, filterKey, position }), 'utf8').toString('base64url');
+}
+
+function decodeResourceCursor(
+  rawCursor: string | undefined,
+  resource: ResourceCursorEnvelope['resource'],
+  filterKey: string,
+): Record<string, unknown> | undefined {
+  if (!rawCursor) return undefined;
+  const decoded: unknown = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8'));
+  if (
+    !isRecord(decoded)
+    || decoded.version !== 1
+    || decoded.resource !== resource
+    || decoded.filterKey !== filterKey
+    || !isRecord(decoded.position)
+  ) throw new Error('invalid cursor');
+  return decoded.position;
+}
+
+function decodeAccountCursor(rawCursor: string | undefined): AccountListCursor | undefined {
+  const position = decodeResourceCursor(rawCursor, 'accounts', 'all');
+  if (!position) return undefined;
+  if (
+    typeof position.updatedAt !== 'number'
+    || !Number.isInteger(position.updatedAt)
+    || position.updatedAt < PG_INTEGER_MIN
+    || position.updatedAt > PG_INTEGER_MAX
+    || typeof position.accountId !== 'string'
+    || !position.accountId
+  ) throw new Error('invalid cursor');
+  return { updatedAt: position.updatedAt, accountId: position.accountId };
+}
+
+function groupCursorFilterKey(accountId?: string): string {
+  return JSON.stringify([accountId ?? null]);
+}
+
+function decodeGroupCursor(rawCursor: string | undefined, accountId?: string): GroupListCursor | undefined {
+  const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId));
+  if (!position) return undefined;
+  const displayOrder = position.displayOrder;
+  if (
+    typeof position.accountId !== 'string'
+    || !position.accountId
+    || typeof position.groupId !== 'string'
+    || !position.groupId
+    || typeof position.name !== 'string'
+    || (displayOrder !== null && (
+      typeof displayOrder !== 'number'
+      || !Number.isInteger(displayOrder)
+      || displayOrder < PG_INTEGER_MIN
+      || displayOrder > PG_INTEGER_MAX
+    ))
+  ) throw new Error('invalid cursor');
+  return {
+    accountId: position.accountId,
+    groupId: position.groupId,
+    name: position.name,
+    displayOrder: displayOrder as number | null,
+  };
 }
 
 function accountGroupScopeError(accountId?: string, groupId?: string): ReturnType<typeof apiError> | undefined {
@@ -273,17 +399,19 @@ function parseMessagePageQuery(
   defaultLimit = 100,
 ): { pageQuery: MessagePageQuery; raw: boolean } {
   const order = query.order === 'asc' ? 'asc' : 'desc';
+  const sort = query.sort === 'relevance' ? 'relevance' : 'time';
   const pageQuery: MessagePageQuery = {
     accountId: query.accountId || undefined,
     groupId: query.groupId || undefined,
     senderUid: query.senderUid || undefined,
-    search: query.q || undefined,
+    search: query.q?.trim() || undefined,
     fromTs: range.fromTs,
     toTs: range.toTs,
     limit: query.limit ?? defaultLimit,
     order,
+    sort,
   };
-  pageQuery.cursor = decodeMessageCursor(query.cursor, messageCursorFilterKey(pageQuery));
+  pageQuery.cursor = decodeMessageCursor(query.cursor, messageCursorFilterKey(pageQuery), sort);
   return {
     pageQuery,
     raw: query.raw === '1',
@@ -294,12 +422,15 @@ function parseMessagePageQuery(
  * Add crawl-health fields to group rows so query clients can decide whether a
  * group is complete enough for summarization before fetching messages.
  */
-async function listGroupsWithCrawlHealth(context: ViewerContext, accountId?: string): Promise<Array<Record<string, unknown>>> {
-  const [rows, gapCounts] = await Promise.all([
-    context.db.groups.listGroups(accountId),
+async function addGroupCrawlHealth(
+  context: ViewerContext,
+  rows: Array<Record<string, unknown>>,
+  accountId?: string,
+): Promise<Array<Record<string, unknown>>> {
+  const [gapCounts, nowEpoch] = await Promise.all([
     context.db.groups.getOpenGapCounts(accountId),
+    context.db.groups.currentEpoch(),
   ]);
-  const nowEpoch = await context.db.groups.currentEpoch();
   const openGapsByGroup = new Map(gapCounts.map((gap) => [`${gap.accountId}\0${gap.groupId}`, gap.openGapCount]));
   return withActiveFlag(context, rows, nowEpoch).map((row) => {
     const aid = textField(row, 'accountId');
@@ -327,36 +458,83 @@ export function registerV1Routes(
   const db = context.db;
 
   // ── Accounts & groups ──────────────────────────────────────────────────────
-  app.get('/api/v1/accounts', {
+  app.get<{ Querystring: CursorPaginationQuery }>('/api/v1/accounts', {
     schema: {
       operationId: 'listAccounts',
       tags: ['accounts'],
       summary: 'List monitored accounts',
-      description: 'Returns account identifiers and aggregate group/message counts.',
-      querystring: { type: 'object', additionalProperties: false, properties: {} },
-      response: { 200: arrayEnvelopeSchema('accounts', accountSchema) },
+      description: 'Returns a stable keyset page of account identifiers and aggregate group/message counts. Reuse nextCursor unchanged.',
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'Maximum accounts in this page.' },
+          cursor: messageQueryProperties.cursor,
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['accounts', 'nextCursor'],
+          properties: {
+            accounts: { type: 'array', items: accountSchema },
+            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          },
+        },
+        400: errorObject,
+      },
     },
-  }, async () => ({
-    accounts: (await db.accounts.listAccounts()).map((account) => ({
-      ...account,
-      enabled: account.enabled !== 0,
-    })),
-  }));
+  }, async (request, reply) => {
+    let cursor: AccountListCursor | undefined;
+    try {
+      cursor = decodeAccountCursor(request.query.cursor);
+    } catch {
+      reply.code(400);
+      return apiError('INVALID_CURSOR', 'cursor is not a valid account-page cursor');
+    }
+    const page = await db.accounts.listAccountsPage({ limit: request.query.limit ?? 100, cursor });
+    return {
+      accounts: page.accounts.map((account) => ({ ...account, enabled: account.enabled !== 0 })),
+      nextCursor: encodeResourceCursor('accounts', 'all', page.nextCursor),
+    };
+  });
 
-  app.get<{ Querystring: Pick<UserListQuery, 'accountId'> }>('/api/v1/groups', {
+  app.get<{ Querystring: GroupListRequestQuery }>('/api/v1/groups', {
     schema: {
       operationId: 'listGroups',
       tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
-      description: 'Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
+      description: 'Returns a stable keyset page. Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
       querystring: {
         type: 'object', additionalProperties: false,
-        properties: { accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' } },
+        properties: {
+          accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' },
+          limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200, description: 'Maximum groups in this page.' },
+          cursor: messageQueryProperties.cursor,
+        },
       },
-      response: { 200: arrayEnvelopeSchema('groups', groupSchema) },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['groups', 'nextCursor'],
+          properties: {
+            groups: { type: 'array', items: groupSchema },
+            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          },
+        },
+        400: errorObject,
+      },
     },
-  }, async (request) => {
-    const { accountId } = request.query;
-    return { groups: await listGroupsWithCrawlHealth(context, accountId) };
+  }, async (request, reply) => {
+    const { accountId, limit = 200 } = request.query;
+    let cursor: GroupListCursor | undefined;
+    try {
+      cursor = decodeGroupCursor(request.query.cursor, accountId);
+    } catch {
+      reply.code(400);
+      return apiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
+    }
+    const page = await db.groups.listGroupsPage({ accountId, limit, cursor });
+    return {
+      groups: await addGroupCrawlHealth(context, page.groups, accountId),
+      nextCursor: encodeResourceCursor('groups', groupCursorFilterKey(accountId), page.nextCursor),
+    };
   });
 
   app.get<{ Params: AccountGroupParams; Querystring: PaginationQuery }>('/api/v1/accounts/:accountId/groups/:groupId/members', {
@@ -426,6 +604,38 @@ export function registerV1Routes(
     return { users, total };
   });
 
+  app.post<{ Body: UserBatchBody }>('/api/v1/users/batch', {
+    config: { apiTokenScope: 'api:read' },
+    schema: {
+      operationId: 'getUsersBatch',
+      tags: ['users'], summary: 'Fetch multiple scraped user profiles in one request',
+      description: 'Returns profiles in the requested UID order and explicitly reports UIDs without a scraped profile.',
+      body: {
+        type: 'object', additionalProperties: false, required: ['uids'],
+        properties: {
+          uids: {
+            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+            items: userIdSchema,
+            description: 'Up to 200 unique UIDs obtained from member or message responses.',
+          },
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['users', 'missingUids'],
+          properties: {
+            users: { type: 'array', items: userProfileSchema },
+            missingUids: { type: 'array', items: { type: 'string' } },
+          },
+        },
+      },
+    },
+  }, async (request) => {
+    const users = await db.users.getUserProfilesByUids(request.body.uids);
+    const found = new Set(users.map((user) => String(user.uid)));
+    return { users, missingUids: request.body.uids.filter((uid) => !found.has(uid)) };
+  });
+
   app.get<{ Params: { uid: string } }>('/api/v1/users/:uid', {
     schema: {
       operationId: 'getUserProfile',
@@ -468,6 +678,14 @@ export function registerV1Routes(
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
     }
+    if (query.sort === 'relevance' && query.q === undefined) {
+      reply.code(400);
+      return apiError('SEARCH_QUERY_REQUIRED', 'q is required when sort is relevance');
+    }
+    if (query.sort === 'relevance' && query.order === 'asc') {
+      reply.code(400);
+      return apiError('INVALID_SEARCH_ORDER', 'relevance sorting only supports descending score order');
+    }
     const scopeError = accountGroupScopeError(query.accountId, query.groupId);
     if (scopeError) {
       reply.code(400);
@@ -487,8 +705,86 @@ export function registerV1Routes(
     }
     const page = await db.messages.listMessagesPage(parsed.pageQuery);
     return {
-      messages: compactMessages(page.messages, parsed.raw),
+      messages: presentSearchRows(compactMessages(page.messages, parsed.raw), parsed.pageQuery.search),
       nextCursor: encodeMessageCursor(page.nextCursor, parsed.pageQuery),
+    };
+  });
+
+  app.post<{ Body: MessageBatchBody }>('/api/v1/messages/batch', {
+    config: { apiTokenScope: 'api:read' },
+    schema: {
+      operationId: 'getMessagesBatch',
+      tags: ['messages'], summary: 'Fetch multiple messages in one request',
+      description: 'Returns non-deleted messages in the requested key order and explicitly reports keys that were not found.',
+      body: {
+        type: 'object', additionalProperties: false, required: ['keys'],
+        properties: {
+          keys: {
+            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+            items: messageResourceKeySchema,
+            description: 'Up to 200 unique account/group/message composite keys.',
+          },
+          raw: { type: 'boolean', default: false, description: 'Include rawJson payloads when true.' },
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['messages', 'missing'],
+          properties: {
+            messages: { type: 'array', items: messageSchema },
+            missing: { type: 'array', items: messageResourceKeySchema },
+          },
+        },
+      },
+    },
+  }, async (request) => {
+    const messages = await db.messages.getMessagesByKeys(request.body.keys);
+    const found = new Set(messages.map((message) => (
+      `${String(message.accountId)}\0${String(message.groupId)}\0${String(message.messageId)}`
+    )));
+    return {
+      messages: compactMessages(messages, request.body.raw === true),
+      missing: request.body.keys.filter((key) => !found.has(`${key.accountId}\0${key.groupId}\0${key.messageId}`)),
+    };
+  });
+
+  app.post<{ Body: AssetBatchBody }>('/api/v1/assets/batch', {
+    config: { apiTokenScope: 'api:read' },
+    schema: {
+      operationId: 'getAssetsBatch',
+      tags: ['messages'], summary: 'Fetch multiple attachment metadata records in one request',
+      description: 'Returns attachment metadata in request order. Asset keys are message-scoped and must include assetType.',
+      body: {
+        type: 'object', additionalProperties: false, required: ['keys'],
+        properties: {
+          keys: {
+            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+            items: assetResourceKeySchema,
+            description: 'Up to 200 unique attachment composite keys returned by message operations.',
+          },
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['assets', 'missing'],
+          properties: {
+            assets: { type: 'array', items: assetSchema },
+            missing: { type: 'array', items: assetResourceKeySchema },
+          },
+        },
+      },
+    },
+  }, async (request) => {
+    const assets = await db.messages.getAssetsByKeys(request.body.keys);
+    const found = new Set(assets.map((asset) => (
+      `${String(asset.accountId)}\0${String(asset.groupId)}\0${String(asset.messageId)}`
+      + `\0${String(asset.assetType)}\0${String(asset.assetKey)}`
+    )));
+    return {
+      assets,
+      missing: request.body.keys.filter((key) => !found.has(
+        `${key.accountId}\0${key.groupId}\0${key.messageId}\0${key.assetType}\0${key.assetKey}`,
+      )),
     };
   });
 

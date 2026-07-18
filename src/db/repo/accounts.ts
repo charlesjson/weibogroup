@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, lt, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
@@ -25,6 +25,16 @@ export interface AccountListItem {
   enabled: number;
   groupCount: number;
   messageCount: number;
+}
+
+export interface AccountListCursor {
+  updatedAt: number;
+  accountId: string;
+}
+
+export interface AccountListPage {
+  accounts: AccountListItem[];
+  nextCursor?: AccountListCursor;
 }
 
 export class AccountsRepo {
@@ -173,6 +183,69 @@ export class AccountsRepo {
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
       .execute();
+  }
+
+  /** Keyset-paginated management/query listing, ordered like listAccounts(). */
+  async listAccountsPage(options: { limit: number; cursor?: AccountListCursor }): Promise<AccountListPage> {
+    const limit = Math.max(1, Math.floor(options.limit));
+    const groupCounts = this.db
+      .select({
+        accountId: groups.accountId,
+        count: sql<number>`count(*)::int`.as('group_count'),
+      })
+      .from(groups)
+      .groupBy(groups.accountId)
+      .as('account_group_counts_page');
+    const messageCounts = this.db
+      .select({
+        accountId: messages.accountId,
+        count: sql<number>`count(*)::int`.as('message_count'),
+      })
+      .from(messages)
+      .where(eq(messages.isDeleted, 0))
+      .groupBy(messages.accountId)
+      .as('account_message_counts_page');
+    const cursorWhere = options.cursor
+      ? or(
+        lt(accounts.updatedAt, options.cursor.updatedAt),
+        and(
+          eq(accounts.updatedAt, options.cursor.updatedAt),
+          gt(accounts.accountId, options.cursor.accountId),
+        ),
+      )
+      : undefined;
+    const rows = await this.db
+      .select({
+        accountId: accounts.accountId,
+        configId: accounts.configId,
+        label: accounts.label,
+        profileDir: accounts.profileDir,
+        uid: accounts.uid,
+        screenName: accounts.screenName,
+        avatarUrl: accounts.avatarUrl,
+        enabled: accounts.enabled,
+        groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
+        messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
+        updatedAt: accounts.updatedAt,
+      })
+      .from(accounts)
+      .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
+      .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
+      .where(cursorWhere)
+      .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
+      .limit(limit + 1)
+      .execute();
+    const pageRows = rows.slice(0, limit);
+    const hasMore = rows.length > limit;
+    return {
+      accounts: pageRows.map(({ updatedAt: _updatedAt, ...account }) => account),
+      nextCursor: hasMore && pageRows.length > 0
+        ? {
+          updatedAt: Number(pageRows.at(-1)!.updatedAt),
+          accountId: pageRows.at(-1)!.accountId,
+        }
+        : undefined,
+    };
   }
 
   /**

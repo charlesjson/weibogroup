@@ -113,6 +113,9 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!paths.includes('/api/v1/crawl-status'), 'crawler status is admin-gated, not public v1');
     assert.ok(paths.includes('/api/v1/messages/timeline'), 'v1 message timeline documented');
     assert.ok(paths.includes('/api/v1/users'), 'v1 users documented');
+    assert.ok(paths.includes('/api/v1/messages/batch'), 'v1 message batch documented');
+    assert.ok(paths.includes('/api/v1/users/batch'), 'v1 user batch documented');
+    assert.ok(paths.includes('/api/v1/assets/batch'), 'v1 asset batch documented');
     assert.ok(!paths.includes('/api/v1/messages/search'), 'v1 message search alias removed');
     assert.ok(!paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender-message alias removed');
     assert.ok(!paths.includes('/api/v1/analytics/timeseries'), 'v1 analytics timeseries alias removed');
@@ -190,13 +193,13 @@ describe('viewer API + OpenAPI', () => {
         || isRecord(response.content?.['application/json']?.example),
     )), 'all AI error responses include a machine-readable example');
 
-    assert.deepEqual(spec.paths['/api/v1/accounts']?.get?.parameters ?? [], []);
     assert.deepEqual(spec.paths['/api/v1/analytics/stats']?.get?.parameters ?? [], []);
 
     const parameterDefault = (operation: Operation | undefined, name: string): unknown => (
       operation?.parameters?.find((parameter) => parameter.name === name)?.schema?.default
     );
     assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'order'), 'desc');
+    assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'sort'), 'time');
     assert.equal(parameterDefault(spec.paths['/api/v1/messages']?.get, 'raw'), '0');
     assert.equal(parameterDefault(spec.paths['/api/v1/messages/timeline']?.get, 'period'), 'daily');
 
@@ -229,11 +232,12 @@ describe('viewer API + OpenAPI', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().accounts));
+    assert.ok('nextCursor' in res.json());
   });
 
   test('unexpected API failures return a stable error without leaking internals', async () => {
-    const listAccounts = db.accounts.listAccounts.bind(db.accounts);
-    db.accounts.listAccounts = async () => {
+    const listAccountsPage = db.accounts.listAccountsPage.bind(db.accounts);
+    db.accounts.listAccountsPage = async () => {
       throw new Error('sensitive SQL query and connection details');
     };
     try {
@@ -245,7 +249,7 @@ describe('viewer API + OpenAPI', () => {
       });
       assert.doesNotMatch(response.body, /sensitive|SQL|connection/i);
     } finally {
-      db.accounts.listAccounts = listAccounts;
+      db.accounts.listAccountsPage = listAccountsPage;
     }
   });
 
@@ -334,6 +338,7 @@ describe('viewer API + OpenAPI', () => {
     registerApiTokenAuthHook(requiredApp, { db, required: true });
     requiredApp.get('/api/v1/probe', async () => ({ ok: true }));
     requiredApp.post('/api/v1/probe', async () => ({ ok: true }));
+    requiredApp.post('/api/v1/probe-read', { config: { apiTokenScope: 'api:read' } }, async () => ({ ok: true }));
     await requiredApp.ready();
     try {
       const missing = await requiredApp.inject({ method: 'GET', url: '/api/v1/probe' });
@@ -353,6 +358,18 @@ describe('viewer API + OpenAPI', () => {
       });
       assert.equal(expired.statusCode, 401);
       assert.equal(expired.json().code, 'API_TOKEN_EXPIRED');
+
+      const readSecret = generateApiToken();
+      await db.apiTokens.create({
+        name: 'Read batch token',
+        tokenHash: hashApiToken(readSecret),
+        prefix: apiTokenPrefix(readSecret),
+        scopes: ['api:read'],
+      });
+      const readPost = await requiredApp.inject({
+        method: 'POST', url: '/api/v1/probe-read', headers: { authorization: `Bearer ${readSecret}` },
+      });
+      assert.equal(readPost.statusCode, 200);
 
       const writeSecret = generateApiToken();
       await db.apiTokens.create({
@@ -393,6 +410,122 @@ describe('viewer API + OpenAPI', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/messages?from=2026-01-01&to=2026-01-31&senderUid=u1' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().messages));
+  });
+
+  test('account and group listings use opaque keyset cursors without duplicates', async () => {
+    const accountId = 'api-page-account';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({ accountId: 'api-page-account-2', profileDir: '/tmp/api-page-account-2' });
+    for (const [groupId, name] of [['page-a', 'Page A'], ['page-b', 'Page B'], ['page-c', 'Page C']] as const) {
+      await db.groups.upsertGroup(accountId, groupId, name);
+    }
+
+    const seenGroups: string[] = [];
+    let groupCursor: string | null = null;
+    do {
+      const params = new URLSearchParams({ accountId, limit: '1' });
+      if (groupCursor) params.set('cursor', groupCursor);
+      const response = await app.inject({ method: 'GET', url: `/api/v1/groups?${params}` });
+      assert.equal(response.statusCode, 200);
+      seenGroups.push(...response.json().groups.map((group: Record<string, unknown>) => String(group.groupId)));
+      groupCursor = response.json().nextCursor;
+    } while (groupCursor);
+    assert.deepEqual(seenGroups, ['page-a', 'page-b', 'page-c']);
+
+    const firstAccounts = await app.inject({ method: 'GET', url: '/api/v1/accounts?limit=1' });
+    assert.equal(firstAccounts.statusCode, 200);
+    assert.equal(firstAccounts.json().accounts.length, 1);
+    assert.equal(typeof firstAccounts.json().nextCursor, 'string');
+    const invalid = await app.inject({ method: 'GET', url: '/api/v1/accounts?cursor=not-a-cursor' });
+    assert.equal(invalid.statusCode, 400);
+    assert.equal(invalid.json().code, 'INVALID_CURSOR');
+  });
+
+  test('message search returns relevance, snippet and structured highlights with a stable cursor', async () => {
+    const accountId = 'api-ranked-search-account';
+    const groupId = 'api-ranked-search-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Ranked Search Group');
+    for (const [messageId, content] of [
+      ['rank-1', 'prefix incident report suffix'],
+      ['rank-2', 'another incident report for testing'],
+    ] as const) {
+      await db.messages.upsertMessage({
+        accountId, groupId, messageId, messageTime: 100, senderUid: 'rank-user', content, rawJson: {},
+      });
+    }
+
+    const query = new URLSearchParams({ accountId, groupId, q: 'incident report', sort: 'relevance', limit: '1' });
+    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.json().messages.length, 1);
+    const match = first.json().messages[0].search;
+    assert.equal(typeof match.score, 'number');
+    assert.match(match.snippet, /incident report/);
+    assert.ok(match.highlights.some((highlight: Record<string, unknown>) => (
+      highlight.field === 'content' && highlight.matchedText === 'incident'
+    )));
+    assert.equal(typeof first.json().nextCursor, 'string');
+
+    query.set('cursor', first.json().nextCursor);
+    const second = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(second.statusCode, 200);
+    assert.equal(second.json().messages.length, 1);
+    assert.notEqual(second.json().messages[0].messageId, first.json().messages[0].messageId);
+    assert.equal(second.json().nextCursor, null);
+
+    const missingQuery = await app.inject({ method: 'GET', url: '/api/v1/messages?sort=relevance' });
+    assert.equal(missingQuery.statusCode, 400);
+    assert.equal(missingQuery.json().code, 'SEARCH_QUERY_REQUIRED');
+  });
+
+  test('batch read endpoints report found and missing messages, users and assets', async () => {
+    const accountId = 'api-batch-account';
+    const groupId = 'api-batch-group';
+    const messageId = 'api-batch-message';
+    const uid = 'api-batch-user';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Batch Group');
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId, messageTime: 100, senderUid: uid, content: 'batch content', rawJson: { private: false },
+    });
+    await db.messages.upsertAsset({
+      accountId, groupId, messageId, assetType: 'image', assetKey: 'asset-1', url: 'https://example.invalid/a.png',
+    });
+    await db.users.upsertUserProfile({ uid, screenName: 'Batch User' });
+
+    const messageBatch = await app.inject({
+      method: 'POST', url: '/api/v1/messages/batch',
+      payload: {
+        keys: [
+          { accountId, groupId, messageId },
+          { accountId, groupId, messageId: 'missing-message' },
+        ],
+      },
+    });
+    assert.equal(messageBatch.statusCode, 200);
+    assert.deepEqual(messageBatch.json().messages.map((message: Record<string, unknown>) => message.messageId), [messageId]);
+    assert.deepEqual(messageBatch.json().missing.map((key: Record<string, unknown>) => key.messageId), ['missing-message']);
+
+    const userBatch = await app.inject({
+      method: 'POST', url: '/api/v1/users/batch', payload: { uids: [uid, 'missing-user'] },
+    });
+    assert.equal(userBatch.statusCode, 200);
+    assert.deepEqual(userBatch.json().users.map((user: Record<string, unknown>) => user.uid), [uid]);
+    assert.deepEqual(userBatch.json().missingUids, ['missing-user']);
+
+    const assetBatch = await app.inject({
+      method: 'POST', url: '/api/v1/assets/batch',
+      payload: {
+        keys: [
+          { accountId, groupId, messageId, assetType: 'image', assetKey: 'asset-1' },
+          { accountId, groupId, messageId, assetType: 'image', assetKey: 'missing-asset' },
+        ],
+      },
+    });
+    assert.equal(assetBatch.statusCode, 200);
+    assert.deepEqual(assetBatch.json().assets.map((asset: Record<string, unknown>) => asset.assetKey), ['asset-1']);
+    assert.deepEqual(assetBatch.json().missing.map((key: Record<string, unknown>) => key.assetKey), ['missing-asset']);
   });
 
   test('message cursor includes the full unique ordering key across accounts and groups', async () => {

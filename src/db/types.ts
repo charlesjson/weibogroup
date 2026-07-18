@@ -143,6 +143,8 @@ export interface MessagePageCursor {
   messageId: string;
   accountId: string;
   groupId: string;
+  /** Present only for relevance-sorted search pages. */
+  relevance?: number;
 }
 
 export interface MessagePageQuery extends MessageQuery {
@@ -150,6 +152,8 @@ export interface MessagePageQuery extends MessageQuery {
   cursor?: MessagePageCursor;
   /** Sort order for the returned page; defaults to newest-first at the route layer. */
   order?: 'asc' | 'desc';
+  /** Chronological by default; relevance requires a non-blank search query. */
+  sort?: 'time' | 'relevance';
 }
 
 export interface MessagePage {

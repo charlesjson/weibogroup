@@ -3,12 +3,29 @@ import { fetchJson } from '../utils/api';
 import type { Account, AdminStats, Group, UserProfile } from '../types';
 
 export async function listAccounts(): Promise<Account[]> {
-  return (await fetchJson<{ accounts: Account[] }>('/api/v1/accounts')).accounts ?? [];
+  const accounts: Account[] = [];
+  let cursor: string | null = null;
+  do {
+    const params = new URLSearchParams({ limit: '500' });
+    if (cursor) params.set('cursor', cursor);
+    const page = await fetchJson<{ accounts?: Account[]; nextCursor?: string | null }>(`/api/v1/accounts?${params}`);
+    accounts.push(...(page.accounts ?? []));
+    cursor = page.nextCursor ?? null;
+  } while (cursor);
+  return accounts;
 }
 
 export async function listAccountGroups(accountId: string): Promise<Group[]> {
-  const params = new URLSearchParams({ accountId });
-  return (await fetchJson<{ groups: Group[] }>(`/api/v1/groups?${params}`)).groups ?? [];
+  const groups: Group[] = [];
+  let cursor: string | null = null;
+  do {
+    const params = new URLSearchParams({ accountId, limit: '1000' });
+    if (cursor) params.set('cursor', cursor);
+    const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(`/api/v1/groups?${params}`);
+    groups.push(...(page.groups ?? []));
+    cursor = page.nextCursor ?? null;
+  } while (cursor);
+  return groups;
 }
 
 export async function getAdminStats(): Promise<AdminStats> {

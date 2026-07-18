@@ -28,6 +28,7 @@ import type {
 import {
   escapeLikePattern,
   hydrateMessageRows,
+  messageKey,
   messageIdOrderExpr,
   messageTimeOrderExpr,
   parseSearchQuery,
@@ -72,6 +73,17 @@ export interface ExportMessageRow {
   senderName: string | null;
   content: string | null;
   messageKind: string;
+}
+
+export interface MessageResourceKey {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+}
+
+export interface AssetResourceKey extends MessageResourceKey {
+  assetType: string;
+  assetKey: string;
 }
 
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
@@ -353,6 +365,43 @@ export class MessagesRepo {
     return conditions;
   }
 
+  /**
+   * Deterministic lexical relevance score. Exact substring matches dominate,
+   * while pg_trgm similarity provides useful ordering for longer phrases and
+   * spelling variants. The exact filters above remain authoritative: ranking
+   * never broadens the result set or changes filter semantics.
+   */
+  private messageSearchScore(rawSearch: string): SQL<number> {
+    const parsed = parseSearchQuery(rawSearch);
+    const parts: SQL[] = [];
+    for (const term of parsed.textTerms) {
+      const pattern = `%${escapeLikePattern(term)}%`;
+      parts.push(sql`(
+        CASE WHEN coalesce(${messages.content}, '') LIKE ${pattern} ESCAPE '\\' THEN 3.0 ELSE 0.0 END
+        + CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
+        + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.0 ELSE 0.0 END
+        + greatest(
+            similarity(coalesce(${messages.content}, ''), ${term}),
+            similarity(coalesce(${messages.senderName}, ''), ${term}),
+            similarity(coalesce(${messages.senderUid}, ''), ${term})
+          )
+      )`);
+    }
+    for (const term of parsed.senderTerms) {
+      const pattern = `%${escapeLikePattern(term)}%`;
+      parts.push(sql`(
+        CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 2.0 ELSE 0.0 END
+        + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
+        + greatest(
+            similarity(coalesce(${messages.senderName}, ''), ${term}),
+            similarity(coalesce(${messages.senderUid}, ''), ${term})
+          )
+      )`);
+    }
+    if (parts.length === 0) return sql<number>`0::double precision`;
+    return sql<number>`round((${sql.join(parts, sql` + `)})::numeric, 6)::double precision`;
+  }
+
   async newestMessageId(accountId: string, groupId: string): Promise<string | undefined> {
     const rows = await this.db
       .select({ messageId: messages.messageId })
@@ -388,7 +437,9 @@ export class MessagesRepo {
   async listMessagesPage(query: MessagePageQuery): Promise<MessagePage> {
     const limit = Math.max(1, query.limit);
     const order = query.order === 'asc' ? 'asc' : 'desc';
+    const sort = query.sort === 'relevance' ? 'relevance' : 'time';
     const conditions = this.buildMessageConditions(query);
+    const searchScore = query.search?.trim() ? this.messageSearchScore(query.search) : undefined;
     if (query.cursor) {
       const t = query.cursor.messageTime;
       const mid = query.cursor.messageId;
@@ -403,10 +454,37 @@ export class MessagesRepo {
       const cursorKey = sql`(
         ${t}, ${messageIdOrderExpr(mid)}, ${mid}, ${accountId}, ${groupId}
       )`;
-      conditions.push(order === 'desc' ? sql`${rowKey} < ${cursorKey}` : sql`${rowKey} > ${cursorKey}`);
+      if (sort === 'relevance') {
+        if (searchScore === undefined || query.cursor.relevance === undefined) {
+          throw new Error('relevance cursor requires a search score');
+        }
+        const relevanceRowKey = sql`(
+          ${searchScore}, ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId},
+          ${messages.accountId}, ${messages.groupId}
+        )`;
+        const relevanceCursorKey = sql`(
+          ${query.cursor.relevance}, ${t}, ${messageIdOrderExpr(mid)}, ${mid}, ${accountId}, ${groupId}
+        )`;
+        conditions.push(sql`${relevanceRowKey} < ${relevanceCursorKey}`);
+      } else {
+        conditions.push(order === 'desc' ? sql`${rowKey} < ${cursorKey}` : sql`${rowKey} > ${cursorKey}`);
+      }
     }
 
-    const rows = await queryMessages(this.db, and(...conditions)!, order === 'desc', limit + 1);
+    const relevanceOrder: SQL[] | undefined = sort === 'relevance' && searchScore
+      ? [
+        sql`${searchScore} DESC`,
+        desc(messageTimeOrderExpr),
+        sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+        desc(messages.messageId),
+        desc(messages.accountId),
+        desc(messages.groupId),
+      ]
+      : undefined;
+    const rows = await queryMessages(this.db, and(...conditions)!, order === 'desc', limit + 1, {
+      searchScore,
+      orderBy: relevanceOrder,
+    });
     const pageRows = rows.slice(0, limit);
     const nextRow = rows.length > limit ? pageRows.at(-1) : undefined;
     return {
@@ -417,9 +495,69 @@ export class MessagesRepo {
           messageId: String(nextRow.messageId),
           accountId: String(nextRow.accountId),
           groupId: String(nextRow.groupId),
+          ...(sort === 'relevance' ? { relevance: Number(nextRow._searchScore ?? 0) } : {}),
         }
         : undefined,
     };
+  }
+
+  /** Read a bounded set of messages in the caller's order without N+1 queries. */
+  async getMessagesByKeys(keys: MessageResourceKey[]): Promise<Array<Record<string, unknown>>> {
+    if (keys.length === 0) return [];
+    const tuples = sql.join(
+      keys.map((key) => sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`),
+      sql`, `,
+    );
+    const rows = await queryMessages(
+      this.db,
+      and(
+        eq(messages.isDeleted, 0),
+        sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) IN (${tuples})`,
+      )!,
+      true,
+      keys.length,
+    );
+    const hydrated = await hydrateMessageRows(this.db, rows);
+    const byKey = new Map(hydrated.map((row) => [messageKey(row), row]));
+    return keys.flatMap((key) => {
+      const row = byKey.get(`${key.accountId}\0${key.groupId}\0${key.messageId}`);
+      return row ? [row] : [];
+    });
+  }
+
+  /** Read a bounded set of assets in one query, preserving the caller's order. */
+  async getAssetsByKeys(keys: AssetResourceKey[]): Promise<Array<Record<string, unknown>>> {
+    if (keys.length === 0) return [];
+    const tuples = sql.join(
+      keys.map((key) => sql`(
+        ${key.accountId}, ${key.groupId}, ${key.messageId}, ${key.assetType}, ${key.assetKey}
+      )`),
+      sql`, `,
+    );
+    const rows = await this.db
+      .select({
+        accountId: messageAssets.accountId,
+        groupId: messageAssets.groupId,
+        messageId: messageAssets.messageId,
+        assetType: messageAssets.assetType,
+        assetKey: messageAssets.assetKey,
+        url: messageAssets.url,
+        title: messageAssets.title,
+      })
+      .from(messageAssets)
+      .where(sql`(
+        ${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId},
+        ${messageAssets.assetType}, ${messageAssets.assetKey}
+      ) IN (${tuples})`)
+      .execute();
+    const byKey = new Map(rows.map((row) => [
+      `${row.accountId}\0${row.groupId}\0${row.messageId}\0${row.assetType}\0${row.assetKey}`,
+      row,
+    ]));
+    return keys.flatMap((key) => {
+      const row = byKey.get(`${key.accountId}\0${key.groupId}\0${key.messageId}\0${key.assetType}\0${key.assetKey}`);
+      return row ? [row] : [];
+    });
   }
 
   async messageContext(query: MessageContextQuery): Promise<Array<Record<string, unknown>>> {
