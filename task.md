@@ -2053,16 +2053,16 @@ operator-provided AI Token against both REST and MCP.
 ## Verification
 
 - [x] `npm run typecheck`
-- [x] `npm test` — 536 passed
+- [x] `npm test` — 537 passed
 - [x] `npm run test:frontend` — 54 passed
 - [x] `npm run build`
 - [x] MCP focused tests — 16 passed, including stdio success/error smoke
 - [x] Generated production OpenAPI compiles to 17 MCP tools
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
-- [x] PostgreSQL retains 246,777 messages; pgvector 0.8.5 and audit/embedding
+- [x] PostgreSQL retains 246,779 messages; pgvector 0.8.5 and audit/embedding
   tables are present; public migration journal contains 32 applied migrations
-- [x] Supplied Token remains active after the final HEAD deployment: 13 audited
-  calls total, with 12 successful calls and one intentional `INVALID_DATE` 400
+- [x] Supplied Token remains active after the final HEAD deployment: 20 audited
+  calls total, with 18 successful calls and two intentional `INVALID_DATE` 400s
   used to verify MCP error-code preservation and upstream-detail sanitization.
   REST batch and MCP data calls succeed; hybrid mode explicitly reports lexical
   fallback because the embedding provider is currently disabled.
