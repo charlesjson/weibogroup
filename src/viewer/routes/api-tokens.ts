@@ -1,0 +1,125 @@
+import type { FastifyInstance } from 'fastify';
+import {
+  API_TOKEN_SCOPES,
+  apiTokenPrefix,
+  generateApiToken,
+  hashApiToken,
+  type ApiTokenScope,
+} from '../../api-token.js';
+import type { ViewerContext } from '../context.js';
+import { apiErrorSchema } from './v1-schemas.js';
+
+interface CreateApiTokenBody {
+  name: string;
+  scopes: ApiTokenScope[];
+  expiresAt?: number;
+}
+
+interface ApiTokenIdParams {
+  id: string;
+}
+
+const tokenRecordSchema = {
+  type: 'object', additionalProperties: false,
+  required: ['id', 'name', 'prefix', 'scopes', 'status', 'expiresAt', 'lastUsedAt', 'revokedAt', 'createdAt'],
+  properties: {
+    id: { type: 'integer' },
+    name: { type: 'string' },
+    prefix: { type: 'string' },
+    scopes: { type: 'array', items: { type: 'string', enum: API_TOKEN_SCOPES } },
+    status: { type: 'string', enum: ['active', 'expired', 'revoked'] },
+    expiresAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    lastUsedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    revokedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    createdAt: { type: 'integer' },
+  },
+} as const;
+
+const idParamsSchema = {
+  type: 'object', additionalProperties: false, required: ['id'],
+  properties: { id: { type: 'string', pattern: '^[1-9]\\d*$' } },
+} as const;
+
+function parseTokenId(value: string): number | undefined {
+  if (!/^[1-9]\d*$/.test(value)) return undefined;
+  const id = Number.parseInt(value, 10);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+export function registerApiTokenRoutes(app: FastifyInstance, context: ViewerContext): void {
+  app.post<{ Body: CreateApiTokenBody }>('/api/admin/api-tokens', {
+    schema: {
+      hide: true,
+      body: {
+        type: 'object', additionalProperties: false, required: ['name', 'scopes'],
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 100 },
+          scopes: {
+            type: 'array', minItems: 1, uniqueItems: true,
+            items: { type: 'string', enum: API_TOKEN_SCOPES },
+          },
+          expiresAt: {
+            type: 'integer', minimum: 1, maximum: 2_147_483_647,
+            description: 'Optional expiration as Unix epoch seconds (not milliseconds)',
+          },
+        },
+      },
+      response: {
+        201: {
+          type: 'object', additionalProperties: false, required: ['token', 'record'],
+          properties: { token: { type: 'string' }, record: tokenRecordSchema },
+        },
+        400: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const name = request.body.name.trim();
+    if (!name) {
+      return reply.code(400).send({ code: 'INVALID_TOKEN_NAME', error: 'name must not be blank' });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    if (request.body.expiresAt !== undefined && request.body.expiresAt <= now) {
+      return reply.code(400).send({ code: 'INVALID_TOKEN_EXPIRY', error: 'expiresAt must be in the future' });
+    }
+
+    const token = generateApiToken();
+    const record = await context.db.apiTokens.create({
+      name,
+      tokenHash: hashApiToken(token),
+      prefix: apiTokenPrefix(token),
+      scopes: request.body.scopes,
+      expiresAt: request.body.expiresAt,
+    });
+    return reply.code(201).send({ token, record });
+  });
+
+  app.get('/api/admin/api-tokens', {
+    schema: {
+      hide: true,
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['tokens'],
+          properties: { tokens: { type: 'array', items: tokenRecordSchema } },
+        },
+      },
+    },
+  }, async () => ({ tokens: await context.db.apiTokens.list() }));
+
+  app.post<{ Params: ApiTokenIdParams }>('/api/admin/api-tokens/:id/revoke', {
+    schema: { hide: true, params: idParamsSchema, response: { 200: tokenRecordSchema, 404: apiErrorSchema } },
+  }, async (request, reply) => {
+    const id = parseTokenId(request.params.id);
+    const token = id === undefined ? undefined : await context.db.apiTokens.revoke(id);
+    if (!token) return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
+    return token;
+  });
+
+  app.delete<{ Params: ApiTokenIdParams }>('/api/admin/api-tokens/:id', {
+    schema: { hide: true, params: idParamsSchema, response: { 404: apiErrorSchema } },
+  }, async (request, reply) => {
+    const id = parseTokenId(request.params.id);
+    const destroyed = id !== undefined && await context.db.apiTokens.destroy(id);
+    if (!destroyed) return reply.code(404).send({ code: 'API_TOKEN_NOT_FOUND', error: 'API token not found' });
+    return reply.code(204).send();
+  });
+}

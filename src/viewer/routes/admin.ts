@@ -1,17 +1,53 @@
 import type { FastifyInstance } from 'fastify';
 import { rootLogger } from '../../logger.js';
-import { parseSafeInt, dayStartEpoch, dayEndEpoch } from '../services/common.js';
+import { parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
-import { buildMessageExport, exportFilenameBase, type ExportFormat } from '../services/export.js';
-import { buildWordCloud } from '../../services/wordcloud.js';
+import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../services/export.js';
+import { buildWordCloudResult } from '../../services/wordcloud.js';
 import type { ViewerContext } from '../context.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
-const accountIdParam = { type: 'string' as const };
+const accountIdParam = { type: 'string' as const, minLength: 1 };
 const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
 const TIME_SERIES_PERIODS = ['daily', 'weekly', 'monthly'] as const;
 type TimeSeriesPeriod = (typeof TIME_SERIES_PERIODS)[number];
+
+interface AdminStatsScopeQuery {
+  accountId?: string;
+  groupId?: string;
+}
+
+interface AdminTimeSeriesQuery extends AdminStatsScopeQuery {
+  period?: TimeSeriesPeriod;
+}
+
+interface AdminKeywordStatsQuery extends AdminTimeSeriesQuery {
+  keyword: string;
+}
+
+interface AdminWordCloudQuery extends AdminStatsScopeQuery {
+  senderUid?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+}
+
+interface AdminExportQuery {
+  accountId: string;
+  groupId: string;
+  from?: string;
+  to?: string;
+  format?: ExportFormat;
+  limit?: number;
+}
+
+interface AdminHistoryJobsQuery {
+  accountId?: string;
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
 
 function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
   return TIME_SERIES_PERIODS.find((period: TimeSeriesPeriod) => period === value) ?? 'daily';
@@ -19,121 +55,144 @@ function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Stats
-  app.get('/api/admin/stats', async () => context.db.messages.getAdminStats());
+  app.get('/api/admin/stats', {
+    schema: { querystring: { type: 'object', additionalProperties: false } },
+  }, async () => context.db.messages.getAdminStats());
 
-  app.get('/api/admin/stats/users', {
+  app.get<{ Querystring: AdminStatsScopeQuery }>('/api/admin/stats/users', {
     schema: {
       querystring: {
-        type: 'object',
-        properties: { accountId: { type: 'string' }, groupId: { type: 'string' } },
+        type: 'object', additionalProperties: false,
+        properties: { accountId: accountIdQS, groupId: groupIdQS },
       },
     },
-  }, async (request) => {
-    const { accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+  }, async (request, reply) => {
+    const { accountId, groupId } = request.query;
+    if (groupId && !accountId) {
+      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
+    }
     if (!accountId) return { users: [] };
-    return { users: await context.db.messages.getUserMessageStats(accountId, groupId || undefined) };
+    return { users: await context.db.messages.getUserMessageStats(accountId, groupId) };
   });
 
-  app.get('/api/admin/stats/timeseries', {
+  app.get<{ Querystring: AdminTimeSeriesQuery }>('/api/admin/stats/timeseries', {
     schema: {
       querystring: {
-        type: 'object',
+        type: 'object', additionalProperties: false,
         properties: {
           period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
-          accountId: { type: 'string' }, groupId: { type: 'string' },
+          accountId: accountIdQS, groupId: groupIdQS,
         },
       },
     },
-  }, async (request) => {
-    const { period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+  }, async (request, reply) => {
+    const { period = 'daily', accountId, groupId } = request.query;
+    if (groupId && !accountId) {
+      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
+    }
     const p: TimeSeriesPeriod = timeSeriesPeriod(period);
-    return { buckets: await context.db.messages.getMessageTimeSeries(p, accountId, groupId) };
+    return { buckets: await context.db.messages.getMessageTimeSeries(
+      p, accountId, groupId, { timezone: context.config.timezone },
+    ) };
   });
 
-  app.get('/api/admin/stats/keyword', {
+  app.get<{ Querystring: AdminKeywordStatsQuery }>('/api/admin/stats/keyword', {
     schema: {
       querystring: {
-        type: 'object', required: ['keyword'],
+        type: 'object', additionalProperties: false, required: ['keyword'],
         properties: {
           keyword: { type: 'string', minLength: 1 },
           period: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
-          accountId: { type: 'string' }, groupId: { type: 'string' },
+          accountId: accountIdQS, groupId: groupIdQS,
         },
       },
     },
-  }, async (request) => {
-    const { keyword, period = 'daily', accountId, groupId } = (request.query || {}) as Record<string, string | undefined>;
+  }, async (request, reply) => {
+    const { keyword, period = 'daily', accountId, groupId } = request.query;
+    if (groupId && !accountId) {
+      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
+    }
+    const normalizedKeyword = keyword?.trim() ?? '';
+    if (!normalizedKeyword) {
+      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword must not be blank' });
+    }
     const p: TimeSeriesPeriod = timeSeriesPeriod(period);
-    return { buckets: await context.db.keywords.getKeywordTimeSeries(keyword!.trim(), p, accountId, groupId) };
+    return { buckets: await context.db.keywords.getKeywordTimeSeries(
+      normalizedKeyword, p, accountId, groupId, context.config.timezone,
+    ) };
   });
 
-  app.get('/api/admin/stats/wordcloud', {
+  app.get<{ Querystring: AdminWordCloudQuery }>('/api/admin/stats/wordcloud', {
     schema: {
       querystring: {
-        type: 'object',
+        type: 'object', additionalProperties: false,
         properties: {
-          accountId: { type: 'string' }, groupId: { type: 'string' }, senderUid: { type: 'string' },
+          accountId: accountIdQS, groupId: groupIdQS,
+          senderUid: { type: 'string', minLength: 1 },
           from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          limit: { type: 'string', pattern: '^\\d+$' },
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
         },
       },
     },
-  }, async (request) => {
-    const { accountId, groupId, senderUid, from, to, limit } = (request.query || {}) as Record<string, string | undefined>;
-    const fromTs = dayStartEpoch(from, context.config.timezone);
-    const toTs = dayEndEpoch(to, context.config.timezone);
-    return {
-      words: await buildWordCloud(context.db, {
-        accountId, groupId, senderUid: senderUid || undefined, fromTs, toTs,
-        limit: limit ? Number(limit) : 100,
-      }),
-    };
+  }, async (request, reply) => {
+    const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
+    if (groupId && !accountId) {
+      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
+    }
+    const range = parseDayRange(from, to, context.config.timezone);
+    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    return buildWordCloudResult(context.db, {
+      accountId, groupId, senderUid,
+      fromTs: range.fromTs, toTs: range.toTs,
+      limit,
+    });
   });
 
   // Export
-  app.get('/api/admin/export', {
+  app.get<{ Querystring: AdminExportQuery }>('/api/admin/export', {
     schema: {
       querystring: {
-        type: 'object', required: ['accountId', 'groupId'],
+        type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
         properties: {
           accountId: accountIdQS, groupId: groupIdQS,
           from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
           format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
+          limit: { type: 'integer', minimum: 1, maximum: 100000 },
         },
       },
     },
   }, async (request, reply) => {
-    const { accountId, groupId, from, to, format = 'csv' } = (request.query || {}) as Record<string, string | undefined>;
-    const rows = await context.db.messages.exportMessages({
-      accountId: accountId!, groupId: groupId!, from: dayStartEpoch(from, context.config.timezone), to: dayEndEpoch(to, context.config.timezone),
+    const { accountId, groupId, from, to, format = 'csv', limit } = request.query;
+    const range = parseDayRange(from, to, context.config.timezone);
+    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    const exported = await context.db.messages.exportMessagesResult({
+      accountId, groupId, from: range.fromTs, to: range.toTs, limit,
     });
-    rootLogger.info({ accountId, groupId, from, to, format, rows: rows.length }, 'export');
+    rootLogger.info({ accountId, groupId, from, to, format, rows: exported.rows.length }, 'export');
 
-    const artifact = buildMessageExport(rows, format as ExportFormat, exportFilenameBase(groupId!, from, to), context.config.timezone);
-    reply.header('content-type', artifact.contentType);
-    reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
-    return reply.send(artifact.body);
+    return sendMessageExport(
+      reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone,
+    );
   });
 
-  app.get('/api/admin/history-jobs', {
+  app.get<{ Querystring: AdminHistoryJobsQuery }>('/api/admin/history-jobs', {
     schema: {
       querystring: {
-        type: 'object',
+        type: 'object', additionalProperties: false,
         properties: {
-          accountId: { type: 'string' }, status: { type: 'string' },
-          limit: { type: 'string', pattern: '^\\d+$' },
-          offset: { type: 'string', pattern: '^\\d+$' },
+          accountId: accountIdQS, status: { type: 'string', minLength: 1 },
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+          offset: { type: 'integer', minimum: 0, default: 0 },
         },
       },
     },
   }, async (request) => {
-    const { accountId, status, limit, offset } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, status, limit = 50, offset = 0 } = request.query;
     const [result, now, accounts, heartbeats] = await Promise.all([
       context.db.groups.listHistoryJobsAdmin({
-        accountId: accountId || undefined, status: status || undefined,
-        limit: parseSafeInt(limit, 50), offset: parseSafeInt(offset, 0),
+        accountId, status, limit, offset,
       }),
       context.db.groups.currentEpoch(),
       context.db.accounts.listCrawlerAccounts(),
@@ -153,20 +212,20 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   });
 
   // Destructive
-  app.delete('/api/admin/accounts/:accountId/messages', {
+  app.delete<{ Params: { accountId: string }; Querystring: { groupId?: string } }>('/api/admin/accounts/:accountId/messages', {
     schema: {
       params: {
-        type: 'object', required: ['accountId'],
+        type: 'object', additionalProperties: false, required: ['accountId'],
         properties: { accountId: accountIdParam },
       },
       querystring: {
-        type: 'object', properties: { groupId: { type: 'string' } },
+        type: 'object', additionalProperties: false, properties: { groupId: groupIdQS },
       },
     },
   }, async (request) => {
-    const { accountId } = request.params as Record<string, string>;
-    const { groupId } = (request.query || {}) as Record<string, string | undefined>;
-    const deleted = await context.db.messages.deleteMessages(decodeURIComponent(accountId), groupId || undefined);
+    const { accountId } = request.params;
+    const { groupId } = request.query;
+    const deleted = await context.db.messages.deleteMessages(decodeURIComponent(accountId), groupId);
     rootLogger.info({ accountId, groupId: groupId ?? null, deleted }, 'messages deleted');
     return { ok: true, deleted };
   });

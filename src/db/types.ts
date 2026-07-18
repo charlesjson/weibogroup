@@ -141,6 +141,8 @@ export interface MessageQuery {
 export interface MessagePageCursor {
   messageTime: number;
   messageId: string;
+  accountId: string;
+  groupId: string;
 }
 
 export interface MessagePageQuery extends MessageQuery {
@@ -360,4 +362,5 @@ export const USER_PROFILE_FIELDS = {
   verifiedType: userProfiles.verifiedType,
   verifiedReason: userProfiles.verifiedReason,
   scrapedAt: userProfiles.scrapedAt,
+  updatedAt: userProfiles.updatedAt,
 } as const;

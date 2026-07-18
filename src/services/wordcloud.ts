@@ -63,38 +63,38 @@ export interface WordCloudQuery {
   limit?: number;
 }
 
+export interface WordCloudResult {
+  words: WordEntry[];
+  sampleSize: number;
+  sampleLimit: number;
+  truncated: boolean;
+}
+
 /**
  * Query messages from the database, segment content, count word frequencies,
  * and return the top-N words sorted by frequency descending.
  */
-export async function buildWordCloud(
+export async function buildWordCloudResult(
   db: ChatDatabase,
   opts: WordCloudQuery,
-): Promise<WordEntry[]> {
-  // Auto-resolve account / group when not specified (use first available).
-  let { accountId, groupId } = opts;
-  if (!accountId || !groupId) {
-    const accounts = await db.accounts.listAccounts();
-    accountId = accountId || String(accounts[0]?.accountId ?? '');
-    if (!accountId) return [];
-    if (!groupId) {
-      const tracked = await db.groups.trackedGroups(accountId);
-      groupId = tracked[0]?.groupId ?? '';
-    }
-    if (!groupId) return [];
+): Promise<WordCloudResult> {
+  if (opts.groupId && !opts.accountId) {
+    throw new Error('accountId is required when groupId is provided');
   }
 
   // Frequency counting is order-independent, so sample the most recent messages within the
   // range. This bounds memory/segmentation work regardless of how busy the group is.
-  const rows = await db.messages.exportMessages({
-    accountId,
-    groupId,
+  const probedRows = await db.messages.sampleMessages({
+    accountId: opts.accountId,
+    groupId: opts.groupId,
     from: opts.fromTs,
     to: opts.toTs,
     senderUid: opts.senderUid,
-    limit: WORDCLOUD_SAMPLE_LIMIT,
+    limit: WORDCLOUD_SAMPLE_LIMIT + 1,
     order: 'desc',
   });
+  const truncated = probedRows.length > WORDCLOUD_SAMPLE_LIMIT;
+  const rows = probedRows.slice(0, WORDCLOUD_SAMPLE_LIMIT);
 
   const seg = segmenter();
   const freq = new Map<string, number>();
@@ -113,8 +113,9 @@ export async function buildWordCloud(
   }
 
   const limit = Math.max(1, Math.min(opts.limit ?? 100, 200));
-  return [...freq.entries()]
+  const words = [...freq.entries()]
     .map(([text, count]) => ({ text, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, limit);
+  return { words, sampleSize: rows.length, sampleLimit: WORDCLOUD_SAMPLE_LIMIT, truncated };
 }

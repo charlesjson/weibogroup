@@ -46,7 +46,7 @@ export class UsersRepo {
         avatarHdUrl: profile.avatarHdUrl ?? null,
         weiboLevel: profile.weiboLevel ?? null,
         memberLevel: profile.memberLevel ?? null,
-        verified: (profile.verified ?? null) as unknown as number,
+        verified: profile.verified ?? 0,
         verifiedType: profile.verifiedType ?? null,
         verifiedReason: profile.verifiedReason ?? null,
         rawJson: profile.rawJson ?? null,

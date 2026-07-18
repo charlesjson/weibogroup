@@ -1,4 +1,5 @@
 import { pgTable, text, integer, jsonb, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
+import type { ApiTokenScope } from '../api-token.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -10,6 +11,25 @@ const pgBytea = <TName extends string>(dbName: TName) => customType<{ data: Buff
     return 'bytea';
   },
 })(dbName);
+
+export const apiTokens = pgTable(
+  'api_tokens',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    prefix: text('prefix').notNull(),
+    scopes: jsonb('scopes').$type<ApiTokenScope[]>().notNull(),
+    expiresAt: integer('expires_at'),
+    lastUsedAt: integer('last_used_at'),
+    revokedAt: integer('revoked_at'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_api_tokens_created').on(t.createdAt),
+    index('idx_api_tokens_active').on(t.revokedAt, t.expiresAt),
+  ],
+);
 
 export const accounts = pgTable('accounts', {
   accountId: text('account_id').primaryKey(),

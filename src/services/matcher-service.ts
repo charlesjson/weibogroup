@@ -3,6 +3,7 @@ import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { processAlertEvent } from '../notify/match-event.js';
 import { performance } from 'node:perf_hooks';
+import { databaseLogTarget } from '../utils/connection-string.js';
 
 const CACHE_TTL_MS = 10_000;
 
@@ -14,7 +15,7 @@ export async function startMatcher(): Promise<void> {
   const config = loadConfig();
   const log = rootLogger.child({ component: 'matcher' });
   const db = await ChatDatabase.open(config.databaseUrl);
-  log.info({ db: config.databaseUrl }, 'matcher starting');
+  log.info({ db: databaseLogTarget(config.databaseUrl) }, 'matcher starting');
 
   let ruleCache = await db.rules.listEnabledRulesForMatcher();
   let ruleCacheRefreshedAt = 0;

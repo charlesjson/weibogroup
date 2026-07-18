@@ -3,6 +3,7 @@ import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import { discordProviderFromRow, type DiscordProvider } from './discord/provider.js';
+import { databaseLogTarget } from '../utils/connection-string.js';
 
 interface DiscordConfigCacheEntry {
   id: number;
@@ -23,7 +24,7 @@ export async function startDiscordWorker(): Promise<void> {
   const config = loadConfig();
   const db = await ChatDatabase.open(config.databaseUrl);
   const log = rootLogger.child({ component: 'discord-worker' });
-  log.info({ db: config.databaseUrl }, 'discord worker starting');
+  log.info({ db: databaseLogTarget(config.databaseUrl) }, 'discord worker starting');
 
   const clients = new Map<number, DiscordConfigCacheEntry>();
   // Login is asynchronous. Reserve ids/tokens during login so refresh ticks do

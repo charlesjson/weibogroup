@@ -19,6 +19,8 @@ export interface AppConfig {
   redisChannel: string;
   redisConnectTimeoutMs: number;
   adminToken?: string;
+  /** Require a valid API token on /api/v1 routes. Defaults to false during development. */
+  apiTokenRequired: boolean;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
     burst: number;
@@ -44,6 +46,13 @@ function resolveConfigPath(envPath?: string): string {
   );
 }
 
+function parseBooleanSetting(value: unknown, name: string): boolean | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value === true || value === 1 || value === 'true' || value === '1') return true;
+  if (value === false || value === 0 || value === 'false' || value === '0') return false;
+  throw new Error(`${name} must be one of true, false, 1, or 0`);
+}
+
 export function loadConfig(path?: string): AppConfig {
   const resolved = resolveConfigPath(path ?? process.env.WEIBO_CHAT_CONFIG);
   const text = readFileSync(resolved, 'utf8');
@@ -63,6 +72,10 @@ export function loadConfig(path?: string): AppConfig {
   const catchupIntervalMsRange: [number, number] = Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
     ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
     : [3000, 8000];
+  const apiTokenRequired = parseBooleanSetting(
+    process.env.API_TOKEN_REQUIRED !== undefined ? process.env.API_TOKEN_REQUIRED : raw.apiTokenRequired,
+    'API_TOKEN_REQUIRED',
+  ) ?? false;
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -83,6 +96,7 @@ export function loadConfig(path?: string): AppConfig {
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
       ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
+    apiTokenRequired,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {
       burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),

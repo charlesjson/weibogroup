@@ -42,7 +42,12 @@ export function messageKey(row: Record<string, unknown>): string {
 }
 
 export function messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {
-  return sql`CASE WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = '' THEN lpad(${value}::text, 40, '0') ELSE ${value}::text END`;
+  const normalizedNumeric = sql`coalesce(nullif(ltrim(${value}::text, '0'), ''), '0')`;
+  return sql`CASE
+    WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = ''
+    THEN '0:' || lpad(length(${normalizedNumeric})::text, 10, '0') || ':' || ${normalizedNumeric}
+    ELSE '1:' || ${value}::text
+  END`;
 }
 
 // Sort/paginate key for message time: NULL times collapse to 0 (oldest) so the
@@ -102,8 +107,20 @@ export async function queryMessages(
   limit: number,
 ): Promise<Array<Record<string, unknown>>> {
   const order = orderDesc
-    ? [desc(messageTimeOrderExpr), sql`${messageIdOrderExpr(messages.messageId)} DESC`]
-    : [asc(messageTimeOrderExpr), sql`${messageIdOrderExpr(messages.messageId)} ASC`];
+    ? [
+      desc(messageTimeOrderExpr),
+      sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+      desc(messages.messageId),
+      desc(messages.accountId),
+      desc(messages.groupId),
+    ]
+    : [
+      asc(messageTimeOrderExpr),
+      sql`${messageIdOrderExpr(messages.messageId)} ASC`,
+      asc(messages.messageId),
+      asc(messages.accountId),
+      asc(messages.groupId),
+    ];
   return db
     .select({
       accountId: messages.accountId,

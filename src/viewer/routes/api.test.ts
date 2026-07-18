@@ -9,14 +9,20 @@ import { registerApiRoutes } from './api.js';
 import type { ViewerContext } from '../context.js';
 import type { AppConfig } from '../../config.js';
 import { isRecord } from '../../utils/helpers.js';
+import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.js';
+import { registerApiTokenAuthHook } from '../api-token-auth.js';
+import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
+import { buildWordCloudResult } from '../../services/wordcloud.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p',
   databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15000,
+  timezone: 'Asia/Shanghai',
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
+  apiTokenRequired: false,
 } as unknown as AppConfig;
 
 function jsonObject(response: { json(): unknown }): Record<string, unknown> {
@@ -38,8 +44,8 @@ describe('viewer API + OpenAPI', () => {
 
   before(async () => {
     db = await createTestDatabase();
-    app = Fastify();
-    await app.register(fastifySwagger, { openapi: { info: { title: 'test', version: '1.0.0' } } });
+    app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
+    await app.register(fastifySwagger, createOpenApiOptions());
     const context: ViewerContext = {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
@@ -112,10 +118,190 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!paths.includes('/api/v1/analytics/timeseries'), 'v1 analytics timeseries alias removed');
   });
 
+  test('OpenAPI exposes a strict, read-only AI tool surface', () => {
+    type Operation = {
+      operationId?: string;
+      summary?: string;
+      tags?: string[];
+      responses?: Record<string, {
+        content?: Record<string, { schema?: Record<string, unknown> }>;
+      }>;
+    };
+    const spec = app.swagger() as {
+      servers?: Array<{ url?: string }>;
+      components?: { securitySchemes?: Record<string, Record<string, unknown>> };
+      paths: Record<string, Record<string, Operation>>;
+    };
+    const paths = Object.keys(spec.paths);
+    assert.ok(paths.every((path) => path.startsWith('/api/v1/')), 'admin/legacy routes are hidden');
+    assert.ok(!paths.includes('/api/v1/onboarding'), 'onboarding is hidden from the AI tool surface');
+    assert.ok(!paths.includes('/api/v1/analytics/export'), 'binary export is hidden from the AI tool surface');
+    assert.ok(!paths.includes('/api/v1/accounts/{accountId}/groups/{groupId}/messages'), 'message writes are hidden');
+    assert.equal(spec.servers?.[0]?.url, '/');
+    assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
+
+    const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
+    const operationIds = operations.map((operation) => operation.operationId);
+    assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
+    assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
+    assert.ok(operations.every((operation) => operation.summary && operation.tags?.length));
+    assert.ok(operations.every((operation) => {
+      const secured = operation as Operation & { security?: Array<Record<string, unknown>> };
+      return secured.security?.some((entry) => AI_BEARER_SECURITY_SCHEME in entry);
+    }), 'all AI-visible operations declare Bearer token security');
+    assert.ok(operations.every((operation) => operation.responses?.['401'] && operation.responses?.['403']));
+
+    const messageOperation = spec.paths['/api/v1/messages']?.get;
+    const messageEnvelope = messageOperation?.responses?.['200']?.content?.['application/json']?.schema as {
+      required?: string[];
+      properties?: Record<string, {
+        items?: {
+          required?: string[];
+          additionalProperties?: boolean;
+          properties?: Record<string, unknown>;
+        };
+      }>;
+    } | undefined;
+    assert.deepEqual(messageEnvelope?.required, ['messages', 'nextCursor']);
+    assert.equal(messageEnvelope?.properties?.messages?.items?.additionalProperties, false);
+    assert.deepEqual(messageEnvelope?.properties?.messages?.items?.required, [
+      'accountId', 'groupId', 'groupName', 'messageId', 'messageTime',
+      'senderUid', 'senderName', 'senderAvatarUrl', 'senderProfileUrl', 'content',
+      'messageType', 'subType', 'mediaType', 'recallStatus', 'isRecalled',
+      'isSystem', 'messageKind', 'assets',
+    ]);
+    assert.deepEqual(messageEnvelope?.properties?.messages?.items?.properties?.rawJson, {
+      type: 'object',
+      additionalProperties: true,
+    });
+  });
+
   test('GET /api/v1/accounts returns an array envelope', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().accounts));
+  });
+
+  test('API tokens are one-time secrets with list, auth, revoke and destroy lifecycle', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/api-tokens',
+      payload: { name: 'AI read token', scopes: ['api:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    const createdBody = jsonObject(created);
+    assert.equal(typeof createdBody.token, 'string');
+    const secret = createdBody.token as string;
+    assert.match(secret, /^wg_ai_[A-Za-z0-9_-]{43}$/);
+    assert.ok(isRecord(createdBody.record));
+    const record = createdBody.record;
+    assert.equal(typeof record.id, 'number');
+    const tokenId = record.id as number;
+
+    const stored = await db.apiTokens.findByHash(hashApiToken(secret));
+    assert.ok(stored);
+    assert.equal(stored.tokenHash, hashApiToken(secret));
+    assert.notEqual(stored.tokenHash, secret);
+
+    const listed = await app.inject({ method: 'GET', url: '/api/admin/api-tokens' });
+    assert.equal(listed.statusCode, 200);
+    const listedTokens = jsonRows(jsonObject(listed).tokens);
+    const listedToken = listedTokens.find((entry) => entry.id === tokenId);
+    assert.ok(listedToken);
+    assert.equal(listedToken.prefix, apiTokenPrefix(secret));
+    assert.ok(!('token' in listedToken));
+    assert.ok(!('tokenHash' in listedToken));
+
+    const authenticated = await app.inject({
+      method: 'GET', url: '/api/v1/accounts', headers: { authorization: `Bearer ${secret}` },
+    });
+    assert.equal(authenticated.statusCode, 200);
+    const afterUse = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: '/api/admin/api-tokens',
+    })).tokens).find((entry) => entry.id === tokenId);
+    assert.ok(afterUse);
+    assert.equal(typeof afterUse.lastUsedAt, 'number');
+
+    const insufficientScope = await app.inject({
+      method: 'POST',
+      url: '/api/v1/accounts/a/groups/g/messages',
+      headers: { authorization: `Bearer ${secret}` },
+      payload: { content: 'not sent' },
+    });
+    assert.equal(insufficientScope.statusCode, 403);
+    assert.equal(insufficientScope.json().code, 'API_TOKEN_SCOPE_REQUIRED');
+
+    const invalid = await app.inject({
+      method: 'GET', url: '/api/v1/accounts', headers: { authorization: 'Bearer wg_ai_invalid' },
+    });
+    assert.equal(invalid.statusCode, 401);
+
+    const revoked = await app.inject({
+      method: 'POST', url: `/api/admin/api-tokens/${tokenId}/revoke`,
+    });
+    assert.equal(revoked.statusCode, 200);
+    assert.equal(jsonObject(revoked).status, 'revoked');
+    const afterRevoke = await app.inject({
+      method: 'GET', url: '/api/v1/accounts', headers: { authorization: `Bearer ${secret}` },
+    });
+    assert.equal(afterRevoke.statusCode, 401);
+    const listedAfterRevoke = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: '/api/admin/api-tokens',
+    })).tokens).find((entry) => entry.id === tokenId);
+    assert.ok(listedAfterRevoke, 'revocation keeps the token record for audit');
+    assert.equal(listedAfterRevoke.status, 'revoked');
+    assert.equal(typeof listedAfterRevoke.revokedAt, 'number');
+
+    const destroyed = await app.inject({
+      method: 'DELETE', url: `/api/admin/api-tokens/${tokenId}`,
+    });
+    assert.equal(destroyed.statusCode, 204);
+    const afterDestroy = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: '/api/admin/api-tokens',
+    })).tokens);
+    assert.ok(!afterDestroy.some((entry) => entry.id === tokenId));
+  });
+
+  test('API token auth rejects missing tokens in required mode and rejects expired tokens', async () => {
+    const requiredApp = Fastify();
+    registerApiTokenAuthHook(requiredApp, { db, required: true });
+    requiredApp.get('/api/v1/probe', async () => ({ ok: true }));
+    requiredApp.post('/api/v1/probe', async () => ({ ok: true }));
+    await requiredApp.ready();
+    try {
+      const missing = await requiredApp.inject({ method: 'GET', url: '/api/v1/probe' });
+      assert.equal(missing.statusCode, 401);
+      assert.equal(missing.json().code, 'API_TOKEN_REQUIRED');
+
+      const expiredSecret = generateApiToken();
+      await db.apiTokens.create({
+        name: 'Expired token',
+        tokenHash: hashApiToken(expiredSecret),
+        prefix: apiTokenPrefix(expiredSecret),
+        scopes: ['api:read'],
+        expiresAt: Math.floor(Date.now() / 1000) - 1,
+      });
+      const expired = await requiredApp.inject({
+        method: 'GET', url: '/api/v1/probe', headers: { authorization: `Bearer ${expiredSecret}` },
+      });
+      assert.equal(expired.statusCode, 401);
+      assert.equal(expired.json().code, 'API_TOKEN_EXPIRED');
+
+      const writeSecret = generateApiToken();
+      await db.apiTokens.create({
+        name: 'Write token',
+        tokenHash: hashApiToken(writeSecret),
+        prefix: apiTokenPrefix(writeSecret),
+        scopes: ['api:write'],
+      });
+      const write = await requiredApp.inject({
+        method: 'POST', url: '/api/v1/probe', headers: { authorization: `Bearer ${writeSecret}` },
+      });
+      assert.equal(write.statusCode, 200);
+      assert.equal(write.json().ok, true);
+    } finally {
+      await requiredApp.close();
+    }
   });
 
   test('legacy public query aliases are removed', async () => {
@@ -140,6 +326,113 @@ describe('viewer API + OpenAPI', () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/messages?from=2026-01-01&to=2026-01-31&senderUid=u1' });
     assert.equal(res.statusCode, 200);
     assert.ok(Array.isArray(res.json().messages));
+  });
+
+  test('message cursor includes the full unique ordering key across accounts and groups', async () => {
+    for (const suffix of ['a', 'b']) {
+      const accountId = `api-cursor-account-${suffix}`;
+      const groupId = `api-cursor-group-${suffix}`;
+      await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+      await db.groups.upsertGroup(accountId, groupId, `Cursor Group ${suffix}`);
+      await db.messages.upsertMessage({
+        accountId,
+        groupId,
+        messageId: 'api-shared-cursor-id',
+        messageTime: 1_800_000_000,
+        senderUid: `api-cursor-user-${suffix}`,
+        content: 'api-shared-cursor-marker',
+        rawJson: {},
+      });
+    }
+
+    const query = 'q=api-shared-cursor-marker&limit=1&order=asc';
+    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.json().messages.length, 1);
+    assert.equal(typeof first.json().nextCursor, 'string');
+
+    const second = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(first.json().nextCursor)}`,
+    });
+    assert.equal(second.statusCode, 200);
+    assert.equal(second.json().messages.length, 1);
+    assert.notEqual(second.json().messages[0].accountId, first.json().messages[0].accountId);
+    assert.equal(second.json().nextCursor, null);
+  });
+
+  test('message cursor remains unique when numeric IDs differ only by leading zeroes', async () => {
+    const accountId = 'api-leading-zero-account';
+    const groupId = 'api-leading-zero-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Leading zero group');
+    for (const messageId of ['1', '01']) {
+      await db.messages.upsertMessage({
+        accountId, groupId, messageId, messageTime: 1234, content: messageId, rawJson: {},
+      });
+    }
+
+    const query = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
+    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(first.statusCode, 200);
+    assert.equal(typeof first.json().nextCursor, 'string');
+    const second = await app.inject({
+      method: 'GET', url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(first.json().nextCursor)}`,
+    });
+    assert.equal(second.statusCode, 200);
+    const ids = [first.json().messages[0].messageId, second.json().messages[0]?.messageId];
+    assert.deepEqual([...ids].sort(), ['01', '1']);
+  });
+
+  test('message cursor rejects changed filters instead of silently returning the wrong page', async () => {
+    const accountId = 'api-cursor-filter-account';
+    const groupId = 'api-cursor-filter-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Cursor filter group');
+    for (const messageId of ['1', '2']) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime: 1234, rawJson: {} });
+    }
+    const first = await app.inject({
+      method: 'GET', url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`,
+    });
+    assert.equal(first.statusCode, 200);
+    const changedFilter = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&order=desc&limit=1&cursor=${encodeURIComponent(first.json().nextCursor)}`,
+    });
+    assert.equal(changedFilter.statusCode, 400);
+    assert.equal(changedFilter.json().code, 'INVALID_CURSOR');
+  });
+
+  test('message cursor rejects non-integer and out-of-range database timestamps', async () => {
+    const accountId = 'api-cursor-time-account';
+    const groupId = 'api-cursor-time-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Cursor time group');
+    for (const [messageId, messageTime] of [['1', 100], ['2', 200]] as const) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, rawJson: {} });
+    }
+    const query = `accountId=${accountId}&groupId=${groupId}&order=asc&limit=1`;
+    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    const cursor = jsonObject(first).nextCursor;
+    assert.equal(typeof cursor, 'string');
+    const decoded: unknown = JSON.parse(Buffer.from(cursor as string, 'base64url').toString('utf8'));
+    assert.ok(isRecord(decoded));
+    assert.ok(isRecord(decoded.position));
+    const position = decoded.position;
+
+    for (const messageTime of [1.5, 2_147_483_648, -2_147_483_649]) {
+      const forgedPayload: Record<string, unknown> = {
+        ...decoded,
+        position: { ...position, messageTime },
+      };
+      const forged: string = Buffer.from(JSON.stringify(forgedPayload), 'utf8').toString('base64url');
+      const response = await app.inject({
+        method: 'GET', url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(forged)}`,
+      });
+      assert.equal(response.statusCode, 400, String(messageTime));
+      assert.equal(response.json().code, 'INVALID_CURSOR', String(messageTime));
+    }
   });
 
   test('PATCH /api/admin/accounts/:accountId/groups/order persists group order', async () => {
@@ -232,6 +525,30 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(legacyRes.statusCode, 404);
   });
 
+  test('message windows do not silently skip null-time messages', async () => {
+    const accountId = 'api-null-time-account';
+    const groupId = 'api-null-time-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Null time group');
+    for (const [messageId, messageTime] of [['1', undefined], ['2', undefined], ['3', 10]] as const) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, content: messageId, rawJson: {} });
+    }
+
+    const before = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages/window?accountId=${accountId}&groupId=${groupId}&beforeMessageId=3&limit=10`,
+    });
+    assert.equal(before.statusCode, 200);
+    assert.deepEqual(before.json().messages.map((row: Record<string, unknown>) => row.messageId), ['1', '2']);
+
+    const after = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages/window?accountId=${accountId}&groupId=${groupId}&afterMessageId=1&limit=10`,
+    });
+    assert.equal(after.statusCode, 200);
+    assert.deepEqual(after.json().messages.map((row: Record<string, unknown>) => row.messageId), ['2', '3']);
+  });
+
   test('v1 query helpers expose coverage, sender messages and timeline', async () => {
     await db.accounts.upsertAccount({ accountId: 'api-acc-query', profileDir: '/tmp/api-acc-query' });
     await db.groups.upsertGroup('api-acc-query', 'api-grp-query', 'API Query Group');
@@ -318,6 +635,286 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(res.statusCode, 200);
     assert.match(res.headers['content-type'] as string, /application\/json/);
     assert.ok(Array.isArray(JSON.parse(res.body)));
+  });
+
+  test('v1 date-filtered routes reject invalid calendar dates and reversed ranges', async () => {
+    const invalidRequests = [
+      '/api/v1/messages?from=2026-02-31',
+      '/api/v1/messages/jump?accountId=a&groupId=g&from=2026-02-31&to=2026-03-01',
+      '/api/v1/messages/timeline?from=2026-13-01',
+      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&to=2026-00-10',
+      '/api/v1/analytics/export?accountId=a&groupId=g&from=2026-02-31&format=json',
+    ];
+    for (const url of invalidRequests) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_DATE', url);
+    }
+
+    const reversed = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages?from=2026-07-10&to=2026-07-01',
+    });
+    assert.equal(reversed.statusCode, 400);
+    assert.equal(reversed.json().code, 'INVALID_RANGE');
+  });
+
+  test('admin date filters reject invalid dates instead of dropping the filter', async () => {
+    for (const url of [
+      '/api/admin/stats/wordcloud?accountId=a&from=2026-02-31',
+      '/api/admin/export?accountId=a&groupId=g&from=2026-02-31',
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_DATE', url);
+    }
+  });
+
+  test('timeline and keyword buckets use the configured application timezone', async () => {
+    const accountId = 'api-timezone-account';
+    const groupId = 'api-timezone-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Timezone Group');
+    await db.messages.upsertMessage({
+      accountId,
+      groupId,
+      messageId: 'api-timezone-message',
+      // 2026-07-05 00:30 Asia/Shanghai, but still 2026-07-04 in UTC.
+      messageTime: Date.parse('2026-07-04T16:30:00Z') / 1000,
+      senderUid: 'api-timezone-user',
+      content: 'timezone-boundary-keyword',
+      rawJson: {},
+    });
+
+    const timeline = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages/timeline?accountId=${accountId}&groupId=${groupId}&from=2026-07-05&to=2026-07-05&period=daily`,
+    });
+    assert.equal(timeline.statusCode, 200);
+    assert.deepEqual(timeline.json().buckets, [{ label: '2026-07-05', count: 1 }]);
+
+    const keywords = await app.inject({
+      method: 'GET',
+      url: `/api/v1/analytics/keyword-stats?accountId=${accountId}&groupId=${groupId}&keyword=timezone-boundary-keyword&period=daily`,
+    });
+    assert.equal(keywords.statusCode, 200);
+    assert.deepEqual(keywords.json().buckets, [{ label: '2026-07-05', count: 1 }]);
+  });
+
+  test('GET /api/v1/users rejects groupId without its accountId scope', async () => {
+    const response = await app.inject({ method: 'GET', url: '/api/v1/users?groupId=group-without-account' });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
+  });
+
+  test('all account-scoped AI queries reject groupId without accountId', async () => {
+    const requests = [
+      '/api/v1/messages?groupId=g',
+      '/api/v1/messages/timeline?groupId=g',
+      '/api/v1/analytics/keyword-stats?groupId=g&keyword=x',
+      '/api/v1/analytics/wordcloud?groupId=g',
+    ];
+    for (const url of requests) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED', url);
+    }
+  });
+
+  test('v1 query routes reject ambiguous or empty filters instead of silently broadening them', async () => {
+    const blankKeyword = await app.inject({
+      method: 'GET',
+      url: '/api/v1/analytics/keyword-stats?keyword=%20',
+    });
+    assert.equal(blankKeyword.statusCode, 400);
+    assert.equal(blankKeyword.json().code, 'INVALID_KEYWORD');
+
+    for (const url of ['/api/v1/messages?q=%20', '/api/v1/messages/timeline?q=%20']) {
+      const blankSearch = await app.inject({ method: 'GET', url });
+      assert.equal(blankSearch.statusCode, 400, url);
+      assert.equal(blankSearch.json().code, 'INVALID_SEARCH', url);
+    }
+
+    const ambiguousWindow = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages/window?accountId=a&groupId=g&beforeMessageId=m1&afterMessageId=m2',
+    });
+    assert.equal(ambiguousWindow.statusCode, 400);
+    assert.equal(ambiguousWindow.json().code, 'AMBIGUOUS_CURSOR');
+
+    for (const url of [
+      '/api/v1/messages?cursor=',
+      '/api/v1/messages?senderUid=',
+      '/api/v1/messages?accountId=%20',
+      '/api/v1/messages?senderUid=%20',
+      '/api/v1/groups?accountId=%20',
+      '/api/v1/users?accountId=%20',
+      '/api/v1/messages/window?accountId=a&groupId=g&beforeMessageId=',
+      '/api/v1/messages/window?accountId=a&groupId=g&afterMessageId=',
+      '/api/v1/messages/window?accountId=a&groupId=g&senderUid=',
+      '/api/v1/messages/window?accountId=a&groupId=g&senderUid=%20',
+      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&senderUid=%20',
+    ]) {
+      const blankFilter = await app.inject({ method: 'GET', url });
+      assert.equal(blankFilter.statusCode, 400, url);
+      assert.equal(blankFilter.json().code, 'INVALID_REQUEST', url);
+    }
+
+    const missingContext = await app.inject({
+      method: 'GET',
+      url: '/api/v1/messages/context?accountId=a&groupId=g&messageId=does-not-exist',
+    });
+    assert.equal(missingContext.statusCode, 404);
+    assert.equal(missingContext.json().code, 'MESSAGE_NOT_FOUND');
+  });
+
+  test('AI routes reject unknown query fields instead of silently broadening a query', async () => {
+    for (const url of [
+      '/api/v1/messages?accountID=typo',
+      '/api/v1/analytics/stats?unexpected=1',
+      '/api/v1/users?groupID=typo',
+      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&unexpected=1',
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+    }
+  });
+
+  test('admin query routes reject unknown or blank fields instead of broadening operations', async () => {
+    for (const url of [
+      '/api/admin/stats?unexpected=1',
+      '/api/admin/stats/users?accountID=typo',
+      '/api/admin/stats/timeseries?perod=daily',
+      '/api/admin/stats/keyword?keyword=x&groupID=typo',
+      '/api/admin/stats/wordcloud?accountID=typo',
+      '/api/admin/export?accountId=a&groupId=g&formt=json',
+      '/api/admin/stats/overview?platfrom=telegram',
+      '/api/admin/stats/by-chat?chatID=1',
+      '/api/admin/stats/by-rule?channelId=',
+      '/api/admin/stats/by-keyword?chatId=',
+      '/api/admin/stats/wordcloud?senderUid=',
+      '/api/admin/history-jobs?accountID=typo',
+      '/api/admin/channels?platfrom=telegram',
+      '/api/admin/targets?channelId=',
+      '/api/admin/whitelist?level=not-a-level',
+      '/api/admin/rules?enabled=maybe',
+      '/api/admin/rules/1/hits?limit=',
+      '/api/admin/push-jobs?limt=20',
+      '/api/admin/activity-logs?from=not-an-integer',
+      '/api/admin/activity-logs?chatId=',
+    ]) {
+      const response = await app.inject({ method: 'GET', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+    }
+    for (const url of [
+      '/api/admin/accounts/a/messages?groupID=typo',
+      '/api/admin/accounts/a/messages?groupId=',
+    ]) {
+      const response = await app.inject({ method: 'DELETE', url });
+      assert.equal(response.statusCode, 400, url);
+      assert.equal(response.json().code, 'INVALID_REQUEST', url);
+    }
+  });
+
+  test('admin notification stats reject reversed epoch ranges', async () => {
+    const response = await app.inject({
+      method: 'GET', url: '/api/admin/stats/overview?from=2&to=1',
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().code, 'INVALID_RANGE');
+  });
+
+  test('admin user stats require accountId when groupId is supplied', async () => {
+    const response = await app.inject({
+      method: 'GET', url: '/api/admin/stats/users?groupId=group-without-account',
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
+  });
+
+  test('GET /api/v1/analytics/user-messages exposes deterministic pagination', async () => {
+    const accountId = 'api-acc-user-page';
+    const groupId = 'api-grp-user-page';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'User Page Group');
+    for (let i = 1; i <= 3; i += 1) {
+      await db.messages.upsertMessage({
+        accountId,
+        groupId,
+        messageId: `api-user-page-${i}`,
+        messageTime: 100 + i,
+        senderUid: `api-user-page-sender-${i}`,
+        senderName: `Sender ${i}`,
+        content: `message ${i}`,
+        rawJson: {},
+      });
+    }
+
+    const first = await app.inject({
+      method: 'GET',
+      url: `/api/v1/analytics/user-messages?accountId=${accountId}&groupId=${groupId}&limit=2&offset=0`,
+    });
+    assert.equal(first.statusCode, 200);
+    assert.equal(first.json().users.length, 2);
+    assert.equal(first.json().nextOffset, 2);
+
+    const second = await app.inject({
+      method: 'GET',
+      url: `/api/v1/analytics/user-messages?accountId=${accountId}&groupId=${groupId}&limit=2&offset=2`,
+    });
+    assert.equal(second.statusCode, 200);
+    assert.equal(second.json().users.length, 1);
+    assert.equal(second.json().nextOffset, null);
+  });
+
+  test('word cloud and export responses disclose sampling/truncation metadata', async () => {
+    const accountId = 'api-acc-truncation';
+    const groupId = 'api-grp-truncation';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Truncation Group');
+    for (let i = 1; i <= 2; i += 1) {
+      await db.messages.upsertMessage({
+        accountId,
+        groupId,
+        messageId: `api-truncation-${i}`,
+        messageTime: 200 + i,
+        senderUid: 'api-truncation-user',
+        content: `alpha beta ${i}`,
+        rawJson: {},
+      });
+    }
+
+    const cloud = await app.inject({
+      method: 'GET',
+      url: `/api/v1/analytics/wordcloud?accountId=${accountId}&groupId=${groupId}`,
+    });
+    assert.equal(cloud.statusCode, 200);
+    assert.equal(cloud.json().sampleSize, 2);
+    assert.equal(cloud.json().sampleLimit, 20_000);
+    assert.equal(cloud.json().truncated, false);
+
+    const exported = await app.inject({
+      method: 'GET',
+      url: `/api/v1/analytics/export?accountId=${accountId}&groupId=${groupId}&format=json&limit=1`,
+    });
+    assert.equal(exported.statusCode, 200);
+    assert.equal(exported.headers['x-result-count'], '1');
+    assert.equal(exported.headers['x-result-limit'], '1');
+    assert.equal(exported.headers['x-result-truncated'], 'true');
+    assert.equal(JSON.parse(exported.body).length, 1);
+  });
+
+  test('account-wide word clouds sample every group instead of silently choosing the first', async () => {
+    const accountId = 'api-wordcloud-account-wide';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    for (const [groupId, messageId] of [['g1', 'm1'], ['g2', 'm2']] as const) {
+      await db.groups.upsertGroup(accountId, groupId, groupId);
+      await db.messages.upsertMessage({ accountId, groupId, messageId, content: 'account wide sample', rawJson: {} });
+    }
+    const result = await buildWordCloudResult(db, { accountId, limit: 10 });
+    assert.equal(result.sampleSize, 2);
   });
 
   test('POST /api/v1/onboarding creates a session; GET polls it', async () => {
@@ -459,6 +1056,47 @@ describe('viewer API + OpenAPI', () => {
     })).channels);
     assert.equal(telegramRows.find((row) => Number(row.id) === telegramId)?.label, 'Telegram preserved');
     assert.equal(discordRows.find((row) => Number(row.id) === discordId)?.label, 'Discord preserved');
+  });
+
+  test('boolean admin patches never interpret the JSON string "false" as true', async () => {
+    const channel = await app.inject({
+      method: 'POST', url: '/api/admin/channels',
+      payload: { platform: 'telegram', label: 'Boolean channel', botToken: '12345678:boolean' },
+    });
+    const channelId = channel.json().id as number;
+    const target = await app.inject({
+      method: 'POST', url: '/api/admin/targets',
+      payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100-boolean' },
+    });
+    const targetId = target.json().id as number;
+    const grant = await app.inject({
+      method: 'POST', url: '/api/admin/whitelist',
+      payload: { platform: 'telegram', channelConfigId: channelId, chatId: '-100-boolean', userId: 'boolean-user' },
+    });
+    const grantId = grant.json().id as number;
+
+    assert.equal((await app.inject({
+      method: 'PATCH', url: `/api/admin/channels/telegram/${channelId}`, payload: { enabled: 'false' },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: 'PATCH', url: `/api/admin/targets/${targetId}`, payload: { enabled: 'false' },
+    })).statusCode, 200);
+    assert.equal((await app.inject({
+      method: 'PATCH', url: `/api/admin/whitelist/${grantId}`, payload: { enabled: 'false' },
+    })).statusCode, 200);
+
+    const channels = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: '/api/admin/channels?platform=telegram',
+    })).channels);
+    const targets = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: `/api/admin/targets?platform=telegram&channelId=${channelId}`,
+    })).targets);
+    const grants = jsonRows(jsonObject(await app.inject({
+      method: 'GET', url: `/api/admin/whitelist?platform=telegram&channelId=${channelId}`,
+    })).grants);
+    assert.equal(channels.find((row) => row.id === channelId)?.enabled, 0);
+    assert.equal(targets.find((row) => row.id === targetId)?.enabled, 0);
+    assert.equal(grants.find((row) => row.id === grantId)?.enabled, 0);
   });
 
   test('admin rule writes reject targets owned by another channel', async () => {

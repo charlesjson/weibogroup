@@ -35,4 +35,19 @@ describe('loadConfig', () => {
       /Static accounts\/targetGroups config is no longer supported/,
     );
   });
+
+  test('parses API_TOKEN_REQUIRED explicitly instead of using truthiness', () => {
+    const previous = process.env.API_TOKEN_REQUIRED;
+    try {
+      process.env.API_TOKEN_REQUIRED = 'false';
+      assert.equal(loadConfig(writeConfig({ apiTokenRequired: true })).apiTokenRequired, false);
+      process.env.API_TOKEN_REQUIRED = '1';
+      assert.equal(loadConfig(writeConfig({ apiTokenRequired: false })).apiTokenRequired, true);
+      process.env.API_TOKEN_REQUIRED = 'not-a-boolean';
+      assert.throws(() => loadConfig(writeConfig({})), /API_TOKEN_REQUIRED/);
+    } finally {
+      if (previous == null) delete process.env.API_TOKEN_REQUIRED;
+      else process.env.API_TOKEN_REQUIRED = previous;
+    }
+  });
 });

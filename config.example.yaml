@@ -43,3 +43,7 @@ redisConnectTimeoutMs: 2000
 
 # Admin UI/API auth; can also be set with ADMIN_TOKEN or WEIBO_ADMIN_TOKEN.
 adminToken: change-me
+
+# Require Bearer API tokens for /api/v1. Keep false during development; set
+# API_TOKEN_REQUIRED=true in production after creating a token in the admin API.
+apiTokenRequired: false

@@ -340,7 +340,7 @@ async function loadScopedData(): Promise<void> {
     fetchJson<{ grants: GrantRow[] }>(`/api/admin/whitelist?platform=${selectedPlatform.value}&channelId=${channel.id}`),
     fetchJson<{ rules: RuleRow[] }>(`/api/admin/rules?platform=${selectedPlatform.value}&channelId=${channel.id}`),
     fetchJson<{ codes: AuthCodeRow[] }>('/api/admin/auth-codes'),
-    fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?platform=${selectedPlatform.value}&chatId=&limit=50`),
+    fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?platform=${selectedPlatform.value}&limit=50`),
   ]);
   targets.value = targetData.targets ?? [];
   grants.value = grantData.grants ?? [];

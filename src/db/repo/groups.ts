@@ -20,7 +20,7 @@ import {
   type HistoryJobRecord,
   type HistoryJobStatus,
 } from '../types.js';
-import { messageIdOrderExpr } from '../utils.js';
+import { messageIdOrderExpr, messageTimeOrderExpr } from '../utils.js';
 import type { MessagesRepo } from './messages.js';
 
 /**
@@ -124,7 +124,7 @@ export class GroupsRepo {
         name: groups.name,
         tracked: groups.tracked,
         displayOrder: groups.displayOrder,
-        messageCount: sql<number>`count(${messages.messageId})`,
+        messageCount: sql<number>`count(${messages.messageId})::int`,
         firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
         newestMid: crawlSessions.sessionNewest,
@@ -157,7 +157,7 @@ export class GroupsRepo {
       .select({
         accountId: groups.accountId,
         groupId: groups.groupId,
-        messageCount: sql<number>`count(${messages.messageId})`,
+        messageCount: sql<number>`count(${messages.messageId})::int`,
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
         newestMessageId: sql<string | null>`(
           SELECT ${messages.messageId}
@@ -165,7 +165,9 @@ export class GroupsRepo {
           WHERE ${messages.accountId} = ${groups.accountId}
             AND ${messages.groupId} = ${groups.groupId}
             AND ${messages.isDeleted} = 0
-          ORDER BY ${messages.messageTime} DESC, ${messageIdOrderExpr(messages.messageId)} DESC
+          ORDER BY ${messageTimeOrderExpr} DESC,
+            ${messageIdOrderExpr(messages.messageId)} DESC,
+            ${messages.messageId} DESC
           LIMIT 1
         )`,
       })

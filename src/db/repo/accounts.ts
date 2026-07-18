@@ -14,6 +14,19 @@ import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
 
+export interface AccountListItem {
+  accountId: string;
+  configId: string | null;
+  label: string | null;
+  profileDir: string;
+  uid: string | null;
+  screenName: string | null;
+  avatarUrl: string | null;
+  enabled: number;
+  groupCount: number;
+  messageCount: number;
+}
+
 export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
@@ -120,7 +133,28 @@ export class AccountsRepo {
       .execute();
   }
 
-  async listAccounts(): Promise<Array<Record<string, unknown>>> {
+  async listAccounts(): Promise<AccountListItem[]> {
+    // Aggregate each one-to-many relation before joining it to accounts. Joining
+    // groups and messages directly creates a groups × messages intermediate set
+    // and forces expensive DISTINCT work on every account list request.
+    const groupCounts = this.db
+      .select({
+        accountId: groups.accountId,
+        count: sql<number>`count(*)::int`.as('group_count'),
+      })
+      .from(groups)
+      .groupBy(groups.accountId)
+      .as('account_group_counts');
+    const messageCounts = this.db
+      .select({
+        accountId: messages.accountId,
+        count: sql<number>`count(*)::int`.as('message_count'),
+      })
+      .from(messages)
+      .where(eq(messages.isDeleted, 0))
+      .groupBy(messages.accountId)
+      .as('account_message_counts');
+
     return this.db
       .select({
         accountId: accounts.accountId,
@@ -131,15 +165,14 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
-        groupCount: sql<number>`count(distinct ${groups.groupId})`,
-        messageCount: sql<number>`count(distinct ${messages.groupId} || ':' || ${messages.messageId})`,
+        groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
+        messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
       })
       .from(accounts)
-      .leftJoin(groups, eq(groups.accountId, accounts.accountId))
-      .leftJoin(messages, and(eq(messages.accountId, accounts.accountId), eq(messages.isDeleted, 0)))
-      .groupBy(accounts.accountId)
+      .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
+      .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
-      .execute() as Promise<Array<Record<string, unknown>>>;
+      .execute();
   }
 
   /**

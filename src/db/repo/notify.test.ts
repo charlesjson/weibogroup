@@ -492,8 +492,18 @@ describe('notify db repos', () => {
       chatId: '-10014',
       userId: '43',
     });
+    await db.activity.log({
+      kind: 'command',
+      action: 'addrule',
+      platform: 'discord',
+      channelConfigId: 15,
+      chatId: '-10014',
+      userId: '44',
+    });
 
-    let rows = await db.activity.list({ kind: 'command', chatId: '-10014', limit: 10 });
+    let rows = await db.activity.list({
+      kind: 'command', platform: 'telegram', channelConfigId: 14, chatId: '-10014', limit: 10,
+    });
     assert.equal(rows.length, 1);
     assert.equal(rows[0].action, 'addrule');
 

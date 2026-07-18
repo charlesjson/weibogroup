@@ -29,6 +29,8 @@ export class ActivityRepo {
   }
 
   async list(filters: {
+    platform?: string;
+    channelConfigId?: number;
     kind?: string;
     chatId?: string;
     from?: number;
@@ -36,6 +38,8 @@ export class ActivityRepo {
     limit?: number;
   } = {}): Promise<Array<typeof activityLogs.$inferSelect>> {
     const where: SQL[] = [];
+    if (filters.platform) where.push(eq(activityLogs.platform, filters.platform));
+    if (filters.channelConfigId != null) where.push(eq(activityLogs.channelConfigId, filters.channelConfigId));
     if (filters.kind) where.push(eq(activityLogs.kind, filters.kind));
     if (filters.chatId) where.push(eq(activityLogs.chatId, filters.chatId));
     if (filters.from != null) where.push(gte(activityLogs.createdAt, filters.from));

@@ -190,6 +190,13 @@
       "when": 1790301400000,
       "tag": "0026_catchup_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1790301500000,
+      "tag": "0027_api_tokens",
+      "breakpoints": true
     }
   ]
 }

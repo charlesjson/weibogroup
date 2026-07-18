@@ -8,14 +8,17 @@ export interface ReplyTargetDetails {
   sender: string;
 }
 
-function isImagePlaceholder(message: Message, content: string): boolean {
+type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'>
+  & Partial<Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid'>>;
+
+function isImagePlaceholder(message: ReplySourceMessage, content: string): boolean {
   const hasImage = Number(message.mediaType) === 1
     || message.assets?.some((asset) => asset.assetType === 'image');
   return Boolean(hasImage && (!content || content === '分享图片'));
 }
 
 export function replyTargetDetails(
-  message: Message,
+  message: ReplySourceMessage,
   mediaFallback: string,
   imageFallback: string,
 ): ReplyTargetDetails {

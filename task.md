@@ -1528,3 +1528,100 @@ captured by the user.
   Node 22 viewer container without disabling certificate verification.
 - The rebuilt viewer is healthy and `/health/ready` returns `{\"ok\":true}`;
   no additional group message was sent during verification.
+
+---
+
+# Harden the AI REST API and add API-token lifecycle
+
+**Date:** 2026-07-18 · **Parent commit:** `b0c46a3`
+
+## Goal
+
+Make `/api/v1` a strict, typed, bounded API suitable for AI tool use; repair
+non-authentication correctness defects; and add one-time API-token creation,
+listing, revocation, destruction, expiration, and read/write scope enforcement.
+
+## Background
+
+- Date parsing and account/group scope checks were inconsistent at
+  `src/viewer/routes/v1.ts:418-795`; malformed filters could silently become broad
+  queries.
+- Message keyset order at `src/db/repo/messages.ts:381-540` and
+  `src/db/utils.ts:104-124` did not
+  include every unique ordering component and treated nullable timestamps
+  inconsistently.
+- Production and tests used different Swagger options at
+  `src/services/viewer-service.ts:85-115` and `src/viewer/routes/api.test.ts:35-60`; schemas
+  exposed an underspecified surface to AI clients.
+- Account aggregation at `src/db/repo/accounts.ts:136-180` joined two one-to-many
+  tables, and the asset proxy at `src/viewer/services/weibo/asset-proxy.ts:209-295` lacked
+  redirect revalidation, a body limit, and an end-to-end timeout.
+- No durable API-token model or Bearer hook existed in `src/db/schema.ts:15-33`,
+  `src/db/index.ts:55-95`, or `src/viewer/routes/api.ts:17-29`.
+
+## Implementation steps
+
+1. [x] Add failing API/repository regressions for invalid dates, ambiguous or
+   blank filters, account/group scope, complete message cursors, timezone
+   buckets, deterministic pagination, and explicit sampling/truncation.
+2. [x] Implement strict date/query validation, stable machine errors, complete
+   keyset ordering, cursor/filter binding, nullable-time handling, strict wire
+   schemas, and configured-timezone aggregation.
+3. [x] Add the `api_tokens` migration/repository and one-time `wg_ai_...` token
+   generation; store SHA-256 only; implement list/revoke/destroy, expiration,
+   last-used tracking, and `api:read`/`api:write` Bearer enforcement.
+4. [x] Share one AI-focused OpenAPI configuration between tests and production,
+   hide state-changing/internal routes, add stable operation IDs, relative
+   server metadata, Bearer security, and typed 400/401/403 responses.
+5. [x] Bound the asset proxy, remove account aggregation amplification, fix
+   Boolean string handling, global/account word-cloud sampling, export
+   truncation disclosure and CSV formula injection, and redact logged
+   connection credentials.
+6. [x] Run focused red/green tests, `npm run typecheck`, all backend tests, and
+   `git diff --check`.
+7. [x] Run the two-axis standards/spec review and repair every correctness
+   finding, including forged cursor timestamps, blank identifiers, strict notify
+   queries, and canonical realtime-state ordering.
+8. [x] Stage only this work, inspect the staged patch, and commit it on the
+   current branch.
+
+## Design decisions and guardrails
+
+- Existing route authentication gaps are intentionally outside this pass; API
+  tokens protect `/api/v1` when `API_TOKEN_REQUIRED=true`, while the default
+  stays `false` for development. Supplying an invalid token always fails.
+- Raw token material is returned only from creation and never persisted or
+  listed. Revocation keeps audit metadata; destruction permanently deletes it.
+- The AI OpenAPI surface remains read-only. Admin token-management and binary
+  export routes are deliberately hidden from tool discovery.
+- Unknown or whitespace-only filters fail instead of broadening a query. Group
+  IDs are account-scoped, and message cursors are opaque, versioned, and bound
+  to their normalized filter/order tuple.
+- Keep every in-memory export, word-cloud sample, upstream body, redirect chain,
+  and external request bounded.
+- Do not stage the pre-existing `.dockerignore`, architecture report, backups,
+  scratchpad, review notes, or `verify-range-*.json` files.
+
+## Verification
+
+- [x] Focused API/OpenAPI/token/resource/order regressions pass.
+- [x] `npm run typecheck` passes for backend, frontend, and frontend E2E types.
+- [x] `npm run build` produces the production frontend bundles.
+- [x] `npm test` passes (487/487).
+- [x] `npm run test:frontend` passes (42/42).
+- [x] JSON/YAML examples parse and `git diff --check` reports no whitespace errors.
+- [x] Final Standards review has no hard violations or new high-value smells;
+  final Spec review has no remaining findings after corrections.
+- [x] Staged commit contains only files owned by this task; pre-existing user
+  files remain unstaged/untracked.
+
+## Result
+
+- `/api/v1` now has strict typed inputs/outputs, stable errors, bounded queries,
+  complete cursors, application-timezone analytics, and an AI-oriented OpenAPI
+  document with a read-only discoverable surface.
+- Durable one-time API tokens support listing, expiration, last-use tracking,
+  independent read/write scopes, audit-preserving revocation, and permanent
+  destruction without storing raw secrets.
+- Both review passes are resolved; 487 backend tests, 42 frontend tests,
+  typecheck, production build, example parsing, and staged diff checks pass.

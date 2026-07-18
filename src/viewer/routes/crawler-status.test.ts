@@ -22,6 +22,7 @@ const baseConfig = {
   chromiumArgs: [],
   redisChannel: 'x',
   redisConnectTimeoutMs: 2000,
+  apiTokenRequired: false,
   governorMode: 'enforce',
   weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],

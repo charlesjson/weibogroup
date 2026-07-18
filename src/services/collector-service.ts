@@ -6,6 +6,7 @@ import { ChatDatabase } from '../db/index.js';
 import { createEventPublisher, type EventPublisher } from '../event-bus.js';
 import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
+import { databaseLogTarget } from '../utils/connection-string.js';
 import { queryPrimaryInfo } from '../weibo/api.js';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
@@ -559,7 +560,7 @@ export async function startCollector(argv = process.argv.slice(2)): Promise<void
   if (headed) config.headless = false;
   if (headless) config.headless = true;
 
-  rootLogger.info({ db: config.databaseUrl, headless: config.headless, realtime: config.realtimeEnabled }, 'collector starting');
+  rootLogger.info({ db: databaseLogTarget(config.databaseUrl), headless: config.headless, realtime: config.realtimeEnabled }, 'collector starting');
   const db = await ChatDatabase.open(config.databaseUrl);
   const publisher = await createEventPublisher(config, (message) => rootLogger.info({ msg: message }, 'event-bus'));
   let shuttingDown = false;

@@ -41,11 +41,62 @@ async function seedMessages(db: ChatDatabase, accountId = 'acc1', groupId = 'g1'
   }
 }
 
+describe('listAccounts', () => {
+  test('counts composite message keys without delimiter collisions', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db);
+      await seedGroup(db, 'acc1', 'a', 'A');
+      await seedGroup(db, 'acc1', 'a:b', 'A:B');
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'a', messageId: 'b:c', messageTime: 1, rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'a:b', messageId: 'c', messageTime: 2, rawJson: {},
+      });
+
+      const account = (await db.accounts.listAccounts()).find((row) => row.accountId === 'acc1');
+      assert.equal(account?.groupCount, 2);
+      assert.equal(account?.messageCount, 2);
+    } finally {
+      await db.close();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // listMessages
 // ---------------------------------------------------------------------------
 
 describe('listMessages', () => {
+  test('orders numeric message IDs correctly beyond forty digits', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      const fortyOneDigits = '9'.repeat(41);
+      const fortyTwoDigits = '1'.repeat(42);
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: fortyOneDigits, rawJson: {} });
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: fortyTwoDigits, rawJson: {} });
+      assert.equal(await db.messages.newestMessageId('acc1', 'g1'), fortyTwoDigits);
+      assert.equal(await db.messages.oldestMessageId('acc1', 'g1'), fortyOneDigits);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('null-time rows do not displace newer rows from a limited result', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: 'null', rawJson: {} });
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: 'timed', messageTime: 10, rawJson: {} });
+      const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 1 });
+      assert.deepEqual(rows.map((row) => row.messageId), ['timed']);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('returns all messages sorted ASC by time', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
@@ -1129,6 +1180,24 @@ describe('listGroupRealtimeStates', () => {
     await db.close();
   });
 
+  test('newestMessageId uses the canonical null-time and raw-ID tie breakers', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '999', messageTime: undefined, rawJson: {},
+    });
+    for (const messageId of ['01', '1']) {
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'g1', messageId, messageTime: 100, rawJson: {},
+      });
+    }
+
+    const [state] = await db.groups.listGroupRealtimeStates('acc1');
+    assert.equal(state.newestMessageId, '1');
+    assert.equal(state.lastMessageTime, 100);
+    await db.close();
+  });
+
   test('returns undefined newestMessageId when group is empty', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);
@@ -1219,6 +1288,15 @@ describe('pruneNonGroupConversations', () => {
 // ---------------------------------------------------------------------------
 
 describe('user profile filters', () => {
+  test('optional verified field uses the database-safe default', async () => {
+    const db = await makeDb();
+    await db.users.upsertUserProfile({ uid: 'optional-verified', screenName: 'Optional Verified' });
+    const profile = await db.users.getUserProfile('optional-verified');
+    assert.equal(profile?.uid, 'optional-verified');
+    assert.equal(profile?.verified, 0);
+    await db.close();
+  });
+
   test('accountId-only list/count scope to that account and dedupe cross-group members', async () => {
     const db = await makeDb();
     await seedAccount(db, 'acc1');

@@ -45,50 +45,67 @@ export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountSt
 export const MAX_MESSAGE_CONTENT_LENGTH = 5000;
 
 export interface ApiAsset {
+  accountId: string;
+  groupId: string;
+  messageId: string;
   assetKey: string;
   assetType: string;
-  url?: string;
-  title?: string;
+  url: string | null;
+  title: string | null;
 }
 
 export interface ApiMessage {
   messageId: string;
   accountId: string;
   groupId: string;
-  groupName?: string;
-  messageTime?: number;
-  messageKind?: string;
-  isSystem?: number | boolean;
-  senderUid?: string;
-  senderName?: string;
-  senderAvatarUrl?: string;
-  content?: string;
-  mediaType?: number;
-  isRecalled?: number | boolean;
-  assets?: ApiAsset[];
+  groupName: string | null;
+  messageTime: number | null;
+  messageKind: string;
+  isSystem: boolean;
+  senderUid: string | null;
+  senderName: string | null;
+  senderAvatarUrl: string | null;
+  senderProfileUrl: string | null;
+  content: string | null;
+  messageType: number | null;
+  subType: number | null;
+  mediaType: number | null;
+  recallStatus: number | null;
+  isRecalled: boolean;
+  assets: ApiAsset[];
+  rawJson?: Record<string, unknown>;
 }
 
 export interface ApiAccount {
   accountId: string;
-  label?: string;
-  screenName?: string;
-  avatarUrl?: string;
-  profileDir?: string;
-  enabled?: number | boolean;
-  groupCount?: number;
-  messageCount?: number;
+  configId: string | null;
+  label: string | null;
+  profileDir: string;
+  uid: string | null;
+  screenName: string | null;
+  avatarUrl: string | null;
+  enabled: boolean;
+  groupCount: number;
+  messageCount: number;
   online?: boolean;
 }
 
 export interface ApiGroup {
+  accountId: string;
   groupId: string;
   name: string;
-  tracked?: number | boolean;
-  displayOrder?: number;
-  active?: boolean;
-  messageCount?: number;
-  firstMessageTime?: number | null;
-  lastMessageTime?: number;
+  tracked: boolean;
+  displayOrder: number | null;
+  active: boolean;
+  messageCount: number;
+  firstMessageTime: number | null;
+  lastMessageTime: number | null;
+  newestMid: string | null;
+  oldestMid: string | null;
+  lastPollAt: number | null;
+  gapFilledAt: number | null;
+  openGapCount: number;
+  hasOpenGap: boolean;
 }
 
 export interface ApiHistoryJob {
@@ -116,28 +133,28 @@ export interface ApiHistoryJob {
 
 export interface ApiUserProfile {
   uid: string;
-  screenName?: string;
-  gender?: string;
-  birthday?: string;
-  location?: string;
-  education?: string;
-  workExperience?: string;
-  sunshineCredit?: number;
-  registeredAt?: string;
-  statusesCount?: number;
-  friendsCount?: number;
-  followersCount?: number;
-  description?: string;
-  profileUrl?: string;
-  avatarUrl?: string;
-  avatarHdUrl?: string;
-  weiboLevel?: number;
-  memberLevel?: number;
-  verified?: number;
-  verifiedType?: number;
-  verifiedReason?: string;
-  scrapedAt?: number;
-  updatedAt?: number;
+  screenName: string | null;
+  gender: string | null;
+  birthday: string | null;
+  location: string | null;
+  education: string | null;
+  workExperience: string | null;
+  sunshineCredit: number | null;
+  registeredAt: string | null;
+  statusesCount: number | null;
+  friendsCount: number | null;
+  followersCount: number | null;
+  description: string | null;
+  profileUrl: string | null;
+  avatarUrl: string | null;
+  avatarHdUrl: string | null;
+  weiboLevel: number | null;
+  memberLevel: number | null;
+  verified: number;
+  verifiedType: number | null;
+  verifiedReason: string | null;
+  scrapedAt: number;
+  updatedAt: number;
 }
 
 export interface ApiAdminStats {

@@ -18,6 +18,7 @@ import { RulesRepo } from './repo/rules.js';
 import { ActivityRepo } from './repo/activity.js';
 import { HeartbeatsRepo } from './repo/heartbeats.js';
 import { CommandsRepo } from './repo/commands.js';
+import { ApiTokensRepo } from './repo/api-tokens.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -51,6 +52,7 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
  * intentionally no per-method delegation here.
  */
 export class ChatDatabase {
+  readonly apiTokens: ApiTokensRepo;
   readonly accounts: AccountsRepo;
   readonly alerts: AlertRepo;
   readonly groups: GroupsRepo;
@@ -74,6 +76,7 @@ export class ChatDatabase {
     const db = createDb(this.pool);
 
     // Create repos in dependency order
+    this.apiTokens = new ApiTokensRepo(db);
     this.messages = new MessagesRepo(db);
     this.accounts = new AccountsRepo(db);
     this.groups = new GroupsRepo(db, this.messages);

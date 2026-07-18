@@ -25,6 +25,7 @@ import { fetchTelegramChatMetadata, sendTelegramAlert, type ProxyConfig } from '
 import { bindTelegramChat, telegramBindingChatType, telegramBindingDisplayName } from './telegram/binding.js';
 import { matchesAdminOverride, parseAdminOverride } from './telegram/admin-override.js';
 import { createAgent, toProxyConfig } from './telegram/proxy.js';
+import { databaseLogTarget } from '../utils/connection-string.js';
 
 interface BotCacheEntry {
   id: number;
@@ -96,7 +97,7 @@ export async function startTelegramWorker(): Promise<void> {
   const config = loadConfig();
   const db = await ChatDatabase.open(config.databaseUrl);
   const log = rootLogger.child({ component: 'telegram-worker' });
-  log.info({ db: config.databaseUrl }, 'telegram worker starting');
+  log.info({ db: databaseLogTarget(config.databaseUrl) }, 'telegram worker starting');
   const pollers = new Map<number, RunningPoller>();
   // Launching a bot is asynchronous. Reserve ids/tokens while launch is in
   // progress, but only treat the poller as running after launch succeeds.

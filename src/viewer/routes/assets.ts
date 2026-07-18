@@ -1,23 +1,23 @@
 import type { FastifyInstance } from 'fastify';
-import { proxyAsset } from '../services/weibo/asset-proxy.js';
+import { AssetProxyError, proxyAsset } from '../services/weibo/asset-proxy.js';
 import type { ViewerContext } from '../context.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get('/api/assets/proxy', {
+  app.get<{ Querystring: { accountId: string; url: string; filename?: string } }>('/api/assets/proxy', {
     schema: {
       querystring: {
-        type: 'object', required: ['accountId', 'url'],
+        type: 'object', additionalProperties: false, required: ['accountId', 'url'],
         properties: {
           accountId: { type: 'string', minLength: 1 },
           url: { type: 'string', minLength: 1 },
-          filename: { type: 'string' },
+          filename: { type: 'string', minLength: 1 },
         },
       },
     },
   }, async (request, reply) => {
-    const { accountId, url, filename } = (request.query || {}) as Record<string, string | undefined>;
+    const { accountId, url, filename } = request.query;
     try {
-      const proxied = await proxyAsset(context, accountId!, url!);
+      const proxied = await proxyAsset(context, accountId, url);
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
       if (filename) {
         const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
@@ -25,9 +25,11 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
       }
       return reply.code(proxied.status).send(proxied.body);
     } catch (error) {
+      if (error instanceof AssetProxyError) {
+        return reply.code(error.statusCode).send({ code: error.code, error: error.message });
+      }
       const message = error instanceof Error ? error.message : String(error);
-      const status = /not found/i.test(message) ? 404 : /required|allowed|cookies/i.test(message) ? 400 : 500;
-      return reply.code(status).send({ error: message });
+      return reply.code(500).send({ code: 'ASSET_PROXY_FAILED', error: message });
     }
   });
 }

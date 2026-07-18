@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import type { FastifyReply } from 'fastify';
 import { formatZonedDateTime } from '../../time.js';
 
 export type ExportFormat = 'csv' | 'xlsx' | 'json';
@@ -19,6 +20,12 @@ export interface ExportArtifact {
   body: string | Buffer;
 }
 
+export interface BoundedMessageExport {
+  rows: ExportRow[];
+  rowLimit: number;
+  truncated: boolean;
+}
+
 const HEADERS = ['消息ID', '时间', '发送者UID', '发送者昵称', '消息类型', '内容'];
 
 function formatTime(ts: number | null, timeZone: string): string {
@@ -28,7 +35,10 @@ function formatTime(ts: number | null, timeZone: string): string {
 
 function csvEscape(v: string | null | undefined): string {
   if (v == null) return '';
-  const s = String(v).replace(/\r\n?|\n/g, ' ');
+  const flattened = String(v).replace(/\r\n?|\n/g, ' ');
+  // Excel and similar tools execute cells beginning with these characters as
+  // formulas. Prefix an apostrophe so exported chat/user content stays data.
+  const s = /^[=+\-@\t]/.test(flattened) ? `'${flattened}` : flattened;
   return s.includes(',') || s.includes('"') ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
@@ -78,4 +88,21 @@ export function buildMessageExport(rows: ExportRow[], format: ExportFormat, file
     // Prepend BOM so Excel detects UTF-8.
     body: '﻿' + header + body,
   };
+}
+
+/** Serialize a bounded export and apply the same download/truncation headers on every route. */
+export function sendMessageExport(
+  reply: FastifyReply,
+  exported: BoundedMessageExport,
+  format: ExportFormat,
+  filenameBase: string,
+  timeZone: string,
+): FastifyReply {
+  const artifact = buildMessageExport(exported.rows, format, filenameBase, timeZone);
+  reply.header('content-type', artifact.contentType);
+  reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
+  reply.header('x-result-count', String(exported.rows.length));
+  reply.header('x-result-limit', String(exported.rowLimit));
+  reply.header('x-result-truncated', String(exported.truncated));
+  return reply.send(artifact.body);
 }

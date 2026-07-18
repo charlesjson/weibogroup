@@ -46,12 +46,16 @@ export function parseLimit(rawLimit: unknown, fallback = 1000, max = 5000): numb
   return Math.max(1, Math.min(Math.floor(limit), max));
 }
 
-export function parseSafeInt(value: string | undefined, defaultVal: number): number {
+export function parseSafeInt(value: unknown, defaultVal: number): number {
   const n = Number(value);
   return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : defaultVal;
 }
 
 export function compactMessages(messages: Array<Record<string, unknown>>, includeRaw = false): Array<Record<string, unknown>> {
-  if (includeRaw) return messages;
-  return messages.map(({ rawJson, ...message }) => message);
+  return messages.map(({ rawJson, ...message }) => ({
+    ...message,
+    isRecalled: message.isRecalled === true || message.isRecalled === 1,
+    isSystem: message.isSystem === true || message.isSystem === 1,
+    ...(includeRaw ? { rawJson } : {}),
+  }));
 }

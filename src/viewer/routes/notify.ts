@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { TargetPatch } from '../../db/repo/targets.js';
 import { RuleTargetScopeError } from '../../db/repo/rules.js';
-import { isPermissionLevel, type GrantPatch } from '../../db/repo/whitelist.js';
+import { PERMISSION_LEVELS, isPermissionLevel, type GrantPatch } from '../../db/repo/whitelist.js';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { buildOverview, successRate } from '../../notify/stats.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
@@ -40,17 +40,205 @@ const ruleBodyProperties = {
 const createRuleBodySchema = { type: 'object', required: ['targetId'], properties: ruleBodyProperties } as const;
 const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
 
-function boolQuery(value: unknown): boolean | undefined {
-  if (value === undefined) return undefined;
-  if (value === '1' || value === 'true' || value === true) return true;
-  if (value === '0' || value === 'false' || value === false) return false;
-  return undefined;
+type NotifyPlatform = 'telegram' | 'discord';
+type BooleanQueryValue = '1' | '0' | 'true' | 'false';
+type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
+
+const PG_INTEGER_MAX = 2_147_483_647;
+const nonBlankQueryString = {
+  type: 'string' as const, minLength: 1, maxLength: 500, pattern: '\\S',
+};
+const platformQueryProperty = { type: 'string' as const, enum: ['telegram', 'discord'] };
+const channelIdQueryProperty = { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX };
+const booleanQueryProperty = { type: 'string' as const, enum: ['1', '0', 'true', 'false'] };
+const emptyQuerySchema = { type: 'object' as const, additionalProperties: false };
+
+interface ChannelBody {
+  platform?: NotifyPlatform;
+  label?: string;
+  botToken?: string;
+  applicationId?: string;
+  enabled?: boolean;
+  proxyType?: string;
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+  apiBase?: string;
+  apiRoot?: string;
+  defaultTarget?: string;
+  remarks?: string;
 }
 
-function intQuery(value: unknown): number | undefined {
-  if (value === undefined || value === null || value === '') return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
+interface ChannelParams {
+  platform: NotifyPlatform;
+  id: string;
+}
+
+interface ChannelListQuery {
+  platform?: NotifyPlatform;
+}
+
+interface TargetListQuery extends ChannelListQuery {
+  channelId?: number;
+  enabled?: BooleanQueryValue;
+  q?: string;
+}
+
+interface WhitelistListQuery extends ChannelListQuery {
+  channelId?: number;
+  chatId?: string;
+  level?: PermissionLevel;
+  enabled?: BooleanQueryValue;
+}
+
+interface RuleListQuery extends TargetListQuery {
+  targetId?: number;
+  limit?: number;
+}
+
+interface RuleHitsQuery {
+  limit?: number;
+}
+
+interface PushJobListQuery extends ChannelListQuery {
+  channelId?: number;
+  status?: 'queued' | 'sending' | 'sent' | 'failed' | 'dead' | 'cancelled';
+  limit?: number;
+}
+
+interface ActivityLogListQuery extends ChannelListQuery {
+  channelId?: number;
+  kind?: string;
+  chatId?: string;
+  from?: number;
+  to?: number;
+  limit?: number;
+}
+
+interface NotifyStatsQuery {
+  from?: number;
+  to?: number;
+  platform?: NotifyPlatform;
+  channelId?: number;
+  chatId?: string;
+}
+
+const notifyStatsQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+    to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+    platform: platformQueryProperty,
+    channelId: channelIdQueryProperty,
+    chatId: nonBlankQueryString,
+  },
+} as const;
+
+function notifyStatsFilters(query: NotifyStatsQuery) {
+  return {
+    from: query.from,
+    to: query.to,
+    platform: query.platform,
+    channelConfigId: query.channelId,
+    chatId: query.chatId,
+  };
+}
+
+function invalidNotifyStatsRange(query: NotifyStatsQuery): boolean {
+  return query.from !== undefined && query.to !== undefined && query.from > query.to;
+}
+
+const channelBodyProperties = {
+  platform: { type: 'string', enum: ['telegram', 'discord'] },
+  label: { type: 'string' },
+  botToken: { type: 'string' },
+  applicationId: { type: 'string' },
+  enabled: { type: 'boolean' },
+  proxyType: { type: 'string' },
+  proxyHost: { type: 'string' },
+  proxyPort: { type: 'integer', minimum: 1, maximum: 65535 },
+  proxyUsername: { type: 'string' },
+  proxyPassword: { type: 'string' },
+  apiBase: { type: 'string' },
+  apiRoot: { type: 'string' },
+  defaultTarget: { type: 'string' },
+  remarks: { type: 'string' },
+} as const;
+const { platform: _channelPlatformSchema, ...channelPatchProperties } = channelBodyProperties;
+
+interface TargetBody {
+  platform?: NotifyPlatform;
+  channelConfigId?: number;
+  channelId?: number;
+  chatId?: string;
+  chatType?: string;
+  displayName?: string;
+  username?: string;
+  source?: string;
+  enabled?: boolean;
+}
+
+type TargetPatchBody = Pick<TargetBody, 'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'>;
+
+const targetBodyProperties = {
+  platform: { type: 'string', enum: ['telegram', 'discord'] },
+  channelConfigId: { type: 'integer', minimum: 1 },
+  channelId: { type: 'integer', minimum: 1 },
+  chatId: { type: 'string' },
+  chatType: { type: 'string' },
+  displayName: { type: 'string' },
+  username: { type: 'string' },
+  source: { type: 'string' },
+  enabled: { type: 'boolean' },
+} as const;
+const {
+  platform: _targetPlatformSchema,
+  channelConfigId: _targetChannelConfigSchema,
+  channelId: _targetChannelSchema,
+  ...targetPatchProperties
+} = targetBodyProperties;
+
+interface GrantBody {
+  platform?: NotifyPlatform;
+  channelConfigId?: number;
+  channelId?: number;
+  chatId?: string;
+  chatType?: string;
+  displayName?: string;
+  userId?: string;
+  userName?: string;
+  level?: string;
+  enabled?: boolean;
+}
+
+type GrantPatchBody = Pick<GrantBody, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>;
+
+const grantBodyProperties = {
+  platform: { type: 'string', enum: ['telegram', 'discord'] },
+  channelConfigId: { type: 'integer', minimum: 1 },
+  channelId: { type: 'integer', minimum: 1 },
+  chatId: { type: 'string' },
+  chatType: { type: 'string' },
+  displayName: { type: 'string' },
+  userId: { type: 'string' },
+  userName: { type: 'string' },
+  level: { type: 'string', enum: PERMISSION_LEVELS },
+  enabled: { type: 'boolean' },
+} as const;
+const {
+  platform: _grantPlatformSchema,
+  channelConfigId: _grantChannelConfigSchema,
+  channelId: _grantChannelSchema,
+  chatId: _grantChatSchema,
+  userId: _grantUserSchema,
+  ...grantPatchProperties
+} = grantBodyProperties;
+
+function boolQuery(value: BooleanQueryValue | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  return value === '1' || value === 'true';
 }
 
 interface RuleImportRowInput {
@@ -172,8 +360,15 @@ async function runRuleWrite<T>(
 }
 
 export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get('/api/admin/channels', async (request) => {
-    const platform = String(((request.query || {}) as Record<string, unknown>).platform || 'telegram');
+  app.get<{ Querystring: ChannelListQuery }>('/api/admin/channels', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: { platform: platformQueryProperty },
+      },
+    },
+  }, async (request) => {
+    const platform = request.query.platform ?? 'telegram';
     if (platform === 'discord') {
       const configs = await context.db.discord.listDiscordConfigs();
       return {
@@ -218,64 +413,71 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     };
   });
 
-  app.post('/api/admin/channels', async (request) => {
-    const body = request.body as Record<string, unknown>;
-    const platform = String(body.platform || 'telegram');
+  app.post<{ Body: ChannelBody }>('/api/admin/channels', {
+    schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
+  }, async (request) => {
+    const body = request.body;
+    const platform = body.platform ?? 'telegram';
     if (platform === 'discord') {
       const result = await context.db.discord.upsertDiscordConfig({
-        label: String(body.label || 'Discord'),
-        botToken: String(body.botToken || ''),
-        applicationId: String(body.applicationId || ''),
-        enabled: body.enabled !== false,
-        proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
-        proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
-        proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
-        proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
-        proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
-        apiBase: body.apiBase !== undefined ? String(body.apiBase) : undefined,
-        defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
-        remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+        label: body.label || 'Discord',
+        botToken: body.botToken || '',
+        applicationId: body.applicationId || '',
+        enabled: body.enabled ?? true,
+        proxyType: body.proxyType,
+        proxyHost: body.proxyHost,
+        proxyPort: body.proxyPort,
+        proxyUsername: body.proxyUsername,
+        proxyPassword: body.proxyPassword,
+        apiBase: body.apiBase,
+        defaultTarget: body.defaultTarget,
+        remarks: body.remarks,
       });
       await context.db.activity.log({ kind: 'config', platform: 'discord', channelConfigId: result.id, action: 'channel.create' });
       return { ok: true, id: result.id };
     }
     if (platform !== 'telegram') return { ok: false, error: '不支持的平台' };
     const result = await context.db.telegram.upsertTelegramBot({
-      label: String(body.label || 'Bot'),
-      botToken: String(body.botToken || ''),
-      enabled: body.enabled !== false,
-      proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
-      proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
-      proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
-      proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
-      proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
-      apiRoot: body.apiRoot !== undefined ? String(body.apiRoot) : undefined,
-      defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
-      remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+      label: body.label || 'Bot',
+      botToken: body.botToken || '',
+      enabled: body.enabled ?? true,
+      proxyType: body.proxyType,
+      proxyHost: body.proxyHost,
+      proxyPort: body.proxyPort,
+      proxyUsername: body.proxyUsername,
+      proxyPassword: body.proxyPassword,
+      apiRoot: body.apiRoot,
+      defaultTarget: body.defaultTarget,
+      remarks: body.remarks,
     });
     await context.db.activity.log({ kind: 'config', platform: 'telegram', channelConfigId: result.id, action: 'channel.create' });
     return { ok: true, id: result.id };
   });
 
-  app.patch('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request) => {
-    const params = request.params as Record<string, string>;
-    const body = request.body as Record<string, unknown>;
-    const id = Number(params.id);
+  app.patch<{ Params: ChannelParams; Body: Omit<ChannelBody, 'platform'> }>('/api/admin/channels/:platform/:id', {
+    schema: {
+      params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string', enum: ['telegram', 'discord'] }, id: idParam } },
+      body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
+    },
+  }, async (request) => {
+    const params = request.params;
+    const body = request.body;
+    const id = Number.parseInt(params.id, 10);
     if (params.platform === 'discord') {
       await context.db.discord.upsertDiscordConfig({
         id,
-        label: body.label !== undefined ? String(body.label) : undefined,
-        botToken: body.botToken !== undefined ? String(body.botToken) : undefined,
-        applicationId: body.applicationId !== undefined ? String(body.applicationId) : undefined,
-        enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
-        proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
-        proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
-        proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
-        proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
-        proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
-        apiBase: body.apiBase !== undefined ? String(body.apiBase) : undefined,
-        defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
-        remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+        label: body.label,
+        botToken: body.botToken,
+        applicationId: body.applicationId,
+        enabled: body.enabled,
+        proxyType: body.proxyType,
+        proxyHost: body.proxyHost,
+        proxyPort: body.proxyPort,
+        proxyUsername: body.proxyUsername,
+        proxyPassword: body.proxyPassword,
+        apiBase: body.apiBase,
+        defaultTarget: body.defaultTarget,
+        remarks: body.remarks,
       });
       if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id);
       await context.db.activity.log({ kind: 'config', platform: 'discord', channelConfigId: id, action: 'channel.update' });
@@ -284,17 +486,17 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
     await context.db.telegram.upsertTelegramBot({
       id,
-      label: body.label !== undefined ? String(body.label) : undefined,
-      botToken: body.botToken !== undefined ? String(body.botToken) : undefined,
-      enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
-      proxyType: body.proxyType !== undefined ? String(body.proxyType) : undefined,
-      proxyHost: body.proxyHost !== undefined ? String(body.proxyHost) : undefined,
-      proxyPort: body.proxyPort !== undefined ? Number(body.proxyPort) : undefined,
-      proxyUsername: body.proxyUsername !== undefined ? String(body.proxyUsername) : undefined,
-      proxyPassword: body.proxyPassword !== undefined ? String(body.proxyPassword) : undefined,
-      apiRoot: body.apiRoot !== undefined ? String(body.apiRoot) : undefined,
-      defaultTarget: body.defaultTarget !== undefined ? String(body.defaultTarget) : undefined,
-      remarks: body.remarks !== undefined ? String(body.remarks) : undefined,
+      label: body.label,
+      botToken: body.botToken,
+      enabled: body.enabled,
+      proxyType: body.proxyType,
+      proxyHost: body.proxyHost,
+      proxyPort: body.proxyPort,
+      proxyUsername: body.proxyUsername,
+      proxyPassword: body.proxyPassword,
+      apiRoot: body.apiRoot,
+      defaultTarget: body.defaultTarget,
+      remarks: body.remarks,
     });
     if (body.enabled === false) await context.db.rules.cancelPushJobs('telegram', id);
     await context.db.activity.log({ kind: 'config', platform: 'telegram', channelConfigId: id, action: 'channel.update' });
@@ -335,38 +537,70 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: false, reason: result.reason, error: result.error };
   });
 
-  app.get('/api/admin/targets', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    return { targets: await context.db.targets.listTargets({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, enabled: boolQuery(q.enabled), q: q.q ? String(q.q) : undefined }) };
+  app.get<{ Querystring: TargetListQuery }>('/api/admin/targets', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          platform: platformQueryProperty,
+          channelId: channelIdQueryProperty,
+          enabled: booleanQueryProperty,
+          q: nonBlankQueryString,
+        },
+      },
+    },
+  }, async (request) => {
+    const query = request.query;
+    return { targets: await context.db.targets.listTargets({
+      platform: query.platform,
+      channelConfigId: query.channelId,
+      enabled: boolQuery(query.enabled),
+      q: query.q,
+    }) };
   });
 
-  app.post('/api/admin/targets', async (request) => {
-    const body = request.body as Record<string, unknown>;
+  app.post<{ Body: TargetBody }>('/api/admin/targets', {
+    schema: {
+      body: {
+        type: 'object', additionalProperties: false, required: ['chatId'],
+        anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
+        properties: targetBodyProperties,
+      },
+    },
+  }, async (request) => {
+    const body = request.body;
+    const channelConfigId = body.channelConfigId ?? body.channelId!;
+    const platform = body.platform ?? 'telegram';
     const result = await context.db.targets.upsertTarget({
-      platform: String(body.platform || 'telegram'),
-      channelConfigId: Number(body.channelConfigId ?? body.channelId),
-      chatId: String(body.chatId || ''),
-      chatType: body.chatType !== undefined ? String(body.chatType) : undefined,
-      displayName: body.displayName !== undefined ? String(body.displayName) : undefined,
-      username: body.username !== undefined ? String(body.username) : undefined,
-      source: body.source !== undefined ? String(body.source) : 'manual',
-      enabled: body.enabled !== false,
+      platform,
+      channelConfigId,
+      chatId: body.chatId!,
+      chatType: body.chatType,
+      displayName: body.displayName,
+      username: body.username,
+      source: body.source ?? 'manual',
+      enabled: body.enabled ?? true,
     });
-    await context.db.activity.log({ kind: 'config', platform: String(body.platform || 'telegram'), channelConfigId: Number(body.channelConfigId ?? body.channelId), chatId: String(body.chatId || ''), action: 'target.upsert' });
+    await context.db.activity.log({ kind: 'config', platform, channelConfigId, chatId: body.chatId!, action: 'target.upsert' });
     return { ok: true, id: result.id };
   });
 
-  app.patch('/api/admin/targets/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
-    const body = request.body as Record<string, unknown>;
+  app.patch<{ Params: { id: string }; Body: TargetPatchBody }>('/api/admin/targets/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
+    },
+  }, async (request) => {
+    const body = request.body;
     const patch: TargetPatch = {
-      chatId: body.chatId !== undefined ? String(body.chatId) : undefined,
-      chatType: body.chatType !== undefined ? String(body.chatType) : undefined,
-      displayName: body.displayName !== undefined ? String(body.displayName) : undefined,
-      username: body.username !== undefined ? String(body.username) : undefined,
-      source: body.source !== undefined ? String(body.source) : undefined,
-      enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
+      chatId: body.chatId,
+      chatType: body.chatType,
+      displayName: body.displayName,
+      username: body.username,
+      source: body.source,
+      enabled: body.enabled,
     };
-    await context.db.targets.updateTarget(Number((request.params as Record<string, string>).id), patch);
+    await context.db.targets.updateTarget(Number.parseInt(request.params.id, 10), patch);
     return { ok: true };
   });
 
@@ -382,45 +616,77 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return resolveTargets(lines);
   });
 
-  app.get('/api/admin/whitelist', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    return { grants: await context.db.whitelist.listGrants({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, chatId: q.chatId ? String(q.chatId) : undefined, level: q.level ? String(q.level) : undefined }) };
+  app.get<{ Querystring: WhitelistListQuery }>('/api/admin/whitelist', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          platform: platformQueryProperty,
+          channelId: channelIdQueryProperty,
+          chatId: nonBlankQueryString,
+          level: { type: 'string', enum: PERMISSION_LEVELS },
+          enabled: booleanQueryProperty,
+        },
+      },
+    },
+  }, async (request) => {
+    const query = request.query;
+    return { grants: await context.db.whitelist.listGrants({
+      platform: query.platform,
+      channelConfigId: query.channelId,
+      chatId: query.chatId,
+      level: query.level,
+      enabled: boolQuery(query.enabled),
+    }) };
   });
 
-  app.post('/api/admin/whitelist', async (request, reply) => {
-    const body = request.body as Record<string, unknown>;
+  app.post<{ Body: GrantBody }>('/api/admin/whitelist', {
+    schema: {
+      body: {
+        type: 'object', additionalProperties: false, required: ['chatId'],
+        anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
+        properties: grantBodyProperties,
+      },
+    },
+  }, async (request, reply) => {
+    const body = request.body;
     if (body.level !== undefined && !isPermissionLevel(body.level)) {
       return reply.code(400).send({ ok: false, error: '无效的权限级别' });
     }
     const result = await context.db.whitelist.upsertGrant({
-      platform: String(body.platform || 'telegram'),
-      channelConfigId: Number(body.channelConfigId ?? body.channelId),
-      chatId: String(body.chatId || ''),
-      chatType: body.chatType !== undefined ? String(body.chatType) : undefined,
-      displayName: body.displayName !== undefined ? String(body.displayName) : undefined,
-      userId: body.userId !== undefined ? String(body.userId) : '',
-      userName: body.userName !== undefined ? String(body.userName) : '',
+      platform: body.platform ?? 'telegram',
+      channelConfigId: body.channelConfigId ?? body.channelId!,
+      chatId: body.chatId!,
+      chatType: body.chatType,
+      displayName: body.displayName,
+      userId: body.userId ?? '',
+      userName: body.userName ?? '',
       level: isPermissionLevel(body.level) ? body.level : undefined,
       source: 'backend',
-      enabled: body.enabled !== false,
+      enabled: body.enabled ?? true,
       verifiedAt: Math.floor(Date.now() / 1000),
     });
     return { ok: true, id: result.id };
   });
 
-  app.patch('/api/admin/whitelist/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
-    const body = request.body as Record<string, unknown>;
+  app.patch<{ Params: { id: string }; Body: GrantPatchBody }>('/api/admin/whitelist/:id', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      body: { type: 'object', additionalProperties: false, properties: grantPatchProperties },
+    },
+  }, async (request, reply) => {
+    const body = request.body;
     if (body.level !== undefined && !isPermissionLevel(body.level)) {
       return reply.code(400).send({ ok: false, error: '无效的权限级别' });
     }
     const patch: GrantPatch = {
       level: isPermissionLevel(body.level) ? body.level : undefined,
-      enabled: body.enabled !== undefined ? Boolean(body.enabled) : undefined,
-      chatType: body.chatType !== undefined ? String(body.chatType) : undefined,
-      displayName: body.displayName !== undefined ? String(body.displayName) : undefined,
-      userName: body.userName !== undefined ? String(body.userName) : undefined,
+      enabled: body.enabled,
+      chatType: body.chatType,
+      displayName: body.displayName,
+      userName: body.userName,
     };
-    await context.db.whitelist.updateGrant(Number((request.params as Record<string, string>).id), patch);
+    await context.db.whitelist.updateGrant(Number.parseInt(request.params.id, 10), patch);
     return { ok: true };
   });
 
@@ -429,7 +695,12 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.get('/api/admin/whitelist/:id/overview', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+  app.get('/api/admin/whitelist/:id/overview', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      querystring: emptyQuerySchema,
+    },
+  }, async (request, reply) => {
     const grant = await context.db.whitelist.getGrant(Number((request.params as Record<string, string>).id));
     if (!grant) return reply.code(404).send({ error: '白名单不存在' });
     const rules = await context.db.rules.listRulesForChat({ platform: grant.platform, channelConfigId: grant.channelConfigId, chatId: grant.chatId });
@@ -438,7 +709,9 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { grant, rules, pushes: pushes.filter((job) => job.targetChat === grant.chatId), logs };
   });
 
-  app.get('/api/admin/auth-codes', async () => {
+  app.get('/api/admin/auth-codes', {
+    schema: { querystring: emptyQuerySchema },
+  }, async () => {
     const codes = await context.db.whitelist.listAuthCodes();
     return { codes: codes.map((code) => ({ ...code, code: maskAuthCode(code.code) })) };
   });
@@ -464,9 +737,30 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.get('/api/admin/rules', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    return { rules: await context.db.rules.listRules({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, targetId: q.targetId ? Number(q.targetId) : undefined, enabled: boolQuery(q.enabled), q: q.q ? String(q.q) : undefined, limit: q.limit ? Number(q.limit) : 200 }) };
+  app.get<{ Querystring: RuleListQuery }>('/api/admin/rules', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          platform: platformQueryProperty,
+          channelId: channelIdQueryProperty,
+          targetId: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
+          enabled: booleanQueryProperty,
+          q: nonBlankQueryString,
+          limit: { type: 'integer', minimum: 1, maximum: 5000, default: 200 },
+        },
+      },
+    },
+  }, async (request) => {
+    const query = request.query;
+    return { rules: await context.db.rules.listRules({
+      platform: query.platform,
+      channelConfigId: query.channelId,
+      targetId: query.targetId,
+      enabled: boolQuery(query.enabled),
+      q: query.q,
+      limit: query.limit ?? 200,
+    }) };
   });
 
   app.post('/api/admin/rules', { schema: { body: createRuleBodySchema } }, async (request, reply) => {
@@ -546,24 +840,30 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }
     return { ok: true, applied: Boolean(body.apply), results };
   });
-  app.get('/api/admin/rules/:id/hits', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    const limit = Math.min(100, Math.max(1, Number(q.limit || 20)));
+  app.get<{ Params: { id: string }; Querystring: RuleHitsQuery }>('/api/admin/rules/:id/hits', {
+    schema: {
+      params: { type: 'object', required: ['id'], properties: { id: idParam } },
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
+      },
+    },
+  }, async (request) => {
+    const ruleId = Number.parseInt(request.params.id, 10);
+    const limit = request.query.limit ?? 20;
     return {
-      hits: await context.db.rules.listRuleHitsForAdmin(Number((request.params as Record<string, string>).id), limit),
-      ruleId: Number((request.params as Record<string, string>).id),
+      hits: await context.db.rules.listRuleHitsForAdmin(ruleId, limit),
+      ruleId,
     };
   });
 
-  app.get('/api/admin/stats/overview', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    const filters = {
-      from: intQuery(q.from),
-      to: intQuery(q.to),
-      platform: q.platform ? String(q.platform) : undefined,
-      channelConfigId: intQuery(q.channelId),
-      chatId: q.chatId ? String(q.chatId) : undefined,
-    };
+  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/overview', {
+    schema: { querystring: notifyStatsQuerySchema },
+  }, async (request, reply) => {
+    if (invalidNotifyStatsRange(request.query)) {
+      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    const filters = notifyStatsFilters(request.query);
     const [chats, rules, keywords, failures] = await Promise.all([
       context.db.rules.listChatStats(filters),
       context.db.rules.listRuleStats(filters),
@@ -573,49 +873,86 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ...buildOverview({ chats, rules, keywords }), failures };
   });
 
-  app.get('/api/admin/stats/by-chat', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    const rows = await context.db.rules.listChatStats({
-      from: intQuery(q.from),
-      to: intQuery(q.to),
-      platform: q.platform ? String(q.platform) : undefined,
-      channelConfigId: intQuery(q.channelId),
-      chatId: q.chatId ? String(q.chatId) : undefined,
-    });
+  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-chat', {
+    schema: { querystring: notifyStatsQuerySchema },
+  }, async (request, reply) => {
+    if (invalidNotifyStatsRange(request.query)) {
+      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    const rows = await context.db.rules.listChatStats(notifyStatsFilters(request.query));
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get('/api/admin/stats/by-rule', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    const rows = await context.db.rules.listRuleStats({
-      from: intQuery(q.from),
-      to: intQuery(q.to),
-      platform: q.platform ? String(q.platform) : undefined,
-      channelConfigId: intQuery(q.channelId),
-      chatId: q.chatId ? String(q.chatId) : undefined,
-    });
+  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-rule', {
+    schema: { querystring: notifyStatsQuerySchema },
+  }, async (request, reply) => {
+    if (invalidNotifyStatsRange(request.query)) {
+      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    const rows = await context.db.rules.listRuleStats(notifyStatsFilters(request.query));
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get('/api/admin/stats/by-keyword', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    const rows = await context.db.rules.listKeywordStats({
-      from: intQuery(q.from),
-      to: intQuery(q.to),
-      platform: q.platform ? String(q.platform) : undefined,
-      channelConfigId: intQuery(q.channelId),
-      chatId: q.chatId ? String(q.chatId) : undefined,
-    });
+  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-keyword', {
+    schema: { querystring: notifyStatsQuerySchema },
+  }, async (request, reply) => {
+    if (invalidNotifyStatsRange(request.query)) {
+      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    const rows = await context.db.rules.listKeywordStats(notifyStatsFilters(request.query));
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get('/api/admin/push-jobs', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    return { jobs: await context.db.rules.listRecentPushJobs({ platform: q.platform ? String(q.platform) : undefined, channelConfigId: q.channelId ? Number(q.channelId) : undefined, status: q.status ? String(q.status) : undefined, limit: q.limit ? Number(q.limit) : 50 }) };
+  app.get<{ Querystring: PushJobListQuery }>('/api/admin/push-jobs', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          platform: platformQueryProperty,
+          channelId: channelIdQueryProperty,
+          status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'dead', 'cancelled'] },
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
+        },
+      },
+    },
+  }, async (request) => {
+    const query = request.query;
+    return { jobs: await context.db.rules.listRecentPushJobs({
+      platform: query.platform,
+      channelConfigId: query.channelId,
+      status: query.status,
+      limit: query.limit ?? 50,
+    }) };
   });
 
-  app.get('/api/admin/activity-logs', async (request) => {
-    const q = (request.query || {}) as Record<string, unknown>;
-    return { logs: await context.db.activity.list({ kind: q.kind ? String(q.kind) : undefined, chatId: q.chatId ? String(q.chatId) : undefined, from: q.from ? Number(q.from) : undefined, to: q.to ? Number(q.to) : undefined, limit: q.limit ? Number(q.limit) : 100 }) };
+  app.get<{ Querystring: ActivityLogListQuery }>('/api/admin/activity-logs', {
+    schema: {
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          platform: platformQueryProperty,
+          channelId: channelIdQueryProperty,
+          kind: nonBlankQueryString,
+          chatId: nonBlankQueryString,
+          from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+          to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const query = request.query;
+    if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
+      return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
+    }
+    return { logs: await context.db.activity.list({
+      platform: query.platform,
+      channelConfigId: query.channelId,
+      kind: query.kind,
+      chatId: query.chatId,
+      from: query.from,
+      to: query.to,
+      limit: query.limit ?? 100,
+    }) };
   });
 }

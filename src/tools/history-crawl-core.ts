@@ -15,6 +15,7 @@ import { minMessageId } from '../utils/message-id.js';
 import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { persistMessagesAtomically } from '../services/collector/messages.js';
+import { databaseLogTarget } from '../utils/connection-string.js';
 
 export type HistoryCrawlerMode = 'simple' | 'full';
 
@@ -289,7 +290,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
     : (opts.pageSize > 0 ? opts.pageSize : config.queryCount);
 
   const databaseUrl = resolveDatabaseUrl(config.databaseUrl);
-  log.info({ databaseUrl }, 'connecting');
+  log.info({ databaseUrl: databaseLogTarget(databaseUrl) }, 'connecting');
   const db = await Database.open(databaseUrl);
   const target = await resolveTarget(db, opts, mode);
 

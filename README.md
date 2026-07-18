@@ -166,6 +166,9 @@ redisConnectTimeoutMs: 2000
 
 # Admin API/UI auth. Can also be supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
 adminToken: "change-me"
+
+# Require Bearer tokens for /api/v1 (API_TOKEN_REQUIRED env overrides this).
+apiTokenRequired: false
 ```
 
 Accounts and tracked groups are runtime data stored in Postgres. Add accounts
@@ -186,6 +189,30 @@ from the admin UI and enable group tracking there; `accounts` and
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
+| `apiTokenRequired` | `false` | Set `API_TOKEN_REQUIRED=true` to require an `api:read`/`api:write` Bearer token on `/api/v1/*` |
+
+### API tokens for AI clients
+
+Create tokens through the admin API. The raw `wg_ai_...` value is returned only
+by the create call; the database stores its SHA-256 hash and list responses show
+only a short prefix.
+
+```bash
+# Create a read-only AI token (admin Bearer token shown here is ADMIN_TOKEN).
+curl -X POST http://localhost:8787/api/admin/api-tokens \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"AI reader","scopes":["api:read"]}'
+
+# Use the one-time token returned as `token`.
+curl http://localhost:8787/api/v1/accounts \
+  -H "Authorization: Bearer $WEIBOGROUP_API_TOKEN"
+```
+
+Token lifecycle endpoints are `GET /api/admin/api-tokens`,
+`POST /api/admin/api-tokens/:id/revoke`, and
+`DELETE /api/admin/api-tokens/:id`. Revocation preserves the audit record;
+deletion permanently destroys it.
 
 ## Run
 
@@ -314,11 +341,15 @@ The viewer exposes a documented, versioned REST API for data queries:
 - **Swagger UI:** `http://localhost:8787/api/docs`
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
 
-The resource-oriented `/api/v1/*` surface (tagged, with response schemas) is the
-canonical query surface for both the built-in UI and external tool clients. Query
-parameters are consistent across message endpoints: `accountId`, `groupId`,
-`senderUid`, `q`, `from`, `to`, `limit`, `cursor`, `order`, and `raw`.
-Dates use `YYYY-MM-DD`; paged list responses return `{ messages, nextCursor }`.
+The resource-oriented `/api/v1/*` surface is the canonical query surface for
+both the built-in UI and external AI/tool clients. Its OpenAPI document contains
+stable `operationId` values, strict response objects, Bearer-token security, and
+machine-readable 400/401/403 errors. Unknown query fields are rejected instead
+of ignored. Query parameters are consistent across message endpoints:
+`accountId`, `groupId`, `senderUid`, `q`, `from`, `to`, `limit`, `cursor`,
+`order`, and `raw`. Dates use `YYYY-MM-DD` in the configured application
+timezone; paged list responses return `{ messages, nextCursor }` and cursors
+must be reused with the same filters and order.
 
 Useful query endpoints:
 
@@ -326,24 +357,26 @@ Useful query endpoints:
 |----------|---------|
 | `GET /api/v1/groups` | List groups with message coverage (`messageCount`, first/last message times) and crawl gap flags (`hasOpenGap`, `openGapCount`). |
 | `GET /api/v1/users` | List scraped user profiles; filter with `accountId`, `groupId`, `limit`, `offset`. |
-| `GET /api/v1/crawl-status` | Read-only crawler/queue freshness status plus group coverage. |
 | `GET /api/v1/messages` | Search/list messages by account, group, sender, keyword and date range; cursor-paged. |
 | `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
 | `GET /api/v1/messages/window` | Page older/newer messages around a cursor. |
 | `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
+| `GET /api/v1/analytics/user-messages` | Deterministic per-user message-count pages. |
+| `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
+| `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
 
 Examples:
 
 ```bash
-curl 'http://localhost:8787/api/v1/accounts'
-curl 'http://localhost:8787/api/v1/groups?accountId=<aid>'
-curl 'http://localhost:8787/api/v1/crawl-status'
-curl 'http://localhost:8787/api/v1/users?accountId=<aid>&groupId=<gid>&limit=100&offset=0'
-curl 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&q=<term>&limit=50&order=desc'
-curl 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&senderUid=<uid>&from=2026-07-01&to=2026-07-09'
-curl 'http://localhost:8787/api/v1/messages/context?accountId=<aid>&groupId=<gid>&messageId=<mid>&before=20&after=20'
-curl 'http://localhost:8787/api/v1/messages/timeline?accountId=<aid>&groupId=<gid>&q=<term>&from=2026-07-01&to=2026-07-09&period=daily'
-curl 'http://localhost:8787/api/v1/analytics/wordcloud?groupId=<gid>&limit=100'
+AUTH=(-H "Authorization: Bearer $WEIBOGROUP_API_TOKEN")
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/accounts'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/groups?accountId=<aid>'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/users?accountId=<aid>&groupId=<gid>&limit=100&offset=0'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&q=<term>&limit=50&order=desc'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&senderUid=<uid>&from=2026-07-01&to=2026-07-09'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/context?accountId=<aid>&groupId=<gid>&messageId=<mid>&before=20&after=20'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/timeline?accountId=<aid>&groupId=<gid>&q=<term>&from=2026-07-01&to=2026-07-09&period=daily'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/analytics/wordcloud?accountId=<aid>&groupId=<gid>&limit=100'
 ```
 
 ## Docker

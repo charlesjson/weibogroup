@@ -17,6 +17,18 @@ describe('buildMessageExport', () => {
     assert.ok(text.includes('"hello, ""world"""'), 'escapes quotes and commas');
   });
 
+  test('CSV neutralizes spreadsheet formulas in untrusted fields', () => {
+    const out = buildMessageExport([{
+      messageId: '=1+1', messageTime: null, senderUid: '+cmd', senderName: '@SUM(A1)',
+      content: '-2+3', messageKind: 'user_message',
+    }], 'csv', 'msgs');
+    const text = String(out.body);
+    assert.match(text, /'=1\+1/);
+    assert.match(text, /'\+cmd/);
+    assert.match(text, /'@SUM\(A1\)/);
+    assert.match(text, /'-2\+3/);
+  });
+
   test('JSON export returns the rows verbatim', () => {
     const out = buildMessageExport(rows, 'json', 'msgs');
     assert.equal(out.filename, 'msgs.json');

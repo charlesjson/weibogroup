@@ -5,7 +5,7 @@ const accountIdParam = { type: 'string' as const };
 const groupIdParam = { type: 'string' as const };
 
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.post('/api/admin/accounts', {
+  app.post<{ Body: { accountId: string; profileDir: string; label?: string; enabled?: boolean } }>('/api/admin/accounts', {
     schema: {
       body: {
         type: 'object', required: ['accountId', 'profileDir'],
@@ -18,14 +18,14 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request) => {
-    const { accountId, profileDir, label, enabled } = request.body as Record<string, unknown>;
+    const { accountId, profileDir, label, enabled } = request.body;
     await context.db.accounts.upsertAccount({
-      accountId: String(accountId),
-      label: String(label || accountId),
-      profileDir: String(profileDir),
+      accountId,
+      label: label || accountId,
+      profileDir,
       enabled: enabled !== false,
     });
-    return { ok: true, account: await context.db.accounts.getAccount(String(accountId)) };
+    return { ok: true, account: await context.db.accounts.getAccount(accountId) };
   });
 
   app.patch('/api/admin/accounts/:accountId', {
@@ -55,7 +55,10 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true, account: await context.db.accounts.getAccount(id) };
   });
 
-  app.patch('/api/admin/accounts/:accountId/groups/:groupId', {
+  app.patch<{
+    Params: { accountId: string; groupId: string };
+    Body: { tracked: boolean };
+  }>('/api/admin/accounts/:accountId/groups/:groupId', {
     schema: {
       params: {
         type: 'object', required: ['accountId', 'groupId'],
@@ -64,9 +67,10 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       body: { type: 'object', required: ['tracked'], properties: { tracked: { type: 'boolean' } } },
     },
   }, async (request) => {
-    const { accountId, groupId } = request.params as Record<string, string>;
-    const { tracked } = request.body as Record<string, unknown>;
-    await context.db.groups.setGroupTracked(decodeURIComponent(accountId), decodeURIComponent(groupId), Boolean(tracked));
+    const { accountId, groupId } = request.params;
+    await context.db.groups.setGroupTracked(
+      decodeURIComponent(accountId), decodeURIComponent(groupId), request.body.tracked,
+    );
     return { ok: true };
   });
 

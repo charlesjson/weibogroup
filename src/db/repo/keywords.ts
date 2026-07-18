@@ -1,22 +1,20 @@
-import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { messages } from '../schema.js';
 import type * as schema from '../schema.js';
+import { messageTimeBucket, type TimeBucketPeriod } from '../time-bucket.js';
 
 export class KeywordRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async getKeywordTimeSeries(
     keyword: string,
-    period: 'daily' | 'weekly' | 'monthly',
+    period: TimeBucketPeriod,
     accountId?: string,
     groupId?: string,
+    timezone = 'UTC',
   ): Promise<Array<{ label: string; count: number }>> {
-    const bucket = period === 'daily'
-      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
-      : period === 'weekly'
-        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
-        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
+    const bucket = messageTimeBucket(period, timezone);
     const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
     const conditions: SQL[] = [
       eq(messages.isDeleted, 0),
@@ -25,11 +23,11 @@ export class KeywordRepo {
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
     const rows = await this.db
-      .select({ label: bucket, count: sql<number>`count(*)` })
+      .select({ label: bucket, count: sql<number>`count(*)::int` })
       .from(messages)
       .where(and(...conditions))
-      .groupBy(bucket)
-      .orderBy(asc(bucket))
+      .groupBy(sql`1`)
+      .orderBy(sql`1 ASC`)
       .execute();
     return rows
       .filter((row) => row.label !== null)

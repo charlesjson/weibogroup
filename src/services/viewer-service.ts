@@ -13,6 +13,8 @@ import { registerApiRoutes } from '../viewer/routes/api.js';
 import { registerStaticRoutes } from '../viewer/routes/static.js';
 import type { ViewerContext } from '../viewer/context.js';
 import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
+import { createOpenApiOptions } from '../viewer/openapi.js';
+import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 
 function signSession(value: string, config: AppConfig): string {
   return createHmac('sha256', config.adminToken || '').update(value).digest('hex');
@@ -58,12 +60,20 @@ export function registerAdminAuthHook(app: FastifyInstance, config: AppConfig): 
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
-  rootLogger.info({ db: config.databaseUrl, port: config.webPort }, 'viewer starting');
+  rootLogger.info({ db: databaseLogTarget(config.databaseUrl), port: config.webPort }, 'viewer starting');
 
-  const app = Fastify({ logger: false, trustProxy: true });
+  const app = Fastify({
+    logger: false,
+    trustProxy: true,
+    // Unknown fields must fail validation rather than being silently removed;
+    // silent query typos are especially dangerous when an AI builds filters.
+    ajv: { customOptions: { removeAdditional: false } },
+  });
   const db = await ChatDatabase.open(config.databaseUrl);
 
-  rootLogger.info({ redisUrl: config.redisUrl ?? '(db polling fallback)' }, 'initialising asset cache');
+  rootLogger.info({
+    redisUrl: config.redisUrl ? connectionLogTarget(config.redisUrl) : '(db polling fallback)',
+  }, 'initialising asset cache');
   const assetCache = await createAssetCache(db, config.redisUrl, config.redisConnectTimeoutMs);
   rootLogger.info('asset cache ready');
 
@@ -82,25 +92,7 @@ export async function startViewer(): Promise<void> {
 
   // OpenAPI must be registered before the route modules so every route (legacy
   // /api/* and the new /api/v1/*) is captured from its JSON schema. UI at /api/docs.
-  await app.register(fastifySwagger, {
-    openapi: {
-      info: {
-        title: 'Weibo Group Platform API',
-        description: 'Query archived Weibo group messages, users, groups, keyword stats and word clouds. '
-          + 'The versioned `/api/v1` surface is resource-oriented with response schemas; legacy `/api/*` routes power the built-in UI.',
-        version: '1.0.0',
-      },
-      tags: [
-        { name: 'accounts', description: 'Monitored Weibo accounts and their groups' },
-        { name: 'messages', description: 'Archived group messages, search and context' },
-        { name: 'users', description: 'Group members and scraped user profiles' },
-        { name: 'crawler', description: 'Crawler health and data coverage' },
-        { name: 'keywords', description: 'Keyword hit statistics' },
-        { name: 'analytics', description: 'Word cloud, stats and data export' },
-        { name: 'onboarding', description: 'Browser-login account onboarding' },
-      ],
-    },
-  });
+  await app.register(fastifySwagger, createOpenApiOptions());
   await app.register(fastifySwaggerUi, {
     routePrefix: '/api/docs',
     uiConfig: { docExpansion: 'list', deepLinking: true },

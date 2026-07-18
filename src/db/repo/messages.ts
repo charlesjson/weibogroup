@@ -12,6 +12,7 @@ import {
   users,
 } from '../schema.js';
 import type * as schema from '../schema.js';
+import { messageTimeBucket, type TimeBucketPeriod } from '../time-bucket.js';
 import { nowEpochSql } from '../shared.js';
 import type {
   CachedAsset,
@@ -39,6 +40,39 @@ const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
 // Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
 // date range is requested on a high-traffic group (word cloud / export downloads).
 const EXPORT_MAX_ROWS = 100_000;
+
+function normalizeExportRowLimit(limit: number | undefined): number {
+  if (limit === undefined) return EXPORT_MAX_ROWS;
+  if (!Number.isFinite(limit)) return 1;
+  return Math.min(Math.max(1, Math.floor(limit)), EXPORT_MAX_ROWS);
+}
+
+export interface ExportMessagesOptions {
+  accountId: string;
+  groupId: string;
+  from?: number;
+  to?: number;
+  /** Restrict to a single sender (word cloud / export "by user"). */
+  senderUid?: string;
+  /** Cap the number of rows loaded into memory. */
+  limit?: number;
+  /** 'asc' (chronological, default) for exports; 'desc' to sample recent rows. */
+  order?: 'asc' | 'desc';
+}
+
+export type SampleMessagesOptions = Omit<ExportMessagesOptions, 'accountId' | 'groupId'> & {
+  accountId?: string;
+  groupId?: string;
+};
+
+export interface ExportMessageRow {
+  messageId: string;
+  messageTime: number | null;
+  senderUid: string | null;
+  senderName: string | null;
+  content: string | null;
+  messageKind: string;
+}
 
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
   return message.messageType === 344
@@ -327,7 +361,7 @@ export class MessagesRepo {
       // Order by message-id only: this value seeds Weibo's mid-based pagination
       // cursor and is compared via compareMessageId, so it must be the true
       // monotonic max — not the max-by-(nullable, second-granularity) time.
-      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} DESC`)
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} DESC`, desc(messages.messageId))
       .limit(1);
     return rows[0]?.messageId;
   }
@@ -340,50 +374,15 @@ export class MessagesRepo {
       // Order by message-id only (the monotonic pagination cursor) — see
       // newestMessageId. Min-by-time can differ from min-by-id when times are
       // null or non-monotonic, which would corrupt the resume cursor.
-      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .orderBy(sql`${messageIdOrderExpr(messages.messageId)} ASC`, asc(messages.messageId))
       .limit(1);
     return rows[0]?.messageId;
   }
 
   async listMessages(query: MessageQuery): Promise<Array<Record<string, unknown>>> {
     const conditions = this.buildMessageConditions(query);
-
-    const selected = this.db
-      .select()
-      .from(messages)
-      .where(and(...conditions))
-      .orderBy(desc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} DESC`)
-      .limit(query.limit)
-      .as('selected');
-
-    const rows = await this.db
-      .select({
-        accountId: selected.accountId,
-        groupId: selected.groupId,
-        groupName: groups.name,
-        messageId: selected.messageId,
-        messageTime: selected.messageTime,
-        senderUid: selected.senderUid,
-        senderName: sql<string | null>`coalesce(${selected.senderName}, ${users.screenName})`,
-        senderAvatarUrl: users.avatarUrl,
-        senderProfileUrl: users.profileUrl,
-        content: selected.content,
-        messageType: selected.messageType,
-        subType: selected.subType,
-        mediaType: selected.mediaType,
-        recallStatus: selected.recallStatus,
-        isRecalled: selected.isRecalled,
-        isSystem: selected.isSystem,
-        messageKind: selected.messageKind,
-        rawJson: selected.rawJson,
-      })
-      .from(selected)
-      .leftJoin(groups, and(eq(groups.accountId, selected.accountId), eq(groups.groupId, selected.groupId)))
-      .leftJoin(users, and(eq(users.accountId, selected.accountId), eq(users.uid, selected.senderUid)))
-      .orderBy(asc(selected.messageTime), sql`${messageIdOrderExpr(selected.messageId)} ASC`)
-      .execute() as Array<Record<string, unknown>>;
-
-    return hydrateMessageRows(this.db, rows);
+    const rows = await queryMessages(this.db, and(...conditions)!, true, query.limit);
+    return hydrateMessageRows(this.db, rows.reverse());
   }
 
   async listMessagesPage(query: MessagePageQuery): Promise<MessagePage> {
@@ -393,17 +392,18 @@ export class MessagesRepo {
     if (query.cursor) {
       const t = query.cursor.messageTime;
       const mid = query.cursor.messageId;
+      const accountId = query.cursor.accountId;
+      const groupId = query.cursor.groupId;
       // Compare on the same coalesced key queryMessages orders by, so null-time
       // rows (collapsed to 0) page consistently instead of being skipped.
-      conditions.push(order === 'desc'
-        ? or(
-          sql`${messageTimeOrderExpr} < ${t}`,
-          and(sql`${messageTimeOrderExpr} = ${t}`, lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
-        )
-        : or(
-          sql`${messageTimeOrderExpr} > ${t}`,
-          and(sql`${messageTimeOrderExpr} = ${t}`, gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
-        ));
+      const rowKey = sql`(
+        ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId},
+        ${messages.accountId}, ${messages.groupId}
+      )`;
+      const cursorKey = sql`(
+        ${t}, ${messageIdOrderExpr(mid)}, ${mid}, ${accountId}, ${groupId}
+      )`;
+      conditions.push(order === 'desc' ? sql`${rowKey} < ${cursorKey}` : sql`${rowKey} > ${cursorKey}`);
     }
 
     const rows = await queryMessages(this.db, and(...conditions)!, order === 'desc', limit + 1);
@@ -412,7 +412,12 @@ export class MessagesRepo {
     return {
       messages: await hydrateMessageRows(this.db, pageRows),
       nextCursor: nextRow
-        ? { messageTime: Number(nextRow.messageTime ?? 0), messageId: String(nextRow.messageId) }
+        ? {
+          messageTime: Number(nextRow.messageTime ?? 0),
+          messageId: String(nextRow.messageId),
+          accountId: String(nextRow.accountId),
+          groupId: String(nextRow.groupId),
+        }
         : undefined,
     };
   }
@@ -428,7 +433,12 @@ export class MessagesRepo {
         messageTime: messages.messageTime,
       })
       .from(messages)
-      .where(and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.messageId, query.messageId)))
+      .where(and(
+        eq(messages.accountId, query.accountId),
+        eq(messages.groupId, query.groupId),
+        eq(messages.messageId, query.messageId),
+        eq(messages.isDeleted, 0),
+      ))
       .limit(1);
     const target = rows[0];
     if (!target) return [];
@@ -439,19 +449,17 @@ export class MessagesRepo {
 
     const older = (await queryMessages(
       this.db,
-      and(base, or(
-        sql`${messageTimeOrderExpr} < ${t}`,
-        and(sql`${messageTimeOrderExpr} = ${t}`, lte(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
-      ))!,
+      and(base, sql`(
+        ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId}
+      ) <= (${t}, ${messageIdOrderExpr(mid)}, ${mid})`)!,
       true, before + 1,
     )).reverse();
 
     const newer = await queryMessages(
       this.db,
-      and(base, or(
-        sql`${messageTimeOrderExpr} > ${t}`,
-        and(sql`${messageTimeOrderExpr} = ${t}`, gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(mid))),
-      ))!,
+      and(base, sql`(
+        ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId}
+      ) > (${t}, ${messageIdOrderExpr(mid)}, ${mid})`)!,
       false, after,
     );
 
@@ -479,6 +487,7 @@ export class MessagesRepo {
       eq(messages.accountId, query.accountId),
       eq(messages.groupId, query.groupId),
       eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
+      eq(messages.isDeleted, 0),
       ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
     );
 
@@ -493,10 +502,9 @@ export class MessagesRepo {
       const t = cursor.messageTime ?? 0;
       return hydrateMessageRows(this.db, (await queryMessages(
         this.db,
-        and(base, or(
-          lt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), lt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(query.beforeMessageId))),
-        ))!,
+        and(base, sql`(
+          ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId}
+        ) < (${t}, ${messageIdOrderExpr(query.beforeMessageId)}, ${query.beforeMessageId})`)!,
         true, limit,
       )).reverse());
     }
@@ -512,10 +520,9 @@ export class MessagesRepo {
       const t = cursor.messageTime ?? 0;
       return hydrateMessageRows(this.db, await queryMessages(
         this.db,
-        and(base, or(
-          gt(messages.messageTime, t),
-          and(eq(messages.messageTime, t), gt(messageIdOrderExpr(messages.messageId), messageIdOrderExpr(query.afterMessageId))),
-        ))!,
+        and(base, sql`(
+          ${messageTimeOrderExpr}, ${messageIdOrderExpr(messages.messageId)}, ${messages.messageId}
+        ) > (${t}, ${messageIdOrderExpr(query.afterMessageId)}, ${query.afterMessageId})`)!,
         false, limit,
       ));
     }
@@ -534,32 +541,21 @@ export class MessagesRepo {
         gte(messages.messageTime, fromTs),
         lte(messages.messageTime, toTs),
       ))
-      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`)
+      .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`, asc(messages.messageId))
       .limit(1);
     return rows[0]?.messageId;
   }
 
-  async exportMessages(opts: {
-    accountId: string; groupId: string; from?: number; to?: number;
-    /** Restrict to a single sender (word cloud / export "by user"). */
-    senderUid?: string;
-    /** Cap the number of rows loaded into memory. Guards against OOM on high-traffic groups. */
-    limit?: number;
-    /** 'asc' (chronological, default) for exports; 'desc' to sample the most recent rows. */
-    order?: 'asc' | 'desc';
-  }): Promise<Array<{ messageId: string; messageTime: number | null; senderUid: string | null; senderName: string | null; content: string | null; messageKind: string }>> {
+  private async selectExportMessages(opts: SampleMessagesOptions, limit: number): Promise<ExportMessageRow[]> {
     const conditions: (SQL<unknown> | undefined)[] = [
       eq(messages.isDeleted, 0),
-      eq(messages.accountId, opts.accountId),
-      eq(messages.groupId, opts.groupId),
     ];
+    if (opts.accountId) conditions.push(eq(messages.accountId, opts.accountId));
+    if (opts.groupId) conditions.push(eq(messages.groupId, opts.groupId));
     if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
     if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
     if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
-    // Always bound the result set. A missing/oversized limit falls back to a hard ceiling
-    // so a wide date range on a busy group can never load unbounded rows into memory.
-    const limit = Math.min(Math.max(1, opts.limit ?? EXPORT_MAX_ROWS), EXPORT_MAX_ROWS);
-    const timeOrder = opts.order === 'desc' ? desc(messages.messageTime) : asc(messages.messageTime);
+    const timeOrder = opts.order === 'desc' ? desc(messageTimeOrderExpr) : asc(messageTimeOrderExpr);
     const idOrder = opts.order === 'desc'
       ? sql`${messageIdOrderExpr(messages.messageId)} DESC`
       : sql`${messageIdOrderExpr(messages.messageId)} ASC`;
@@ -575,7 +571,13 @@ export class MessagesRepo {
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(...conditions))
-      .orderBy(timeOrder, idOrder)
+      .orderBy(
+        timeOrder,
+        idOrder,
+        opts.order === 'desc' ? desc(messages.messageId) : asc(messages.messageId),
+        opts.order === 'desc' ? desc(messages.accountId) : asc(messages.accountId),
+        opts.order === 'desc' ? desc(messages.groupId) : asc(messages.groupId),
+      )
       .limit(limit)
       .execute();
     return rows.map((row) => ({
@@ -586,6 +588,32 @@ export class MessagesRepo {
       content: row.content != null ? String(row.content) : null,
       messageKind: String(row.messageKind),
     }));
+  }
+
+  async exportMessages(opts: ExportMessagesOptions): Promise<ExportMessageRow[]> {
+    // Always bound the result set. A missing/oversized limit falls back to a hard ceiling
+    // so a wide date range on a busy group can never load unbounded rows into memory.
+    const rowLimit = normalizeExportRowLimit(opts.limit);
+    return this.selectExportMessages(opts, rowLimit);
+  }
+
+  async sampleMessages(opts: SampleMessagesOptions): Promise<ExportMessageRow[]> {
+    const rowLimit = normalizeExportRowLimit(opts.limit);
+    return this.selectExportMessages(opts, rowLimit);
+  }
+
+  async exportMessagesResult(opts: ExportMessagesOptions): Promise<{
+    rows: ExportMessageRow[];
+    rowLimit: number;
+    truncated: boolean;
+  }> {
+    const rowLimit = normalizeExportRowLimit(opts.limit);
+    const probed = await this.selectExportMessages(opts, rowLimit + 1);
+    return {
+      rows: probed.slice(0, rowLimit),
+      rowLimit,
+      truncated: probed.length > rowLimit,
+    };
   }
 
   async deleteMessages(accountId: string, groupId?: string): Promise<number> {
@@ -638,7 +666,7 @@ export class MessagesRepo {
   // ── Stats ─────────────────────────────────────────────────────────────────
 
   async getAdminStats(): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
-    const cnt = sql<number>`count(*)`;
+    const cnt = sql<number>`count(*)::int`;
     const trackedGroups = await this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).limit(1);
     const totalMessages = await this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).limit(1);
     const scrapedUsers = await this.db.select({ cnt }).from(userProfiles).limit(1);
@@ -652,17 +680,14 @@ export class MessagesRepo {
   }
 
   async getMessageTimeSeries(
-    period: 'daily' | 'weekly' | 'monthly',
+    period: TimeBucketPeriod,
     accountId?: string,
     groupId?: string,
-    opts: { senderUid?: string; search?: string; fromTs?: number; toTs?: number } = {},
+    opts: { senderUid?: string; search?: string; fromTs?: number; toTs?: number; timezone?: string } = {},
   ): Promise<Array<{ label: string; count: number }>> {
-    const bucket = period === 'daily'
-      ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM-DD')`
-      : period === 'weekly'
-        ? sql<string>`to_char(to_timestamp(${messages.messageTime}), 'IYYY-"W"IW')`
-        : sql<string>`to_char(to_timestamp(${messages.messageTime}), 'YYYY-MM')`;
-    const cnt = sql<number>`count(*)`;
+    const timezone = opts.timezone ?? 'UTC';
+    const bucket = messageTimeBucket(period, timezone);
+    const cnt = sql<number>`count(*)::int`;
     const conditions = this.buildMessageConditions({
       accountId, groupId, senderUid: opts.senderUid, search: opts.search, fromTs: opts.fromTs, toTs: opts.toTs,
     });
@@ -670,15 +695,22 @@ export class MessagesRepo {
       .select({ label: bucket, count: cnt })
       .from(messages)
       .where(and(...conditions))
-      .groupBy(bucket)
-      .orderBy(asc(bucket))
+      // Use the selected column ordinal so a parameterized timezone is bound once.
+      // Re-rendering the expression gives PostgreSQL distinct $n placeholders and it
+      // no longer recognizes the SELECT and GROUP BY expressions as identical.
+      .groupBy(sql`1`)
+      .orderBy(sql`1 ASC`)
       .execute();
     return rows
       .filter((row) => row.label !== null)
       .map((row) => ({ label: String(row.label), count: Number(row.count) }));
   }
 
-  async getUserMessageStats(accountId: string, groupId?: string): Promise<Array<{
+  async getUserMessageStats(
+    accountId: string,
+    groupId?: string,
+    page: { limit?: number; offset?: number } = {},
+  ): Promise<Array<{
     uid: string | null; screenName: string | null; msgCount: number; lastMessageTime: number | null;
   }>> {
     const base = and(
@@ -697,8 +729,9 @@ export class MessagesRepo {
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(base)
       .groupBy(messages.senderUid)
-      .orderBy(sql`count(*) DESC`)
-      .limit(200)
+      .orderBy(sql`count(*) DESC`, asc(messages.senderUid))
+      .limit(Math.max(1, page.limit ?? 200))
+      .offset(Math.max(0, page.offset ?? 0))
       .execute();
   }
 }
