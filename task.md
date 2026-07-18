@@ -2032,7 +2032,7 @@ operator-provided AI Token against both REST and MCP.
 9. [x] Call REST discovery/search/batch and MCP `listAccounts` with the supplied
    Token, then verify aggregate and per-operation audit rows without recording
    the raw Token.
-10. [ ] Run final Standards and Spec reviews from `3bb1e46`, repair findings,
+10. [x] Run final Standards and Spec reviews from `3bb1e46`, repair findings,
     and commit only task-owned files.
 
 ## Guardrails
@@ -2061,7 +2061,22 @@ operator-provided AI Token against both REST and MCP.
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
 - [x] PostgreSQL retains 246,777 messages; pgvector 0.8.5 and audit/embedding
   tables are present; public migration journal contains 32 applied migrations
-- [x] Supplied Token: 6 successful audited calls, 0 errors; REST batch and MCP
-  calls return expected data; hybrid mode explicitly reports lexical fallback
-  because the embedding provider is currently disabled
+- [x] Supplied Token remains active after the final HEAD deployment: 13 audited
+  calls total, with 12 successful calls and one intentional `INVALID_DATE` 400
+  used to verify MCP error-code preservation and upstream-detail sanitization.
+  REST batch and MCP data calls succeed; hybrid mode explicitly reports lexical
+  fallback because the embedding provider is currently disabled.
+- [x] Every application image/container was rebuilt from current HEAD; the live
+  viewer contains the dot-segment identifier pattern and is healthy.
 - [x] `git diff --check`
+
+## Review result
+
+- Standards and Spec review findings for route normalization, dynamic dot
+  segments, raw upstream error relaying, OpenAPI log leakage, duplicated bounded
+  fetch logic, stale verification counts, and post-fix deployment coverage were
+  repaired and reverified.
+- No unresolved current-code Standards issue remains. Historical note: this
+  `task.md` section was backfilled after the first implementation commit even
+  though a thread plan existed before execution; future work must record the
+  file-backed plan before implementation as required by `CLAUDE.md`.
