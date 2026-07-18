@@ -66,6 +66,11 @@ All notable changes to this project are documented here.
   only a validated machine error code plus HTTP status, while REST/OpenAPI
   detail bodies, proxy HTML, stack traces, and connection strings are discarded.
   Untrusted OpenAPI catalog failures are also mapped to stable startup log text.
+- **MCP OpenAPI compilation fails closed at every remaining boundary.** Path
+  Item references are resolved and validated, duplicate parameters inside one
+  declaration scope and unsupported `allowReserved` serialization are rejected,
+  valid operation-level parameter overrides remain supported, and empty 2xx
+  bodies return `UPSTREAM_INVALID_JSON` instead of a fabricated `{}` success.
 
 ## [2026-07-18]
 

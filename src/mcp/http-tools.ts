@@ -130,7 +130,6 @@ function adapterError(
 }
 
 function parseJson(text: string): unknown {
-  if (!text) return {};
   return JSON.parse(text) as unknown;
 }
 

@@ -191,6 +191,17 @@ function parseParameter(root: unknown, raw: unknown, context: string): ParsedPar
   if (location === 'path' && resolved.required !== true) {
     throw contextError(context, `path parameter ${name} must set required=true`);
   }
+  if (resolved.allowReserved !== undefined) {
+    if (location !== 'query') {
+      throw contextError(context, 'allowReserved is only valid for query parameters');
+    }
+    if (typeof resolved.allowReserved !== 'boolean') {
+      throw contextError(context, 'allowReserved must be a boolean');
+    }
+    if (resolved.allowReserved) {
+      throw contextError(context, 'allowReserved=true is unsupported');
+    }
+  }
 
   const schema = schemaWithDescription(
     resolveSchema(root, resolved.schema, `${context}.schema`),
@@ -230,8 +241,16 @@ function mergeParameters(
     ['path', parameterList(pathItem.parameters, `${context}.path.parameters`)],
     ['operation', parameterList(operation.parameters, `${context}.parameters`)],
   ] as const) {
+    const sourceKeys = new Set<string>();
     rawParameters.forEach((raw, index) => {
       const parameter = parseParameter(root, raw, `${context}.${source}.parameters[${index}]`);
+      if (sourceKeys.has(parameter.key)) {
+        throw contextError(
+          `${context}.${source}.parameters[${index}]`,
+          `duplicate ${parameter.binding.location} parameter: ${parameter.binding.name}`,
+        );
+      }
+      sourceKeys.add(parameter.key);
       merged.set(parameter.key, parameter);
     });
   }
@@ -398,13 +417,16 @@ export function buildMcpToolCatalog(document: unknown): McpToolCatalog {
   const tools: Tool[] = [];
   const operations = new Map<string, McpToolOperation>();
   for (const [routePath, rawPathItem] of Object.entries(document.paths)) {
-    if (!routePath.startsWith('/api/v1/') || !isRecord(rawPathItem)) continue;
+    if (!routePath.startsWith('/api/v1/')) continue;
     assertSafeMcpRoutePath(routePath);
+    const pathContext = `PATH ${routePath}`;
+    const pathItem = resolveOpenApiNode(document, rawPathItem, pathContext);
+    if (!isRecord(pathItem)) throw contextError(pathContext, 'Path Item must be an object');
     for (const method of HTTP_METHODS) {
-      const rawOperation = rawPathItem[method];
+      const rawOperation = pathItem[method];
       if (rawOperation === undefined) continue;
       if (!isRecord(rawOperation)) throw contextError(`${method.toUpperCase()} ${routePath}`, 'operation must be an object');
-      const built = buildOperation(document, routePath, rawPathItem, method, rawOperation, validatorProvider);
+      const built = buildOperation(document, routePath, pathItem, method, rawOperation, validatorProvider);
       if (operations.has(built.name)) throw contextError(built.name, 'operationId must be unique');
       operations.set(built.name, built);
       tools.push(built.tool);

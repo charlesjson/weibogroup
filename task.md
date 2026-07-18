@@ -2080,3 +2080,55 @@ operator-provided AI Token against both REST and MCP.
   `task.md` section was backfilled after the first implementation commit even
   though a thread plan existed before execution; future work must record the
   file-backed plan before implementation as required by `CLAUDE.md`.
+
+## Final spec-review follow-up
+
+### Goal
+
+Close the remaining OpenAPI/MCP boundary gaps found by the final independent
+Spec review, without changing the generated 17-tool production contract or its
+REST behavior.
+
+### Background
+
+- `src/mcp/openapi-tools.ts:394-411` reads Path Item objects before resolving a
+  possible local `$ref`, so an unresolved/cyclic referenced AI operation can be
+  skipped instead of failing startup.
+- `src/mcp/openapi-tools.ts:223-239` merges parameters with `Map.set`; duplicate
+  entries inside one Path Item/Operation parameter list silently keep the last
+  declaration. OpenAPI's valid operation-level override of a path-level
+  parameter must remain supported.
+- `src/mcp/openapi-tools.ts:180-213` validates `style`/`explode` but not query
+  `allowReserved=true`, which the executor's `URLSearchParams` serialization
+  cannot represent faithfully.
+- `src/mcp/http-tools.ts:130-135` maps an empty successful body to `{}`, turning
+  non-JSON into a false structured success.
+
+### Implementation steps
+
+1. [x] Add red catalog tests for unresolved/cyclic Path Item references,
+   duplicate parameters within one declaration scope, valid operation-level
+   parameter override, and unsupported `allowReserved` serialization.
+2. [x] Resolve every AI-visible Path Item before method discovery; reject an
+   invalid resolved object and thread it through operation compilation.
+3. [x] Reject duplicate `(in,name)` entries within each parameter list while
+   preserving the OpenAPI-defined operation-over-path override.
+4. [x] Accept only supported query serialization and reject
+   `allowReserved=true` (plus malformed/non-query uses) at startup.
+5. [x] Add a red HTTP execution test for an empty 2xx body and map it to the
+   stable `UPSTREAM_INVALID_JSON` MCP error instead of `{}`.
+6. [ ] Run focused MCP tests, typecheck, full backend tests, production build,
+   `git diff --check`, final Standards/Spec review, rebuild/restart affected
+   Docker services, and repeat live REST/MCP verification without exposing the
+   raw Token.
+
+### Guardrails
+
+- Path-level and operation-level parameter inheritance must follow OpenAPI:
+  operation declarations may override the same path `(in,name)` parameter;
+  duplicates inside either individual list are invalid.
+- Do not add coercion, decode cursors, broaden the route namespace, or send the
+  Token to another origin.
+- Keep startup/error diagnostics sanitized and stdout reserved for MCP framing.
+- No new user-visible UI strings; existing Simplified-Chinese/English i18n is
+  unchanged.

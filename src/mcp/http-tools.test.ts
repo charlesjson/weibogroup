@@ -97,6 +97,12 @@ const openApiFixture = {
         responses: { 200: { description: 'slow' } },
       },
     },
+    '/api/v1/empty': {
+      get: {
+        operationId: 'getEmptyResponse',
+        responses: { 200: { description: 'empty' } },
+      },
+    },
   },
 } as const;
 
@@ -128,6 +134,11 @@ describe('MCP HTTP tool execution', () => {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.write('{"value":');
         setTimeout(() => response.end('"late"}'), 200);
+        return;
+      }
+      if (request.url?.endsWith('/api/v1/empty')) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end();
         return;
       }
       json(response, 200, { messages: [{ messageId: 'm1' }] });
@@ -279,6 +290,31 @@ describe('MCP HTTP tool execution', () => {
       operationId: 'getSlowResponse',
       httpStatus: 200,
       errorCode: 'UPSTREAM_TIMEOUT',
+    });
+  });
+
+  test('rejects an empty 2xx body instead of inventing a structured JSON object', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'getEmptyResponse', {}, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.content, [{
+      type: 'text',
+      text: JSON.stringify({
+        code: 'UPSTREAM_INVALID_JSON',
+        error: 'REST API returned a non-JSON success response',
+      }),
+    }]);
+    assert.deepEqual(result._meta, {
+      operationId: 'getEmptyResponse',
+      httpStatus: 200,
+      errorCode: 'UPSTREAM_INVALID_JSON',
     });
   });
 });

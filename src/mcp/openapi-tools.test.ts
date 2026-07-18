@@ -156,6 +156,110 @@ describe('OpenAPI MCP tool catalog', () => {
     }), /argument name collides: accountId/u);
   });
 
+  test('resolves Path Item references and rejects unresolved or cyclic references', () => {
+    const catalog = buildMcpToolCatalog({
+      openapi: '3.0.3',
+      components: {
+        pathItems: {
+          accounts: {
+            get: { operationId: 'listAccounts', responses: { 200: { description: 'ok' } } },
+          },
+        },
+      },
+      paths: {
+        '/api/v1/accounts': { $ref: '#/components/pathItems/accounts' },
+      },
+    });
+    assert.deepEqual(catalog.tools.map((tool) => tool.name), ['listAccounts']);
+
+    assert.throws(() => buildMcpToolCatalog({
+      openapi: '3.0.3',
+      components: { pathItems: {} },
+      paths: {
+        '/api/v1/accounts': {
+          get: { operationId: 'listAccounts', responses: { 200: { description: 'ok' } } },
+        },
+        '/api/v1/referenced': { $ref: '#/components/pathItems/missing' },
+      },
+    }), /OpenAPI reference does not exist/u);
+
+    assert.throws(() => buildMcpToolCatalog({
+      openapi: '3.0.3',
+      components: {
+        pathItems: {
+          first: { $ref: '#/components/pathItems/second' },
+          second: { $ref: '#/components/pathItems/first' },
+        },
+      },
+      paths: {
+        '/api/v1/accounts': {
+          get: { operationId: 'listAccounts', responses: { 200: { description: 'ok' } } },
+        },
+        '/api/v1/referenced': { $ref: '#/components/pathItems/first' },
+      },
+    }), /cyclic OpenAPI reference detected/u);
+  });
+
+  test('rejects duplicate parameters within one scope but preserves operation overrides', () => {
+    assert.throws(() => buildMcpToolCatalog({
+      openapi: '3.0.3',
+      paths: {
+        '/api/v1/accounts': {
+          get: {
+            operationId: 'listAccounts',
+            parameters: [
+              { in: 'query', name: 'limit', schema: { type: 'integer' } },
+              { in: 'query', name: 'limit', allowReserved: false, schema: { type: 'integer', maximum: 100 } },
+            ],
+            responses: { 200: { description: 'ok' } },
+          },
+        },
+      },
+    }), /duplicate query parameter: limit/u);
+
+    const catalog = buildMcpToolCatalog({
+      openapi: '3.0.3',
+      paths: {
+        '/api/v1/accounts': {
+          parameters: [
+            { in: 'query', name: 'limit', required: true, schema: { type: 'integer', maximum: 10 } },
+          ],
+          get: {
+            operationId: 'listAccounts',
+            parameters: [
+              { in: 'query', name: 'limit', schema: { type: 'integer', maximum: 100 } },
+            ],
+            responses: { 200: { description: 'ok' } },
+          },
+        },
+      },
+    });
+    assert.deepEqual(catalog.tools[0]?.inputSchema.properties?.limit, { type: 'integer', maximum: 100 });
+    assert.equal(catalog.tools[0]?.inputSchema.required, undefined);
+  });
+
+  test('rejects unsupported or malformed allowReserved serialization', () => {
+    for (const [parameter, pattern] of [
+      [{ in: 'query', name: 'q', allowReserved: true, schema: { type: 'string' } }, /allowReserved=true is unsupported/u],
+      [{ in: 'query', name: 'q', allowReserved: 'true', schema: { type: 'string' } }, /allowReserved must be a boolean/u],
+      [{ in: 'path', name: 'id', required: true, allowReserved: false, schema: { type: 'string' } }, /allowReserved is only valid for query parameters/u],
+    ] as const) {
+      const routePath = parameter.in === 'path' ? '/api/v1/accounts/{id}' : '/api/v1/accounts';
+      assert.throws(() => buildMcpToolCatalog({
+        openapi: '3.0.3',
+        paths: {
+          [routePath]: {
+            get: {
+              operationId: 'getAccount',
+              parameters: [parameter],
+              responses: { 200: { description: 'ok' } },
+            },
+          },
+        },
+      }), pattern);
+    }
+  });
+
   test('rejects route templates that can normalize outside the AI API prefix', () => {
     for (const routePath of [
       '/api/v1/../../api/admin/api-tokens',
