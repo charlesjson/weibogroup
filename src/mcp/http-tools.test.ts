@@ -1,0 +1,266 @@
+import assert from 'node:assert/strict';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { once } from 'node:events';
+import { after, before, beforeEach, describe, test } from 'node:test';
+import { buildMcpToolCatalog } from './openapi-tools.js';
+import { executeMcpTool } from './http-tools.js';
+
+interface CapturedRequest {
+  method: string;
+  url: string;
+  authorization: string | undefined;
+  contentType: string | undefined;
+  body: string;
+}
+
+async function readRequestBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function json(response: ServerResponse, status: number, value: unknown): void {
+  response.writeHead(status, { 'content-type': 'application/json' });
+  response.end(JSON.stringify(value));
+}
+
+const openApiFixture = {
+  openapi: '3.0.3',
+  paths: {
+    '/api/v1/accounts/{accountId}/messages': {
+      get: {
+        operationId: 'listAccountMessages',
+        parameters: [
+          { in: 'path', name: 'accountId', required: true, schema: { type: 'string', minLength: 1 } },
+          { in: 'query', name: 'q', schema: { type: 'string', minLength: 1 } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1, maximum: 1000 } },
+        ],
+        responses: {
+          200: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  required: ['messages'],
+                  properties: { messages: { type: 'array', items: { type: 'object' } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    '/api/v1/messages/batch': {
+      post: {
+        operationId: 'getMessagesBatch',
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['messages'],
+                properties: {
+                  messages: {
+                    type: 'array',
+                    minItems: 1,
+                    items: {
+                      type: 'object',
+                      required: ['messageId'],
+                      properties: { messageId: { type: 'string' } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        responses: { 200: { description: 'ok' } },
+      },
+    },
+    '/api/v1/fail': {
+      get: {
+        operationId: 'failRequest',
+        responses: { 200: { description: 'not reached' } },
+      },
+    },
+    '/api/v1/large': {
+      get: {
+        operationId: 'getLargeResponse',
+        responses: { 200: { description: 'large' } },
+      },
+    },
+    '/api/v1/slow': {
+      get: {
+        operationId: 'getSlowResponse',
+        responses: { 200: { description: 'slow' } },
+      },
+    },
+  },
+} as const;
+
+describe('MCP HTTP tool execution', () => {
+  const requests: CapturedRequest[] = [];
+  let server: Server;
+  let baseUrl: URL;
+
+  before(async () => {
+    server = createServer(async (request, response) => {
+      const body = await readRequestBody(request);
+      requests.push({
+        method: request.method ?? '',
+        url: request.url ?? '',
+        authorization: request.headers.authorization,
+        contentType: request.headers['content-type'],
+        body,
+      });
+      if (request.url?.endsWith('/api/v1/messages/batch')) return json(response, 200, { received: JSON.parse(body) });
+      if (request.url?.endsWith('/api/v1/fail')) {
+        return json(response, 400, { code: 'INVALID_DATE', error: 'Invalid calendar date' });
+      }
+      if (request.url?.endsWith('/api/v1/large')) return json(response, 200, { value: 'x'.repeat(4096) });
+      if (request.url?.endsWith('/api/v1/slow')) {
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.write('{"value":');
+        setTimeout(() => response.end('"late"}'), 200);
+        return;
+      }
+      json(response, 200, { messages: [{ messageId: 'm1' }] });
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('test server did not expose a TCP address');
+    baseUrl = new URL(`http://127.0.0.1:${address.port}/gateway/`);
+  });
+
+  after(async () => {
+    server.close();
+    await once(server, 'close');
+  });
+
+  beforeEach(() => {
+    requests.length = 0;
+  });
+
+  test('maps typed path/query arguments, adds Bearer auth, and returns structured JSON', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'listAccountMessages', {
+      accountId: 'account/一',
+      q: '故障 report',
+      limit: 25,
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(result.structuredContent, { messages: [{ messageId: 'm1' }] });
+    assert.deepEqual(result._meta, { operationId: 'listAccountMessages', httpStatus: 200 });
+    assert.deepEqual(result.content, [{
+      type: 'text',
+      text: JSON.stringify({ messages: [{ messageId: 'm1' }] }),
+    }]);
+    assert.deepEqual(requests, [{
+      method: 'GET',
+      url: '/gateway/api/v1/accounts/account%2F%E4%B8%80/messages?q=%E6%95%85%E9%9A%9C+report&limit=25',
+      authorization: 'Bearer wg_ai_test-secret',
+      contentType: undefined,
+      body: '',
+    }]);
+  });
+
+  test('reconstructs flattened JSON body arguments without implicit coercion', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'getMessagesBatch', {
+      messages: [{ messageId: 'm1' }, { messageId: 'm2' }],
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.deepEqual(result.structuredContent, {
+      received: { messages: [{ messageId: 'm1' }, { messageId: 'm2' }] },
+    });
+    assert.deepEqual(requests, [{
+      method: 'POST',
+      url: '/gateway/api/v1/messages/batch',
+      authorization: 'Bearer wg_ai_test-secret',
+      contentType: 'application/json',
+      body: JSON.stringify({ messages: [{ messageId: 'm1' }, { messageId: 'm2' }] }),
+    }]);
+  });
+
+  test('preserves machine-readable REST errors as MCP tool errors', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'failRequest', {}, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.content, [{
+      type: 'text',
+      text: JSON.stringify({ code: 'INVALID_DATE', error: 'Invalid calendar date' }),
+    }]);
+    assert.deepEqual(result._meta, { operationId: 'failRequest', httpStatus: 400, errorCode: 'INVALID_DATE' });
+  });
+
+  test('rejects invalid typed arguments before issuing an HTTP request', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    await assert.rejects(
+      executeMcpTool(catalog, 'listAccountMessages', { accountId: 'a', limit: '25' }, {
+        apiBaseUrl: baseUrl,
+        apiToken: 'wg_ai_test-secret',
+        timeoutMs: 2000,
+        maxResponseBytes: 1024 * 1024,
+      }),
+      /invalid arguments.*limit/u,
+    );
+    assert.equal(requests.length, 0);
+  });
+
+  test('bounds REST response bodies before returning them to an AI client', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'getLargeResponse', {}, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 100,
+    });
+
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result._meta, {
+      operationId: 'getLargeResponse',
+      httpStatus: 200,
+      errorCode: 'UPSTREAM_RESPONSE_TOO_LARGE',
+    });
+  });
+
+  test('keeps the timeout active while reading a streamed response body', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'getSlowResponse', {}, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 50,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, true);
+    assert.deepEqual(result._meta, {
+      operationId: 'getSlowResponse',
+      httpStatus: 200,
+      errorCode: 'UPSTREAM_TIMEOUT',
+    });
+  });
+});

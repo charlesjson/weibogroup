@@ -15,6 +15,7 @@ import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
+import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -138,6 +139,16 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!paths.includes('/api/v1/messages/search'), 'v1 message search alias removed');
     assert.ok(!paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender-message alias removed');
     assert.ok(!paths.includes('/api/v1/analytics/timeseries'), 'v1 analytics timeseries alias removed');
+  });
+
+  test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
+    const catalog = buildMcpToolCatalog(app.swagger());
+    assert.ok(catalog.tools.length > 0);
+    assert.equal(catalog.tools.length, catalog.operations.size);
+    assert.ok(catalog.operations.has('listAccounts'));
+    assert.ok(catalog.operations.has('searchMessages'));
+    assert.ok(catalog.operations.has('getMessagesBatch'));
+    assert.ok(catalog.tools.every((tool) => tool.inputSchema.additionalProperties === false));
   });
 
   test('OpenAPI exposes a strict, read-only AI tool surface', () => {

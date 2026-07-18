@@ -1,0 +1,206 @@
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import {
+  CallToolRequestSchema,
+  ErrorCode,
+  ListToolsRequestSchema,
+  McpError,
+} from '@modelcontextprotocol/sdk/types.js';
+import { buildMcpToolCatalog, type McpToolCatalog } from './openapi-tools.js';
+import { executeMcpTool, McpToolInputError, readBoundedResponse } from './http-tools.js';
+
+const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8787';
+const DEFAULT_TIMEOUT_MS = 30_000;
+const MIN_TIMEOUT_MS = 100;
+const MAX_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MIN_RESPONSE_BYTES = 1024;
+const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
+
+type Environment = Readonly<Record<string, string | undefined>>;
+
+export interface McpServerConfig {
+  apiBaseUrl: URL;
+  openApiUrl: URL;
+  apiToken: string;
+  timeoutMs: number;
+  maxResponseBytes: number;
+}
+
+export interface CreatedMcpServer {
+  server: Server;
+  catalog: McpToolCatalog;
+}
+
+function parseHttpUrl(rawValue: string, variableName: string): URL {
+  let url: URL;
+  try {
+    url = new URL(rawValue);
+  } catch {
+    throw new Error(`${variableName} must be an absolute URL`);
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`${variableName} must use http or https`);
+  }
+  if (url.username || url.password) throw new Error(`${variableName} must not contain credentials`);
+  if (url.hash) throw new Error(`${variableName} must not contain a URL fragment`);
+  return url;
+}
+
+function apiRelativeUrl(baseUrl: URL, relativePath: string): URL {
+  const directory = new URL(baseUrl.toString());
+  directory.search = '';
+  directory.hash = '';
+  directory.pathname = `${directory.pathname.replace(/\/+$/, '')}/`;
+  return new URL(relativePath.replace(/^\/+/, ''), directory);
+}
+
+function parseBoundedInteger(
+  rawValue: string | undefined,
+  variableName: string,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  if (rawValue === undefined || rawValue.trim() === '') return fallback;
+  const normalized = rawValue.trim();
+  if (!/^\d+$/.test(normalized)) throw new Error(`${variableName} must be an integer`);
+  const value = Number(normalized);
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${variableName} must be between ${minimum} and ${maximum}`);
+  }
+  return value;
+}
+
+export function loadMcpConfig(environment: Environment = process.env): McpServerConfig {
+  const apiToken = environment.WEIBOGROUP_API_TOKEN?.trim();
+  if (!apiToken) throw new Error('WEIBOGROUP_API_TOKEN is required');
+  const apiBaseUrl = parseHttpUrl(
+    environment.WEIBOGROUP_API_BASE_URL?.trim() || DEFAULT_API_BASE_URL,
+    'WEIBOGROUP_API_BASE_URL',
+  );
+  const configuredOpenApiUrl = environment.WEIBOGROUP_OPENAPI_URL?.trim();
+  const openApiUrl = configuredOpenApiUrl
+    ? parseHttpUrl(configuredOpenApiUrl, 'WEIBOGROUP_OPENAPI_URL')
+    : apiRelativeUrl(apiBaseUrl, 'api/docs/json');
+
+  return {
+    apiBaseUrl,
+    openApiUrl,
+    apiToken,
+    timeoutMs: parseBoundedInteger(
+      environment.WEIBOGROUP_MCP_TIMEOUT_MS,
+      'WEIBOGROUP_MCP_TIMEOUT_MS',
+      DEFAULT_TIMEOUT_MS,
+      MIN_TIMEOUT_MS,
+      MAX_TIMEOUT_MS,
+    ),
+    maxResponseBytes: parseBoundedInteger(
+      environment.WEIBOGROUP_MCP_MAX_RESPONSE_BYTES,
+      'WEIBOGROUP_MCP_MAX_RESPONSE_BYTES',
+      DEFAULT_MAX_RESPONSE_BYTES,
+      MIN_RESPONSE_BYTES,
+      MAX_RESPONSE_BYTES,
+    ),
+  };
+}
+
+export async function fetchOpenApiDocument(
+  config: McpServerConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<unknown> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, config.timeoutMs);
+  let response: Response;
+  try {
+    response = await fetchImpl(config.openApiUrl, {
+      method: 'GET',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${config.apiToken}`,
+      },
+      signal: controller.signal,
+    });
+  } catch {
+    clearTimeout(timeout);
+    if (timedOut) throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
+    throw new Error('OpenAPI document could not be fetched');
+  }
+
+  let responseText: string;
+  try {
+    responseText = await readBoundedResponse(response, config.maxResponseBytes);
+  } catch (error) {
+    clearTimeout(timeout);
+    if (timedOut) throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
+    throw error;
+  }
+  clearTimeout(timeout);
+  if (!response.ok) {
+    throw new Error(`OpenAPI endpoint returned HTTP ${response.status}: ${responseText.slice(0, 500)}`);
+  }
+  try {
+    return JSON.parse(responseText) as unknown;
+  } catch {
+    throw new Error('OpenAPI endpoint returned invalid JSON');
+  }
+}
+
+export async function createWeiboGroupMcpServer(
+  config: McpServerConfig,
+  fetchImpl: typeof fetch = fetch,
+): Promise<CreatedMcpServer> {
+  const catalog = buildMcpToolCatalog(await fetchOpenApiDocument(config, fetchImpl));
+  const server = new Server(
+    { name: 'weibogroup-api', version: '1.0.0' },
+    {
+      capabilities: { tools: {} },
+      instructions: 'Use listAccounts, then listGroups. Check crawl-gap fields before summarizing. '
+        + 'Reuse pagination cursors only with identical filters. API errors are returned as JSON text with isError=true.',
+    },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: catalog.tools }));
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    try {
+      return await executeMcpTool(
+        catalog,
+        request.params.name,
+        request.params.arguments ?? {},
+        {
+          apiBaseUrl: config.apiBaseUrl,
+          apiToken: config.apiToken,
+          timeoutMs: config.timeoutMs,
+          maxResponseBytes: config.maxResponseBytes,
+          fetch: fetchImpl,
+        },
+      );
+    } catch (error) {
+      if (error instanceof McpToolInputError) {
+        throw new McpError(ErrorCode.InvalidParams, error.message);
+      }
+      throw new McpError(ErrorCode.InternalError, 'MCP adapter failed to execute the REST operation');
+    }
+  });
+  return { server, catalog };
+}
+
+export async function startMcpStdioServer(config = loadMcpConfig()): Promise<void> {
+  const { server, catalog } = await createWeiboGroupMcpServer(config);
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  process.stderr.write(`[weibogroup-mcp] ready with ${catalog.tools.length} tools\n`);
+
+  let closing = false;
+  const close = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    await server.close();
+  };
+  process.once('SIGINT', () => void close());
+  process.once('SIGTERM', () => void close());
+}

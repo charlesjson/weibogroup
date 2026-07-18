@@ -4,7 +4,9 @@ TypeScript + Playwright + PostgreSQL platform for archiving and browsing Weibo g
 
 ## Architecture
 
-The project runs as five main services, with PostgreSQL as the system of record and Redis as a persisted-but-rebuildable realtime/cache helper:
+The project runs as five main application services plus an optional local MCP
+adapter, with PostgreSQL as the system of record and Redis as a
+persisted-but-rebuildable realtime/cache helper:
 
 | Service | Description |
 |---------|-------------|
@@ -13,6 +15,7 @@ The project runs as five main services, with PostgreSQL as the system of record 
 | `telegram-worker` | Polls Telegram commands/auth flow and consumes Telegram `push_jobs` for delivery |
 | `discord-worker` | Maintains Discord gateway clients, registers slash commands, and consumes Discord `push_jobs` for delivery |
 | `viewer` | Web UI — serves message/admin pages, authenticated admin API, media proxy, WebSocket push, crawler health/status |
+| `mcp` (optional) | Local stdio adapter — reads the live OpenAPI document, exposes each AI-visible `operationId` as an MCP tool, and forwards calls to `viewer` with an AI API token |
 | `redis` | Rebuildable event/cache helper between collector and viewer. Docker enables AOF/RDB persistence; viewer still falls back to DB polling when Redis is not configured. |
 | `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
 
@@ -76,6 +79,7 @@ src/
 │   ├── matcher.ts          #   npm run matcher
 │   ├── discord-worker.ts   #   npm run discord-worker
 │   ├── telegram-worker.ts  #   npm run telegram-worker
+│   ├── mcp.ts              #   npm run mcp (stdio MCP adapter)
 │   └── viewer.ts           #   npm run viewer / dev
 ├── config.ts               # Config loading (YAML / JSON)
 ├── logger.ts               # pino structured logger
@@ -109,6 +113,10 @@ src/
 │   ├── routes/             #   API route modules
 │   ├── services/           #   export, media/cache, Weibo client helpers
 │   └── ws/realtime.ts
+├── mcp/                    # OpenAPI → MCP tool compiler + bounded REST executor
+│   ├── openapi-tools.ts
+│   ├── http-tools.ts
+│   └── server.ts
 ├── utils/                  # Pure utilities
 │   ├── backoff.ts / random.ts / sleep.ts
 │   ├── helpers.ts          #   isRecord, asStr, asInt, parseLimit
@@ -169,6 +177,21 @@ adminToken: "change-me"
 
 # Require Bearer tokens for /api/v1 (API_TOKEN_REQUIRED env overrides this).
 apiTokenRequired: false
+
+# Optional semantic/hybrid message search. The provider must implement the
+# OpenAI-compatible POST /embeddings contract with 1536-dimensional vectors.
+semanticSearch:
+  enabled: false
+  baseUrl: https://api.openai.com/v1
+  model: text-embedding-3-small
+  batchSize: 64
+  pollIntervalMs: 5000
+  reconcileLimit: 1000
+  candidateLimit: 200
+  requestTimeoutMs: 30000
+  maxInputCharacters: 6000
+  lexicalWeight: 0.45
+  semanticWeight: 0.55
 ```
 
 Accounts and tracked groups are runtime data stored in Postgres. Add accounts
@@ -190,6 +213,15 @@ from the admin UI and enable group tracking there; `accounts` and
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
 | `apiTokenRequired` | `false` | Set `API_TOKEN_REQUIRED=true` to require an `api:read`/`api:write` Bearer token on `/api/v1/*` |
+| `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
+| `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
+| `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
+| `semanticSearch.candidateLimit` | `200` | Maximum lexical/vector candidates fused for one semantic/hybrid query. |
+
+Set `EMBEDDING_API_KEY` for the provider secret; it is intentionally not shown
+in the YAML examples. The provider must expose an OpenAI-compatible
+`POST /embeddings` response and return exactly 1536 finite, non-zero values per
+input.
 
 ### API tokens for AI clients
 
@@ -210,9 +242,21 @@ curl http://localhost:8787/api/v1/accounts \
 ```
 
 Token lifecycle endpoints are `GET /api/admin/api-tokens`,
+`GET /api/admin/api-tokens/:id/audit`,
 `POST /api/admin/api-tokens/:id/revoke`, and
 `DELETE /api/admin/api-tokens/:id`. Revocation preserves the audit record;
-deletion permanently destroys it.
+deletion permanently destroys the token and its audit rows. The localized
+**Admin → AI API Tokens** page also shows request/error counts, error rate,
+average duration, last status/use, operation/account/group filters, and paged
+per-call audit records.
+
+### Admin data lifecycle
+
+The localized admin UI supports account archive/restore and explicit permanent
+deletion of the account's database rows and browser profile; message trash
+listing, restoration, and permanent purge; history-job pause/resume/retry; and
+manual group Profile synchronization. Destructive operations require explicit
+confirmation and remain separate from the read-only AI tool surface.
 
 ## Run
 
@@ -356,24 +400,27 @@ as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
 is sufficient for every operation in the generated OpenAPI document.
 `api:write` is a separate scope and does not imply `api:read`.
 
-AI-visible endpoints:
+AI-visible endpoints (the `operationId` is also the MCP tool name):
 
-| Endpoint | Purpose |
-|----------|---------|
-| `GET /api/v1/accounts` | List monitored accounts and their group/message totals. Start discovery here. |
-| `GET /api/v1/groups` | List groups with message coverage (`messageCount`, first/last message times) and crawl gap flags (`hasOpenGap`, `openGapCount`). |
-| `GET /api/v1/accounts/:accountId/groups/:groupId/members` | List stored member profiles for one account/group pair. |
-| `GET /api/v1/users` | List scraped user profiles globally or by account/group membership. |
-| `GET /api/v1/users/:uid` | Fetch one scraped profile by the `uid` returned in messages or member results. |
-| `GET /api/v1/messages` | Search/list messages by account, group, sender, keyword and date range; cursor-paged. |
-| `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
-| `GET /api/v1/messages/window` | Page older/newer messages around a cursor. |
-| `GET /api/v1/messages/jump` | Find the first message in an inclusive date range. |
-| `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
-| `GET /api/v1/analytics/stats` | Return global archive totals. |
-| `GET /api/v1/analytics/user-messages` | Deterministic per-user message-count pages. |
-| `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
-| `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
+| operationId | Endpoint | Purpose |
+|-------------|----------|---------|
+| `listAccounts` | `GET /api/v1/accounts` | Cursor-page monitored accounts and their group/message totals. Start discovery here. |
+| `listGroups` | `GET /api/v1/groups` | Cursor-page groups with message coverage and crawl-gap flags (`hasOpenGap`, `openGapCount`). |
+| `listGroupMembers` | `GET /api/v1/accounts/:accountId/groups/:groupId/members` | Offset-page stored member profiles for one account/group pair. |
+| `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles globally or by account/group membership. |
+| `getUsersBatch` | `POST /api/v1/users/batch` | Read up to 200 profiles in one call and report missing UIDs. |
+| `getUserProfile` | `GET /api/v1/users/:uid` | Fetch one scraped profile by a returned `uid`. |
+| `searchMessages` | `GET /api/v1/messages` | Cursor-page chronological, lexical, semantic, or hybrid message results with scores, snippets, and highlights. |
+| `getMessagesBatch` | `POST /api/v1/messages/batch` | Read up to 200 composite message keys in one call and report missing keys. |
+| `getAssetsBatch` | `POST /api/v1/assets/batch` | Read up to 200 message-scoped attachment records in one call. |
+| `getMessageContext` | `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
+| `getMessageWindow` | `GET /api/v1/messages/window` | Fetch older/newer messages around an ID. |
+| `findFirstMessageInRange` | `GET /api/v1/messages/jump` | Find the first message in an inclusive date range. |
+| `getMessageTimeline` | `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
+| `getPlatformStats` | `GET /api/v1/analytics/stats` | Return global archive totals. |
+| `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | Deterministic offset pages of per-user message counts. |
+| `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
+| `getWordCloud` | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
 
 ### AI calling rules
 
@@ -385,9 +432,21 @@ AI-visible endpoints:
 - Dates are inclusive `YYYY-MM-DD` calendar dates in the configured application
   timezone. Invalid dates and reversed ranges fail with `INVALID_DATE` or
   `INVALID_RANGE`; they are never treated as omitted filters.
-- `searchMessages` defaults to `limit=100`, `order=desc`, and `raw=0`; its limit
-  is at most 1000. Reuse `nextCursor` only with exactly the same filters and
-  order. `raw=1` can make responses substantially larger.
+- Account/group discovery uses opaque cursor pagination. Reuse `nextCursor`
+  unchanged and with the same account filter; do not decode or construct it.
+- `searchMessages` defaults to `limit=100`, `order=desc`, `sort=time`,
+  `searchMode=lexical`, and `raw=0`; its limit is at most 1000. Reuse
+  `nextCursor` only with exactly the same filters, mode, sort, and order.
+  `raw=1` can make responses substantially larger.
+- Relevance modes require non-blank `q` and `sort=relevance`. `lexical` uses
+  full-text ranking; `semantic` uses cosine similarity; `hybrid` fuses lexical
+  and vector ranks. Inspect response-level `search.requestedMode`,
+  `appliedMode`, `semanticApplied`, `fallbackReason`, `embeddingModel`, and
+  candidate counts rather than assuming semantic search ran. First-page
+  provider/index failures explicitly fall back to lexical; an already-issued
+  semantic/hybrid cursor returns `SEMANTIC_SEARCH_UNAVAILABLE` instead of
+  silently changing ranking. Per-message `search` includes the final score,
+  component scores, a bounded snippet, and exact highlight offsets.
 - Member/user pages default to `limit=200`, `offset=0` (maximum limit 2000).
   Their stable order uses membership/update time plus `uid`. Per-user message
   stats default to 100 rows (maximum 500), order by count then `uid`, and return
@@ -398,6 +457,9 @@ AI-visible endpoints:
 - Word-cloud output defaults to 100 words (maximum 200). It samples at most the
   most recent 20,000 matching messages and reports `sampleSize`, `sampleLimit`,
   and `truncated`; do not present it as a complete corpus when `truncated=true`.
+- Prefer `getUsersBatch`, `getMessagesBatch`, and `getAssetsBatch` after a
+  search page instead of issuing N+1 calls. Batch keys are typed composite keys;
+  preserve `accountId` and `groupId` because message/group IDs are scoped.
 
 Recommended AI flow: `listAccounts` → `listGroups` → check crawl-gap fields →
 `searchMessages` until `nextCursor=null` → `getMessageContext` for any message
@@ -408,7 +470,8 @@ Common error codes are `INVALID_REQUEST`, `INVALID_DATE`, `INVALID_RANGE`,
 `ACCOUNT_GROUP_REQUIRED`, `AMBIGUOUS_CURSOR`, `INVALID_CURSOR`,
 `MESSAGE_NOT_FOUND`, `USER_NOT_FOUND`, `API_TOKEN_REQUIRED`,
 `INVALID_API_TOKEN`, `API_TOKEN_EXPIRED`, `API_TOKEN_REVOKED`,
-`API_TOKEN_SCOPE_REQUIRED`, and `INTERNAL_ERROR`. Clients should branch on
+`API_TOKEN_SCOPE_REQUIRED`, `SEMANTIC_SEARCH_UNAVAILABLE`, and
+`INTERNAL_ERROR`. Clients should branch on
 `code`, not the human-readable `error` text. A 500 response is always the stable
 `INTERNAL_ERROR` envelope; internal SQL/stack details are logged only server-side.
 
@@ -420,11 +483,71 @@ curl "${AUTH[@]}" 'http://localhost:8787/api/v1/accounts'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/groups?accountId=<aid>'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/users?accountId=<aid>&groupId=<gid>&limit=100&offset=0'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&q=<term>&limit=50&order=desc'
+curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&q=<term>&sort=relevance&searchMode=hybrid&limit=50'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&senderUid=<uid>&from=2026-07-01&to=2026-07-09'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/context?accountId=<aid>&groupId=<gid>&messageId=<mid>&before=20&after=20'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/timeline?accountId=<aid>&groupId=<gid>&q=<term>&from=2026-07-01&to=2026-07-09&period=daily'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/analytics/wordcloud?accountId=<aid>&groupId=<gid>&limit=100'
+
+curl -X POST "${AUTH[@]}" -H 'Content-Type: application/json' \
+  -d '{"uids":["<uid-1>","<uid-2>"]}' \
+  'http://localhost:8787/api/v1/users/batch'
+
+curl -X POST "${AUTH[@]}" -H 'Content-Type: application/json' \
+  -d '{"keys":[{"accountId":"<aid>","groupId":"<gid>","messageId":"<mid>"}],"raw":false}' \
+  'http://localhost:8787/api/v1/messages/batch'
 ```
+
+## MCP adapter for AI clients
+
+The optional stdio adapter compiles the live `/api/docs/json` document at
+startup. Only `/api/v1/*` operations present in that generated AI contract are
+exposed, and each stable `operationId` becomes the MCP tool name. Path, query,
+and JSON-body fields are merged into one strict tool input object. Startup fails
+on a missing/duplicate `operationId`, unsupported serialization, unresolved
+OpenAPI reference, or flattened parameter-name collision rather than exposing
+an ambiguous tool.
+
+```bash
+export WEIBOGROUP_API_BASE_URL=http://127.0.0.1:8787
+export WEIBOGROUP_API_TOKEN=wg_ai_replace_with_the_one_time_secret
+npm run mcp
+```
+
+Supported adapter environment variables:
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `WEIBOGROUP_API_TOKEN` | required | Bearer token used for both OpenAPI discovery and REST tool calls. |
+| `WEIBOGROUP_API_BASE_URL` | `http://127.0.0.1:8787` | Viewer base URL; a reverse-proxy path prefix is preserved. |
+| `WEIBOGROUP_OPENAPI_URL` | `<base>/api/docs/json` | Optional explicit OpenAPI document URL. |
+| `WEIBOGROUP_MCP_TIMEOUT_MS` | `30000` | End-to-end header + response-body deadline, bounded to 100–300000 ms. |
+| `WEIBOGROUP_MCP_MAX_RESPONSE_BYTES` | `4194304` | Maximum OpenAPI/tool response body, bounded to 1 KiB–64 MiB. |
+
+Example MCP client configuration (replace the path and one-time token):
+
+```json
+{
+  "mcpServers": {
+    "weibogroup": {
+      "command": "npm",
+      "args": ["run", "mcp"],
+      "cwd": "/absolute/path/to/weibogroup",
+      "env": {
+        "WEIBOGROUP_API_BASE_URL": "http://127.0.0.1:8787",
+        "WEIBOGROUP_API_TOKEN": "wg_ai_replace_with_the_one_time_secret"
+      }
+    }
+  }
+}
+```
+
+Successful JSON objects are returned as both MCP text and
+`structuredContent`. Non-2xx REST responses become `isError=true`; their stable
+API error JSON remains in text and the machine code is also copied to
+`_meta.errorCode`. The adapter never writes logs to stdout (reserved for MCP
+framing), applies the same strict input schema locally before HTTP, adds the
+Bearer token automatically, and bounds time and response size.
 
 ## Docker
 
@@ -439,6 +562,7 @@ docker compose up -d --build
 | `viewer` | HTTP + WebSocket on `:8787` |
 | `postgres` | `127.0.0.1:5432` |
 | `redis` | Internal only |
+| `mcp` | Run on the AI-client host with `npm run mcp`; point it at the published viewer URL. |
 
 Mounted volumes: `./config → /app/config`, `./data → /app/data`, `./logs/* → /app/logs`.
 Named volumes hold durable service state: `postgres-data`, `redis-data`, and `weibo-profiles`.
@@ -447,7 +571,11 @@ Docker services start TypeScript entry points directly with `node --import tsx`,
 
 ## Database
 
-Tables: `accounts`, `account_leases`, `groups`, `users`, `messages`, `message_assets`, `user_profiles`, `group_members`, `proxy_cache`, `history_jobs`, `crawl_sessions`, `crawl_commands`, `worker_heartbeats`.
+Core tables include accounts/groups/users/messages/assets, soft-deletion and
+history-job state, `message_embeddings`, API tokens and `api_token_audit_logs`,
+onboarding/session/lease/heartbeat state, user profiles/group membership,
+notification rules/targets/jobs, and activity logs. PostgreSQL remains the
+system of record; Redis data can be rebuilt.
 
 The primary message key is `(account_id, group_id, message_id)`. Every message stores its full `raw_json`, so unknown future Weibo message types are preserved.
 

@@ -2,6 +2,62 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-19]
+
+### Added
+
+- **Semantic and hybrid message retrieval.** The AI message API now supports
+  `searchMode=lexical|semantic|hybrid` with pgvector cosine search, HNSW
+  indexing, reciprocal-rank fusion, final/component relevance scores, bounded
+  snippets, and exact highlight offsets. Incremental 1536-dimension embedding
+  work is leased across instances, retries with bounded backoff, excludes stale
+  model/content revisions, and can be inspected, run, or fully rebuilt from the
+  localized AI-token admin page.
+- **Scale-oriented AI read APIs.** Account and group discovery now use stable
+  opaque cursor pagination. New typed batch endpoints read up to 200 messages,
+  user profiles, or attachment records and explicitly return missing keys,
+  avoiding N+1 tool calls.
+- **Complete admin data lifecycle controls.** Operators can archive, restore,
+  and permanently delete accounts and associated data/profile files; restore or
+  purge trashed messages; pause, resume, and retry history jobs; and manually
+  trigger group Profile synchronization. All new UI text is available in
+  Simplified Chinese and English.
+- **API-token observability and audit.** Token rows now show request/error
+  counts, error rate, average duration, last status, and recent use. A paged
+  audit log records operation ID, route, account/group scope, status/error code,
+  and duration, with localized success/error filtering in the admin UI.
+- **OpenAPI-driven MCP adapter.** `npm run mcp` starts a bounded stdio server
+  using the stable `@modelcontextprotocol/sdk` 1.x line. It compiles every
+  AI-visible OpenAPI `operationId` into a strict MCP tool, merges typed
+  path/query/JSON-body inputs, validates locally, injects the Bearer token,
+  returns JSON text plus successful structured output, preserves REST error
+  codes, and enforces end-to-end timeout and response-size limits.
+
+### Changed
+
+- **AI API contract advanced to OpenAPI 1.1.0.** Swagger/README guidance now
+  covers all visible operation IDs, batch keys, cursor invariants,
+  semantic-fallback metadata, scores/highlights, recommended calling flow, and
+  MCP client configuration. Ambiguous OpenAPI operations cause MCP startup to
+  fail rather than silently producing an unsafe tool schema.
+- **PostgreSQL deployment includes pgvector.** Compose now uses
+  `pgvector/pgvector:0.8.5-pg16-bookworm`; migrations `0028`–`0030` add lifecycle
+  state, token audit rows, embedding revisions, vector storage, and the HNSW
+  index while preserving existing PostgreSQL data volumes.
+
+### Fixed
+
+- **Semantic pagination cannot silently change ranking.** First-page provider
+  or index failures disclose lexical fallback metadata, while an existing
+  semantic/hybrid cursor returns a stable 503 until its pinned model/mode can be
+  resumed.
+- **Expanded token controls remain clickable.** The admin token/semantic panels
+  no longer collapse into a zero-height CSS grid row after the observability
+  panels are added.
+- **HTTP/WebSocket client dependencies are current.** `undici` is upgraded to
+  6.27 and `discord.js` to 14.27, removing the audited vulnerable Undici range
+  from both direct REST/WebSocket use and Discord's transitive client stack.
+
 ## [2026-07-18]
 
 ### Added
