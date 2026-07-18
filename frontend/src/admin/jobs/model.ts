@@ -5,6 +5,7 @@ export const STATUS_OPTIONS = [
   { value: 'all', labelKey: 'admin.ui.jobAll' },
   { value: 'queued', labelKey: 'admin.ui.jobQueued' },
   { value: 'running', labelKey: 'admin.ui.jobRunning' },
+  { value: 'paused', labelKey: 'admin.ui.jobPausedManual' },
   { value: 'succeeded', labelKey: 'admin.ui.jobSucceeded' },
   { value: 'failed', labelKey: 'admin.ui.jobFailed' },
   { value: 'canceled', labelKey: 'admin.ui.jobCanceled' },
@@ -12,6 +13,7 @@ export const STATUS_OPTIONS = [
 
 export const KIND_LABEL_KEY: Record<string, string> = {
   manual: 'admin.ui.jobManual', backfill: 'admin.ui.jobBackfill', catchup: 'admin.ui.jobCatchup', realtime: 'admin.ui.jobRealtime',
+  'initial-backfill': 'admin.ui.jobInitialBackfill', 'profile-sync': 'admin.ui.jobProfileSync',
 };
 
 export const STATUS_LABEL_KEY: Record<HistoryJobRuntimeStatus, string> = {

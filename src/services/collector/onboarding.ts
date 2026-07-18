@@ -86,8 +86,8 @@ interface AccountLeaseHandle {
  * Defaults to ./profiles (→ /app/profiles inside the collector container, backed
  * by the weibo-profiles volume); override with WEIBO_PROFILES_DIR.
  */
-export function profilesBaseDir(_config: AppConfig): string {
-  return resolve(process.env.WEIBO_PROFILES_DIR || 'profiles');
+export function profilesBaseDir(config: AppConfig): string {
+  return resolve(process.env.WEIBO_PROFILES_DIR || config.profilesRootDir);
 }
 
 export type OnAccountReady = (accountId: string) => void | Promise<void>;

@@ -103,7 +103,7 @@ export default {
       tabs: {
         accounts: 'Accounts', users: 'User database', stats: 'Message stats', userstats: 'User activity',
         keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs',
-        alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens',
+        trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens',
       },
       ui: {
         apiTokens: {
@@ -154,13 +154,20 @@ export default {
           statusExpired: 'Expired',
           statusRevoked: 'Revoked',
         },
+        trash: {
+          kicker: 'Data lifecycle', title: 'Message trash', description: 'Restore soft-deleted messages or permanently remove messages and attachment records.',
+          loadFailed: 'Failed to load trash', restoreFailed: 'Failed to restore messages', purgeFailed: 'Failed to permanently delete messages', empty: 'Trash is empty',
+          restoreSelected: 'Restore selected', purgeSelected: 'Delete selected permanently', restoreScope: 'Restore current scope', purgeScope: 'Empty current scope',
+          selectPage: 'Select current page', confirmPurgeSelected: 'Permanently delete the selected {count} messages? This cannot be undone.',
+          confirmRestoreScope: 'Restore all messages in the current account/group scope?', confirmPurgeScope: 'Permanently empty trash for the current account/group scope? This cannot be undone.',
+        },
         allAccounts: 'All accounts', allGroups: 'All groups', selectAccount: 'Select an account', selectGroup: 'Select a group',
         today: 'Today', last7Days: 'Last 7 days', loading: 'Loading…', noData: 'No data', refresh: 'Refresh',
         previous: 'Previous', next: 'Next', totalItems: '{count} total', account: 'Account', group: 'Group', filters: 'Filters', search: 'Search', dateRange: 'Date range', quickRange: 'Quick range', wordLimit: 'Word count', dateRangeInvalid: 'End date cannot be before start date',
         activeCollecting: 'Collecting · {count}', pendingCollecting: 'Pending · {count}', notCollecting: 'Not tracked',
-        accountSettings: 'Account settings', accountLabel: 'Label', accountProfileDir: 'Profile directory', saveAccount: 'Save account', accountSaved: 'Account settings saved', accountSaveFailed: 'Failed to save account settings',
+        accountSettings: 'Account settings', accountLabel: 'Label', accountProfileDir: 'Profile directory', saveAccount: 'Save account', accountSaved: 'Account settings saved', accountSaveFailed: 'Failed to save account settings', archivedAccounts: 'Archived accounts', archiveAccount: 'Archive account', restoreAccount: 'Restore account', permanentlyDeleteAccount: 'Delete account permanently', confirmArchiveAccount: 'Archive “{label}”? Collection jobs stop while retained data remains available.', confirmPermanentAccountDelete: 'This permanently deletes the account, related data, and profile files. Enter account ID “{accountId}” to confirm:', accountArchived: 'Account archived', accountArchiveFailed: 'Failed to archive account', accountRestored: 'Account restored and left disabled; enable it after review', accountRestoreFailed: 'Failed to restore account', accountDeleteFailed: 'Failed to permanently delete account', accountArchivedTitle: 'This account is archived', accountArchivedAt: 'Archived at: {time}', accountArchivedHelp: 'Restore it to use it again, or permanently delete all related data after the collector stops.', accountArchivedShort: 'Archived',
         groupStat: '{groups} groups', messageStat: '{messages} messages', collecting: '● Collecting', pending: '◌ Pending', notTracked: '○ Not tracked',
-        messageCoverage: '{count} messages · Earliest in database {first} · Latest {last}', showMembers: 'View members', hideMembers: 'Hide members', deleteMessages: 'Delete messages',
+        messageCoverage: '{count} messages · Earliest in database {first} · Latest {last}', showMembers: 'View members', hideMembers: 'Hide members', syncProfiles: 'Refresh profiles', syncingProfiles: 'Submitting…', profileSyncQueued: 'Profile sync queued', profileSyncFailed: 'Failed to queue profile sync', deleteMessages: 'Delete messages', deletedAt: 'Deleted at',
         membersCount: '{group} · {count} members', membersEmpty: 'No member data yet. Waiting for collection.', followers: '{count} followers', followersCompact: '{count}K followers',
         accountSection: 'Accounts', groupSection: 'Groups', fromDate: 'Start date', toDate: 'End date', format: 'Format', unlimited: 'Any time',
         exportMessages: 'Export messages', exportRequired: 'Select an account and group', downloadFailed: 'Download failed ({status})', exportSuccess: 'Export complete', networkError: 'Network error. Try again.',
@@ -181,8 +188,8 @@ export default {
         selectAccountForStats: 'Select an account to view activity', user: 'User', postCount: 'Messages', lastPost: 'Last message',
         profileAria: '{name} profile', posts: 'Posts', birthday: 'Birthday', registeredAt: 'Registered', weiboLevel: 'Weibo level', memberLevel: 'Membership', noMembership: 'None', memberLevelValue: 'Member Lv.{level}', credit: 'Sunshine credit', homepage: 'Profile', education: 'Education', work: 'Work', individualVerification: 'Individual verification', organizationVerification: 'Organization verification', governmentVerification: 'Government organization',
         jobsLoadFailed: 'Failed to load jobs', jobsEmpty: 'No job records', type: 'Type', status: 'Status', createdTime: 'Created', duration: 'Duration', jobConfig: 'Configuration', fetchedSaved: 'Fetched / saved', error: 'Error', actions: 'Actions',
-        batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop',
-        jobAll: 'All', jobQueued: 'Queued', jobRunning: 'Running', jobPaused: 'Paused (collector offline)', jobSucceeded: 'Succeeded', jobFailed: 'Failed', jobCanceled: 'Canceled', jobCanceling: 'Stopping', jobManual: 'Manual', jobBackfill: 'Backfill', jobCatchup: 'Catch-up', jobRealtime: 'Realtime', retryCount: ' · {count} retries',
+        batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop', pauseJob: 'Pause', resumeJob: 'Resume', retryJob: 'Retry', jobActionFailed: 'Job action failed',
+        jobAll: 'All', jobQueued: 'Queued', jobRunning: 'Running', jobPaused: 'Paused', jobPausedManual: 'Paused', jobPausedOffline: 'Paused (collector offline)', jobSucceeded: 'Succeeded', jobFailed: 'Failed', jobCanceled: 'Canceled', jobCanceling: 'Stopping', jobManual: 'Manual', jobBackfill: 'Backfill', jobInitialBackfill: 'Initial backfill', jobProfileSync: 'Profile sync', jobCatchup: 'Catch-up', jobRealtime: 'Realtime', retryCount: ' · {count} retries',
         startBackfill: 'Backfill history', startBackfillAction: 'Start backfill', chooseAccount: 'Choose account…', chooseGroup: 'Choose group…', batchSize: 'Batch size', intervalSeconds: 'Interval (seconds)', durationMinutes: 'Duration (minutes, 0 for unlimited)', starting: 'Starting…', backfillStarted: 'History backfill started', startFailed: 'Failed to start',
         telegram: {
           enabled: 'Enabled',

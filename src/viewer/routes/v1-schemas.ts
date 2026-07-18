@@ -118,7 +118,7 @@ export const accountSchema = {
   additionalProperties: false,
   required: [
     'accountId', 'configId', 'label', 'profileDir', 'uid', 'screenName',
-    'avatarUrl', 'enabled', 'groupCount', 'messageCount',
+    'avatarUrl', 'enabled', 'archivedAt', 'groupCount', 'messageCount',
   ],
   properties: {
     accountId: { type: 'string' },
@@ -129,6 +129,7 @@ export const accountSchema = {
     screenName: nullableString,
     avatarUrl: nullableString,
     enabled: { type: 'boolean' },
+    archivedAt: nullableInteger,
     groupCount: { type: 'integer' },
     messageCount: { type: 'integer' },
   },

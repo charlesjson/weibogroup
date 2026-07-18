@@ -15,6 +15,31 @@ export async function listAccounts(): Promise<Account[]> {
   return accounts;
 }
 
+export async function listManagedAccounts(state: 'active' | 'archived' | 'all' = 'all'): Promise<Account[]> {
+  const params = new URLSearchParams({ state });
+  return (await fetchJson<{ accounts?: Account[] }>(`/api/admin/accounts?${params}`)).accounts ?? [];
+}
+
+export async function archiveAccount(accountId: string): Promise<void> {
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/archive`, { method: 'POST' });
+}
+
+export async function restoreAccount(accountId: string): Promise<void> {
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/restore`, { method: 'POST' });
+}
+
+export async function permanentlyDeleteAccount(accountId: string, deleteProfile = true): Promise<void> {
+  const params = new URLSearchParams({ deleteProfile: deleteProfile ? '1' : '0' });
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}?${params}`, { method: 'DELETE' });
+}
+
+export async function requestProfileSync(accountId: string, groupId: string): Promise<void> {
+  await fetchJson(
+    `/api/admin/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/profile-sync`,
+    { method: 'POST' },
+  );
+}
+
 export async function listAccountGroups(accountId: string): Promise<Group[]> {
   const groups: Group[] = [];
   let cursor: string | null = null;

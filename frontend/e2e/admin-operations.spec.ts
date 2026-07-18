@@ -45,3 +45,24 @@ test('validates and creates a Telegram notification channel', async ({ page }) =
     platform: 'telegram', label: '新 Bot', botToken: '123456:token',
   });
 });
+
+test('archives an account and manually queues a group profile sync', async ({ page }) => {
+  const api = await openAdminTab(page, '账号管理');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: '归档账号' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/archive').length).toBe(1);
+
+  await page.getByRole('button', { name: '刷新成员资料' }).first().click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/accounts/acc-1/groups/group-1/profile-sync').length).toBe(1);
+  await expect(page.getByText('资料同步已排队')).toBeVisible();
+});
+
+test('opens message trash and pauses an active history job', async ({ page }) => {
+  const api = await openAdminTab(page, '消息回收站');
+  await expect(page.getByRole('heading', { name: '消息回收站' })).toBeVisible();
+  await expect(page.getByText('回收站为空')).toBeVisible();
+
+  await page.getByRole('tab', { name: '抓取日志' }).click();
+  await page.getByRole('button', { name: '暂停', exact: true }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/history/jobs/21/pause').length).toBe(1);
+});

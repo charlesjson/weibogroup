@@ -1,6 +1,7 @@
 # Docker 环境配置（复制到 ./config/config.yaml 后修改）
 
 chatUrl: "https://api.weibo.com/chat#/chat"
+profilesRootDir: /app/profiles
 
 databaseUrl: postgres://postgres:postgres@postgres:5432/weibogroup
 captureDir: /app/data/captures

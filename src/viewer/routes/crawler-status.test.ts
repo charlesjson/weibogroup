@@ -10,6 +10,7 @@ import { registerCrawlerStatusRoutes } from './crawler-status.js';
 const baseConfig = {
   chatUrl: 'https://api.weibo.com/chat#/chat',
   profileDir: '.p',
+  profilesRootDir: '/tmp/profiles',
   databaseUrl: '',
   captureDir: 'captures',
   pollIntervalMs: 15000,

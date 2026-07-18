@@ -512,7 +512,7 @@ export class GroupsRepo {
       .where(and(
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
-        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
+        inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
       ))
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
       .limit(1);
@@ -527,7 +527,7 @@ export class GroupsRepo {
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
         eq(historyJobs.jobKind, jobKind),
-        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
+        inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
       ))
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
       .limit(1);
@@ -598,7 +598,7 @@ export class GroupsRepo {
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
         eq(historyJobs.jobKind, 'initial-backfill'),
-        inArray(historyJobs.status, ['succeeded', 'running', 'queued', 'canceling']),
+        inArray(historyJobs.status, ['succeeded', 'running', 'paused', 'queued', 'canceling']),
       ))
       .limit(1);
     return rows.length > 0;
@@ -749,7 +749,7 @@ export class GroupsRepo {
       .from(historyJobs)
       .where(and(
         eq(historyJobs.sessionId, sessionId),
-        inArray(historyJobs.status, ['queued', 'running', 'canceling']),
+        inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
       ))
       .limit(1);
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
@@ -1048,7 +1048,7 @@ export class GroupsRepo {
           updated_at = clock.now_epoch
       FROM clock
       WHERE account_id = ${accountId}
-        AND status IN ('queued', 'running', 'canceling')
+        AND status IN ('queued', 'running', 'paused', 'canceling')
         AND (
           created_at > clock.now_epoch + ${writeAllowanceSeconds}
           OR started_at > clock.now_epoch + ${writeAllowanceSeconds}
@@ -1078,26 +1078,118 @@ export class GroupsRepo {
     await this.db.execute(sql`
       UPDATE history_jobs
       SET status = CASE
-            WHEN status = 'queued' THEN 'canceled'
+            WHEN status IN ('queued', 'paused') THEN 'canceled'
             WHEN status IN ('running', 'canceling') AND lease_owner IS NULL THEN 'canceled'
             WHEN status = 'running' THEN 'canceling'
             ELSE status
           END,
           completion_reason = CASE
-            WHEN status = 'queued' OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
+            WHEN status IN ('queued', 'paused') OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
             THEN 'operator'
             ELSE completion_reason
           END,
           finished_at = CASE
-            WHEN status = 'queued' OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
+            WHEN status IN ('queued', 'paused') OR (status IN ('running', 'canceling') AND lease_owner IS NULL)
             THEN ${nowEpochSql}
             ELSE finished_at
           END,
+          paused_at = CASE WHEN status = 'paused' THEN NULL ELSE paused_at END,
           updated_at = ${nowEpochSql}
       WHERE id = ${id}
-        AND status IN ('queued', 'running', 'canceling')
+        AND status IN ('queued', 'running', 'paused', 'canceling')
     `);
     return this.getHistoryJob(id);
+  }
+
+  /** Pause a queued/running job and fence any in-flight page result. */
+  async pauseHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const [row] = await this.db
+      .update(historyJobs)
+      .set({
+        status: 'paused', pausedAt: nowEpochSql,
+        leaseOwner: null, leaseExpiresAt: null, updatedAt: nowEpochSql,
+      })
+      .where(and(eq(historyJobs.id, id), inArray(historyJobs.status, ['queued', 'running'])))
+      .returning({ id: historyJobs.id });
+    return row ? this.getHistoryJob(id) : undefined;
+  }
+
+  /** Resume a manually paused job without charging the paused wall time to its duration budget. */
+  async resumeHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const result = await this.db.execute(sql`
+      UPDATE history_jobs
+      SET status = 'queued',
+          started_at = CASE
+            WHEN started_at IS NOT NULL AND paused_at IS NOT NULL
+            THEN started_at + greatest(0, ${nowEpochSql} - paused_at)
+            ELSE started_at
+          END,
+          paused_at = NULL,
+          next_run_at = ${nowEpochSql},
+          lease_owner = NULL,
+          lease_expires_at = NULL,
+          updated_at = ${nowEpochSql}
+      WHERE id = ${id} AND status = 'paused'
+      RETURNING id
+    `);
+    return result.rows.length > 0 ? this.getHistoryJob(id) : undefined;
+  }
+
+  /** Clone a failed job from its last durable cursor, preserving the failed row as audit history. */
+  async retryFailedHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+    const original = await this.getHistoryJob(id);
+    if (!original || original.status !== 'failed') return undefined;
+    const [inserted] = await this.db
+      .insert(historyJobs)
+      .values({
+        accountId: original.accountId,
+        groupId: original.groupId,
+        status: 'queued',
+        jobKind: original.jobKind,
+        requestCount: original.requestCount,
+        requestedPages: original.requestedPages,
+        intervalSeconds: original.intervalSeconds,
+        durationSeconds: original.durationSeconds,
+        fetchedCount: original.fetchedCount,
+        savedCount: original.savedCount,
+        exhausted: 0,
+        cursorMid: original.cursorMid ?? null,
+        targetMid: original.targetMid ?? null,
+        sessionId: original.sessionId ?? null,
+        payloadJson: original.payloadJson ?? null,
+        error: null,
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        nextRunAt: nowEpochSql,
+        attempts: 0,
+        pagesDone: original.pagesDone,
+        completionReason: null,
+        pausedAt: null,
+        retryOfJobId: original.id,
+        createdAt: nowEpochSql,
+        startedAt: null,
+        finishedAt: null,
+        updatedAt: nowEpochSql,
+      })
+      .onConflictDoNothing()
+      .returning({ id: historyJobs.id });
+    return inserted ? this.getHistoryJob(Number(inserted.id)) : undefined;
+  }
+
+  /** Trigger a profile refresh now, accelerating the periodic successor when one exists. */
+  async requestProfileSyncJob(accountId: string, groupId: string): Promise<HistoryJobRecord> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
+    if (!existing) return this.enqueueProfileSyncJob(accountId, groupId, { nextRunAt: 0 });
+    if (existing.status === 'running' || existing.status === 'canceling') return existing;
+    if (existing.status === 'paused') {
+      const resumed = await this.resumeHistoryJob(existing.id);
+      if (resumed) return resumed;
+    }
+    await this.db
+      .update(historyJobs)
+      .set({ nextRunAt: nowEpochSql, updatedAt: nowEpochSql })
+      .where(and(eq(historyJobs.id, existing.id), eq(historyJobs.status, 'queued')));
+    return await this.getHistoryJob(existing.id) as HistoryJobRecord;
   }
 
   /** Lightweight status read the collector polls between pages to detect a stop. */
@@ -1160,7 +1252,7 @@ export class GroupsRepo {
     const result = await this.db.execute(sql`
       SELECT
         account_id AS "accountId",
-        count(*) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS "queueDepth",
+        count(*) FILTER (WHERE status IN ('queued', 'running', 'paused', 'canceling')) AS "queueDepth",
         min(next_run_at) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS "oldestDueAt",
         count(*) FILTER (
           WHERE status = 'failed'
@@ -1225,6 +1317,7 @@ export class GroupsRepo {
         claimGeneration: historyJobs.claimGeneration,
         nextRunAt: historyJobs.nextRunAt, attempts: historyJobs.attempts,
         pagesDone: historyJobs.pagesDone, completionReason: historyJobs.completionReason,
+        pausedAt: historyJobs.pausedAt, retryOfJobId: historyJobs.retryOfJobId,
         createdAt: historyJobs.createdAt, startedAt: historyJobs.startedAt,
         finishedAt: historyJobs.finishedAt, updatedAt: historyJobs.updatedAt,
         groupName: groups.name,

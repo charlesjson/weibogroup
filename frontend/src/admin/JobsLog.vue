@@ -5,7 +5,9 @@
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account } from '../types';
-import { cancelHistoryJob, listHistoryJobs, type HistoryJobRow } from '../api/jobs';
+import {
+  cancelHistoryJob, listHistoryJobs, pauseHistoryJob, resumeHistoryJob, retryHistoryJob, type HistoryJobRow,
+} from '../api/jobs';
 import { ACTIVE_STATUSES, STATUS_OPTIONS } from './jobs/model';
 import BackfillForm from './jobs/BackfillForm.vue';
 import JobsTable from './jobs/JobsTable.vue';
@@ -23,7 +25,7 @@ const nowEpoch = ref(Math.floor(Date.now() / 1000));
 const PAGE_SIZE = 50;
 const { t } = useI18n({ useScope: 'global' });
 
-const cancelingIds = ref<Set<number>>(new Set());
+const actingIds = ref<Set<number>>(new Set());
 
 const hasActiveJobs = computed(() => jobs.value.some((j) => ACTIVE_STATUSES.has(j.status)));
 
@@ -49,19 +51,27 @@ async function load() {
 }
 
 async function stopJob(job: HistoryJobRow): Promise<void> {
-  if (cancelingIds.value.has(job.id)) return;
-  cancelingIds.value = new Set(cancelingIds.value).add(job.id);
+  await runJobAction(job, cancelHistoryJob);
+}
+
+async function runJobAction(job: HistoryJobRow, action: (id: number) => Promise<void>): Promise<void> {
+  if (actingIds.value.has(job.id)) return;
+  actingIds.value = new Set(actingIds.value).add(job.id);
   try {
-    await cancelHistoryJob(job.id);
+    await action(job.id);
     await load();
-  } catch {
-    // leave the row as-is; a later refresh will reconcile
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : t('admin.ui.jobActionFailed');
   } finally {
-    const next = new Set(cancelingIds.value);
+    const next = new Set(actingIds.value);
     next.delete(job.id);
-    cancelingIds.value = next;
+    actingIds.value = next;
   }
 }
+
+async function pauseJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, pauseHistoryJob); }
+async function resumeJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, resumeHistoryJob); }
+async function retryJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, retryHistoryJob); }
 
 watch([filterAccountId, filterStatus], () => { page.value = 0; load(); });
 
@@ -115,8 +125,11 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
       :loading="loading"
       :error-msg="errorMsg"
       :now-epoch="nowEpoch"
-      :canceling-ids="cancelingIds"
+      :acting-ids="actingIds"
       @stop="stopJob"
+      @pause="pauseJob"
+      @resume="resumeJob"
+      @retry="retryJob"
     />
 
     <div v-if="totalPages() > 1" class="pagination">

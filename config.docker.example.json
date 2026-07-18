@@ -1,6 +1,7 @@
 {
   "chatUrl": "https://api.weibo.com/chat#/chat",
   "profileDir": "/app/profiles/default",
+  "profilesRootDir": "/app/profiles",
   "databaseUrl": "postgres://postgres:postgres@postgres:5432/weibogroup",
   "captureDir": "/app/data/captures",
   "pollIntervalMs": 15000,

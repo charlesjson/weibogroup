@@ -42,7 +42,8 @@ function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
 
 export const account = {
   accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
-  messageCount: MESSAGE_COUNT, online: true,
+  configId: null, profileDir: '/app/profiles/acc-1', uid: '10001', avatarUrl: null,
+  enabled: true, archivedAt: null, messageCount: MESSAGE_COUNT, online: true,
 };
 
 export const groups = [
@@ -156,7 +157,14 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     }
     requests.push(request);
 
-    if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account] } });
+    if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account], nextCursor: null } });
+    if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });
+    if (/^\/api\/admin\/accounts\/[^/]+\/(archive|restore)$/.test(path) && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (/^\/api\/admin\/accounts\/[^/]+$/.test(path) && request.method() === 'DELETE') {
+      return route.fulfill({ json: { ok: true, profileRemoved: true, result: { deleted: {} } } });
+    }
     if (path === '/api/admin/stats') {
       return route.fulfill({ json: { trackedGroups: 1, totalMessages: MESSAGE_COUNT, scrapedUsers: 1, totalMembers: 1 } });
     }
@@ -196,7 +204,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       apiTokens.splice(tokenIndex, 1);
       return route.fulfill({ status: 204, body: '' });
     }
-    if (path === '/api/v1/groups') return route.fulfill({ json: { groups } });
+    if (path === '/api/v1/groups') return route.fulfill({ json: { groups, nextCursor: null } });
     if (path === '/api/v1/users') return route.fulfill({ json: { users: [user], total: 1 } });
     if (path === '/api/v1/accounts/acc-1/groups/group-1/members') {
       return route.fulfill({ json: { members: [user], total: 1 } });
@@ -241,6 +249,21 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         fetchedCount: 40, savedCount: 35, exhausted: false, createdAt: 1_700_000_000,
         startedAt: 1_700_000_001, updatedAt: 1_700_000_061,
       }], total: 1 } });
+    }
+    if (/^\/api\/history\/jobs\/\d+\/(pause|resume|retry|cancel)$/.test(path) && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (/^\/api\/admin\/accounts\/[^/]+\/groups\/[^/]+\/profile-sync$/.test(path) && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true, job: { id: 22, status: 'queued', jobKind: 'profile-sync' } } });
+    }
+    if (path === '/api/admin/messages/trash' && request.method() === 'GET') {
+      return route.fulfill({ json: { messages: [], total: 0 } });
+    }
+    if (path === '/api/admin/messages/trash/restore' && request.method() === 'POST') {
+      return route.fulfill({ json: { restored: 0 } });
+    }
+    if (path === '/api/admin/messages/trash/purge' && request.method() === 'POST') {
+      return route.fulfill({ json: { deleted: { messages: 0, assets: 0 } } });
     }
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
     if (path === '/api/admin/channels') {

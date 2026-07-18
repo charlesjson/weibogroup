@@ -31,21 +31,26 @@ export const apiTokens = pgTable(
   ],
 );
 
-export const accounts = pgTable('accounts', {
-  accountId: text('account_id').primaryKey(),
-  label: text('label'),
-  profileDir: text('profile_dir').notNull(),
-  uid: text('uid'),
-  screenName: text('screen_name'),
-  avatarUrl: text('avatar_url'),
-  enabled: integer('enabled').notNull().default(1),
-  rawJson: jsonb('raw_json'),
+export const accounts = pgTable(
+  'accounts',
+  {
+    accountId: text('account_id').primaryKey(),
+    label: text('label'),
+    profileDir: text('profile_dir').notNull(),
+    uid: text('uid'),
+    screenName: text('screen_name'),
+    avatarUrl: text('avatar_url'),
+    enabled: integer('enabled').notNull().default(1),
+    rawJson: jsonb('raw_json'),
     cookiesJson: text('cookies_json'),
     configId: text('config_id'),
     sessionStatus: text('session_status').notNull().default('unknown'),
     sessionCheckedAt: integer('session_checked_at'),
+    archivedAt: integer('archived_at'),
     updatedAt: integer('updated_at').notNull(),
-  });
+  },
+  (t) => [index('idx_accounts_archived_updated').on(t.archivedAt, t.updatedAt, t.accountId)],
+);
 
 // Onboarding hand-off between the viewer (creates a request) and the collector
 // (drives the browser login). The collector owns Playwright + the profiles
@@ -131,6 +136,7 @@ export const messages = pgTable(
     isRecalled: integer('is_recalled').notNull().default(0),
     isSystem: integer('is_system').notNull().default(0),
     isDeleted: integer('is_deleted').notNull().default(0),
+    deletedAt: integer('deleted_at'),
     messageKind: text('message_kind').notNull().default('user_message'),
     // Which ingestion path saved this row ('realtime', 'backfill', …) and whether
     // it may ever raise an alert. Set at persist time; alert_eligible only ever
@@ -147,6 +153,7 @@ export const messages = pgTable(
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
     index('idx_messages_search').on(t.senderName, t.senderUid),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
+    index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
     // content full-text search is accelerated by idx_messages_content_trgm (GIN + pg_trgm) — see migration 0009
   ],
 );
@@ -203,6 +210,8 @@ export const historyJobs = pgTable(
     attempts: integer('attempts').notNull().default(0),
     pagesDone: integer('pages_done').notNull().default(0),
     completionReason: text('completion_reason'),
+    pausedAt: integer('paused_at'),
+    retryOfJobId: integer('retry_of_job_id'),
     createdAt: integer('created_at').notNull(),
     startedAt: integer('started_at'),
     finishedAt: integer('finished_at'),
@@ -212,6 +221,11 @@ export const historyJobs = pgTable(
     index('idx_history_jobs_status_created').on(t.status, t.createdAt),
     index('idx_history_jobs_account_group_updated').on(t.accountId, t.groupId, t.updatedAt),
     index('idx_history_jobs_claim').on(t.accountId, t.status, t.nextRunAt),
+    foreignKey({
+      columns: [t.retryOfJobId],
+      foreignColumns: [t.id],
+      name: 'history_jobs_retry_of_fk',
+    }).onDelete('set null'),
   ],
 );
 

@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
+import type { HistoryJobRecord } from '../../db/types.js';
+import { apiErrorSchema, openObjectSchema } from './v1-schemas.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
@@ -22,11 +24,25 @@ interface BackfillJobBody {
   durationMinutes?: number;
 }
 
+interface AccountGroupParams {
+  accountId: string;
+  groupId: string;
+}
+
 export function registerHistoryRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): void {
+  const broadcastJob = (job: HistoryJobRecord): void => {
+    broadcast({
+      type: 'history-job-updated',
+      id: job.id, accountId: job.accountId, groupId: job.groupId,
+      status: job.status, fetchedCount: job.fetchedCount,
+      savedCount: job.savedCount, exhausted: job.exhausted,
+      cursorMid: job.cursorMid, error: job.error,
+    });
+  };
   app.get<{ Querystring: { accountId: string; groupId: string } }>('/api/history/jobs/active', {
     schema: {
       querystring: {
@@ -66,13 +82,7 @@ export function registerHistoryRoutes(
     const { accountId, groupId, count: pageCount = 20, pages: pageNum = 1 } = request.body;
     rootLogger.info({ accountId, groupId, count: pageCount, pages: pageNum }, 'history job enqueued');
     const job = await context.db.groups.enqueueHistoryJob(accountId, groupId, pageCount, pageNum);
-    broadcast({
-      type: 'history-job-updated',
-      id: job.id, accountId: job.accountId, groupId: job.groupId,
-      status: job.status, fetchedCount: job.fetchedCount,
-      savedCount: job.savedCount, exhausted: job.exhausted,
-      cursorMid: job.cursorMid, error: job.error,
-    });
+    broadcastJob(job);
     return { ok: true, job };
   });
 
@@ -102,13 +112,7 @@ export function registerHistoryRoutes(
       intervalSeconds: interval,
       durationSeconds: duration,
     });
-    broadcast({
-      type: 'history-job-updated',
-      id: job.id, accountId: job.accountId, groupId: job.groupId,
-      status: job.status, fetchedCount: job.fetchedCount,
-      savedCount: job.savedCount, exhausted: job.exhausted,
-      cursorMid: job.cursorMid, error: job.error,
-    });
+    broadcastJob(job);
     return { ok: true, job };
   });
 
@@ -123,13 +127,107 @@ export function registerHistoryRoutes(
     const job = await context.db.groups.requestCancelHistoryJob(id);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     rootLogger.info({ id, status: job.status }, 'history job cancel requested');
-    broadcast({
-      type: 'history-job-updated',
-      id: job.id, accountId: job.accountId, groupId: job.groupId,
-      status: job.status, fetchedCount: job.fetchedCount,
-      savedCount: job.savedCount, exhausted: job.exhausted,
-      cursorMid: job.cursorMid, error: job.error,
-    });
+    broadcastJob(job);
+    return { ok: true, job };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/pause', {
+    schema: {
+      hide: true,
+      params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
+      response: {
+        200: { type: 'object', additionalProperties: false, required: ['ok', 'job'], properties: { ok: { type: 'boolean' }, job: openObjectSchema } },
+        404: apiErrorSchema, 409: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const id = Number.parseInt(request.params.id, 10);
+    const current = await context.db.groups.getHistoryJob(id);
+    if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
+    if (current.status !== 'queued' && current.status !== 'running') {
+      return reply.code(409).send({ code: 'HISTORY_JOB_NOT_PAUSABLE', error: `Cannot pause a ${current.status} job` });
+    }
+    const job = await context.db.groups.pauseHistoryJob(id);
+    if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_STATE_CHANGED', error: 'History job state changed; refresh and retry' });
+    rootLogger.info({ id }, 'history job paused');
+    broadcastJob(job);
+    return { ok: true, job };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/resume', {
+    schema: {
+      hide: true,
+      params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
+      response: {
+        200: { type: 'object', additionalProperties: false, required: ['ok', 'job'], properties: { ok: { type: 'boolean' }, job: openObjectSchema } },
+        404: apiErrorSchema, 409: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const id = Number.parseInt(request.params.id, 10);
+    const current = await context.db.groups.getHistoryJob(id);
+    if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
+    if (current.status !== 'paused') {
+      return reply.code(409).send({ code: 'HISTORY_JOB_NOT_RESUMABLE', error: `Cannot resume a ${current.status} job` });
+    }
+    const job = await context.db.groups.resumeHistoryJob(id);
+    if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_STATE_CHANGED', error: 'History job state changed; refresh and retry' });
+    rootLogger.info({ id }, 'history job resumed');
+    broadcastJob(job);
+    return { ok: true, job };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/retry', {
+    schema: {
+      hide: true,
+      params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
+      response: {
+        200: { type: 'object', additionalProperties: false, required: ['ok', 'job'], properties: { ok: { type: 'boolean' }, job: openObjectSchema } },
+        404: apiErrorSchema, 409: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const id = Number.parseInt(request.params.id, 10);
+    const current = await context.db.groups.getHistoryJob(id);
+    if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
+    if (current.status !== 'failed') {
+      return reply.code(409).send({ code: 'HISTORY_JOB_NOT_RETRYABLE', error: `Cannot retry a ${current.status} job` });
+    }
+    const active = current.jobKind === 'catchup' && current.sessionId !== undefined
+      ? await context.db.groups.getActiveCatchupJobForSession(current.sessionId)
+      : await context.db.groups.getActiveHistoryJobForKind(current.accountId, current.groupId, current.jobKind);
+    if (active) {
+      return reply.code(409).send({
+        code: 'HISTORY_JOB_ALREADY_ACTIVE',
+        error: `An active replacement job already exists: ${active.id}`,
+      });
+    }
+    const job = await context.db.groups.retryFailedHistoryJob(id);
+    if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_RETRY_CONFLICT', error: 'A replacement job was created concurrently' });
+    rootLogger.info({ id, retryJobId: job.id }, 'history job retried');
+    broadcastJob(job);
+    return { ok: true, job };
+  });
+
+  app.post<{ Params: AccountGroupParams }>('/api/admin/accounts/:accountId/groups/:groupId/profile-sync', {
+    schema: {
+      hide: true,
+      params: {
+        type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+        properties: { accountId: accountIdQS, groupId: groupIdQS },
+      },
+      response: {
+        200: { type: 'object', additionalProperties: false, required: ['ok', 'job'], properties: { ok: { type: 'boolean' }, job: openObjectSchema } },
+        404: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const { accountId, groupId } = request.params;
+    const group = await context.db.groups.getGroup(accountId, groupId);
+    if (!group) return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
+    const job = await context.db.groups.requestProfileSyncJob(accountId, groupId);
+    rootLogger.info({ accountId, groupId, jobId: job.id }, 'profile sync requested manually');
+    broadcastJob(job);
     return { ok: true, job };
   });
 }

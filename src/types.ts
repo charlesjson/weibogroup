@@ -6,8 +6,8 @@
 
 // ── Realtime events (WebSocket broadcast) ─────────────────────────────────────
 
-export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
-export type HistoryJobRuntimeStatus = HistoryJobStatus | 'paused';
+export type HistoryJobStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
+export type HistoryJobRuntimeStatus = HistoryJobStatus;
 
 export interface GroupUpdateEvent {
   type: 'group-updated';
@@ -101,6 +101,7 @@ export interface ApiAccount {
   screenName: string | null;
   avatarUrl: string | null;
   enabled: boolean;
+  archivedAt: number | null;
   groupCount: number;
   messageCount: number;
   online?: boolean;
@@ -141,6 +142,8 @@ export interface ApiHistoryJob {
   exhausted: boolean;
   cursorMid?: string;
   error?: string;
+  pausedAt?: number;
+  retryOfJobId?: number;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;

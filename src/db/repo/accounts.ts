@@ -1,14 +1,21 @@
-import { and, asc, desc, eq, gt, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
+  accountOnboardingSessions,
   accounts,
+  alertEvents,
+  crawlCommands,
   crawlSessions,
+  groupMembers,
   groups,
   historyJobs,
   messageAssets,
   messages,
+  monitorRules,
+  ruleHits,
   users,
+  workerHeartbeats,
 } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
@@ -23,6 +30,7 @@ export interface AccountListItem {
   screenName: string | null;
   avatarUrl: string | null;
   enabled: number;
+  archivedAt: number | null;
   groupCount: number;
   messageCount: number;
 }
@@ -35,6 +43,24 @@ export interface AccountListCursor {
 export interface AccountListPage {
   accounts: AccountListItem[];
   nextCursor?: AccountListCursor;
+}
+
+export type AccountManagementState = 'active' | 'archived' | 'all';
+
+export interface AccountPurgeResult {
+  accountId: string;
+  deleted: {
+    messages: number;
+    assets: number;
+    groups: number;
+    users: number;
+    members: number;
+    historyJobs: number;
+    crawlSessions: number;
+    crawlCommands: number;
+    alertEvents: number;
+    ruleHits: number;
+  };
 }
 
 export class AccountsRepo {
@@ -53,6 +79,7 @@ export class AccountsRepo {
           avatarUrl: account.avatarUrl ?? null,
           enabled: account.enabled === false ? 0 : 1,
           rawJson: account.rawJson ?? null,
+          archivedAt: account.archivedAt ?? null,
           updatedAt: nowEpochSql,
         })
       .onConflictDoUpdate({
@@ -109,6 +136,7 @@ export class AccountsRepo {
         sessionCheckedAt: accounts.sessionCheckedAt,
       })
       .from(accounts)
+      .where(isNull(accounts.archivedAt))
       .orderBy(asc(accounts.accountId))
       .execute();
     return rows.map((row) => ({
@@ -143,7 +171,7 @@ export class AccountsRepo {
       .execute();
   }
 
-  async listAccounts(): Promise<AccountListItem[]> {
+  async listAccounts(options: { state?: AccountManagementState } = {}): Promise<AccountListItem[]> {
     // Aggregate each one-to-many relation before joining it to accounts. Joining
     // groups and messages directly creates a groups × messages intermediate set
     // and forces expensive DISTINCT work on every account list request.
@@ -165,6 +193,12 @@ export class AccountsRepo {
       .groupBy(messages.accountId)
       .as('account_message_counts');
 
+    const state = options.state ?? 'active';
+    const stateWhere = state === 'active'
+      ? isNull(accounts.archivedAt)
+      : state === 'archived'
+        ? isNotNull(accounts.archivedAt)
+        : undefined;
     return this.db
       .select({
         accountId: accounts.accountId,
@@ -175,12 +209,14 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
+        archivedAt: accounts.archivedAt,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
       })
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
+      .where(stateWhere)
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
       .execute();
   }
@@ -224,6 +260,7 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
+        archivedAt: accounts.archivedAt,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
         updatedAt: accounts.updatedAt,
@@ -231,7 +268,7 @@ export class AccountsRepo {
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
-      .where(cursorWhere)
+      .where(and(isNull(accounts.archivedAt), cursorWhere))
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
       .limit(limit + 1)
       .execute();
@@ -267,7 +304,7 @@ export class AccountsRepo {
         enabled: accounts.enabled,
       })
       .from(accounts)
-      .where(eq(accounts.enabled, 1))
+      .where(and(eq(accounts.enabled, 1), isNull(accounts.archivedAt)))
       .orderBy(asc(accounts.accountId))
       .execute();
   }
@@ -283,6 +320,7 @@ export class AccountsRepo {
         screenName: accounts.screenName,
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
+        archivedAt: accounts.archivedAt,
         cookiesJson: accounts.cookiesJson,
       })
       .from(accounts)
@@ -298,6 +336,105 @@ export class AccountsRepo {
       .where(eq(accounts.configId, configId))
       .limit(1);
     return rows[0];
+  }
+
+  /** Archive is reversible and immediately fences queued/running account work. */
+  async archiveAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
+    const existing = await this.getAccount(accountId);
+    if (!existing) return undefined;
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(accounts)
+        .set({ enabled: 0, archivedAt: sql<number>`coalesce(${accounts.archivedAt}, ${nowEpochSql})`, updatedAt: nowEpochSql })
+        .where(eq(accounts.accountId, accountId));
+      await tx
+        .update(historyJobs)
+        .set({
+          status: 'canceled', completionReason: 'operator', finishedAt: nowEpochSql,
+          pausedAt: null, leaseOwner: null, leaseExpiresAt: null, updatedAt: nowEpochSql,
+        })
+        .where(and(
+          eq(historyJobs.accountId, accountId),
+          inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
+        ));
+      await tx
+        .update(crawlCommands)
+        .set({ status: 'expired', error: 'account archived', updatedAt: nowEpochSql })
+        .where(and(
+          eq(crawlCommands.accountId, accountId),
+          inArray(crawlCommands.status, ['pending', 'running']),
+        ));
+      // Keep the lease/heartbeat until the collector observes enabled=0 and
+      // drains the browser. Permanent deletion checks that lease before it
+      // touches profile files.
+    });
+    return this.getAccount(accountId);
+  }
+
+  /** Restore an archived account in a disabled state; the operator enables it explicitly. */
+  async restoreAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
+    const [row] = await this.db
+      .update(accounts)
+      .set({ archivedAt: null, enabled: 0, updatedAt: nowEpochSql })
+      .where(and(eq(accounts.accountId, accountId), isNotNull(accounts.archivedAt)))
+      .returning({ accountId: accounts.accountId });
+    return row ? this.getAccount(accountId) : undefined;
+  }
+
+  /** Permanently remove an account and every account-scoped database record. */
+  async purgeAccount(accountId: string): Promise<AccountPurgeResult | undefined> {
+    const existing = await this.getAccount(accountId);
+    if (!existing) return undefined;
+    const configId = typeof existing.configId === 'string' && existing.configId
+      ? existing.configId
+      : accountId;
+    return this.db.transaction(async (tx) => {
+      const count = (result: { rowCount?: number | null }): number => Number(result.rowCount ?? 0);
+      const deletedRuleHits = await tx.delete(ruleHits).where(eq(ruleHits.accountId, accountId)).execute();
+      const deletedAlertEvents = await tx.delete(alertEvents).where(eq(alertEvents.accountId, accountId)).execute();
+      const deletedAssets = await tx.delete(messageAssets).where(eq(messageAssets.accountId, accountId)).execute();
+      const deletedMessages = await tx.delete(messages).where(eq(messages.accountId, accountId)).execute();
+      const deletedMembers = await tx.delete(groupMembers).where(eq(groupMembers.accountId, accountId)).execute();
+      const deletedHistoryJobs = await tx.delete(historyJobs).where(eq(historyJobs.accountId, accountId)).execute();
+      const deletedCrawlSessions = await tx.delete(crawlSessions).where(eq(crawlSessions.accountId, accountId)).execute();
+      const deletedCrawlCommands = await tx.delete(crawlCommands).where(eq(crawlCommands.accountId, accountId)).execute();
+      const deletedUsers = await tx.delete(users).where(eq(users.accountId, accountId)).execute();
+      const deletedGroups = await tx.delete(groups).where(eq(groups.accountId, accountId)).execute();
+      await tx.delete(accountOnboardingSessions).where(eq(accountOnboardingSessions.accountId, accountId)).execute();
+      await tx.delete(accountLeases).where(inArray(accountLeases.accountId, [accountId, configId])).execute();
+      await tx.delete(workerHeartbeats).where(inArray(workerHeartbeats.workerKey, [accountId, configId])).execute();
+      // Notification rules are global. Remove only the deleted account from an
+      // explicit account allow-list; group IDs are not account-qualified and
+      // therefore cannot be safely rewritten here.
+      await tx
+        .update(monitorRules)
+        .set({
+          sourceAccounts: sql`coalesce((
+            SELECT jsonb_agg(item.value)
+            FROM jsonb_array_elements_text(${monitorRules.sourceAccounts}) AS item(value)
+            WHERE item.value <> ${accountId}
+          ), '[]'::jsonb)`,
+          updatedAt: nowEpochSql,
+        })
+        .where(sql`${monitorRules.sourceAccounts} ? ${accountId}`)
+        .execute();
+      await tx.delete(accounts).where(eq(accounts.accountId, accountId)).execute();
+      return {
+        accountId,
+        deleted: {
+          messages: count(deletedMessages),
+          assets: count(deletedAssets),
+          groups: count(deletedGroups),
+          users: count(deletedUsers),
+          members: count(deletedMembers),
+          historyJobs: count(deletedHistoryJobs),
+          crawlSessions: count(deletedCrawlSessions),
+          crawlCommands: count(deletedCrawlCommands),
+          alertEvents: count(deletedAlertEvents),
+          ruleHits: count(deletedRuleHits),
+        },
+      };
+    });
   }
 
   // ── Account leases (F1) ────────────────────────────────────────────────────

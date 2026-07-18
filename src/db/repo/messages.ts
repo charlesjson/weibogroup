@@ -86,6 +86,17 @@ export interface AssetResourceKey extends MessageResourceKey {
   assetKey: string;
 }
 
+export interface MessageTrashPage {
+  messages: Array<Record<string, unknown>>;
+  total: number;
+}
+
+export interface MessageTrashTarget {
+  accountId?: string;
+  groupId?: string;
+  keys?: MessageResourceKey[];
+}
+
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
   return message.messageType === 344
     && message.subType === 101
@@ -760,10 +771,97 @@ export class MessagesRepo {
       : and(eq(messages.accountId, accountId), eq(messages.isDeleted, 0));
     const result = await this.db
       .update(messages)
-      .set({ isDeleted: 1, updatedAt: nowEpochSql })
+      .set({ isDeleted: 1, deletedAt: sql<number>`coalesce(${messages.deletedAt}, ${nowEpochSql})`, updatedAt: nowEpochSql })
       .where(messageWhere)
       .execute();
     return Number(result.rowCount ?? 0);
+  }
+
+  private trashConditions(target: MessageTrashTarget): SQL[] {
+    const conditions: SQL[] = [eq(messages.isDeleted, 1)];
+    if (target.keys && target.keys.length > 0) {
+      const tuples = sql.join(
+        target.keys.map((key) => sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`),
+        sql`, `,
+      );
+      conditions.push(sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) IN (${tuples})`);
+      return conditions;
+    }
+    if (target.accountId) conditions.push(eq(messages.accountId, target.accountId));
+    if (target.groupId) conditions.push(eq(messages.groupId, target.groupId));
+    return conditions;
+  }
+
+  async listDeletedMessages(options: {
+    accountId?: string;
+    groupId?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<MessageTrashPage> {
+    const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const conditions = this.trashConditions({ accountId: options.accountId, groupId: options.groupId });
+    const trashOrder: SQL[] = [
+      sql`${messages.deletedAt} DESC NULLS LAST`,
+      desc(messageTimeOrderExpr),
+      sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+      desc(messages.messageId),
+      desc(messages.accountId),
+      desc(messages.groupId),
+    ];
+    const [countRows, rows] = await Promise.all([
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(messages)
+        .where(and(...conditions)),
+      queryMessages(this.db, and(...conditions)!, true, limit, {
+        includeDeletedAt: true,
+        orderBy: trashOrder,
+        offset,
+      }),
+    ]);
+    return { messages: await hydrateMessageRows(this.db, rows), total: Number(countRows[0]?.count ?? 0) };
+  }
+
+  async restoreDeletedMessages(target: MessageTrashTarget): Promise<number> {
+    const result = await this.db
+      .update(messages)
+      .set({ isDeleted: 0, deletedAt: null, updatedAt: nowEpochSql })
+      .where(and(...this.trashConditions(target)))
+      .execute();
+    return Number(result.rowCount ?? 0);
+  }
+
+  async purgeDeletedMessages(target: MessageTrashTarget): Promise<{ messages: number; assets: number }> {
+    const conditions = this.trashConditions(target);
+    return this.db.transaction(async (tx) => {
+      const targetRows = await tx
+        .select({ accountId: messages.accountId, groupId: messages.groupId, messageId: messages.messageId })
+        .from(messages)
+        .where(and(...conditions));
+      if (targetRows.length === 0) return { messages: 0, assets: 0 };
+      let deletedAssets = 0;
+      for (let start = 0; start < targetRows.length; start += 500) {
+        const chunk = targetRows.slice(start, start + 500);
+        const tuples = sql.join(
+          chunk.map((row) => sql`(${row.accountId}, ${row.groupId}, ${row.messageId})`),
+          sql`, `,
+        );
+        const assetResult = await tx
+          .delete(messageAssets)
+          .where(sql`(${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId}) IN (${tuples})`)
+          .execute();
+        deletedAssets += Number(assetResult.rowCount ?? 0);
+      }
+      const messageResult = await tx
+        .delete(messages)
+        .where(and(...conditions))
+        .execute();
+      return {
+        messages: Number(messageResult.rowCount ?? 0),
+        assets: deletedAssets,
+      };
+    });
   }
 
   async pruneNonGroupConversations(accountId: string): Promise<number> {

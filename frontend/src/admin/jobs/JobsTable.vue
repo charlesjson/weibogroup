@@ -8,19 +8,27 @@ defineProps<{
   loading: boolean;
   errorMsg: string;
   nowEpoch: number;
-  cancelingIds: Set<number>;
+  actingIds: Set<number>;
 }>();
 
 const emit = defineEmits<{
   stop: [job: HistoryJobRow];
+  pause: [job: HistoryJobRow];
+  resume: [job: HistoryJobRow];
+  retry: [job: HistoryJobRow];
 }>();
 
 function displayStatus(job: HistoryJobRow): HistoryJobRuntimeStatus {
   return job.runtimeStatus ?? job.status;
 }
 
+function displayStatusLabel(job: HistoryJobRow): string {
+  if (job.runtimeStatus === 'paused' && job.status !== 'paused') return 'admin.ui.jobPausedOffline';
+  return STATUS_LABEL_KEY[displayStatus(job)] ?? '';
+}
+
 function durationEnd(job: HistoryJobRow): number | undefined {
-  return job.finishedAt ?? (displayStatus(job) === 'paused' ? job.updatedAt : undefined);
+  return job.finishedAt ?? (displayStatus(job) === 'paused' ? (job.pausedAt ?? job.updatedAt) : undefined);
 }
 </script>
 
@@ -44,7 +52,7 @@ function durationEnd(job: HistoryJobRow): number | undefined {
           <td>{{ KIND_LABEL_KEY[job.jobKind] ? $t(KIND_LABEL_KEY[job.jobKind]) : job.jobKind }}</td>
           <td>
             <span class="status-badge" :class="`badge-${displayStatus(job)}`">
-              {{ STATUS_LABEL_KEY[displayStatus(job)] ? $t(STATUS_LABEL_KEY[displayStatus(job)]) : displayStatus(job) }}
+              {{ displayStatusLabel(job) ? $t(displayStatusLabel(job)) : displayStatus(job) }}
             </span>
           </td>
           <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
@@ -55,13 +63,33 @@ function durationEnd(job: HistoryJobRow): number | undefined {
           <td class="col-count">{{ job.fetchedCount }} / {{ job.savedCount }}</td>
           <td class="col-error" :title="job.error">{{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}</td>
           <td class="col-action">
-            <button
-              v-if="ACTIVE_STATUSES.has(job.status)"
-              class="stop-btn"
-              :disabled="job.status === 'canceling' || cancelingIds.has(job.id)"
-              @click="emit('stop', job)"
-            >{{ job.status === 'canceling' || cancelingIds.has(job.id) ? $t('admin.ui.stopping') : $t('admin.ui.stop') }}</button>
-            <span v-else>—</span>
+            <div class="job-actions">
+              <button
+                v-if="job.status === 'queued' || job.status === 'running'"
+                class="action-btn"
+                :disabled="actingIds.has(job.id)"
+                @click="emit('pause', job)"
+              >{{ $t('admin.ui.pauseJob') }}</button>
+              <button
+                v-if="job.status === 'paused'"
+                class="action-btn"
+                :disabled="actingIds.has(job.id)"
+                @click="emit('resume', job)"
+              >{{ $t('admin.ui.resumeJob') }}</button>
+              <button
+                v-if="job.status === 'failed'"
+                class="action-btn"
+                :disabled="actingIds.has(job.id)"
+                @click="emit('retry', job)"
+              >{{ $t('admin.ui.retryJob') }}</button>
+              <button
+                v-if="ACTIVE_STATUSES.has(job.status) || job.status === 'paused'"
+                class="stop-btn"
+                :disabled="job.status === 'canceling' || actingIds.has(job.id)"
+                @click="emit('stop', job)"
+              >{{ job.status === 'canceling' || actingIds.has(job.id) ? $t('admin.ui.stopping') : $t('admin.ui.stop') }}</button>
+              <span v-if="!ACTIVE_STATUSES.has(job.status) && job.status !== 'paused' && job.status !== 'failed'">—</span>
+            </div>
           </td>
         </tr>
       </tbody>
@@ -139,6 +167,15 @@ function durationEnd(job: HistoryJobRow): number | undefined {
 .badge-canceled { background: var(--color-wash); color: var(--color-muted); }
 
 .col-action { white-space: nowrap; }
+.job-actions { display: flex; align-items: center; gap: 5px; }
+.action-btn {
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  padding: 3px 10px;
+  font-size: 12px;
+}
 
 .stop-btn {
   border: 1px solid var(--color-danger);

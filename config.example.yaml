@@ -2,6 +2,10 @@
 
 chatUrl: "https://api.weibo.com/chat#/chat"
 
+# Per-account browser profiles created by onboarding. Viewer needs this same
+# root mounted to remove profile files during permanent account deletion.
+profilesRootDir: profiles
+
 databaseUrl: postgres://postgres:postgres@localhost:5432/weibogroup
 captureDir: captures
 

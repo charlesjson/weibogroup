@@ -107,6 +107,7 @@ export async function fetchWeiboJson(
 ): Promise<unknown> {
   const account = await context.db.accounts.getAccount(accountId);
   if (!account) throw new Error('Account not found');
+  if (account.archivedAt != null) throw new Error('Account is archived');
 
   const cookie = cookieHeaderFor(account, requestUrl);
   if (!cookie) throw new Error('No saved Weibo cookies for this account. Run collector after logging in.');

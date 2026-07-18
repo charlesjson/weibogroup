@@ -21,6 +21,7 @@ const trackedCount = computed(() => props.groups.filter((g) => Number(g.tracked)
 const activeCount = computed(() => props.groups.filter((g) => Number(g.tracked) && g.active).length);
 
 const status = computed(() => {
+  if (props.account.archivedAt != null) return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
   if (Number(props.account.enabled ?? 1) === 0) return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
   if (activeCount.value > 0) return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
   if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
@@ -118,4 +119,5 @@ const status = computed(() => {
 .card-status.live { color: var(--color-ok); }
 .card-status.idle { color: var(--color-muted); }
 .card-status.off { color: var(--color-muted); opacity: 0.7; }
+.card-status.archived { color: var(--color-warn, #9a6b16); }
 </style>

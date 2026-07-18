@@ -12,10 +12,13 @@ import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
+import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { fetchJson } from '../utils/api';
-import { listAccounts, listAccountGroups } from '../api/accounts';
+import {
+  archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
+} from '../api/accounts';
 import type { Account, Group, AdminStats } from '../types';
 
 const accounts = ref<Account[]>([]);
@@ -26,7 +29,7 @@ const needsLogin = ref(false);
 const adminTokenInput = ref('');
 const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'telegram' | 'apiTokens';
+type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
@@ -37,6 +40,7 @@ const TAB_PATHS: Record<TabId, string> = {
   wordcloud: '/admin/wordcloud',
   export: '/admin/export',
   jobs: '/admin/jobs',
+  trash: '/admin/trash',
   telegram: '/admin/telegram',
   apiTokens: '/admin/api-tokens',
 };
@@ -50,6 +54,7 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'wordcloud', label: t('admin.tabs.wordcloud') },
   { id: 'export', label: t('admin.tabs.export') },
   { id: 'jobs', label: t('admin.tabs.jobs') },
+  { id: 'trash', label: t('admin.tabs.trash') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
   { id: 'apiTokens', label: t('admin.tabs.apiTokens') },
 ]);
@@ -62,6 +67,9 @@ const accountEditEnabled = ref(true);
 const accountEditBusy = ref(false);
 const accountEditFeedback = ref('');
 const accountEditFailed = ref(false);
+const accountLifecycleBusy = ref(false);
+const accountLifecycleFeedback = ref('');
+const accountLifecycleFailed = ref(false);
 const adminDataLoaded = ref(false);
 let adminDataRequest: Promise<void> | null = null;
 
@@ -117,6 +125,8 @@ function onTabKeydown(e: KeyboardEvent, index: number): void {
 }
 
 const selectedAccount = computed(() => accounts.value.find((a) => a.accountId === selectedAccountId.value) ?? null);
+const activeAccounts = computed(() => accounts.value.filter((account) => account.archivedAt == null));
+const archivedAccounts = computed(() => accounts.value.filter((account) => account.archivedAt != null));
 const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
 
 watch(selectedAccount, (account) => {
@@ -125,6 +135,8 @@ watch(selectedAccount, (account) => {
   accountEditEnabled.value = Number(account?.enabled ?? 1) !== 0;
   accountEditFeedback.value = '';
   accountEditFailed.value = false;
+  accountLifecycleFeedback.value = '';
+  accountLifecycleFailed.value = false;
 }, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
@@ -133,13 +145,14 @@ async function loadGroups(account: Account): Promise<void> {
 
 async function loadAll(): Promise<void> {
   const [accountData, statsData] = await Promise.all([
-    listAccounts(),
+    listManagedAccounts('all'),
     fetchJson<AdminStats>('/api/admin/stats'),
   ]);
   accounts.value = accountData;
   stats.value = statsData;
-  await Promise.all(accounts.value.map(loadGroups));
-  if (!selectedAccount.value) selectedAccountId.value = accounts.value[0]?.accountId ?? '';
+  groupsByAccount.value = new Map();
+  await Promise.all(activeAccounts.value.map(loadGroups));
+  if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
 }
 
 async function loadAdminDataOnce(): Promise<void> {
@@ -203,7 +216,7 @@ async function onSetTracked(accountId: string, groupId: string, tracked: boolean
 
 async function saveSelectedAccount(): Promise<void> {
   const account = selectedAccount.value;
-  if (!account) return;
+  if (!account || account.archivedAt != null) return;
   accountEditBusy.value = true;
   accountEditFeedback.value = '';
   accountEditFailed.value = false;
@@ -225,6 +238,66 @@ async function saveSelectedAccount(): Promise<void> {
     accountEditFailed.value = true;
   } finally {
     accountEditBusy.value = false;
+  }
+}
+
+async function archiveSelectedAccount(): Promise<void> {
+  const account = selectedAccount.value;
+  if (!account || account.archivedAt != null) return;
+  const label = account.screenName ?? account.label ?? account.accountId;
+  if (!window.confirm(t('admin.ui.confirmArchiveAccount', { label }))) return;
+  accountLifecycleBusy.value = true;
+  accountLifecycleFeedback.value = '';
+  accountLifecycleFailed.value = false;
+  try {
+    await archiveAccount(account.accountId);
+    await loadAll();
+    selectedAccountId.value = account.accountId;
+    accountLifecycleFeedback.value = t('admin.ui.accountArchived');
+  } catch (error) {
+    accountLifecycleFailed.value = true;
+    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountArchiveFailed');
+  } finally {
+    accountLifecycleBusy.value = false;
+  }
+}
+
+async function restoreSelectedAccount(): Promise<void> {
+  const account = selectedAccount.value;
+  if (!account || account.archivedAt == null) return;
+  accountLifecycleBusy.value = true;
+  accountLifecycleFeedback.value = '';
+  accountLifecycleFailed.value = false;
+  try {
+    await restoreAccount(account.accountId);
+    await loadAll();
+    selectedAccountId.value = account.accountId;
+    accountLifecycleFeedback.value = t('admin.ui.accountRestored');
+  } catch (error) {
+    accountLifecycleFailed.value = true;
+    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountRestoreFailed');
+  } finally {
+    accountLifecycleBusy.value = false;
+  }
+}
+
+async function permanentlyDeleteSelectedAccount(): Promise<void> {
+  const account = selectedAccount.value;
+  if (!account || account.archivedAt == null) return;
+  const confirmation = window.prompt(t('admin.ui.confirmPermanentAccountDelete', { accountId: account.accountId }));
+  if (confirmation !== account.accountId) return;
+  accountLifecycleBusy.value = true;
+  accountLifecycleFeedback.value = '';
+  accountLifecycleFailed.value = false;
+  try {
+    await permanentlyDeleteAccount(account.accountId, true);
+    selectedAccountId.value = '';
+    await loadAll();
+  } catch (error) {
+    accountLifecycleFailed.value = true;
+    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountDeleteFailed');
+  } finally {
+    accountLifecycleBusy.value = false;
   }
 }
 
@@ -355,13 +428,26 @@ watch(activeTab, (tab) => {
               </div>
               <div class="account-card-grid">
                 <AccountCard
-                  v-for="account in accounts"
+                  v-for="account in activeAccounts"
                   :key="account.accountId"
                   :account="account"
                   :groups="groupsByAccount.get(account.accountId) ?? []"
                   :selected="account.accountId === selectedAccountId"
                   @select="selectedAccountId = account.accountId"
                 />
+              </div>
+              <div v-if="archivedAccounts.length" class="archived-accounts">
+                <div class="section-kicker">{{ $t('admin.ui.archivedAccounts') }}</div>
+                <div class="account-card-grid">
+                  <AccountCard
+                    v-for="account in archivedAccounts"
+                    :key="account.accountId"
+                    :account="account"
+                    :groups="[]"
+                    :selected="account.accountId === selectedAccountId"
+                    @select="selectedAccountId = account.accountId"
+                  />
+                </div>
               </div>
             </section>
 
@@ -372,12 +458,34 @@ watch(activeTab, (tab) => {
                   <div class="detail-title">{{ selectedAccount.screenName ?? selectedAccount.label ?? selectedAccount.accountId }}</div>
                   <div class="detail-sub">{{ selectedAccount.accountId }} · {{ $t('admin.groupCount', { count: selectedGroups.length }) }}</div>
                 </div>
-                <button type="button" class="danger-button" @click="onDeleteMessages(selectedAccount.accountId, null)">
-                  {{ $t('admin.deleteAccountMessages') }}
-                </button>
+                <div class="detail-actions">
+                  <template v-if="selectedAccount.archivedAt == null">
+                    <button type="button" class="secondary-action" :disabled="accountLifecycleBusy" @click="archiveSelectedAccount">
+                      {{ $t('admin.ui.archiveAccount') }}
+                    </button>
+                    <button type="button" class="danger-button" @click="onDeleteMessages(selectedAccount.accountId, null)">
+                      {{ $t('admin.deleteAccountMessages') }}
+                    </button>
+                  </template>
+                  <template v-else>
+                    <button type="button" class="secondary-action" :disabled="accountLifecycleBusy" @click="restoreSelectedAccount">
+                      {{ $t('admin.ui.restoreAccount') }}
+                    </button>
+                    <button type="button" class="danger-button" :disabled="accountLifecycleBusy" @click="permanentlyDeleteSelectedAccount">
+                      {{ $t('admin.ui.permanentlyDeleteAccount') }}
+                    </button>
+                  </template>
+                </div>
               </header>
 
-              <form class="account-settings" @submit.prevent="saveSelectedAccount">
+              <div
+                v-if="accountLifecycleFeedback"
+                class="account-settings-feedback admin-feedback"
+                :class="{ error: accountLifecycleFailed }"
+                role="status"
+              >{{ accountLifecycleFeedback }}</div>
+
+              <form v-if="selectedAccount.archivedAt == null" class="account-settings" @submit.prevent="saveSelectedAccount">
                 <div class="section-kicker">{{ $t('admin.ui.accountSettings') }}</div>
                 <div class="account-settings-grid">
                   <label class="settings-field">
@@ -405,7 +513,14 @@ watch(activeTab, (tab) => {
                 </div>
               </form>
 
+              <div v-else class="archived-notice admin-form-card">
+                <strong>{{ $t('admin.ui.accountArchivedTitle') }}</strong>
+                <span>{{ $t('admin.ui.accountArchivedAt', { time: new Date(selectedAccount.archivedAt * 1000).toLocaleString() }) }}</span>
+                <span>{{ $t('admin.ui.accountArchivedHelp') }}</span>
+              </div>
+
               <AccountGroupList
+                v-if="selectedAccount.archivedAt == null"
                 :account="selectedAccount"
                 :groups="selectedGroups"
                 @set-tracked="(groupId, tracked) => onSetTracked(selectedAccount!.accountId, groupId, tracked)"
@@ -416,35 +531,39 @@ watch(activeTab, (tab) => {
         </template>
 
         <div v-else-if="activeTab === 'users'" class="users-panel">
-          <UsersView :accounts="accounts" />
+          <UsersView :accounts="activeAccounts" />
         </div>
 
         <div v-else-if="activeTab === 'userstats'" class="users-panel">
-          <UserStats :accounts="accounts" :groups-by-account="groupsByAccount" />
+          <UserStats :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'stats'" class="users-panel">
-          <StatsChart :accounts="accounts" :groups-by-account="groupsByAccount" />
+          <StatsChart :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'keywords'" class="users-panel">
-          <KeywordStats :accounts="accounts" :groups-by-account="groupsByAccount" />
+          <KeywordStats :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'wordcloud'" class="users-panel">
-          <WordCloud :accounts="accounts" :groups-by-account="groupsByAccount" />
+          <WordCloud :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'export'" class="users-panel">
-          <ExportPanel :accounts="accounts" :groups-by-account="groupsByAccount" />
+          <ExportPanel :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'jobs'" class="users-panel">
-          <JobsLog :accounts="accounts" />
+          <JobsLog :accounts="activeAccounts" />
+        </div>
+
+        <div v-else-if="activeTab === 'trash'" class="users-panel">
+          <TrashManager :accounts="accounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'telegram'" class="users-panel">
-          <TelegramConfig :accounts="accounts" />
+          <TelegramConfig :accounts="activeAccounts" />
         </div>
 
         <ApiTokenManager v-else-if="activeTab === 'apiTokens'" />
@@ -689,6 +808,8 @@ watch(activeTab, (tab) => {
   padding-right: 2px;
 }
 
+.archived-accounts { display: grid; gap: 7px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--color-line); }
+
 .account-detail {
   padding: 20px 22px;
   display: grid;
@@ -707,6 +828,18 @@ watch(activeTab, (tab) => {
 
 .detail-title { font-family: var(--font-family-display); font-weight: 500; font-size: 26px; line-height: 1.15; letter-spacing: 0.01em; }
 .detail-sub { color: var(--color-muted); font-size: 12px; margin-top: 2px; }
+.detail-actions { display: flex; gap: 8px; align-items: center; }
+
+.secondary-action {
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-panel);
+  color: var(--color-ink);
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+}
 
 .detail-head .danger-button {
   border: none;
@@ -721,6 +854,10 @@ watch(activeTab, (tab) => {
 }
 
 .detail-head .danger-button:hover { background: var(--color-danger-h); }
+.detail-head button:disabled { opacity: .5; cursor: wait; }
+
+.archived-notice { display: grid; gap: 5px; color: var(--color-muted); font-size: 12px; }
+.archived-notice strong { color: var(--color-ink); font-size: 14px; }
 
 .account-settings {
   display: grid;

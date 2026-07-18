@@ -3,6 +3,7 @@ import { ref } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Account, Group } from '../types';
 import GroupMembersPanel from './GroupMembersPanel.vue';
+import { requestProfileSync } from '../api/accounts';
 
 const props = defineProps<{ account: Account; groups: Group[] }>();
 const emit = defineEmits<{
@@ -11,9 +12,27 @@ const emit = defineEmits<{
 }>();
 
 const expandedGroup = ref<string | null>(null);
+const syncingGroup = ref<string | null>(null);
+const syncFeedback = ref<Record<string, 'ok' | 'error'>>({});
 
 function toggleMembers(groupId: string): void {
   expandedGroup.value = expandedGroup.value === groupId ? null : groupId;
+}
+
+async function syncProfiles(groupId: string): Promise<void> {
+  if (syncingGroup.value) return;
+  syncingGroup.value = groupId;
+  const next = { ...syncFeedback.value };
+  delete next[groupId];
+  syncFeedback.value = next;
+  try {
+    await requestProfileSync(props.account.accountId, groupId);
+    syncFeedback.value = { ...syncFeedback.value, [groupId]: 'ok' };
+  } catch {
+    syncFeedback.value = { ...syncFeedback.value, [groupId]: 'error' };
+  } finally {
+    syncingGroup.value = null;
+  }
 }
 </script>
 
@@ -48,6 +67,12 @@ function toggleMembers(groupId: string): void {
           >{{ expandedGroup === group.groupId ? $t('admin.ui.hideMembers') : $t('admin.ui.showMembers') }}</button>
           <button
             type="button"
+            class="ghost-button"
+            :disabled="syncingGroup === group.groupId"
+            @click="syncProfiles(group.groupId)"
+          >{{ syncingGroup === group.groupId ? $t('admin.ui.syncingProfiles') : $t('admin.ui.syncProfiles') }}</button>
+          <button
+            type="button"
             @click="emit('set-tracked', group.groupId, !Number(group.tracked))"
           >{{ Number(group.tracked) ? $t('viewer.stopTracking') : $t('viewer.startTracking') }}</button>
           <button
@@ -55,6 +80,9 @@ function toggleMembers(groupId: string): void {
             class="danger-button"
             @click="emit('delete-messages', account.accountId, group.groupId)"
           >{{ $t('admin.ui.deleteMessages') }}</button>
+          <span v-if="syncFeedback[group.groupId]" class="sync-feedback" :class="syncFeedback[group.groupId]">
+            {{ syncFeedback[group.groupId] === 'ok' ? $t('admin.ui.profileSyncQueued') : $t('admin.ui.profileSyncFailed') }}
+          </span>
         </div>
       </div>
 
@@ -105,6 +133,8 @@ function toggleMembers(groupId: string): void {
 .muted { color: var(--color-muted); font-size: 12px; }
 
 .group-actions { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.sync-feedback { font-size: 11px; color: var(--color-ok); }
+.sync-feedback.error { color: var(--color-danger); }
 
 /* Actions are ink; the cinnabar accent stays reserved for danger. */
 button {

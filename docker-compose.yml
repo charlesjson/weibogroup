@@ -86,6 +86,7 @@ services:
       LOG_DIR: /app/logs
       ADMIN_TOKEN: ${ADMIN_TOKEN:-fa3d8a715117bc4c147ce53cec3eec44}
       API_TOKEN_REQUIRED: ${API_TOKEN_REQUIRED:-false}
+      WEIBO_PROFILES_DIR: /app/profiles
     command: ["node", "--import", "tsx", "src/app/viewer.ts"]
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -96,6 +97,7 @@ services:
       - ./config:/app/config:ro
       - ./data:/app/data
       - ./logs/viewer:/app/logs
+      - weibo-profiles:/app/profiles
     ports:
       - "127.0.0.1:8787:8787"
 

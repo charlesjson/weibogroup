@@ -110,6 +110,10 @@ export async function queryMessages(
     searchScore?: SQL<number>;
     /** Fully specified ordering, used by relevance-ranked queries. */
     orderBy?: SQL[];
+    /** Select recycle-bin metadata for admin-only trash queries. */
+    includeDeletedAt?: boolean;
+    /** Admin-only bounded offset; public message pages use keyset cursors. */
+    offset?: number;
   } = {},
 ): Promise<Array<Record<string, unknown>>> {
   const order: SQL[] = options.orderBy ?? (orderDesc
@@ -147,6 +151,7 @@ export async function queryMessages(
     messageKind: messages.messageKind,
     rawJson: messages.rawJson,
     ...(options.searchScore ? { _searchScore: options.searchScore } : {}),
+    ...(options.includeDeletedAt ? { deletedAt: messages.deletedAt } : {}),
   };
   return db
     .select(selection)
@@ -156,6 +161,7 @@ export async function queryMessages(
     .where(where)
     .orderBy(...order)
     .limit(limit)
+    .offset(options.offset ?? 0)
     .execute() as Promise<Array<Record<string, unknown>>>;
 }
 

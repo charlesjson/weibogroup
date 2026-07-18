@@ -5,6 +5,9 @@ import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../services/export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import type { ViewerContext } from '../context.js';
+import type { MessageResourceKey, MessageTrashTarget } from '../../db/repo/messages.js';
+import { compactMessages } from '../../utils/helpers.js';
+import { apiErrorSchema, messageResourceKeySchema, messageSchema } from './v1-schemas.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
@@ -47,6 +50,46 @@ interface AdminHistoryJobsQuery {
   status?: string;
   limit?: number;
   offset?: number;
+}
+
+interface AdminTrashQuery {
+  accountId?: string;
+  groupId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+interface AdminTrashMutationBody {
+  accountId?: string;
+  groupId?: string;
+  keys?: MessageResourceKey[];
+}
+
+const trashMessageSchema = {
+  ...messageSchema,
+  required: [...messageSchema.required, 'deletedAt'],
+  properties: {
+    ...messageSchema.properties,
+    deletedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+  },
+} as const;
+
+function parseTrashTarget(body: AdminTrashMutationBody):
+  | { ok: true; target: MessageTrashTarget }
+  | { ok: false; code: string; error: string } {
+  const hasKeys = Array.isArray(body.keys) && body.keys.length > 0;
+  const hasScope = body.accountId !== undefined || body.groupId !== undefined;
+  if (hasKeys && hasScope) {
+    return { ok: false, code: 'AMBIGUOUS_TRASH_TARGET', error: 'provide keys or an account scope, not both' };
+  }
+  if (hasKeys) return { ok: true, target: { keys: body.keys } };
+  if (body.groupId && !body.accountId) {
+    return { ok: false, code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' };
+  }
+  if (!body.accountId) {
+    return { ok: false, code: 'TRASH_TARGET_REQUIRED', error: 'keys or accountId is required' };
+  }
+  return { ok: true, target: { accountId: body.accountId, groupId: body.groupId } };
 }
 
 function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
@@ -209,6 +252,91 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
         return { ...job, workerOnline, runtimeStatus };
       }),
     };
+  });
+
+  app.get<{ Querystring: AdminTrashQuery }>('/api/admin/messages/trash', {
+    schema: {
+      hide: true,
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          accountId: accountIdQS,
+          groupId: groupIdQS,
+          limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+          offset: { type: 'integer', minimum: 0, maximum: 2_147_483_647, default: 0 },
+        },
+      },
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['messages', 'total'],
+          properties: {
+            messages: { type: 'array', items: trashMessageSchema },
+            total: { type: 'integer' },
+          },
+        },
+        400: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const { accountId, groupId, limit = 50, offset = 0 } = request.query;
+    if (groupId && !accountId) {
+      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
+    }
+    const result = await context.db.messages.listDeletedMessages({ accountId, groupId, limit, offset });
+    return { messages: compactMessages(result.messages), total: result.total };
+  });
+
+  const trashMutationSchema = {
+    type: 'object', additionalProperties: false,
+    properties: {
+      accountId: accountIdQS,
+      groupId: groupIdQS,
+      keys: { type: 'array', minItems: 1, maxItems: 200, uniqueItems: true, items: messageResourceKeySchema },
+    },
+  } as const;
+
+  app.post<{ Body: AdminTrashMutationBody }>('/api/admin/messages/trash/restore', {
+    schema: {
+      hide: true, body: trashMutationSchema,
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['ok', 'restored'],
+          properties: { ok: { type: 'boolean' }, restored: { type: 'integer' } },
+        },
+        400: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const parsed = parseTrashTarget(request.body);
+    if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
+    const restored = await context.db.messages.restoreDeletedMessages(parsed.target);
+    rootLogger.info({ restored }, 'messages restored from trash');
+    return { ok: true, restored };
+  });
+
+  app.post<{ Body: AdminTrashMutationBody }>('/api/admin/messages/trash/purge', {
+    schema: {
+      hide: true, body: trashMutationSchema,
+      response: {
+        200: {
+          type: 'object', additionalProperties: false, required: ['ok', 'deleted'],
+          properties: {
+            ok: { type: 'boolean' },
+            deleted: {
+              type: 'object', additionalProperties: false, required: ['messages', 'assets'],
+              properties: { messages: { type: 'integer' }, assets: { type: 'integer' } },
+            },
+          },
+        },
+        400: apiErrorSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const parsed = parseTrashTarget(request.body);
+    if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
+    const deleted = await context.db.messages.purgeDeletedMessages(parsed.target);
+    rootLogger.info({ deleted }, 'messages permanently purged from trash');
+    return { ok: true, deleted };
   });
 
   // Destructive

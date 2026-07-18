@@ -38,6 +38,18 @@ export async function cancelHistoryJob(id: number): Promise<void> {
   await fetchJson(`/api/history/jobs/${id}/cancel`, { method: 'POST' });
 }
 
+export async function pauseHistoryJob(id: number): Promise<void> {
+  await fetchJson(`/api/history/jobs/${id}/pause`, { method: 'POST' });
+}
+
+export async function resumeHistoryJob(id: number): Promise<void> {
+  await fetchJson(`/api/history/jobs/${id}/resume`, { method: 'POST' });
+}
+
+export async function retryHistoryJob(id: number): Promise<void> {
+  await fetchJson(`/api/history/jobs/${id}/retry`, { method: 'POST' });
+}
+
 /** Viewer "load older" path: request one more page of history for a group. */
 export async function requestHistoryPage(
   accountId: string,

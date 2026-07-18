@@ -17,6 +17,7 @@ import { buildWordCloudResult } from '../../services/wordcloud.js';
 // Minimal config for a headless API test (no browser / redis).
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p',
+  profilesRootDir: '/tmp',
   databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15000,
   timezone: 'Asia/Shanghai',
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
@@ -652,6 +653,100 @@ describe('viewer API + OpenAPI', () => {
     const listed = await app.inject({ method: 'GET', url: '/api/v1/groups?accountId=api-acc-order' });
     assert.equal(listed.statusCode, 200);
     assert.deepEqual(listed.json().groups.map((group: Record<string, unknown>) => group.groupId), ['g-gamma', 'g-alpha', 'g-beta']);
+  });
+
+  test('admin account lifecycle supports archive, restore and permanent deletion', async () => {
+    const accountId = 'api-managed-account';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, 'api-managed-group', 'Managed Group');
+    await db.messages.upsertMessage({
+      accountId, groupId: 'api-managed-group', messageId: 'api-managed-message', content: 'managed', rawJson: {},
+    });
+
+    const archived = await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/archive` });
+    assert.equal(archived.statusCode, 200);
+    const listedArchived = await app.inject({ method: 'GET', url: '/api/admin/accounts?state=archived' });
+    const archivedRow = jsonRows(jsonObject(listedArchived).accounts).find((row) => row.accountId === accountId);
+    assert.ok(archivedRow);
+    assert.equal(typeof archivedRow.archivedAt, 'number');
+
+    const restored = await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/restore` });
+    assert.equal(restored.statusCode, 200);
+    assert.equal((await db.accounts.getAccount(accountId))?.archivedAt, null);
+
+    await app.inject({ method: 'POST', url: `/api/admin/accounts/${accountId}/archive` });
+    const purged = await app.inject({
+      method: 'DELETE', url: `/api/admin/accounts/${accountId}?deleteProfile=0`,
+    });
+    assert.equal(purged.statusCode, 200);
+    assert.equal(purged.json().result.deleted.messages, 1);
+    assert.equal(await db.accounts.getAccount(accountId), undefined);
+  });
+
+  test('admin message trash lists, restores and purges deleted messages', async () => {
+    const accountId = 'api-trash-account';
+    const groupId = 'api-trash-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Trash Group');
+    for (const messageId of ['api-trash-1', 'api-trash-2']) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, content: messageId, rawJson: {} });
+    }
+    await db.messages.deleteMessages(accountId, groupId);
+
+    const listed = await app.inject({
+      method: 'GET', url: `/api/admin/messages/trash?accountId=${accountId}&groupId=${groupId}`,
+    });
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.json().total, 2);
+    assert.equal(typeof listed.json().messages[0].deletedAt, 'number');
+
+    const missingTarget = await app.inject({ method: 'POST', url: '/api/admin/messages/trash/restore', payload: {} });
+    assert.equal(missingTarget.statusCode, 400);
+    assert.equal(missingTarget.json().code, 'TRASH_TARGET_REQUIRED');
+
+    const restored = await app.inject({
+      method: 'POST', url: '/api/admin/messages/trash/restore',
+      payload: { keys: [{ accountId, groupId, messageId: 'api-trash-1' }] },
+    });
+    assert.equal(restored.statusCode, 200);
+    assert.equal(restored.json().restored, 1);
+
+    const purged = await app.inject({
+      method: 'POST', url: '/api/admin/messages/trash/purge', payload: { accountId, groupId },
+    });
+    assert.equal(purged.statusCode, 200);
+    assert.equal(purged.json().deleted.messages, 1);
+  });
+
+  test('history job API supports pause, resume, retry and manual profile sync', async () => {
+    const accountId = 'api-job-control-account';
+    const groupId = 'api-job-control-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Job Control Group');
+    const job = await db.groups.enqueueBackfillJob(accountId, groupId);
+
+    const paused = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/pause` });
+    assert.equal(paused.statusCode, 200);
+    assert.equal(paused.json().job.status, 'paused');
+    const resumed = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/resume` });
+    assert.equal(resumed.statusCode, 200);
+    assert.equal(resumed.json().job.status, 'queued');
+
+    const claimed = await db.groups.claimDueHistoryJob(accountId, 'api-job-worker');
+    assert.ok(claimed);
+    await db.groups.failHistoryJob(
+      job.id, 'test failure', {},
+      { owner: 'api-job-worker', claimGeneration: claimed.claimGeneration },
+    );
+    const retried = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/retry` });
+    assert.equal(retried.statusCode, 200);
+    assert.equal(retried.json().job.retryOfJobId, job.id);
+
+    const profileSync = await app.inject({
+      method: 'POST', url: `/api/admin/accounts/${accountId}/groups/${groupId}/profile-sync`,
+    });
+    assert.equal(profileSync.statusCode, 200);
+    assert.equal(profileSync.json().job.jobKind, 'profile-sync');
   });
 
   test('GET /api/admin/history-jobs marks running jobs paused when their worker heartbeat is stale', async () => {

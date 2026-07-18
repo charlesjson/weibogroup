@@ -14,6 +14,7 @@ export interface StoredAccount {
   cookiesJson?: unknown;
   sessionStatus?: AccountSessionStatus;
   sessionCheckedAt?: number;
+  archivedAt?: number;
 }
 
 export type AccountSessionStatus = 'unknown' | 'active' | 'degraded' | 'needs-login';
@@ -186,7 +187,7 @@ export interface GroupRealtimeState {
   messageCount: number;
 }
 
-export type HistoryJobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
+export type HistoryJobStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceling' | 'canceled';
 
 /** Why a history job reached a terminal state — surfaced to the admin UI. */
 export type HistoryJobCompletionReason =
@@ -230,6 +231,8 @@ export interface HistoryJobRecord {
   attempts: number;
   pagesDone: number;
   completionReason?: HistoryJobCompletionReason;
+  pausedAt?: number;
+  retryOfJobId?: number;
   createdAt: number;
   startedAt?: number;
   finishedAt?: number;
@@ -336,6 +339,8 @@ export function mapHistoryJobRow(row: Record<string, unknown> | undefined): Hist
     attempts: Number(row.attempts || 0),
     pagesDone: Number(row.pagesDone || 0),
     completionReason: row.completionReason == null ? undefined : String(row.completionReason) as HistoryJobCompletionReason,
+    pausedAt: row.pausedAt == null ? undefined : Number(row.pausedAt),
+    retryOfJobId: row.retryOfJobId == null ? undefined : Number(row.retryOfJobId),
     createdAt: Number(row.createdAt || 0),
     startedAt: row.startedAt == null ? undefined : Number(row.startedAt),
     finishedAt: row.finishedAt == null ? undefined : Number(row.finishedAt),

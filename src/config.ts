@@ -4,6 +4,8 @@ import { load as loadYaml } from 'js-yaml';
 export interface AppConfig {
   chatUrl: string;
   profileDir: string;
+  /** Root containing per-account browser profile directories created by onboarding. */
+  profilesRootDir: string;
   databaseUrl: string;
   captureDir: string;
   pollIntervalMs: number;
@@ -80,6 +82,8 @@ export function loadConfig(path?: string): AppConfig {
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
     profileDir: raw.profileDir || '.weibo-profile',
+    profilesRootDir: process.env.WEIBO_PROFILES_DIR
+      || (typeof raw.profilesRootDir === 'string' && raw.profilesRootDir.trim() ? raw.profilesRootDir.trim() : 'profiles'),
     databaseUrl: raw.databaseUrl || process.env.WEIBO_CHAT_DB_URL || 'postgres://postgres:postgres@localhost:5432/weibogroup',
     captureDir: raw.captureDir || 'captures',
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,
