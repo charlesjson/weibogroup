@@ -16,6 +16,12 @@ import {
   type CreateApiTokenInput,
 } from '../api/apiTokens';
 import { formatTime } from '../utils/format';
+import {
+  getSemanticSearchStatus,
+  reindexSemanticSearch,
+  runSemanticSearchIndex,
+  type SemanticSearchStatus,
+} from '../api/semanticSearch';
 
 const { t } = useI18n({ useScope: 'global' });
 const tokens = ref<ApiTokenRecord[]>([]);
@@ -43,6 +49,12 @@ const auditError = ref(false);
 const AUDIT_PAGE_SIZE = 50;
 const AUDIT_OUTCOMES = ['all', 'success', 'error'] as const satisfies readonly ApiTokenAuditOutcome[];
 let auditRequestSequence = 0;
+const semanticStatus = ref<SemanticSearchStatus | null>(null);
+const semanticLoading = ref(true);
+const semanticLoadError = ref(false);
+const semanticAction = ref<'run' | 'reindex' | null>(null);
+type SemanticActionError = 'runFailed' | 'reindexFailed';
+const semanticActionError = ref<SemanticActionError | null>(null);
 
 const statusKeys: Record<ApiTokenStatus, string> = {
   active: 'admin.ui.apiTokens.statusActive',
@@ -59,6 +71,11 @@ const auditOutcomeKeys: Record<ApiTokenAuditOutcome, string> = {
   all: 'admin.ui.apiTokens.auditOutcomeAll',
   success: 'admin.ui.apiTokens.auditOutcomeSuccess',
   error: 'admin.ui.apiTokens.auditOutcomeError',
+};
+
+const semanticActionErrorKeys: Record<SemanticActionError, string> = {
+  runFailed: 'admin.ui.apiTokens.semanticRunFailed',
+  reindexFailed: 'admin.ui.apiTokens.semanticReindexFailed',
 };
 
 function statusLabel(status: ApiTokenStatus): string {
@@ -85,6 +102,47 @@ function duration(value: number | null): string {
 
 function auditPages(): number {
   return Math.max(1, Math.ceil(auditTotal.value / AUDIT_PAGE_SIZE));
+}
+
+function coverage(value: number): string {
+  return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 2 : 1)}%`;
+}
+
+async function loadSemanticStatus(): Promise<void> {
+  semanticLoading.value = true;
+  semanticLoadError.value = false;
+  try {
+    semanticStatus.value = await getSemanticSearchStatus();
+  } catch {
+    semanticLoadError.value = true;
+  } finally {
+    semanticLoading.value = false;
+  }
+}
+
+async function runSemanticIndex(): Promise<void> {
+  semanticAction.value = 'run';
+  semanticActionError.value = null;
+  try {
+    semanticStatus.value = (await runSemanticSearchIndex()).status;
+  } catch {
+    semanticActionError.value = 'runFailed';
+  } finally {
+    semanticAction.value = null;
+  }
+}
+
+async function reindexSemanticIndex(): Promise<void> {
+  if (!window.confirm(t('admin.ui.apiTokens.semanticConfirmReindex'))) return;
+  semanticAction.value = 'reindex';
+  semanticActionError.value = null;
+  try {
+    semanticStatus.value = (await reindexSemanticSearch()).status;
+  } catch {
+    semanticActionError.value = 'reindexFailed';
+  } finally {
+    semanticAction.value = null;
+  }
 }
 
 function parseLocalExpiry(value: string): number | undefined {
@@ -290,7 +348,10 @@ async function loadTokens(): Promise<void> {
   }
 }
 
-onMounted(loadTokens);
+onMounted(() => {
+  void loadTokens();
+  void loadSemanticStatus();
+});
 </script>
 
 <template>
@@ -302,6 +363,51 @@ onMounted(loadTokens);
         <p>{{ $t('admin.ui.apiTokens.description') }}</p>
       </div>
     </header>
+
+    <section class="semantic-panel" aria-labelledby="semantic-search-title">
+      <header class="semantic-head">
+        <div>
+          <div class="section-kicker">{{ $t('admin.ui.apiTokens.semanticKicker') }}</div>
+          <h3 id="semantic-search-title">{{ $t('admin.ui.apiTokens.semanticTitle') }}</h3>
+          <p>{{ $t('admin.ui.apiTokens.semanticDescription') }}</p>
+        </div>
+        <div class="semantic-actions">
+          <button type="button" class="token-secondary-button" :disabled="semanticLoading || semanticAction !== null" @click="loadSemanticStatus">
+            {{ $t('admin.ui.refresh') }}
+          </button>
+          <button type="button" class="token-secondary-button" :disabled="!semanticStatus?.enabled || semanticAction !== null" @click="runSemanticIndex">
+            {{ semanticAction === 'run' ? $t('admin.ui.apiTokens.semanticRunning') : $t('admin.ui.apiTokens.semanticRun') }}
+          </button>
+          <button type="button" class="token-destroy-button" :disabled="!semanticStatus?.enabled || semanticAction !== null" @click="reindexSemanticIndex">
+            {{ semanticAction === 'reindex' ? $t('admin.ui.apiTokens.semanticReindexing') : $t('admin.ui.apiTokens.semanticReindex') }}
+          </button>
+        </div>
+      </header>
+      <div v-if="semanticLoading" class="token-state">{{ $t('common.loading') }}</div>
+      <div v-else-if="semanticLoadError" class="token-state error">{{ $t('admin.ui.apiTokens.semanticLoadFailed') }}</div>
+      <template v-else-if="semanticStatus">
+        <div class="semantic-status-line">
+          <span class="status-badge" :class="semanticStatus.enabled ? 'status-active' : 'status-revoked'">
+            {{ $t(semanticStatus.enabled ? 'admin.ui.apiTokens.semanticEnabled' : 'admin.ui.apiTokens.semanticDisabled') }}
+          </span>
+          <code>{{ semanticStatus.model }}</code>
+          <span>{{ semanticStatus.dimensions }}d</span>
+        </div>
+        <div class="semantic-metrics">
+          <div><span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span><strong>{{ coverage(semanticStatus.coverage) }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span><strong>{{ semanticStatus.ready.toLocaleString() }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticPending') }}</span><strong>{{ semanticStatus.pending.toLocaleString() }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticFailed') }}</span><strong :class="{ 'metric-error': semanticStatus.failed > 0 }">{{ semanticStatus.failed.toLocaleString() }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticEligible') }}</span><strong>{{ semanticStatus.eligible.toLocaleString() }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticLastRun') }}</span><strong>{{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}</strong></div>
+        </div>
+        <p v-if="!semanticStatus.enabled" class="semantic-hint">{{ $t('admin.ui.apiTokens.semanticDisabledHint') }}</p>
+        <p v-if="semanticStatus.lastError" class="semantic-error-detail"><code>{{ semanticStatus.lastError }}</code></p>
+        <div v-if="semanticActionError" class="admin-feedback error" role="alert">
+          {{ $t(semanticActionErrorKeys[semanticActionError]) }}
+        </div>
+      </template>
+    </section>
 
     <section v-if="createdSecret" class="created-token" aria-labelledby="created-token-title">
       <div>
@@ -493,6 +599,7 @@ onMounted(loadTokens);
 .api-token-manager {
   min-height: 0;
   display: grid;
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 20px;
   padding: clamp(20px, 2vw, 30px);
@@ -522,7 +629,8 @@ onMounted(loadTokens);
 }
 
 .created-token,
-.token-create-form {
+.token-create-form,
+.semantic-panel {
   display: grid;
   gap: 14px;
   padding: 18px;
@@ -536,7 +644,8 @@ onMounted(loadTokens);
 }
 
 .created-token h3,
-.token-create-form h3 { margin-top: 3px; font-size: 17px; }
+.token-create-form h3,
+.semantic-panel h3 { margin-top: 3px; font-size: 17px; }
 .created-token p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
 
 .created-token-value {
@@ -552,7 +661,10 @@ onMounted(loadTokens);
 }
 
 .created-token-actions,
-.token-form-heading {
+.token-form-heading,
+.semantic-head,
+.semantic-actions,
+.semantic-status-line {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -561,6 +673,28 @@ onMounted(loadTokens);
 
 .created-token-actions { justify-content: flex-start; }
 .created-token-actions span { color: var(--color-ok); font-size: 12px; }
+
+.semantic-head { align-items: flex-start; }
+.semantic-head p { margin-top: 4px; color: var(--color-muted); font-size: 12px; }
+.semantic-actions { justify-content: flex-end; flex-wrap: wrap; }
+.semantic-status-line { justify-content: flex-start; color: var(--color-muted); font-size: 11px; }
+.semantic-status-line code { color: var(--color-ink); font-family: var(--font-family-mono); }
+.semantic-metrics {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(100px, 1fr));
+  gap: 10px;
+}
+.semantic-metrics > div {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+}
+.semantic-metrics span { color: var(--color-muted); font-size: 9.5px; text-transform: uppercase; }
+.semantic-metrics strong { font-size: 14px; overflow-wrap: anywhere; }
+.semantic-hint { color: var(--color-muted); font-size: 11px; }
+.semantic-error-detail { color: var(--color-danger); font-size: 10.5px; overflow-wrap: anywhere; }
 
 .token-secondary-button {
   border: 1px solid var(--color-line);
@@ -746,5 +880,7 @@ onMounted(loadTokens);
 @media (max-width: 980px) {
   .token-form-grid { grid-template-columns: 1fr; }
   .audit-head { flex-direction: column; }
+  .semantic-head { flex-direction: column; }
+  .semantic-metrics { grid-template-columns: repeat(2, minmax(100px, 1fr)); }
 }
 </style>

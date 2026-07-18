@@ -12,6 +12,9 @@ describe('search presentation', () => {
     };
     const match = presentSearchMatch(row, 'incident report');
     assert.equal(match.score, 4.123457);
+    assert.equal(match.mode, 'lexical');
+    assert.equal(match.lexicalScore, 4.123457);
+    assert.equal(match.semanticScore, null);
     assert.ok(match.snippet?.startsWith('…'));
     assert.ok(match.snippet?.endsWith('…'));
     assert.ok(match.highlights.some((highlight) => (
@@ -33,5 +36,19 @@ describe('search presentation', () => {
     assert.deepEqual(match.highlights, [{
       field: 'senderName', start: 0, end: 5, matchedText: 'Alice',
     }]);
+  });
+
+  test('exposes semantic and hybrid component scores without inventing lexical highlights', () => {
+    const match = presentSearchMatch({
+      content: 'The vehicle stopped working',
+      _searchMode: 'semantic',
+      _searchScore: 0.91,
+      _semanticScore: 0.91,
+    }, 'car failure');
+    assert.equal(match.mode, 'semantic');
+    assert.equal(match.lexicalScore, null);
+    assert.equal(match.semanticScore, 0.91);
+    assert.deepEqual(match.highlights, []);
+    assert.equal(match.snippet, 'The vehicle stopped working');
   });
 });

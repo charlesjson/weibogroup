@@ -28,7 +28,7 @@ const baseConfig = {
   weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
   timezone: 'Asia/Shanghai',
-} as AppConfig;
+} as unknown as AppConfig;
 
 describe('crawler status and health routes', () => {
   test('health live succeeds and ready fails when DB ping fails', async () => {

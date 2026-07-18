@@ -1,6 +1,8 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    # pgvector is required by migration 0030 for semantic and hybrid search.
+    # This image is the official Postgres 16 image with pgvector preinstalled.
+    image: pgvector/pgvector:0.8.5-pg16-bookworm
     restart: unless-stopped
     environment:
       POSTGRES_DB: weibogroup
@@ -86,6 +88,10 @@ services:
       LOG_DIR: /app/logs
       ADMIN_TOKEN: ${ADMIN_TOKEN:-fa3d8a715117bc4c147ce53cec3eec44}
       API_TOKEN_REQUIRED: ${API_TOKEN_REQUIRED:-false}
+      SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       WEIBO_PROFILES_DIR: /app/profiles
     command: ["node", "--import", "tsx", "src/app/viewer.ts"]
     healthcheck:

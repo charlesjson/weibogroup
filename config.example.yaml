@@ -51,3 +51,19 @@ adminToken: change-me
 # Require Bearer API tokens for /api/v1. Keep false during development; set
 # API_TOKEN_REQUIRED=true in production after creating a token in the admin API.
 apiTokenRequired: false
+
+# Optional semantic/hybrid search. The provider must implement the
+# OpenAI-compatible POST /embeddings contract and return 1536-dimensional
+# float vectors. Prefer EMBEDDING_API_KEY for the secret.
+semanticSearch:
+  enabled: false
+  baseUrl: https://api.openai.com/v1
+  model: text-embedding-3-small
+  batchSize: 64
+  pollIntervalMs: 5000
+  reconcileLimit: 1000
+  candidateLimit: 200
+  requestTimeoutMs: 30000
+  maxInputCharacters: 6000
+  lexicalWeight: 0.45
+  semanticWeight: 0.55

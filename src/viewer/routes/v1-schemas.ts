@@ -53,11 +53,20 @@ export const assetResourceKeySchema = {
 export const searchMatchSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['score', 'snippet', 'highlights'],
+  required: ['score', 'mode', 'lexicalScore', 'semanticScore', 'snippet', 'highlights'],
   properties: {
     score: {
       type: 'number',
-      description: 'Deterministic lexical relevance score; compare scores only within the same query.',
+      description: 'Applied relevance score; compare scores only within the same query and mode.',
+    },
+    mode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
+    lexicalScore: {
+      anyOf: [{ type: 'number' }, { type: 'null' }],
+      description: 'Raw lexical score when the row was present in the lexical candidate set.',
+    },
+    semanticScore: {
+      anyOf: [{ type: 'number' }, { type: 'null' }],
+      description: 'Cosine similarity when the row was present in the semantic candidate set.',
     },
     snippet: {
       anyOf: [{ type: 'string' }, { type: 'null' }],
@@ -77,6 +86,29 @@ export const searchMatchSchema = {
         },
       },
     },
+  },
+} as const;
+
+export const searchExecutionSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: [
+    'requestedMode', 'appliedMode', 'semanticApplied', 'fallbackReason',
+    'embeddingModel', 'candidateLimit', 'semanticCandidateCount',
+  ],
+  properties: {
+    requestedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
+    appliedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
+    semanticApplied: { type: 'boolean' },
+    fallbackReason: {
+      anyOf: [
+        { type: 'string', enum: ['not_configured', 'provider_error', 'index_error', 'index_empty', 'no_semantic_terms', 'cursor_pinned_lexical'] },
+        { type: 'null' },
+      ],
+    },
+    embeddingModel: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    candidateLimit: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    semanticCandidateCount: { type: 'integer', minimum: 0 },
   },
 } as const;
 
@@ -202,10 +234,11 @@ export const userProfileSchema = {
 export const messagePageSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['messages', 'nextCursor'],
+  required: ['messages', 'nextCursor', 'search'],
   properties: {
     messages: { type: 'array', items: messageSchema },
     nextCursor: nullableString,
+    search: { anyOf: [searchExecutionSchema, { type: 'null' }] },
   },
 } as const;
 

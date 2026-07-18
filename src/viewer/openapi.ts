@@ -35,6 +35,7 @@ const AI_PARAMETER_EXAMPLES: Readonly<Record<string, string | number>> = {
   cursor: DEFAULT_CURSOR_EXAMPLE,
   order: 'desc',
   sort: 'time',
+  searchMode: 'lexical',
   raw: '0',
   period: 'daily',
   before: 30,
@@ -73,6 +74,18 @@ const messageExample = {
   isSystem: false, messageKind: 'user', assets: [],
 };
 
+const searchMessageExample = {
+  ...messageExample,
+  search: {
+    score: 3.82,
+    mode: 'lexical',
+    lexicalScore: 3.82,
+    semanticScore: null,
+    snippet: 'Example archived message',
+    highlights: [{ field: 'content', start: 0, end: 7, matchedText: 'Example' }],
+  },
+};
+
 const AI_SUCCESS_EXAMPLES: Readonly<Record<string, unknown>> = {
   listAccounts: { accounts: [accountExample], nextCursor: null },
   listGroups: { groups: [groupExample], nextCursor: null },
@@ -80,7 +93,14 @@ const AI_SUCCESS_EXAMPLES: Readonly<Record<string, unknown>> = {
   listUsers: { users: [userExample], total: 1 },
   getUserProfile: { user: userExample },
   getUsersBatch: { users: [userExample], missingUids: [] },
-  searchMessages: { messages: [messageExample], nextCursor: null },
+  searchMessages: {
+    messages: [searchMessageExample],
+    nextCursor: null,
+    search: {
+      requestedMode: 'lexical', appliedMode: 'lexical', semanticApplied: false,
+      fallbackReason: null, embeddingModel: null, candidateLimit: null, semanticCandidateCount: 0,
+    },
+  },
   getMessagesBatch: { messages: [messageExample], missing: [] },
   getAssetsBatch: { assets: [], missing: [] },
   getMessageContext: { messages: [messageExample], targetMessageId: messageExample.messageId },
@@ -114,6 +134,13 @@ const ERROR_RESPONSE_METADATA: Readonly<Record<string, { description: string; ex
   '500': {
     description: 'An unexpected server failure occurred; internal details are never returned.',
     example: { code: 'INTERNAL_ERROR', error: 'Internal server error' },
+  },
+  '503': {
+    description: 'A semantic/hybrid cursor cannot be continued while the embedding provider is unavailable.',
+    example: {
+      code: 'SEMANTIC_SEARCH_UNAVAILABLE',
+      error: 'Semantic search is temporarily unavailable; retry this cursor later',
+    },
   },
 };
 

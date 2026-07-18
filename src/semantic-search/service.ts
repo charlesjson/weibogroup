@@ -1,0 +1,494 @@
+import { randomUUID } from 'node:crypto';
+import type { SemanticSearchConfig } from '../config.js';
+import type { ChatDatabase } from '../db/index.js';
+import type { LexicalMessageCandidate, MessageResourceKey } from '../db/repo/messages.js';
+import type { SemanticCandidate } from '../db/repo/message-embeddings.js';
+import {
+  type MessagePage,
+  type MessagePageCursor,
+  type MessagePageQuery,
+  type MessageSearchMode,
+} from '../db/types.js';
+import { parseSearchQuery } from '../db/utils.js';
+import { rootLogger } from '../logger.js';
+import { compareMessageId } from '../utils/message-id.js';
+import { EmbeddingProviderError, OpenAiEmbeddingClient, type EmbeddingProvider } from './embedding-client.js';
+
+export type SearchFallbackReason =
+  | 'not_configured'
+  | 'provider_error'
+  | 'index_error'
+  | 'index_empty'
+  | 'no_semantic_terms'
+  | 'cursor_pinned_lexical';
+
+export interface SearchExecutionMetadata {
+  requestedMode: MessageSearchMode;
+  appliedMode: MessageSearchMode;
+  semanticApplied: boolean;
+  fallbackReason: SearchFallbackReason | null;
+  embeddingModel: string | null;
+  candidateLimit: number | null;
+  semanticCandidateCount: number;
+}
+
+export interface SemanticSearchStatus {
+  enabled: boolean;
+  model: string;
+  dimensions: number;
+  eligible: number;
+  ready: number;
+  pending: number;
+  failed: number;
+  coverage: number;
+  lastRunAt: number | null;
+  lastIndexedCount: number;
+  lastError: string | null;
+}
+
+export interface SearchMessagesResult {
+  page: MessagePage;
+  execution: SearchExecutionMetadata | null;
+}
+
+export class InvalidSemanticCursorError extends Error {}
+export class SemanticSearchUnavailableError extends Error {}
+
+interface RankedCandidate extends MessageResourceKey {
+  messageTime: number;
+  score: number;
+  lexicalScore?: number;
+  semanticScore?: number;
+}
+
+const RRF_K = 60;
+const QUERY_CACHE_LIMIT = 100;
+const QUERY_CACHE_TTL_MS = 5 * 60 * 1000;
+const EMBEDDING_REQUEST_MAX_CHARACTERS = 120_000;
+
+function candidateKey(candidate: MessageResourceKey): string {
+  return `${candidate.accountId}\0${candidate.groupId}\0${candidate.messageId}`;
+}
+
+function roundScore(value: number): number {
+  return Math.round(value * 1_000_000_000_000) / 1_000_000_000_000;
+}
+
+function compareRankedCandidates(left: RankedCandidate, right: RankedCandidate): number {
+  if (left.score !== right.score) return right.score - left.score;
+  if (left.messageTime !== right.messageTime) return right.messageTime - left.messageTime;
+  const normalizedId = compareMessageId(right.messageId, left.messageId);
+  if (normalizedId !== 0) return normalizedId;
+  const rawId = right.messageId.localeCompare(left.messageId);
+  if (rawId !== 0) return rawId;
+  const account = right.accountId.localeCompare(left.accountId);
+  return account !== 0 ? account : right.groupId.localeCompare(left.groupId);
+}
+
+function combineCandidates(
+  lexical: LexicalMessageCandidate[],
+  semantic: SemanticCandidate[],
+  mode: 'semantic' | 'hybrid',
+  config: Pick<SemanticSearchConfig, 'lexicalWeight' | 'semanticWeight'>,
+): RankedCandidate[] {
+  const candidates = new Map<string, RankedCandidate & { lexicalRank?: number; semanticRank?: number }>();
+  lexical.forEach((candidate, index) => {
+    const key = candidateKey(candidate);
+    candidates.set(key, {
+      ...candidate,
+      score: 0,
+      lexicalScore: candidate.lexicalScore,
+      lexicalRank: index + 1,
+    });
+  });
+  semantic.forEach((candidate, index) => {
+    const key = candidateKey(candidate);
+    const existing = candidates.get(key);
+    candidates.set(key, {
+      ...(existing ?? candidate),
+      messageTime: existing?.messageTime ?? candidate.messageTime,
+      score: 0,
+      lexicalScore: existing?.lexicalScore,
+      lexicalRank: existing?.lexicalRank,
+      semanticScore: candidate.semanticScore,
+      semanticRank: index + 1,
+    });
+  });
+
+  const weightTotal = config.lexicalWeight + config.semanticWeight;
+  const lexicalWeight = config.lexicalWeight / weightTotal;
+  const semanticWeight = config.semanticWeight / weightTotal;
+  const ranked = [...candidates.values()].map((candidate): RankedCandidate => {
+    const score = mode === 'semantic'
+      ? candidate.semanticScore ?? -1
+      : (candidate.lexicalRank ? lexicalWeight / (RRF_K + candidate.lexicalRank) : 0)
+        + (candidate.semanticRank ? semanticWeight / (RRF_K + candidate.semanticRank) : 0);
+    return {
+      accountId: candidate.accountId,
+      groupId: candidate.groupId,
+      messageId: candidate.messageId,
+      messageTime: candidate.messageTime,
+      score: roundScore(score),
+      ...(candidate.lexicalScore !== undefined ? { lexicalScore: candidate.lexicalScore } : {}),
+      ...(candidate.semanticScore !== undefined ? { semanticScore: candidate.semanticScore } : {}),
+    };
+  });
+  return ranked.sort(compareRankedCandidates);
+}
+
+export class SemanticSearchService {
+  private readonly owner = `semantic-indexer-${randomUUID()}`;
+  private readonly provider?: EmbeddingProvider;
+  private readonly queryCache = new Map<string, { embedding: number[]; expiresAt: number }>();
+  private timer?: NodeJS.Timeout;
+  private indexRun?: Promise<number>;
+  private closed = false;
+  private lastRunAt: number | null = null;
+  private lastIndexedCount = 0;
+  private lastError: string | null = null;
+
+  constructor(
+    private readonly db: ChatDatabase,
+    readonly config: SemanticSearchConfig,
+    provider?: EmbeddingProvider,
+  ) {
+    this.provider = provider ?? (config.enabled ? new OpenAiEmbeddingClient({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: config.model,
+      dimensions: config.dimensions,
+      timeoutMs: config.requestTimeoutMs,
+    }) : undefined);
+  }
+
+  start(): void {
+    if (this.closed || !this.config.enabled || !this.provider || this.timer) return;
+    void this.tick();
+    this.timer = setInterval(() => void this.tick(), this.config.pollIntervalMs);
+    this.timer.unref();
+  }
+
+  async close(): Promise<void> {
+    this.closed = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+    await this.indexRun?.catch(() => undefined);
+  }
+
+  private async tick(): Promise<void> {
+    if (this.closed) return;
+    await this.runIndexBatch();
+  }
+
+  async runIndexBatch(): Promise<number> {
+    if (this.closed) return 0;
+    if (this.indexRun) return this.indexRun;
+    const run = this.performIndexBatch();
+    this.indexRun = run;
+    try {
+      return await run;
+    } finally {
+      if (this.indexRun === run) this.indexRun = undefined;
+    }
+  }
+
+  private validateEmbedding(embedding: number[] | undefined): number[] {
+    if (
+      !embedding
+      || embedding.length !== this.config.dimensions
+      || !embedding.every(Number.isFinite)
+      || !embedding.some((value) => value !== 0)
+    ) {
+      throw new EmbeddingProviderError(`provider returned an invalid ${this.config.dimensions}-dimension vector`);
+    }
+    return embedding;
+  }
+
+  private async embedIndexTexts(texts: string[]): Promise<number[][]> {
+    if (!this.provider) throw new SemanticSearchUnavailableError('semantic search is not configured');
+    const result: number[][] = [];
+    let chunk: string[] = [];
+    let chunkCharacters = 0;
+    const flush = async (): Promise<void> => {
+      if (chunk.length === 0) return;
+      const embeddings = await this.provider!.embed(chunk);
+      if (embeddings.length !== chunk.length) throw new EmbeddingProviderError('embedding batch length mismatch');
+      result.push(...embeddings.map((embedding) => this.validateEmbedding(embedding)));
+      chunk = [];
+      chunkCharacters = 0;
+    };
+    for (const text of texts) {
+      if (chunk.length > 0 && chunkCharacters + text.length > EMBEDDING_REQUEST_MAX_CHARACTERS) await flush();
+      chunk.push(text);
+      chunkCharacters += text.length;
+    }
+    await flush();
+    return result;
+  }
+
+  private async performIndexBatch(): Promise<number> {
+    if (!this.config.enabled || !this.provider) return 0;
+    this.lastRunAt = Math.floor(Date.now() / 1000);
+    try {
+      await this.db.messageEmbeddings.reconcilePending(this.config.model, this.config.reconcileLimit);
+      const work = await this.db.messageEmbeddings.claimBatch({
+        owner: this.owner,
+        model: this.config.model,
+        limit: this.config.batchSize,
+        leaseSeconds: Math.max(60, Math.ceil(this.config.requestTimeoutMs / 1000) * 2),
+      });
+      if (work.length === 0) {
+        this.lastIndexedCount = 0;
+        return 0;
+      }
+      try {
+        const validatedEmbeddings = await this.embedIndexTexts(
+          work.map((item) => item.content.trim().slice(0, this.config.maxInputCharacters)),
+        );
+        const completed = await this.db.messageEmbeddings.completeBatch(
+          this.owner,
+          this.config.model,
+          work.map((item, index) => ({ work: item, embedding: validatedEmbeddings[index]! })),
+        );
+        this.lastIndexedCount = completed;
+        this.lastError = null;
+        return completed;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await this.db.messageEmbeddings.failBatch(this.owner, work, message);
+        this.lastIndexedCount = 0;
+        this.lastError = message.slice(0, 500);
+        rootLogger.warn({ err: message, count: work.length }, 'semantic embedding batch failed');
+        return 0;
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.lastIndexedCount = 0;
+      this.lastError = message.slice(0, 500);
+      rootLogger.warn({ err: message }, 'semantic indexer tick failed');
+      return 0;
+    }
+  }
+
+  async status(): Promise<SemanticSearchStatus> {
+    const stats = await this.db.messageEmbeddings.stats(this.config.model);
+    return {
+      enabled: this.config.enabled,
+      model: this.config.model,
+      dimensions: this.config.dimensions,
+      ...stats,
+      coverage: stats.eligible > 0 ? stats.ready / stats.eligible : 0,
+      lastRunAt: this.lastRunAt,
+      lastIndexedCount: this.lastIndexedCount,
+      lastError: this.lastError,
+    };
+  }
+
+  async resetIndex(): Promise<number> {
+    while (this.indexRun) await this.indexRun;
+    if (this.closed) return 0;
+    const resetRun = (async (): Promise<number> => {
+      this.queryCache.clear();
+      this.lastError = null;
+      this.lastIndexedCount = 0;
+      const reset = await this.db.messageEmbeddings.reset(this.config.model);
+      await this.db.messageEmbeddings.reconcilePending(this.config.model, this.config.reconcileLimit);
+      return reset;
+    })();
+    this.indexRun = resetRun;
+    try {
+      return await resetRun;
+    } finally {
+      if (this.indexRun === resetRun) this.indexRun = undefined;
+    }
+  }
+
+  private cacheEmbedding(text: string, embedding: number[]): number[] {
+    const now = Date.now();
+    this.queryCache.delete(text);
+    this.queryCache.set(text, { embedding, expiresAt: now + QUERY_CACHE_TTL_MS });
+    while (this.queryCache.size > QUERY_CACHE_LIMIT) {
+      const oldest = this.queryCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.queryCache.delete(oldest);
+    }
+    return embedding;
+  }
+
+  private async queryEmbedding(text: string): Promise<number[]> {
+    if (!this.provider) throw new SemanticSearchUnavailableError('semantic search is not configured');
+    const cached = this.queryCache.get(text);
+    if (cached && cached.expiresAt > Date.now()) {
+      this.queryCache.delete(text);
+      this.queryCache.set(text, cached);
+      return cached.embedding;
+    }
+    if (cached) this.queryCache.delete(text);
+    const [embedding] = await this.provider.embed([text.slice(0, this.config.maxInputCharacters)]);
+    return this.cacheEmbedding(text, this.validateEmbedding(embedding));
+  }
+
+  private lexicalResult(
+    page: MessagePage,
+    requestedMode: MessageSearchMode,
+    fallbackReason: SearchFallbackReason | null,
+  ): SearchMessagesResult {
+    const relevance = page.messages.map((row) => ({
+      ...row,
+      _searchMode: 'lexical',
+      ...('_searchScore' in row ? { _lexicalScore: row._searchScore } : {}),
+    }));
+    const nextCursor = page.nextCursor && page.nextCursor.relevance !== undefined
+      ? { ...page.nextCursor, searchMode: 'lexical' as const }
+      : page.nextCursor;
+    return {
+      page: { messages: relevance, nextCursor },
+      execution: {
+        requestedMode,
+        appliedMode: 'lexical',
+        semanticApplied: false,
+        fallbackReason,
+        embeddingModel: null,
+        candidateLimit: null,
+        semanticCandidateCount: 0,
+      },
+    };
+  }
+
+  private async fallbackLexical(
+    query: MessagePageQuery,
+    requestedMode: MessageSearchMode,
+    reason: SearchFallbackReason,
+  ): Promise<SearchMessagesResult> {
+    return this.lexicalResult(await this.db.messages.listMessagesPage(query), requestedMode, reason);
+  }
+
+  async searchMessages(query: MessagePageQuery, requestedMode: MessageSearchMode): Promise<SearchMessagesResult> {
+    if (!query.search?.trim()) {
+      return { page: await this.db.messages.listMessagesPage(query), execution: null };
+    }
+    if (query.sort !== 'relevance' || requestedMode === 'lexical') {
+      return this.lexicalResult(await this.db.messages.listMessagesPage(query), requestedMode, null);
+    }
+
+    const cursorMode = query.cursor?.searchMode;
+    if (cursorMode === 'lexical') {
+      return this.fallbackLexical(query, requestedMode, 'cursor_pinned_lexical');
+    }
+    if (cursorMode !== undefined && cursorMode !== requestedMode) {
+      throw new InvalidSemanticCursorError('search cursor mode does not match the requested mode');
+    }
+    if (query.cursor?.embeddingModel !== undefined && query.cursor.embeddingModel !== this.config.model) {
+      throw new InvalidSemanticCursorError('search cursor embedding model no longer matches the server configuration');
+    }
+    if (!this.config.enabled || !this.provider) {
+      if (cursorMode) throw new SemanticSearchUnavailableError('semantic search is no longer configured');
+      return this.fallbackLexical(query, requestedMode, 'not_configured');
+    }
+
+    const parsed = parseSearchQuery(query.search);
+    const semanticText = parsed.textTerms.join(' ').trim();
+    if (!semanticText) {
+      if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor has no semantic query terms');
+      return this.fallbackLexical(query, requestedMode, 'no_semantic_terms');
+    }
+
+    let embedding: number[];
+    try {
+      embedding = await this.queryEmbedding(semanticText);
+    } catch (error) {
+      if (cursorMode) {
+        throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
+      }
+      return this.fallbackLexical(query, requestedMode, 'provider_error');
+    }
+
+    const candidateLimit = Math.max(this.config.candidateLimit, Math.min(query.limit + 1, 1000));
+    let semanticCandidates: SemanticCandidate[];
+    let lexicalCandidates: LexicalMessageCandidate[];
+    try {
+      [semanticCandidates, lexicalCandidates] = await Promise.all([
+        this.db.messageEmbeddings.searchCandidates({
+          accountId: query.accountId,
+          groupId: query.groupId,
+          senderUid: query.senderUid,
+          senderTerms: parsed.senderTerms,
+          fromTs: query.fromTs,
+          toTs: query.toTs,
+          model: this.config.model,
+          embedding,
+          limit: candidateLimit,
+        }),
+        requestedMode === 'hybrid'
+          ? this.db.messages.listLexicalSearchCandidates(query, candidateLimit)
+          : Promise.resolve([]),
+      ]);
+    } catch (error) {
+      if (cursorMode) {
+        throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
+      }
+      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'semantic candidate query failed');
+      return this.fallbackLexical(query, requestedMode, 'index_error');
+    }
+    if (semanticCandidates.length === 0 && !cursorMode) {
+      return this.fallbackLexical(query, requestedMode, 'index_empty');
+    }
+
+    const ranked = combineCandidates(
+      lexicalCandidates,
+      semanticCandidates,
+      requestedMode,
+      this.config,
+    );
+    const cursor = query.cursor;
+    const afterCursor = cursor?.relevance !== undefined
+      ? ranked.filter((candidate) => compareRankedCandidates(candidate, {
+        accountId: cursor.accountId,
+        groupId: cursor.groupId,
+        messageId: cursor.messageId,
+        messageTime: cursor.messageTime,
+        score: cursor.relevance!,
+      }) > 0)
+      : ranked;
+    const pageCandidates = afterCursor.slice(0, query.limit);
+    const messages = await this.db.messages.getMessagesByKeys(pageCandidates);
+    const scoreByKey = new Map(pageCandidates.map((candidate) => [candidateKey(candidate), candidate]));
+    const pageRows = messages.map((row) => {
+      const score = scoreByKey.get(candidateKey({
+        accountId: String(row.accountId),
+        groupId: String(row.groupId),
+        messageId: String(row.messageId),
+      }));
+      return {
+        ...row,
+        _searchMode: requestedMode,
+        _searchScore: score?.score ?? 0,
+        _lexicalScore: score?.lexicalScore,
+        _semanticScore: score?.semanticScore,
+      };
+    });
+    const hasMore = afterCursor.length > pageCandidates.length;
+    const last = pageCandidates.at(-1);
+    const nextCursor: MessagePageCursor | undefined = hasMore && last ? {
+      accountId: last.accountId,
+      groupId: last.groupId,
+      messageId: last.messageId,
+      messageTime: last.messageTime,
+      relevance: last.score,
+      searchMode: requestedMode,
+      embeddingModel: this.config.model,
+    } : undefined;
+    return {
+      page: { messages: pageRows, nextCursor },
+      execution: {
+        requestedMode,
+        appliedMode: requestedMode,
+        semanticApplied: true,
+        fallbackReason: null,
+        embeddingModel: this.config.model,
+        candidateLimit,
+        semanticCandidateCount: semanticCandidates.length,
+      },
+    };
+  }
+}

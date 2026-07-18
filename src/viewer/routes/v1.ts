@@ -3,7 +3,7 @@ import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { parseVerificationAction } from '../../services/verification-action.js';
-import type { MessagePageCursor, MessagePageQuery } from '../../db/types.js';
+import type { MessagePageCursor, MessagePageQuery, MessageSearchMode } from '../../db/types.js';
 import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
 import type { AssetResourceKey, MessageResourceKey } from '../../db/repo/messages.js';
@@ -15,6 +15,11 @@ import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../ser
 import { sendGroupTextMessage } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
 import { presentSearchRows } from '../services/search-presentation.js';
+import {
+  InvalidSemanticCursorError,
+  SemanticSearchUnavailableError,
+  type SearchMessagesResult,
+} from '../../semantic-search/service.js';
 import {
   accountSchema,
   apiErrorSchema,
@@ -102,7 +107,13 @@ const messageQueryProperties = {
     type: 'string' as const,
     enum: ['time', 'relevance'],
     default: 'time',
-    description: 'time preserves chronological order; relevance requires q and ranks strongest lexical matches first.',
+    description: 'time preserves chronological order; relevance requires q and ranks matches using searchMode.',
+  },
+  searchMode: {
+    type: 'string' as const,
+    enum: ['lexical', 'semantic', 'hybrid'],
+    default: 'lexical',
+    description: 'Relevance engine. semantic/hybrid require q with sort=relevance; first-page provider/index failures return an explicit lexical fallback.',
   },
   raw: { type: 'string' as const, enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.' },
 };
@@ -120,6 +131,7 @@ interface MessageListQuery {
   cursor?: string;
   order?: 'asc' | 'desc';
   sort?: 'time' | 'relevance';
+  searchMode?: MessageSearchMode;
   raw?: '0' | '1';
 }
 
@@ -261,6 +273,11 @@ function messageCursorFilterKey(query: MessagePageQuery): string {
   // Preserve compatibility with existing chronological cursors. Relevance is
   // a distinct ordering and therefore gets a distinct filter key.
   if (query.sort === 'relevance') key.push('relevance');
+  // Preserve existing lexical relevance cursors while separating semantic and
+  // hybrid rankings, which use a different candidate set and score scale.
+  if (query.sort === 'relevance' && query.searchMode && query.searchMode !== 'lexical') {
+    key.push(query.searchMode);
+  }
   return JSON.stringify(key);
 }
 
@@ -291,6 +308,8 @@ function decodeMessageCursor(
   const accountId = typeof position.accountId === 'string' ? position.accountId : '';
   const groupId = typeof position.groupId === 'string' ? position.groupId : '';
   const relevance = position.relevance;
+  const searchMode = position.searchMode;
+  const embeddingModel = position.embeddingModel;
   if (
     typeof messageTime !== 'number'
     || !Number.isInteger(messageTime)
@@ -301,12 +320,18 @@ function decodeMessageCursor(
     || !groupId
     || (sort === 'relevance' && (typeof relevance !== 'number' || !Number.isFinite(relevance)))
     || (sort === 'time' && relevance !== undefined)
+    || (searchMode !== undefined && searchMode !== 'lexical' && searchMode !== 'semantic' && searchMode !== 'hybrid')
+    || (sort === 'time' && (searchMode !== undefined || embeddingModel !== undefined))
+    || ((searchMode === 'semantic' || searchMode === 'hybrid') && (typeof embeddingModel !== 'string' || !embeddingModel))
+    || ((searchMode === undefined || searchMode === 'lexical') && embeddingModel !== undefined)
   ) {
     throw new Error('invalid cursor');
   }
   return {
     messageTime, messageId, accountId, groupId,
     ...(sort === 'relevance' ? { relevance: relevance as number } : {}),
+    ...(searchMode !== undefined ? { searchMode } : {}),
+    ...(typeof embeddingModel === 'string' ? { embeddingModel } : {}),
   };
 }
 
@@ -400,6 +425,9 @@ function parseMessagePageQuery(
 ): { pageQuery: MessagePageQuery; raw: boolean } {
   const order = query.order === 'asc' ? 'asc' : 'desc';
   const sort = query.sort === 'relevance' ? 'relevance' : 'time';
+  const searchMode: MessageSearchMode = query.searchMode === 'semantic' || query.searchMode === 'hybrid'
+    ? query.searchMode
+    : 'lexical';
   const pageQuery: MessagePageQuery = {
     accountId: query.accountId || undefined,
     groupId: query.groupId || undefined,
@@ -410,6 +438,7 @@ function parseMessagePageQuery(
     limit: query.limit ?? defaultLimit,
     order,
     sort,
+    searchMode,
   };
   pageQuery.cursor = decodeMessageCursor(query.cursor, messageCursorFilterKey(pageQuery), sort);
   return {
@@ -668,9 +697,9 @@ export function registerV1Routes(
     schema: {
       operationId: 'searchMessages',
       tags: ['messages'], summary: 'List/search messages with cursor pagination',
-      description: 'Reuse the same filters and order with nextCursor. Dates use the configured application timezone.',
+      description: 'Reuse the same filters, searchMode and order with nextCursor. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search was applied or fell back to lexical ranking.',
       querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
-      response: { 200: messagePageSchema, 400: errorObject },
+      response: { 200: messagePageSchema, 400: errorObject, 503: errorObject },
     },
   }, async (request, reply) => {
     const query = request.query;
@@ -685,6 +714,14 @@ export function registerV1Routes(
     if (query.sort === 'relevance' && query.order === 'asc') {
       reply.code(400);
       return apiError('INVALID_SEARCH_ORDER', 'relevance sorting only supports descending score order');
+    }
+    if (query.searchMode !== undefined && query.searchMode !== 'lexical' && query.sort !== 'relevance') {
+      reply.code(400);
+      return apiError('SEARCH_MODE_REQUIRES_RELEVANCE', 'semantic and hybrid searchMode require sort=relevance');
+    }
+    if (query.searchMode !== undefined && query.searchMode !== 'lexical' && query.q === undefined) {
+      reply.code(400);
+      return apiError('SEARCH_QUERY_REQUIRED', 'q is required for semantic and hybrid searchMode');
     }
     const scopeError = accountGroupScopeError(query.accountId, query.groupId);
     if (scopeError) {
@@ -703,10 +740,30 @@ export function registerV1Routes(
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid message-page cursor');
     }
-    const page = await db.messages.listMessagesPage(parsed.pageQuery);
+    let result: SearchMessagesResult;
+    try {
+      result = await context.semanticSearch.searchMessages(
+        parsed.pageQuery,
+        parsed.pageQuery.searchMode ?? 'lexical',
+      );
+    } catch (error) {
+      if (error instanceof InvalidSemanticCursorError) {
+        reply.code(400);
+        return apiError('INVALID_CURSOR', error.message);
+      }
+      if (error instanceof SemanticSearchUnavailableError) {
+        reply.code(503);
+        return apiError(
+          'SEMANTIC_SEARCH_UNAVAILABLE',
+          'Semantic search is temporarily unavailable; retry this cursor later',
+        );
+      }
+      throw error;
+    }
     return {
-      messages: presentSearchRows(compactMessages(page.messages, parsed.raw), parsed.pageQuery.search),
-      nextCursor: encodeMessageCursor(page.nextCursor, parsed.pageQuery),
+      messages: presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search),
+      nextCursor: encodeMessageCursor(result.page.nextCursor, parsed.pageQuery),
+      search: result.execution,
     };
   });
 

@@ -112,6 +112,25 @@ test('shows API token usage metrics and filters its request audit log', async ({
   await expect(page.getByText('sendGroupMessage', { exact: true })).toBeVisible();
 });
 
+test('shows semantic index coverage and supports run and rebuild controls', async ({ page }) => {
+  const api = await openAdminTab(page, 'AI API Token');
+
+  await expect(page.getByRole('heading', { name: '语义与混合检索' })).toBeVisible();
+  await expect(page.getByText('text-embedding-3-small', { exact: true })).toBeVisible();
+  await expect(page.getByText('90.0%', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '立即处理一批' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/semantic-search/run').length).toBe(1);
+  await expect(page.getByText('96.4%', { exact: true })).toBeVisible();
+
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toContain('重置全部消息 Embedding');
+    await dialog.accept();
+  });
+  await page.getByRole('button', { name: '完整重建' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/semantic-search/reindex').length).toBe(1);
+  await expect(page.getByText('0.0%', { exact: true })).toBeVisible();
+});
+
 test('opens token management directly without loading unrelated account data', async ({ page }) => {
   await installMockApi(page);
   await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));
@@ -191,6 +210,8 @@ test('localizes the AI API token management page in English', async ({ page }) =
   await expect(page.getByLabel('Token name')).toBeVisible();
   await expect(page.getByLabel('Read API')).toBeChecked();
   await expect(page.getByRole('button', { name: 'Generate token' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Semantic and hybrid search' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Process one batch' })).toBeVisible();
   const tokenRow = page.getByRole('row').filter({ hasText: 'Claude 研究助手' });
   await expect(tokenRow.getByText('Active', { exact: true })).toBeVisible();
   await expect(tokenRow.getByRole('button', { name: 'Delete permanently' })).toBeVisible();

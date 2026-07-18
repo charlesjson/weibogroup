@@ -1,15 +1,38 @@
 // Typed client for viewer message endpoints (list/window/context/send).
 import { fetchJson } from '../utils/api';
-import type { Message, SearchResult } from '../types';
+import type { Message, SearchMode, SearchResult } from '../types';
+
+export type SearchFallbackReason =
+  | 'not_configured'
+  | 'provider_error'
+  | 'index_error'
+  | 'index_empty'
+  | 'no_semantic_terms'
+  | 'cursor_pinned_lexical';
+
+export interface SearchExecutionMetadata {
+  requestedMode: SearchMode;
+  appliedMode: SearchMode;
+  semanticApplied: boolean;
+  fallbackReason: SearchFallbackReason | null;
+  embeddingModel: string | null;
+  candidateLimit: number | null;
+  semanticCandidateCount: number;
+}
 
 export interface MessagePage<T extends Message = Message> {
   messages: T[];
   nextCursor: string | null;
+  search: SearchExecutionMetadata | null;
 }
 
 export async function listMessages<T extends Message = Message>(params: URLSearchParams): Promise<MessagePage<T>> {
-  const data = await fetchJson<{ messages?: T[]; nextCursor?: string | null }>(`/api/v1/messages?${params}`);
-  return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null };
+  const data = await fetchJson<{
+    messages?: T[];
+    nextCursor?: string | null;
+    search?: SearchExecutionMetadata | null;
+  }>(`/api/v1/messages?${params}`);
+  return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null, search: data.search ?? null };
 }
 
 export async function messageContext(params: URLSearchParams): Promise<Message[]> {

@@ -3,12 +3,14 @@ import type { WebSocket } from 'ws';
 import type { AppConfig } from '../config.js';
 import type { ChatDatabase } from '../db/index.js';
 import type { AssetCache } from './services/asset-cache.js';
+import type { SemanticSearchService } from '../semantic-search/service.js';
 
 export interface ViewerContext {
   app: FastifyInstance;
   config: AppConfig;
   db: ChatDatabase;
   assetCache: AssetCache;
+  semanticSearch: SemanticSearchService;
   publicDir: string;
   websocketClients: Set<WebSocket>;
 }

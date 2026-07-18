@@ -50,4 +50,46 @@ describe('loadConfig', () => {
       else process.env.API_TOKEN_REQUIRED = previous;
     }
   });
+
+  test('loads typed semantic-search settings and environment overrides', () => {
+    const previousEnabled = process.env.SEMANTIC_SEARCH_ENABLED;
+    const previousBaseUrl = process.env.EMBEDDING_BASE_URL;
+    const previousModel = process.env.EMBEDDING_MODEL;
+    try {
+      process.env.SEMANTIC_SEARCH_ENABLED = 'true';
+      process.env.EMBEDDING_BASE_URL = 'http://embeddings.internal/v1';
+      process.env.EMBEDDING_MODEL = 'embedding-model';
+      const config = loadConfig(writeConfig({
+        semanticSearch: { batchSize: 16, candidateLimit: 300 },
+      }));
+      assert.equal(config.semanticSearch.enabled, true);
+      assert.equal(config.semanticSearch.baseUrl, 'http://embeddings.internal/v1');
+      assert.equal(config.semanticSearch.model, 'embedding-model');
+      assert.equal(config.semanticSearch.dimensions, 1536);
+      assert.equal(config.semanticSearch.batchSize, 16);
+      assert.equal(config.semanticSearch.candidateLimit, 300);
+    } finally {
+      if (previousEnabled == null) delete process.env.SEMANTIC_SEARCH_ENABLED;
+      else process.env.SEMANTIC_SEARCH_ENABLED = previousEnabled;
+      if (previousBaseUrl == null) delete process.env.EMBEDDING_BASE_URL;
+      else process.env.EMBEDDING_BASE_URL = previousBaseUrl;
+      if (previousModel == null) delete process.env.EMBEDDING_MODEL;
+      else process.env.EMBEDDING_MODEL = previousModel;
+    }
+  });
+
+  test('rejects invalid semantic-search limits and URLs', () => {
+    assert.throws(
+      () => loadConfig(writeConfig({ semanticSearch: { baseUrl: 'file:///tmp/model' } })),
+      /semanticSearch\.baseUrl/,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ semanticSearch: { batchSize: 100, reconcileLimit: 50 } })),
+      /reconcileLimit/,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ semanticSearch: { lexicalWeight: 0, semanticWeight: 0 } })),
+      /lexicalWeight and semanticWeight/,
+    );
+  });
 });

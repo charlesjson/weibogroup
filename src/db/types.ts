@@ -139,6 +139,8 @@ export interface MessageQuery {
   limit: number;
 }
 
+export type MessageSearchMode = 'lexical' | 'semantic' | 'hybrid';
+
 export interface MessagePageCursor {
   messageTime: number;
   messageId: string;
@@ -146,6 +148,10 @@ export interface MessagePageCursor {
   groupId: string;
   /** Present only for relevance-sorted search pages. */
   relevance?: number;
+  /** Applied search mode, used to keep fallback pagination stable. */
+  searchMode?: MessageSearchMode;
+  /** Embedding model used by semantic/hybrid cursors. */
+  embeddingModel?: string;
 }
 
 export interface MessagePageQuery extends MessageQuery {
@@ -155,6 +161,8 @@ export interface MessagePageQuery extends MessageQuery {
   order?: 'asc' | 'desc';
   /** Chronological by default; relevance requires a non-blank search query. */
   sort?: 'time' | 'relevance';
+  /** Requested relevance engine; semantic/hybrid are valid only with sort=relevance. */
+  searchMode?: MessageSearchMode;
 }
 
 export interface MessagePage {

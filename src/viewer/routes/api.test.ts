@@ -13,6 +13,8 @@ import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
+import { SemanticSearchService } from '../../semantic-search/service.js';
+import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -24,6 +26,20 @@ const config = {
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
   apiTokenRequired: false,
+  semanticSearch: {
+    enabled: false,
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'text-embedding-3-small',
+    dimensions: 1536,
+    batchSize: 64,
+    pollIntervalMs: 5000,
+    reconcileLimit: 1000,
+    candidateLimit: 200,
+    requestTimeoutMs: 30_000,
+    maxInputCharacters: 6000,
+    lexicalWeight: 0.45,
+    semanticWeight: 0.55,
+  },
 } as unknown as AppConfig;
 
 function jsonObject(response: { json(): unknown }): Record<string, unknown> {
@@ -42,14 +58,16 @@ function jsonRows(value: unknown): Array<Record<string, unknown>> {
 describe('viewer API + OpenAPI', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
+  let context: ViewerContext;
 
   before(async () => {
     db = await createTestDatabase();
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
-    const context: ViewerContext = {
+    context = {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
+      semanticSearch: new SemanticSearchService(db, config.semanticSearch),
       publicDir: '/tmp', websocketClients: new Set(),
     };
     await registerApiRoutes(app, context, () => {});
@@ -215,7 +233,7 @@ describe('viewer API + OpenAPI', () => {
         };
       }>;
     } | undefined;
-    assert.deepEqual(messageEnvelope?.required, ['messages', 'nextCursor']);
+    assert.deepEqual(messageEnvelope?.required, ['messages', 'nextCursor', 'search']);
     assert.equal(messageEnvelope?.properties?.messages?.items?.additionalProperties, false);
     assert.deepEqual(messageEnvelope?.properties?.messages?.items?.required, [
       'accountId', 'groupId', 'groupName', 'messageId', 'messageTime',
@@ -516,6 +534,108 @@ describe('viewer API + OpenAPI', () => {
     const missingQuery = await app.inject({ method: 'GET', url: '/api/v1/messages?sort=relevance' });
     assert.equal(missingQuery.statusCode, 400);
     assert.equal(missingQuery.json().code, 'SEARCH_QUERY_REQUIRED');
+
+    const fallback = await app.inject({
+      method: 'GET',
+      url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&q=incident&sort=relevance&searchMode=hybrid`,
+    });
+    assert.equal(fallback.statusCode, 200);
+    assert.deepEqual(fallback.json().search, {
+      requestedMode: 'hybrid',
+      appliedMode: 'lexical',
+      semanticApplied: false,
+      fallbackReason: 'not_configured',
+      embeddingModel: null,
+      candidateLimit: null,
+      semanticCandidateCount: 0,
+    });
+  });
+
+  test('semantic message search finds conceptual matches and reports component scores', async () => {
+    const accountId = 'api-semantic-account';
+    const groupId = 'api-semantic-group';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Semantic API Group');
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId: 'semantic-1', messageTime: 100,
+      content: 'The vehicle stopped working on the highway', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId: 'semantic-2', messageTime: 200,
+      content: 'The lunch menu is ready', rawJson: {},
+    });
+    const unitVector = (dimension: number): number[] => (
+      Array.from({ length: 1536 }, (_, index) => index === dimension ? 1 : 0)
+    );
+    const provider: EmbeddingProvider = {
+      embed: async (inputs) => inputs.map((input) => (
+        /vehicle|car|failure/i.test(input) ? unitVector(0) : unitVector(1)
+      )),
+    };
+    const originalService = context.semanticSearch;
+    const semanticConfig = {
+      ...config.semanticSearch,
+      enabled: true,
+      batchSize: 256,
+      reconcileLimit: 10_000,
+      candidateLimit: 20,
+      model: 'api-test-embedding-model',
+    };
+    const workingService = new SemanticSearchService(db, semanticConfig, provider);
+    context.semanticSearch = workingService;
+    try {
+      assert.ok(await context.semanticSearch.runIndexBatch() >= 2);
+      const adminStatus = await app.inject({ method: 'GET', url: '/api/admin/semantic-search' });
+      assert.equal(adminStatus.statusCode, 200);
+      assert.equal(adminStatus.json().enabled, true);
+      assert.equal(adminStatus.json().model, 'api-test-embedding-model');
+      assert.ok(adminStatus.json().ready >= 2);
+      const query = new URLSearchParams({
+        accountId, groupId, q: 'car failure', sort: 'relevance', searchMode: 'semantic', limit: '1',
+      });
+      const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      assert.equal(first.statusCode, 200);
+      assert.equal(first.json().messages[0].messageId, 'semantic-1');
+      assert.deepEqual(first.json().search, {
+        requestedMode: 'semantic',
+        appliedMode: 'semantic',
+        semanticApplied: true,
+        fallbackReason: null,
+        embeddingModel: 'api-test-embedding-model',
+        candidateLimit: 20,
+        semanticCandidateCount: 2,
+      });
+      assert.equal(first.json().messages[0].search.mode, 'semantic');
+      assert.equal(first.json().messages[0].search.lexicalScore, null);
+      assert.equal(first.json().messages[0].search.semanticScore, 1);
+      assert.deepEqual(first.json().messages[0].search.highlights, []);
+      assert.equal(typeof first.json().nextCursor, 'string');
+
+      query.set('cursor', first.json().nextCursor);
+      const second = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      assert.equal(second.statusCode, 200);
+      assert.equal(second.json().messages[0].messageId, 'semantic-2');
+      assert.equal(second.json().nextCursor, null);
+
+      context.semanticSearch = new SemanticSearchService(db, semanticConfig, {
+        embed: async () => { throw new Error('temporary provider outage'); },
+      });
+      const unavailable = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      assert.equal(unavailable.statusCode, 503);
+      assert.deepEqual(unavailable.json(), {
+        code: 'SEMANTIC_SEARCH_UNAVAILABLE',
+        error: 'Semantic search is temporarily unavailable; retry this cursor later',
+      });
+      context.semanticSearch = workingService;
+
+      const invalidMode = await app.inject({
+        method: 'GET', url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&q=test&searchMode=semantic`,
+      });
+      assert.equal(invalidMode.statusCode, 400);
+      assert.equal(invalidMode.json().code, 'SEARCH_MODE_REQUIRES_RELEVANCE');
+    } finally {
+      context.semanticSearch = originalService;
+    }
   });
 
   test('batch read endpoints report found and missing messages, users and assets', async () => {

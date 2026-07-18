@@ -25,8 +25,26 @@ export type {
 
 export type Message = ApiMessage;
 
+export type SearchMode = 'lexical' | 'semantic' | 'hybrid';
+
+export interface SearchHighlight {
+  field: 'content' | 'senderName' | 'senderUid';
+  start: number;
+  end: number;
+  matchedText: string;
+}
+
+export interface SearchMatch {
+  score: number;
+  mode: SearchMode;
+  lexicalScore: number | null;
+  semanticScore: number | null;
+  snippet: string | null;
+  highlights: SearchHighlight[];
+}
+
 export interface SearchResult extends Message {
-  // same shape, aliased for clarity in search contexts
+  search?: SearchMatch;
 }
 
 export interface ScrollSnapshot {

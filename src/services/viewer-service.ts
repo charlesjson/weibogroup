@@ -15,6 +15,7 @@ import type { ViewerContext } from '../viewer/context.js';
 import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
+import { SemanticSearchService } from '../semantic-search/service.js';
 
 function signSession(value: string, config: AppConfig): string {
   return createHmac('sha256', config.adminToken || '').update(value).digest('hex');
@@ -70,6 +71,8 @@ export async function startViewer(): Promise<void> {
     ajv: { customOptions: { removeAdditional: false } },
   });
   const db = await ChatDatabase.open(config.databaseUrl);
+  const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
+  semanticSearch.start();
 
   rootLogger.info({
     redisUrl: config.redisUrl ? connectionLogTarget(config.redisUrl) : '(db polling fallback)',
@@ -86,6 +89,7 @@ export async function startViewer(): Promise<void> {
     config,
     db,
     assetCache,
+    semanticSearch,
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
   };
@@ -149,6 +153,7 @@ export async function startViewer(): Promise<void> {
     if (realtimeInterval) clearInterval(realtimeInterval);
     for (const ws of context.websocketClients) ws.close();
     await subscriber.close().catch(() => undefined);
+    await semanticSearch.close();
     await assetCache.close();
     await context.db.close();
   });

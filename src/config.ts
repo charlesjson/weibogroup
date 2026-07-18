@@ -23,6 +23,7 @@ export interface AppConfig {
   adminToken?: string;
   /** Require a valid API token on /api/v1 routes. Defaults to false during development. */
   apiTokenRequired: boolean;
+  semanticSearch: SemanticSearchConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
     burst: number;
@@ -31,6 +32,26 @@ export interface AppConfig {
   catchupIntervalMsRange: [number, number];
   /** IANA timezone used to resolve `YYYY-MM-DD` query filters to day boundaries. */
   timezone: string;
+}
+
+export const SEMANTIC_SEARCH_DIMENSIONS = 1536 as const;
+
+export interface SemanticSearchConfig {
+  enabled: boolean;
+  /** OpenAI-compatible base URL, normally ending in /v1. */
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  /** Fixed to the pgvector column dimension used by this release. */
+  dimensions: typeof SEMANTIC_SEARCH_DIMENSIONS;
+  batchSize: number;
+  pollIntervalMs: number;
+  reconcileLimit: number;
+  candidateLimit: number;
+  requestTimeoutMs: number;
+  maxInputCharacters: number;
+  lexicalWeight: number;
+  semanticWeight: number;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -61,6 +82,7 @@ export function loadConfig(path?: string): AppConfig {
   const raw = (resolved.endsWith('.json') ? JSON.parse(text) : loadYaml(text)) as Partial<AppConfig> & {
     accounts?: unknown;
     targetGroups?: unknown;
+    semanticSearch?: Partial<SemanticSearchConfig>;
   };
 
   if (raw.accounts != null || raw.targetGroups != null) {
@@ -78,6 +100,34 @@ export function loadConfig(path?: string): AppConfig {
     process.env.API_TOKEN_REQUIRED !== undefined ? process.env.API_TOKEN_REQUIRED : raw.apiTokenRequired,
     'API_TOKEN_REQUIRED',
   ) ?? false;
+  const rawSemanticSearch = (raw.semanticSearch ?? {}) as Partial<SemanticSearchConfig>;
+  const semanticSearchEnabled = parseBooleanSetting(
+    process.env.SEMANTIC_SEARCH_ENABLED !== undefined
+      ? process.env.SEMANTIC_SEARCH_ENABLED
+      : rawSemanticSearch.enabled,
+    'SEMANTIC_SEARCH_ENABLED',
+  ) ?? false;
+  const semanticSearch: SemanticSearchConfig = {
+    enabled: semanticSearchEnabled,
+    baseUrl: (process.env.EMBEDDING_BASE_URL
+      || (typeof rawSemanticSearch.baseUrl === 'string' ? rawSemanticSearch.baseUrl : '')
+      || 'https://api.openai.com/v1').trim(),
+    apiKey: (process.env.EMBEDDING_API_KEY
+      || (typeof rawSemanticSearch.apiKey === 'string' ? rawSemanticSearch.apiKey : '')
+      || undefined)?.trim() || undefined,
+    model: (process.env.EMBEDDING_MODEL
+      || (typeof rawSemanticSearch.model === 'string' ? rawSemanticSearch.model : '')
+      || 'text-embedding-3-small').trim(),
+    dimensions: SEMANTIC_SEARCH_DIMENSIONS,
+    batchSize: rawSemanticSearch.batchSize ?? 64,
+    pollIntervalMs: rawSemanticSearch.pollIntervalMs ?? 5000,
+    reconcileLimit: rawSemanticSearch.reconcileLimit ?? 1000,
+    candidateLimit: rawSemanticSearch.candidateLimit ?? 200,
+    requestTimeoutMs: rawSemanticSearch.requestTimeoutMs ?? 30_000,
+    maxInputCharacters: rawSemanticSearch.maxInputCharacters ?? 6000,
+    lexicalWeight: rawSemanticSearch.lexicalWeight ?? 0.45,
+    semanticWeight: rawSemanticSearch.semanticWeight ?? 0.55,
+  };
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -101,6 +151,7 @@ export function loadConfig(path?: string): AppConfig {
     adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
       ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
     apiTokenRequired,
+    semanticSearch,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {
       burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),
@@ -138,6 +189,37 @@ export function loadConfig(path?: string): AppConfig {
     || result.catchupIntervalMsRange[1] < result.catchupIntervalMsRange[0]
   ) {
     throw new Error(`catchupIntervalMsRange must be [min,max] with 0 <= min <= max, got ${result.catchupIntervalMsRange.join(',')}`);
+  }
+  try {
+    const embeddingUrl = new URL(result.semanticSearch.baseUrl);
+    if (embeddingUrl.protocol !== 'http:' && embeddingUrl.protocol !== 'https:') throw new Error('unsupported protocol');
+  } catch {
+    throw new Error(`semanticSearch.baseUrl must be an HTTP(S) URL, got "${result.semanticSearch.baseUrl}"`);
+  }
+  if (!result.semanticSearch.model) throw new Error('semanticSearch.model must not be blank');
+  for (const [name, value, min, max] of [
+    ['batchSize', result.semanticSearch.batchSize, 1, 256],
+    ['pollIntervalMs', result.semanticSearch.pollIntervalMs, 1000, 3_600_000],
+    ['reconcileLimit', result.semanticSearch.reconcileLimit, 1, 100_000],
+    ['candidateLimit', result.semanticSearch.candidateLimit, 20, 1000],
+    ['requestTimeoutMs', result.semanticSearch.requestTimeoutMs, 1000, 30_000],
+    ['maxInputCharacters', result.semanticSearch.maxInputCharacters, 100, 100_000],
+  ] as const) {
+    if (!Number.isInteger(value) || value < min || value > max) {
+      throw new Error(`semanticSearch.${name} must be an integer from ${min} to ${max}, got ${value}`);
+    }
+  }
+  if (result.semanticSearch.reconcileLimit < result.semanticSearch.batchSize) {
+    throw new Error('semanticSearch.reconcileLimit must be greater than or equal to semanticSearch.batchSize');
+  }
+  if (
+    !Number.isFinite(result.semanticSearch.lexicalWeight)
+    || result.semanticSearch.lexicalWeight < 0
+    || !Number.isFinite(result.semanticSearch.semanticWeight)
+    || result.semanticSearch.semanticWeight < 0
+    || result.semanticSearch.lexicalWeight + result.semanticSearch.semanticWeight <= 0
+  ) {
+    throw new Error('semanticSearch lexicalWeight and semanticWeight must be finite non-negative values with a positive sum');
   }
 
   // chatUrl must be a valid URL

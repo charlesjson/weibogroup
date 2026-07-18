@@ -1,4 +1,5 @@
 import { parseSearchQuery } from '../../db/utils.js';
+import type { MessageSearchMode } from '../../db/types.js';
 
 export type SearchHighlightField = 'content' | 'senderName' | 'senderUid';
 
@@ -11,6 +12,9 @@ export interface SearchHighlight {
 
 export interface SearchMatchPresentation {
   score: number;
+  mode: MessageSearchMode;
+  lexicalScore: number | null;
+  semanticScore: number | null;
   snippet: string | null;
   highlights: SearchHighlight[];
 }
@@ -86,8 +90,21 @@ export function presentSearchMatch(row: Record<string, unknown>, rawSearch: stri
   const score = typeof rawScore === 'number' && Number.isFinite(rawScore)
     ? Math.round(rawScore * 1_000_000) / 1_000_000
     : 0;
+  const rawMode = row._searchMode;
+  const mode: MessageSearchMode = rawMode === 'semantic' || rawMode === 'hybrid' ? rawMode : 'lexical';
+  const rawLexicalScore = row._lexicalScore ?? (mode === 'lexical' ? rawScore : undefined);
+  const lexicalScore = typeof rawLexicalScore === 'number' && Number.isFinite(rawLexicalScore)
+    ? Math.round(rawLexicalScore * 1_000_000) / 1_000_000
+    : null;
+  const rawSemanticScore = row._semanticScore;
+  const semanticScore = typeof rawSemanticScore === 'number' && Number.isFinite(rawSemanticScore)
+    ? Math.round(rawSemanticScore * 1_000_000) / 1_000_000
+    : null;
   return {
     score,
+    mode,
+    lexicalScore,
+    semanticScore,
     snippet: buildSnippet(stringField(row, 'content'), highlights),
     highlights,
   };
@@ -99,7 +116,13 @@ export function presentSearchRows(
   rawSearch: string | undefined,
 ): Array<Record<string, unknown>> {
   return rows.map((row) => {
-    const { _searchScore: _discarded, ...publicRow } = row;
+    const {
+      _searchScore: _discardedScore,
+      _searchMode: _discardedMode,
+      _lexicalScore: _discardedLexical,
+      _semanticScore: _discardedSemantic,
+      ...publicRow
+    } = row;
     return rawSearch?.trim()
       ? { ...publicRow, search: presentSearchMatch(row, rawSearch) }
       : publicRow;

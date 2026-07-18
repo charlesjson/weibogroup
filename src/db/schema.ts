@@ -1,4 +1,4 @@
-import { pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, serial, customType, foreignKey } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, serial, customType, foreignKey, vector } from 'drizzle-orm/pg-core';
 import type { ApiTokenScope } from '../api-token.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
@@ -176,6 +176,7 @@ export const messages = pgTable(
     source: text('source').notNull().default('unknown'),
     alertEligible: integer('alert_eligible').notNull().default(0),
     rawJson: jsonb('raw_json').notNull(),
+    embeddingRevision: bigint('embedding_revision', { mode: 'number' }).notNull().default(1),
     insertedAt: integer('inserted_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -186,6 +187,37 @@ export const messages = pgTable(
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
     // content full-text search is accelerated by idx_messages_content_trgm (GIN + pg_trgm) — see migration 0009
+  ],
+);
+
+export const messageEmbeddings = pgTable(
+  'message_embeddings',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    messageId: text('message_id').notNull(),
+    model: text('model').notNull(),
+    sourceRevision: bigint('source_revision', { mode: 'number' }).notNull(),
+    embedding: vector('embedding', { dimensions: 1536 }),
+    status: text('status').notNull().default('pending'),
+    attemptCount: integer('attempt_count').notNull().default(0),
+    nextRetryAt: integer('next_retry_at').notNull().default(0),
+    claimedAt: integer('claimed_at'),
+    claimOwner: text('claim_owner'),
+    lastError: text('last_error'),
+    embeddedAt: integer('embedded_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
+    index('idx_message_embeddings_work').on(t.status, t.nextRetryAt, t.updatedAt),
+    index('idx_message_embeddings_model').on(t.model, t.status),
+    index('idx_message_embeddings_cosine').using('hnsw', t.embedding.op('vector_cosine_ops')),
+    foreignKey({
+      columns: [t.accountId, t.groupId, t.messageId],
+      foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+      name: 'message_embeddings_message_fk',
+    }).onDelete('cascade'),
   ],
 );
 

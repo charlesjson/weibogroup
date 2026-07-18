@@ -97,6 +97,14 @@ export interface MessageTrashTarget {
   keys?: MessageResourceKey[];
 }
 
+export interface LexicalMessageCandidate {
+  accountId: string;
+  groupId: string;
+  messageId: string;
+  messageTime: number;
+  lexicalScore: number;
+}
+
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
   return message.messageType === 344
     && message.subType === 101
@@ -224,6 +232,14 @@ export class MessagesRepo {
           // realtime sighting may enable alerts, a re-crawl must never disable them).
           alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
           rawJson: sql`excluded.raw_json`,
+          embeddingRevision: sql`
+            CASE
+              WHEN NOT (${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable})
+                AND coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
+              THEN ${messages.embeddingRevision} + 1
+              ELSE ${messages.embeddingRevision}
+            END
+          `,
           updatedAt: nowEpochSql,
         },
         setWhere: sql`
@@ -443,6 +459,32 @@ export class MessagesRepo {
     const conditions = this.buildMessageConditions(query);
     const rows = await queryMessages(this.db, and(...conditions)!, true, query.limit);
     return hydrateMessageRows(this.db, rows.reverse());
+  }
+
+  /** Bounded lexical candidates for reciprocal-rank fusion with vector search. */
+  async listLexicalSearchCandidates(query: MessageQuery, limit: number): Promise<LexicalMessageCandidate[]> {
+    if (!query.search?.trim()) return [];
+    const searchScore = this.messageSearchScore(query.search);
+    const rows = await this.db
+      .select({
+        accountId: messages.accountId,
+        groupId: messages.groupId,
+        messageId: messages.messageId,
+        messageTime: messageTimeOrderExpr,
+        lexicalScore: searchScore,
+      })
+      .from(messages)
+      .where(and(...this.buildMessageConditions(query)))
+      .orderBy(
+        sql`${searchScore} DESC`,
+        desc(messageTimeOrderExpr),
+        sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+        desc(messages.messageId),
+        desc(messages.accountId),
+        desc(messages.groupId),
+      )
+      .limit(Math.max(1, limit));
+    return rows.map((row) => ({ ...row, lexicalScore: Number(row.lexicalScore) }));
   }
 
   async listMessagesPage(query: MessagePageQuery): Promise<MessagePage> {

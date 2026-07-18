@@ -40,6 +40,20 @@ interface MockApiTokenAuditRecord {
   createdAt: number;
 }
 
+interface MockSemanticSearchStatus {
+  enabled: boolean;
+  model: string;
+  dimensions: number;
+  eligible: number;
+  ready: number;
+  pending: number;
+  failed: number;
+  coverage: number;
+  lastRunAt: number | null;
+  lastIndexedCount: number;
+  lastError: string | null;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -189,6 +203,19 @@ export const notifyAuthCode = {
 export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
+  const semanticStatus: MockSemanticSearchStatus = {
+    enabled: true,
+    model: 'text-embedding-3-small',
+    dimensions: 1536,
+    eligible: 1000,
+    ready: 900,
+    pending: 95,
+    failed: 5,
+    coverage: 0.9,
+    lastRunAt: 1_700_000_300,
+    lastIndexedCount: 64,
+    lastError: null,
+  };
   await page.addInitScript(() => {
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
@@ -244,6 +271,26 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       };
       apiTokens.unshift(record);
       return route.fulfill({ status: 201, json: { token: GENERATED_API_TOKEN, record } });
+    }
+    if (path === '/api/admin/semantic-search' && request.method() === 'GET') {
+      return route.fulfill({ json: semanticStatus });
+    }
+    if (path === '/api/admin/semantic-search/run' && request.method() === 'POST') {
+      semanticStatus.ready += Math.min(semanticStatus.pending, 64);
+      semanticStatus.pending = Math.max(0, semanticStatus.eligible - semanticStatus.ready - semanticStatus.failed);
+      semanticStatus.coverage = semanticStatus.ready / semanticStatus.eligible;
+      semanticStatus.lastRunAt = 1_700_000_600;
+      semanticStatus.lastIndexedCount = 64;
+      return route.fulfill({ json: { indexed: 64, status: semanticStatus } });
+    }
+    if (path === '/api/admin/semantic-search/reindex' && request.method() === 'POST') {
+      semanticStatus.ready = 0;
+      semanticStatus.pending = semanticStatus.eligible;
+      semanticStatus.failed = 0;
+      semanticStatus.coverage = 0;
+      semanticStatus.lastIndexedCount = 0;
+      semanticStatus.lastError = null;
+      return route.fulfill({ json: { reset: 1000, status: semanticStatus } });
     }
     const auditTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/audit$/.exec(path);
     if (auditTokenMatch && request.method() === 'GET') {
