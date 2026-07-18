@@ -65,6 +65,7 @@ All notable changes to this project are documented here.
 - **MCP failures do not relay upstream diagnostics.** Non-2xx responses retain
   only a validated machine error code plus HTTP status, while REST/OpenAPI
   detail bodies, proxy HTML, stack traces, and connection strings are discarded.
+  Untrusted OpenAPI catalog failures are also mapped to stable startup log text.
 
 ## [2026-07-18]
 

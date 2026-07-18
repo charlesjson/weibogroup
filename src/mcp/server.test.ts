@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { fetchOpenApiDocument, loadMcpConfig } from './server.js';
+import {
+  fetchOpenApiDocument,
+  loadMcpConfig,
+  mcpStartupFailureMessage,
+  McpConfigurationError,
+} from './server.js';
+import { McpCatalogError } from './openapi-tools.js';
 
 describe('MCP server configuration', () => {
   test('uses explicit bounded defaults and preserves a reverse-proxy base path', () => {
@@ -66,6 +72,23 @@ describe('MCP server configuration', () => {
       (error: unknown) => error instanceof Error
         && error.message === 'OpenAPI endpoint returned HTTP 500'
         && !error.message.includes('postgres://'),
+    );
+  });
+
+  test('maps untrusted catalog and unexpected failures to stable startup log text', () => {
+    assert.equal(
+      mcpStartupFailureMessage(new McpCatalogError(
+        'unsafe /api/v1/postgres://user:password@example.test with\ncontrol characters',
+      )),
+      'OpenAPI document is not compatible with MCP tool discovery',
+    );
+    assert.equal(
+      mcpStartupFailureMessage(new Error('postgres://user:password@example.test')),
+      'Unexpected MCP startup failure',
+    );
+    assert.equal(
+      mcpStartupFailureMessage(new McpConfigurationError('WEIBOGROUP_API_TOKEN is required')),
+      'WEIBOGROUP_API_TOKEN is required',
     );
   });
 });

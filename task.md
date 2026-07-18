@@ -2056,7 +2056,7 @@ operator-provided AI Token against both REST and MCP.
 - [x] `npm test` — 536 passed
 - [x] `npm run test:frontend` — 54 passed
 - [x] `npm run build`
-- [x] MCP focused tests — 15 passed, including stdio success/error smoke
+- [x] MCP focused tests — 16 passed, including stdio success/error smoke
 - [x] Generated production OpenAPI compiles to 17 MCP tools
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
 - [x] PostgreSQL retains 246,777 messages; pgvector 0.8.5 and audit/embedding

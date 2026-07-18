@@ -6,7 +6,7 @@ import {
   ListToolsRequestSchema,
   McpError,
 } from '@modelcontextprotocol/sdk/types.js';
-import { buildMcpToolCatalog, type McpToolCatalog } from './openapi-tools.js';
+import { buildMcpToolCatalog, McpCatalogError, type McpToolCatalog } from './openapi-tools.js';
 import { executeMcpTool, McpToolInputError } from './http-tools.js';
 import { boundedFetch, BoundedFetchError } from './bounded-fetch.js';
 
@@ -33,19 +33,39 @@ export interface CreatedMcpServer {
   catalog: McpToolCatalog;
 }
 
+export class McpConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpConfigurationError';
+  }
+}
+
+export class McpStartupError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpStartupError';
+  }
+}
+
+export function mcpStartupFailureMessage(error: unknown): string {
+  if (error instanceof McpConfigurationError || error instanceof McpStartupError) return error.message;
+  if (error instanceof McpCatalogError) return 'OpenAPI document is not compatible with MCP tool discovery';
+  return 'Unexpected MCP startup failure';
+}
+
 function parseHttpUrl(rawValue: string, variableName: string, allowQuery = false): URL {
   let url: URL;
   try {
     url = new URL(rawValue);
   } catch {
-    throw new Error(`${variableName} must be an absolute URL`);
+    throw new McpConfigurationError(`${variableName} must be an absolute URL`);
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error(`${variableName} must use http or https`);
+    throw new McpConfigurationError(`${variableName} must use http or https`);
   }
-  if (url.username || url.password) throw new Error(`${variableName} must not contain credentials`);
-  if (url.hash) throw new Error(`${variableName} must not contain a URL fragment`);
-  if (!allowQuery && url.search) throw new Error(`${variableName} must not contain query parameters`);
+  if (url.username || url.password) throw new McpConfigurationError(`${variableName} must not contain credentials`);
+  if (url.hash) throw new McpConfigurationError(`${variableName} must not contain a URL fragment`);
+  if (!allowQuery && url.search) throw new McpConfigurationError(`${variableName} must not contain query parameters`);
   return url;
 }
 
@@ -66,17 +86,17 @@ function parseBoundedInteger(
 ): number {
   if (rawValue === undefined || rawValue.trim() === '') return fallback;
   const normalized = rawValue.trim();
-  if (!/^\d+$/.test(normalized)) throw new Error(`${variableName} must be an integer`);
+  if (!/^\d+$/.test(normalized)) throw new McpConfigurationError(`${variableName} must be an integer`);
   const value = Number(normalized);
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new Error(`${variableName} must be between ${minimum} and ${maximum}`);
+    throw new McpConfigurationError(`${variableName} must be between ${minimum} and ${maximum}`);
   }
   return value;
 }
 
 export function loadMcpConfig(environment: Environment = process.env): McpServerConfig {
   const apiToken = environment.WEIBOGROUP_API_TOKEN?.trim();
-  if (!apiToken) throw new Error('WEIBOGROUP_API_TOKEN is required');
+  if (!apiToken) throw new McpConfigurationError('WEIBOGROUP_API_TOKEN is required');
   const apiBaseUrl = parseHttpUrl(
     environment.WEIBOGROUP_API_BASE_URL?.trim() || DEFAULT_API_BASE_URL,
     'WEIBOGROUP_API_BASE_URL',
@@ -132,20 +152,20 @@ export async function fetchOpenApiDocument(
     );
   } catch (error) {
     if (error instanceof BoundedFetchError && error.kind === 'timeout') {
-      throw new Error(`OpenAPI request timed out after ${config.timeoutMs} ms`);
+      throw new McpStartupError(`OpenAPI request timed out after ${config.timeoutMs} ms`);
     }
     if (error instanceof BoundedFetchError && error.kind === 'response_too_large') {
-      throw new Error(`OpenAPI document exceeded ${config.maxResponseBytes} bytes`);
+      throw new McpStartupError(`OpenAPI document exceeded ${config.maxResponseBytes} bytes`);
     }
-    if (error instanceof BoundedFetchError) throw new Error('OpenAPI document could not be fetched');
+    if (error instanceof BoundedFetchError) throw new McpStartupError('OpenAPI document could not be fetched');
     throw error;
   }
   const { response, responseText } = result;
-  if (!response.ok) throw new Error(`OpenAPI endpoint returned HTTP ${response.status}`);
+  if (!response.ok) throw new McpStartupError(`OpenAPI endpoint returned HTTP ${response.status}`);
   try {
     return JSON.parse(responseText) as unknown;
   } catch {
-    throw new Error('OpenAPI endpoint returned invalid JSON');
+    throw new McpStartupError('OpenAPI endpoint returned invalid JSON');
   }
 }
 

@@ -1,7 +1,6 @@
-import { startMcpStdioServer } from '../mcp/server.js';
+import { mcpStartupFailureMessage, startMcpStdioServer } from '../mcp/server.js';
 
 startMcpStdioServer().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`[weibogroup-mcp] startup failed: ${message}\n`);
+  process.stderr.write(`[weibogroup-mcp] startup failed: ${mcpStartupFailureMessage(error)}\n`);
   process.exitCode = 1;
 });
