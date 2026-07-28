@@ -7,6 +7,7 @@ import { createEventPublisher, type EventPublisher } from '../event-bus.js';
 import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
+import { errorSummaryLogFields, summarizeError } from '../utils/error-summary.js';
 import { queryPrimaryInfo } from '../weibo/api.js';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
@@ -236,11 +237,24 @@ async function runAccountWorker(
     // session capture on the next poll so the window becomes a catch-up-covered gap.
     const OUTAGE_CAPTURE_THRESHOLD_MS = Math.max(3 * config.pollIntervalMs, 10 * 60 * 1000);
     let nextPollAt = monotonicNowMs() + config.pollIntervalMs;
+    let nextContactSyncAt = monotonicNowMs() + config.contactSyncIntervalMs;
     let nextSessionRefreshAt = 0; // run once immediately after startup
     let lastPollOkAt: number | undefined;
     let lastPollOkMonoMs = monotonicNowMs();
     let previousClockSample: ClockSample = { wallMs: Date.now(), monotonicMs: monotonicNowMs() };
     let resumeRecoveryPending = false;
+
+    const refreshContacts = async (reason: string): Promise<void> => {
+      try {
+        await syncContactGroups(db, page, runtimeAccount, log, governor);
+        nextContactSyncAt = monotonicNowMs() + config.contactSyncIntervalMs;
+      } catch (error) {
+        // Retry a failed contact refresh after one minute rather than on every
+        // 15-second message poll, which would turn an upstream outage into a loop.
+        nextContactSyncAt = monotonicNowMs() + Math.min(config.contactSyncIntervalMs, 60_000);
+        log.warn({ reason, ...errorSummaryLogFields(summarizeError(error)) }, 'contact group sync failed; scheduled retry');
+      }
+    };
 
     // Browser-bound maintenance stays in the acquisition loop: fallback polling,
     // recovery snapshots, session refresh and probes share the authenticated page.
@@ -266,7 +280,7 @@ async function runAccountWorker(
       if (resumeRecoveryPending && !governor.shouldPauseBackgroundWork()) {
         log.info('resume recovery triggered');
         await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
-        await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
+        await refreshContacts('resume-recovery');
         try {
           await scheduler.triggerAll('resume-recovery', { captureSession: true });
           lastPollOkAt = await db.groups.currentEpoch().catch(() => undefined);
@@ -294,7 +308,7 @@ async function runAccountWorker(
           const outageMs = now - lastPollOkMonoMs;
           log.info('fallback poll triggered');
           await syncAccountCookies(db, ctx, effectiveAccountId).catch(() => undefined);
-          await syncContactGroups(db, page, runtimeAccount, log, governor).catch(() => undefined);
+          if (now >= nextContactSyncAt) await refreshContacts('fallback-timer');
           await triggerFallbackPollWithRecovery(
             scheduler,
             lastPollOkMonoMs,

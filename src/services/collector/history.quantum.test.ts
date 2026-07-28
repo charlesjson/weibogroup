@@ -7,7 +7,13 @@ import { WeiboApiError } from '../../weibo/api.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
 import type { RuntimeAccount } from './types.js';
 import { AccountSessionGovernor, withGovernor } from './governor.js';
-import { initSessionAndQueueGapFills, reconcileOpenGapCatchups, runHistoryJobQuantum, sweepDurationExpiredJobs } from './history.js';
+import {
+  initSessionAndQueueGapFills,
+  reconcileOpenGapCatchups,
+  runHistoryJobQuantum,
+  sweepClockSkewedJobs,
+  sweepDurationExpiredJobs,
+} from './history.js';
 import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../../testing/fake-weibo.js';
 
 const log = pino({ level: 'silent' });
@@ -938,5 +944,58 @@ describe('sweepDurationExpiredJobs', () => {
 
     assert.equal(swept.length, 0);
     assert.equal((await db.groups.getHistoryJob(job.id))?.status, 'running');
+  });
+});
+
+describe('catch-up requeue scheduling', () => {
+  let db: ChatDatabase;
+
+  beforeEach(async () => {
+    db = await createTestDatabase();
+    await db.accounts.upsertAccount({
+      accountId: account.id,
+      configId: account.configId,
+      profileDir: account.profileDir,
+      label: account.label,
+    });
+    await db.groups.upsertGroup(account.id, 'group-1', 'Group One');
+  });
+
+  afterEach(async () => {
+    await db.close();
+  });
+
+  test('clock-skew repair preserves the reconciler maximum catch-up backoff', async () => {
+    await db.groups.createSession(account.id, 'group-1', '150', '100');
+    const openSession = await db.groups.createSession(account.id, 'group-1', '300', '250');
+    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<unknown> } }).pool;
+    const now = await db.groups.currentEpoch();
+
+    for (let index = 0; index < 8; index += 1) {
+      await pool.query(
+        `INSERT INTO history_jobs (
+          account_id, group_id, status, job_kind, request_count, requested_pages,
+          fetched_count, saved_count, exhausted, cursor_mid, target_mid, session_id,
+          next_run_at, attempts, pages_done, completion_reason, created_at, finished_at, updated_at
+        ) VALUES ($1, $2, 'failed', 'catchup', 20, 0, 0, 0, 0, $3, $4, $5,
+          0, 5, 0, 'error', $6, $6, $6)`,
+        [account.id, 'group-1', '250', '150', openSession.id, now - 100 + index],
+      );
+    }
+
+    const queued = await reconcileOpenGapCatchups(
+      db,
+      createPublisherStub(),
+      account.id,
+      20,
+      log,
+    );
+    assert.equal(queued.length, 1);
+    assert.ok((queued[0]?.nextRunAt ?? 0) >= now + 3_800);
+
+    const repaired = await sweepClockSkewedJobs(db, createPublisherStub(), account.id, now);
+
+    assert.equal(repaired.some((job) => job.id === queued[0]?.id), false);
+    assert.ok(((await db.groups.getHistoryJob(queued[0]!.id))?.nextRunAt ?? 0) >= now + 3_800);
   });
 });

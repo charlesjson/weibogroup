@@ -183,7 +183,6 @@ export const messages = pgTable(
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
-    index('idx_messages_search').on(t.senderName, t.senderUid),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
     // content full-text search is accelerated by idx_messages_content_trgm (GIN + pg_trgm) — see migration 0009

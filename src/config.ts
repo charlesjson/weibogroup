@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
+import { requireQueryMessagesCount } from './weibo/urls.js';
 
 export interface AppConfig {
   chatUrl: string;
@@ -9,6 +10,8 @@ export interface AppConfig {
   databaseUrl: string;
   captureDir: string;
   pollIntervalMs: number;
+  /** How often the collector refreshes the relatively-static contact/group list. */
+  contactSyncIntervalMs: number;
   realtimeEnabled: boolean;
   realtimeConnectTimeoutMs: number;
   historyScrollPages: number;
@@ -137,6 +140,7 @@ export function loadConfig(path?: string): AppConfig {
     databaseUrl: raw.databaseUrl || process.env.WEIBO_CHAT_DB_URL || 'postgres://postgres:postgres@localhost:5432/weibogroup',
     captureDir: raw.captureDir || 'captures',
     pollIntervalMs: raw.pollIntervalMs ?? 15_000,
+    contactSyncIntervalMs: raw.contactSyncIntervalMs ?? 15 * 60 * 1000,
     realtimeEnabled: raw.realtimeEnabled ?? true,
     realtimeConnectTimeoutMs: raw.realtimeConnectTimeoutMs ?? 30_000,
     historyScrollPages: raw.historyScrollPages ?? 30,
@@ -170,9 +174,10 @@ export function loadConfig(path?: string): AppConfig {
   if (result.pollIntervalMs < 1000) {
     throw new Error(`pollIntervalMs must be >= 1000, got ${result.pollIntervalMs}`);
   }
-  if (result.queryCount < 1 || result.queryCount > 200) {
-    throw new Error(`queryCount must be 1–200, got ${result.queryCount}`);
+  if (!Number.isInteger(result.contactSyncIntervalMs) || result.contactSyncIntervalMs < 60_000 || result.contactSyncIntervalMs > 24 * 60 * 60 * 1000) {
+    throw new Error(`contactSyncIntervalMs must be an integer from 60000 to 86400000, got ${result.contactSyncIntervalMs}`);
   }
+  requireQueryMessagesCount(result.queryCount, 'queryCount');
   if (result.realtimeConnectTimeoutMs < 1000) {
     throw new Error(`realtimeConnectTimeoutMs must be >= 1000, got ${result.realtimeConnectTimeoutMs}`);
   }

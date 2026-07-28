@@ -5,6 +5,7 @@ import { queryContacts } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { AccountSessionGovernor } from './governor.js';
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
+import { BoundedOperationalError } from '../../utils/error-summary.js';
 
 export async function loadRuntimeAccounts(
   db: ChatDatabase,
@@ -42,20 +43,24 @@ export async function syncContactGroups(
   }
 
   let groupCount = 0;
-  const contactList: unknown[] = contacts.contacts;
-  for (const contact of contactList) {
-    if (!isRecord(contact) || !isRecord(contact.user)) continue;
-    const user = contact.user;
-    const id = user.idstr ?? user.id;
-    const name = user.name ?? user.screen_name;
-    const isGroupConversation = Number(user.type) === 2;
-    if (id == null || name == null || !isGroupConversation) continue;
-    await db.groups.upsertGroup(account.id, String(id), String(name), user, false);
-    groupCount += 1;
-  }
+  try {
+    const contactList: unknown[] = contacts.contacts;
+    for (const contact of contactList) {
+      if (!isRecord(contact) || !isRecord(contact.user)) continue;
+      const user = contact.user;
+      const id = user.idstr ?? user.id;
+      const name = user.name ?? user.screen_name;
+      const isGroupConversation = Number(user.type) === 2;
+      if (id == null || name == null || !isGroupConversation) continue;
+      await db.groups.upsertGroup(account.id, String(id), String(name), user, false);
+      groupCount += 1;
+    }
 
-  const pruned = await db.messages.pruneNonGroupConversations(account.id);
-  log.info({ groupCount, pruned }, 'contact groups synced');
+    const pruned = await db.messages.pruneNonGroupConversations(account.id);
+    log.info({ groupCount, pruned }, 'contact groups synced');
+  } catch (error) {
+    throw new BoundedOperationalError(`contact group persistence failed for ${account.id}`, error);
+  }
 }
 
 export async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<ResolvedGroup[]> {

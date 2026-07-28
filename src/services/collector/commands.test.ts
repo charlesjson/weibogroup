@@ -53,6 +53,28 @@ describe('runCommandQuantum', () => {
     assert.equal(await db.messages.newestMessageId(account.id, 'group-command'), '300');
   });
 
+  test('clamps legacy command payload counts to the upstream limit', async () => {
+    await db.commands.enqueueCommand({
+      accountId: account.id,
+      groupId: 'group-command',
+      kind: 'sync-latest',
+      payloadJson: { count: 100 },
+    });
+    const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
+
+    await runCommandQuantum({
+      db,
+      gateway,
+      account,
+      fidQueue,
+      owner: 'worker#command',
+      log,
+      defaultCount: 20,
+    });
+
+    assert.equal(gateway.requests[0]?.count, 50);
+  });
+
   test('executes fetch-older commands and advances the oldest cursor', async () => {
     await db.messages.upsertMessage({
       accountId: account.id,

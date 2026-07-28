@@ -8,6 +8,7 @@ import { enqueueMissingFidRepairs } from './fid-queue.js';
 import { persistMessagesAtomically } from './messages.js';
 import type { RuntimeAccount, ResolvedGroup } from './types.js';
 import type { AccountSessionGovernor } from './governor.js';
+import { clampQueryMessagesCount } from '../../weibo/urls.js';
 
 export type CommandQuantumResult = 'processed' | 'idle';
 
@@ -15,7 +16,7 @@ function payloadCount(command: CrawlCommandRecord, fallback: number): number {
   const payload = command.payloadJson;
   const raw = payload && typeof payload === 'object' && 'count' in payload ? (payload as { count?: unknown }).count : undefined;
   const count = Math.floor(Number(raw ?? fallback));
-  return Math.max(1, Math.min(Number.isFinite(count) ? count : fallback, 100));
+  return clampQueryMessagesCount(count, fallback);
 }
 
 export interface CommandQuantumContext {

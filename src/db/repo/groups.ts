@@ -1,6 +1,8 @@
 import { and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
+import { boundOperationalErrorText } from '../../utils/error-summary.js';
+import { requireQueryMessagesCount } from '../../weibo/urls.js';
 import {
   accounts,
   crawlSessions,
@@ -8,6 +10,16 @@ import {
   historyJobs,
   messages,
 } from '../schema.js';
+
+const incomingGroupRawIsMeaningfullyDifferent: SQL = sql`
+  (
+    groups.raw_json
+    - ARRAY['lastChangeTime', 'show_message_count', 'position', 'online_status']::text[]
+  ) IS DISTINCT FROM (
+    excluded.raw_json
+    - ARRAY['lastChangeTime', 'show_message_count', 'position', 'online_status']::text[]
+  )
+`;
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import {
@@ -83,9 +95,20 @@ export class GroupsRepo {
         set: {
           name: sql`excluded.name`,
           tracked: sql`CASE WHEN excluded.tracked = 1 THEN 1 ELSE groups.tracked END`,
-          rawJson: sql`coalesce(excluded.raw_json, groups.raw_json)`,
+          rawJson: sql`
+            CASE
+              WHEN excluded.raw_json IS NOT NULL AND ${incomingGroupRawIsMeaningfullyDifferent}
+              THEN excluded.raw_json
+              ELSE groups.raw_json
+            END
+          `,
           updatedAt: nowEpochSql,
         },
+        setWhere: sql`
+          groups.name IS DISTINCT FROM excluded.name
+          OR (excluded.tracked = 1 AND groups.tracked = 0)
+          OR (excluded.raw_json IS NOT NULL AND ${incomingGroupRawIsMeaningfullyDifferent})
+        `,
       })
       .execute();
   }
@@ -535,6 +558,7 @@ export class GroupsRepo {
   }
 
   async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
+    requireQueryMessagesCount(requestCount, 'history job requestCount');
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'manual');
     if (existing) return existing;
 
@@ -569,7 +593,10 @@ export class GroupsRepo {
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill');
     if (existing) return existing;
 
-    const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
+    const requestCount = requireQueryMessagesCount(
+      Math.floor(options.requestCount ?? 20),
+      'backfill requestCount',
+    );
     const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 6), 3600));
     const durationSeconds = Math.max(0, Math.min(Math.floor(options.durationSeconds ?? 0), 604800));
 
@@ -612,7 +639,10 @@ export class GroupsRepo {
     const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'initial-backfill');
     if (existing) return existing;
 
-    const requestCount = Math.max(1, Math.min(Math.floor(options.requestCount ?? 20), 100));
+    const requestCount = requireQueryMessagesCount(
+      Math.floor(options.requestCount ?? 20),
+      'initial backfill requestCount',
+    );
     const requestedPages = Math.max(1, Math.min(Math.floor(options.requestedPages ?? 30), 10_000));
     const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 6), 3600));
     const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
@@ -930,7 +960,8 @@ export class GroupsRepo {
         ...(patch.pagesDone !== undefined ? { pagesDone: patch.pagesDone } : {}),
         completionReason: patch.completionReason ?? (patch.error ? 'error' : null),
         leaseOwner: null, leaseExpiresAt: null,
-        error: patch.error ?? null, finishedAt: nowEpochSql, updatedAt: nowEpochSql,
+        error: patch.error ? boundOperationalErrorText(patch.error) : null,
+        finishedAt: nowEpochSql, updatedAt: nowEpochSql,
       })
       .where(and(
         this.historyJobFenceCondition(id, fence, ['running']),
@@ -953,7 +984,7 @@ export class GroupsRepo {
     const result = await this.db
       .update(historyJobs)
       .set({
-        status: 'failed', error, completionReason: options.completionReason ?? 'error',
+        status: 'failed', error: boundOperationalErrorText(error), completionReason: options.completionReason ?? 'error',
         ...(options.cursorMid !== undefined ? { cursorMid: options.cursorMid } : {}),
         ...(options.fetchedCount !== undefined ? { fetchedCount: options.fetchedCount } : {}),
         ...(options.savedCount !== undefined ? { savedCount: options.savedCount } : {}),

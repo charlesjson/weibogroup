@@ -1,5 +1,6 @@
 import type { Logger } from '../../logger.js';
 import { sleepInterruptibly } from '../../utils/navigation.js';
+import { errorSummaryLogFields, summarizeError } from '../../utils/error-summary.js';
 import type { RuntimeAccount } from './types.js';
 
 export interface AccountSupervisor {
@@ -52,10 +53,7 @@ export function createAccountSupervisor(opts: {
           await runWorker(account, shouldStop);
           return;
         } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          const cause = error instanceof Error ? (error as { cause?: unknown }).cause : undefined;
-          const causeMsg = cause instanceof Error ? cause.message : cause != null ? String(cause) : undefined;
-          log.error({ account: account.id, err: msg, cause: causeMsg }, 'account worker crashed — restarting');
+          log.error({ account: account.id, ...errorSummaryLogFields(summarizeError(error)) }, 'account worker crashed — restarting');
           if (!shouldStop()) await sleepInterruptibly(restartDelayMs, shouldStop);
         }
       }

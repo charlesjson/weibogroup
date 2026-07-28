@@ -8,10 +8,28 @@
  */
 
 export const WEIBO_SOURCE = '209678993';
+export const QUERY_MESSAGES_MAX_COUNT = 50;
+
+export function requireQueryMessagesCount(
+  count: number,
+  label = 'query_messages count',
+): number {
+  if (!Number.isInteger(count) || count < 1 || count > QUERY_MESSAGES_MAX_COUNT) {
+    throw new Error(`${label} must be an integer from 1 to ${QUERY_MESSAGES_MAX_COUNT}, got ${count}`);
+  }
+  return count;
+}
+
+/** Normalize durable state created before the upstream limit was enforced. */
+export function clampQueryMessagesCount(count: number, fallback = 20): number {
+  const finite = Number.isFinite(count) ? Math.floor(count) : fallback;
+  return Math.max(1, Math.min(finite, QUERY_MESSAGES_MAX_COUNT));
+}
 
 // ── IM group-chat API ────────────────────────────────────────────────────────
 
 export function queryMessagesUrl(groupId: string, maxMid: string, count: number): URL {
+  requireQueryMessagesCount(count);
   const url = new URL('https://api.weibo.com/webim/groupchat/query_messages.json');
   url.searchParams.set('convert_emoji', '1');
   url.searchParams.set('query_sender', '1');

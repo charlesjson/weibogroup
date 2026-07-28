@@ -2152,3 +2152,97 @@ REST behavior.
   Spec review confirms all four boundary findings are fixed; its only initial
   follow-up finding was the then-unrecorded deployment verification completed
   above.
+
+---
+
+# Crawler scheduling, verification, and persistence amplification fixes
+
+## Goal
+
+Remove the retry/scanning/write amplification visible in collector production
+logs while making range verification and durable database errors fail closed.
+
+## Background
+
+- Catch-up requeue delays can legitimately reach six hours
+  (`src/services/collector/history.ts:36-55`), but history job
+  clock-skew repair previously treated schedules beyond one hour as invalid.
+- Matcher compensation scanned all eligible messages on the five-second hot
+  path (`src/services/matcher-service.ts:61-116`), and overlapping timer
+  callbacks were not coalesced.
+- Re-polled API pages repeatedly rewrote identical messages, users, and groups
+  (`src/weibo/persist.ts:60-130`, `src/db/repo/messages.ts:134-300`,
+  `src/db/repo/groups.ts:65-95`); signed avatar query parameters and raw response
+  metadata are volatile.
+- `verify-range` accepted counts above the upstream API limit and could report a
+  successful zero-missing result after skipping or interrupting work
+  (`src/tools/verify-range-cookies.ts:41-420`).
+- ORM errors could persist/log full SQL and bound parameters, producing large
+  `history_jobs.error` rows (`src/services/collector/history.ts:720-780`,
+  `src/db/repo/groups.ts:920-980`).
+- Every fallback message poll refreshed contacts
+  (`src/services/collector-service.ts:230-320`), and
+  `idx_messages_search(sender_name, sender_uid)` did not serve actual query
+  shapes (`src/db/schema.ts:180-190`).
+
+## Design decisions
+
+- Keep compensation and message delivery as separate single-flight loops: the
+  former is an integrity net, while the latter remains latency-sensitive.
+- Treat stable relational columns as the message update contract; refresh raw
+  JSON only when such a field changes, while assets continue through their own
+  normalized upserts.
+- Make verification fail closed: only observing a message older than the range
+  start can return success; empty pages, lease/interruption/cursor failures are
+  inconclusive.
+- Sanitize at the operational boundary and cap again at the repository boundary
+  so both logs and durable rows remain bounded if a caller misses wrapping.
+
+## Implementation steps
+
+1. [x] Share one future-schedule grace horizon between history claiming and
+   clock-skew repair, covering the maximum catch-up requeue delay.
+2. [x] Move matcher outbox reconciliation to a configurable low-frequency loop
+   and single-flight both matcher timers.
+3. [x] Deduplicate per-page user upserts and add idempotent update predicates for
+   messages, users, and groups while ignoring volatile avatar signatures.
+4. [x] Enforce the upstream `query_messages` count limit, make inconclusive
+   verification non-zero, support graceful interruption, and atomically write
+   filter-specific results.
+5. [x] Summarize database failures into bounded structured fields and cap
+   durable history-job errors at 2,048 characters.
+6. [x] Refresh contacts every 15 minutes by default with bounded failure retry,
+   document the setting, and drop the unused message-search B-tree in migration
+   `0031`.
+7. [x] Run focused tests, full TypeScript checking, the complete backend suite,
+   `git diff --check`, and independent Standards/Spec review.
+
+## Guardrails
+
+- Preserve original message content/type when Weibo emits recall placeholders.
+- Raw JSON may refresh when stable fields change, but raw-only churn must not
+  create a write.
+- Contact-sync failure must not prevent fallback message polling.
+- Verification must never crawl without the account lease or return success for
+  leased, interrupted, stalled, or lease-lost groups.
+- Do not retain raw ORM causes that may embed SQL, message bodies, or credentials.
+- Do not stage the user's `.dockerignore`, reports, backups, scratchpad, or
+  `verify-range-*.json` files.
+
+## Verification
+
+- [x] `npm run typecheck`
+- [x] `npm test` — 565 passed
+- [x] focused database + matcher regression suite — 107 passed
+- [x] `git diff --check`
+
+## Review result
+
+- Standards review findings around the file-backed plan, fail-closed result
+  typing, duplicated validation/SQL expressions, and matcher shutdown draining
+  were repaired.
+- Spec review findings around legacy counts, repeated recall placeholders,
+  premature empty pages, bounded user/asset/group errors, contact retry timing,
+  volatile group metadata, avatar/raw consistency, and timer overflow were
+  repaired with regression coverage.
+- Final Spec review reports no unresolved gap against the six requested fixes.

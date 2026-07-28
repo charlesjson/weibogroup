@@ -4,6 +4,7 @@ import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
 import type { HistoryJobRecord } from '../../db/types.js';
 import { apiErrorSchema, openObjectSchema } from './v1-schemas.js';
+import { QUERY_MESSAGES_MAX_COUNT } from '../../weibo/urls.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
@@ -73,7 +74,7 @@ export function registerHistoryRoutes(
         properties: {
           accountId: { type: 'string', minLength: 1 },
           groupId: { type: 'string', minLength: 1 },
-          count: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+          count: { type: 'integer', minimum: 1, maximum: QUERY_MESSAGES_MAX_COUNT, default: 20 },
           pages: { type: 'integer', minimum: 1, maximum: 5, default: 1 },
         },
       },
@@ -95,7 +96,7 @@ export function registerHistoryRoutes(
         properties: {
           accountId: { type: 'string', minLength: 1 },
           groupId: { type: 'string', minLength: 1 },
-          count: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+          count: { type: 'integer', minimum: 1, maximum: QUERY_MESSAGES_MAX_COUNT, default: 20 },
           intervalSeconds: { type: 'integer', minimum: 1, maximum: 3600, default: 6 },
           durationMinutes: { type: 'integer', minimum: 0, maximum: 10080, default: 0 },
         },

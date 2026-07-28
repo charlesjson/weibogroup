@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
-import { acquireHistoryCrawlerAccountLease } from './history-crawl-core.js';
+import { acquireHistoryCrawlerAccountLease, historyCrawlerPageSize } from './history-crawl-core.js';
+
+test('history crawler rejects page sizes above the upstream limit', () => {
+  assert.equal(historyCrawlerPageSize('simple', 100, 20), 20);
+  assert.equal(historyCrawlerPageSize('full', 50, 20), 50);
+  assert.throws(() => historyCrawlerPageSize('full', 51, 20), /page-size must be an integer from 1 to 50/);
+});
 
 describe('history crawler account lease', () => {
   let db: ChatDatabase;

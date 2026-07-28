@@ -150,6 +150,7 @@ databaseUrl: postgres://postgres:postgres@localhost:5432/weibogroup
 captureDir: captures
 
 pollIntervalMs: 15000              # fallback poll interval
+contactSyncIntervalMs: 900000      # refresh contact/group list every 15 minutes
 realtimeEnabled: true               # Bayeux long-poll push
 realtimeConnectTimeoutMs: 30000     # minimum Bayeux request timeout
 historyScrollPages: 300             # initial-backfill job page budget per group
@@ -203,8 +204,9 @@ from the admin UI and enable group tracking there; `accounts` and
 |-------|---------|-------|
 | `databaseUrl` | `postgres://postgres:postgres@localhost:5432/weibogroup` | Also `WEIBO_CHAT_DB_URL` env |
 | `historyScrollPages` | 30 | Page budget for the first `initial-backfill` job queued for a group |
-| `queryCount` | 20 | Messages per page |
+| `queryCount` | 20 | Messages per page (1–50, upstream limit) |
 | `pollIntervalMs` | 15000 | Fallback poll when realtime is unavailable |
+| `contactSyncIntervalMs` | 900000 | Contact/group list refresh interval; message fallback polls reuse the DB list |
 | `realtimeEnabled` | true | Bayeux long-poll push |
 | `realtimeConnectTimeoutMs` | 30000 | Minimum Bayeux request timeout. Runtime waits at least the server advice timeout plus a 5s grace period. |
 | `governorMode` | `enforce` | `observe` records governor decisions without delaying requests; `enforce` applies token bucket and breaker decisions |

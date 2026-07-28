@@ -14,6 +14,12 @@ import { persistMessagesAtomically, publishLatestUpdate, type IngestSource } fro
 import type { ResolvedGroup, RuntimeAccount } from './types.js';
 import type { HistoryJobFence } from '../../db/repo/groups.js';
 import { isRecord } from '../../utils/helpers.js';
+import {
+  errorSummaryLogFields,
+  formatErrorSummary,
+  summarizeError,
+} from '../../utils/error-summary.js';
+import { clampQueryMessagesCount } from '../../weibo/urls.js';
 
 /** How long one claimed page may take before another worker may reclaim the job. */
 const HISTORY_JOB_LEASE_SECONDS = Number(process.env.HISTORY_JOB_LEASE_SEC || 120);
@@ -31,9 +37,23 @@ const DEFAULT_PROFILE_SYNC_INTERVAL_SECONDS = 24 * 60 * 60;
 const PROFILE_SYNC_BATCH_DELAY_SECONDS = Number(process.env.PROFILE_SYNC_BATCH_DELAY_SEC || 3);
 
 /** Longest a starved open gap waits before the reconciler requeues it again. */
-const GAP_REQUEUE_MAX_DELAY_SECONDS = 6 * 60 * 60;
+export const GAP_REQUEUE_MAX_DELAY_SECONDS = 6 * 60 * 60;
 /** First requeue delay for a freshly-terminated catch-up; doubles per prior terminal job. */
 const GAP_REQUEUE_BASE_DELAY_SECONDS = 30;
+
+/**
+ * Legitimate history schedules may sit several hours in the future. Clock-skew
+ * repair and due-job claiming must share a horizon larger than every legitimate
+ * delay, otherwise the reconciler's exponential backoff is mistaken for a bad
+ * host clock and collapsed back to "run now".
+ */
+export function historyFutureScheduleGraceSeconds(): number {
+  return Math.max(
+    3600,
+    GAP_REQUEUE_MAX_DELAY_SECONDS + 60,
+    SESSION_FAILURE_COOLDOWN_SECONDS + 3600,
+  );
+}
 
 /** Phases of a resumable profile-sync job (defect 4: bounded, cancelable quanta). */
 export type ProfileSyncPhase = 'members' | 'scrape';
@@ -179,7 +199,11 @@ export async function sweepClockSkewedJobs(
   accountId: string,
   now?: number,
 ): Promise<HistoryJobRecord[]> {
-  const repaired = await db.groups.reconcileClockSkewedHistoryJobs(accountId, now);
+  const repaired = await db.groups.reconcileClockSkewedHistoryJobs(
+    accountId,
+    now,
+    historyFutureScheduleGraceSeconds(),
+  );
   for (const job of repaired) {
     await publishHistoryJobUpdate(publisher, job);
   }
@@ -312,7 +336,7 @@ function catchupDelaySeconds(range: readonly [number, number] | undefined): numb
 export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<HistoryQuantumResult> {
   const { db, gateway, publisher, account, fidQueue, owner } = ctx;
   const acquisitionPaused = ctx.governor?.shouldPauseBackgroundWork() ?? false;
-  const futureReclaimGraceSeconds = Math.max(3600, SESSION_FAILURE_COOLDOWN_SECONDS + 3600);
+  const futureReclaimGraceSeconds = historyFutureScheduleGraceSeconds();
   const job = await db.groups.claimDueHistoryJob(
     account.id,
     owner,
@@ -421,7 +445,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         throw new Error('profile-sync handler returned neither done nor resumable progress');
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const summary = summarizeError(error);
+      const errorText = formatErrorSummary('profile-sync failed', summary);
       if (isSessionFailure(error)) {
         const cooldownSeconds = Math.max(
           1,
@@ -439,10 +464,10 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       }
       const attempts = job.attempts + 1;
       if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
-        const failed = await db.groups.failHistoryJob(job.id, message, { attempts }, fence);
+        const failed = await db.groups.failHistoryJob(job.id, errorText, { attempts }, fence);
         if (failed) await publishHistoryJobUpdate(publisher, failed);
         await requeuePeriodic();
-        jobLog.warn({ attempts }, 'profile-sync job failed permanently; next periodic sync queued');
+        jobLog.warn({ ...errorSummaryLogFields(summary), attempts }, 'profile-sync job failed permanently; next periodic sync queued');
       } else {
         await db.groups.releaseHistoryJob(job.id, fence, {
           nextRunAt: 0,
@@ -608,7 +633,10 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
   }
 
   try {
-    const page = await fetchHistoryPage(gateway, group.id, cursor, job.requestCount);
+    // Jobs created before the upstream count limit was enforced may still carry
+    // 51–100. Clamp durable legacy state instead of creating a retry loop.
+    const requestCount = clampQueryMessagesCount(job.requestCount);
+    const page = await fetchHistoryPage(gateway, group.id, cursor, requestCount);
     const messages = page.messages;
     if (!messages.length) {
       // Empty upstream page. For a catch-up short of its target this is a stall,
@@ -718,10 +746,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     const updated = await db.groups.getHistoryJob(job.id);
     if (updated) await publishHistoryJobUpdate(publisher, updated);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const cause = (error instanceof Error ? (error as { cause?: unknown }).cause : undefined);
-    const causeMsg = cause instanceof Error ? cause.message : (cause != null ? String(cause) : undefined);
-    const errorText = causeMsg ? `${message} | cause: ${causeMsg}` : message;
+    const summary = summarizeError(error);
+    const errorText = formatErrorSummary('history page failed', summary);
     if (isSessionFailure(error)) {
       const cooldownSeconds = Math.max(
         1,
@@ -729,7 +755,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
           ? Math.ceil(ctx.governor.sessionFailureDelayMs(SESSION_FAILURE_COOLDOWN_SECONDS * 1000) / 1000)
           : SESSION_FAILURE_COOLDOWN_SECONDS,
       );
-      jobLog.warn({ err: message, code: error.code, cooldownSeconds }, 'history job paused for account session failure');
+      jobLog.warn({ ...errorSummaryLogFields(summary), code: error.code, cooldownSeconds }, 'history job paused for account session failure');
       await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,
         nextRunDelaySeconds: cooldownSeconds,
@@ -741,12 +767,12 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     const attempts = job.attempts + 1;
 
     if (attempts >= HISTORY_JOB_MAX_ATTEMPTS) {
-      jobLog.warn({ err: message, cause: causeMsg, attempts }, 'history job failed permanently');
+      jobLog.warn({ ...errorSummaryLogFields(summary), attempts }, 'history job failed permanently');
       const failed = await db.groups.failHistoryJob(job.id, errorText, { attempts }, fence);
       if (failed) await publishHistoryJobUpdate(publisher, failed);
     } else {
       const delaySeconds = historyJobRetryDelaySeconds(attempts);
-      jobLog.warn({ err: message, cause: causeMsg, attempts, retryInSeconds: delaySeconds }, 'history job page failed; will retry');
+      jobLog.warn({ ...errorSummaryLogFields(summary), attempts, retryInSeconds: delaySeconds }, 'history job page failed; will retry');
       await db.groups.releaseHistoryJob(job.id, fence, {
         nextRunAt: 0,
         nextRunDelaySeconds: delaySeconds,

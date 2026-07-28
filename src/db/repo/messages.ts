@@ -128,6 +128,24 @@ const existingContentIsPreservable: SQL = sql`
   AND coalesce(${messages.content}, '') NOT LIKE ${RECALL_PLACEHOLDER_PATTERN}
 `;
 
+const incomingPreservesExistingContent: SQL = sql`
+  ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+`;
+
+const incomingAvatarIsMeaningfullyDifferent: SQL = sql`
+  excluded.avatar_url IS NOT NULL
+  AND (
+    users.avatar_url IS NULL
+    OR split_part(users.avatar_url, '?', 1) <> split_part(excluded.avatar_url, '?', 1)
+  )
+`;
+
+const incomingUserRawIsMeaningfullyDifferent: SQL = sql`
+  (users.raw_json - ARRAY['profile_image_url', 'avatar_large', 'avatar_hd']::text[])
+  IS DISTINCT FROM
+  (excluded.raw_json - ARRAY['profile_image_url', 'avatar_large', 'avatar_hd']::text[])
+`;
+
 export class MessagesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
@@ -148,10 +166,32 @@ export class MessagesRepo {
         set: {
           screenName: sql`coalesce(excluded.screen_name, users.screen_name)`,
           profileUrl: sql`coalesce(excluded.profile_url, users.profile_url)`,
-          avatarUrl: sql`coalesce(excluded.avatar_url, users.avatar_url)`,
-          rawJson: sql`excluded.raw_json`,
+          // Signed Sina image URLs rotate query parameters frequently. Preserve
+          // the existing URL when the stable origin/path is unchanged so a page
+          // re-poll does not rewrite the same user for every message.
+          avatarUrl: sql`
+            CASE
+              WHEN excluded.avatar_url IS NULL THEN users.avatar_url
+              WHEN ${incomingAvatarIsMeaningfullyDifferent} THEN excluded.avatar_url
+              ELSE users.avatar_url
+            END
+          `,
+          rawJson: sql`
+            CASE
+              WHEN ${incomingAvatarIsMeaningfullyDifferent}
+                OR ${incomingUserRawIsMeaningfullyDifferent}
+              THEN excluded.raw_json
+              ELSE users.raw_json
+            END
+          `,
           updatedAt: nowEpochSql,
         },
+        setWhere: sql`
+          (excluded.screen_name IS NOT NULL AND users.screen_name IS DISTINCT FROM excluded.screen_name)
+          OR (excluded.profile_url IS NOT NULL AND users.profile_url IS DISTINCT FROM excluded.profile_url)
+          OR ${incomingAvatarIsMeaningfullyDifferent}
+          OR ${incomingUserRawIsMeaningfullyDifferent}
+        `,
       })
       .execute();
   }
@@ -192,28 +232,28 @@ export class MessagesRepo {
           senderName: sql`excluded.sender_name`,
           content: sql`
             CASE
-              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+              WHEN ${incomingPreservesExistingContent}
               THEN ${messages.content}
               ELSE excluded.content
             END
           `,
           messageType: sql`
             CASE
-              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+              WHEN ${incomingPreservesExistingContent}
               THEN ${messages.messageType}
               ELSE excluded.message_type
             END
           `,
           subType: sql`
             CASE
-              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+              WHEN ${incomingPreservesExistingContent}
               THEN ${messages.subType}
               ELSE excluded.sub_type
             END
           `,
           mediaType: sql`
             CASE
-              WHEN ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
+              WHEN ${incomingPreservesExistingContent}
               THEN ${messages.mediaType}
               ELSE excluded.media_type
             END
@@ -234,7 +274,7 @@ export class MessagesRepo {
           rawJson: sql`excluded.raw_json`,
           embeddingRevision: sql`
             CASE
-              WHEN NOT (${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable})
+              WHEN NOT (${incomingPreservesExistingContent})
                 AND coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
               THEN ${messages.embeddingRevision} + 1
               ELSE ${messages.embeddingRevision}
@@ -246,14 +286,28 @@ export class MessagesRepo {
           coalesce(${messages.messageTime}::text, '__null__') <> coalesce(excluded.message_time::text, '__null__')
           OR coalesce(${messages.senderUid}::text, '__null__') <> coalesce(excluded.sender_uid::text, '__null__')
           OR coalesce(${messages.senderName}::text, '__null__') <> coalesce(excluded.sender_name::text, '__null__')
-          OR coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
-          OR coalesce(${messages.messageType}::text, '__null__') <> coalesce(excluded.message_type::text, '__null__')
-          OR coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
-          OR coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
+          OR (
+            NOT (${incomingPreservesExistingContent})
+            AND coalesce(${messages.content}::text, '__null__') <> coalesce(excluded.content::text, '__null__')
+          )
+          OR (
+            NOT (${incomingPreservesExistingContent})
+            AND coalesce(${messages.messageType}::text, '__null__') <> coalesce(excluded.message_type::text, '__null__')
+          )
+          OR (
+            NOT (${incomingPreservesExistingContent})
+            AND coalesce(${messages.subType}::text, '__null__') <> coalesce(excluded.sub_type::text, '__null__')
+          )
+          OR (
+            NOT (${incomingPreservesExistingContent})
+            AND coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
+          )
           OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
           OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
           OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
-          OR coalesce(${messages.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+          -- raw_json contains volatile sender/profile metadata. It is refreshed
+          -- whenever a stable message field changes, but raw-only differences do
+          -- not make an otherwise identical API page a database update.
           OR (${incomingIsRecallPlaceholder} AND ${messages.isRecalled} = 0)
           OR excluded.alert_eligible > ${messages.alertEligible}
         `,

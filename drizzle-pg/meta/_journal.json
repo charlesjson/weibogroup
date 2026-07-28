@@ -218,6 +218,13 @@
       "when": 1790301800000,
       "tag": "0030_semantic_search",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1790301900000,
+      "tag": "0031_drop_unused_message_search",
+      "breakpoints": true
     }
   ]
 }

@@ -6,6 +6,43 @@ import { performance } from 'node:perf_hooks';
 import { databaseLogTarget } from '../utils/connection-string.js';
 
 const CACHE_TTL_MS = 10_000;
+const MATCHER_TICK_INTERVAL_MS = 5_000;
+const DEFAULT_MATCHER_RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
+const MAX_TIMER_INTERVAL_MS = 2_147_483_647;
+
+export function matcherReconcileIntervalMs(raw: string | undefined): number {
+  const parsed = raw == null || raw.trim() === '' ? DEFAULT_MATCHER_RECONCILE_INTERVAL_MS : Number(raw);
+  return Number.isFinite(parsed)
+    ? Math.min(MAX_TIMER_INTERVAL_MS, Math.max(60_000, Math.floor(parsed)))
+    : DEFAULT_MATCHER_RECONCILE_INTERVAL_MS;
+}
+
+const MATCHER_RECONCILE_INTERVAL_MS = matcherReconcileIntervalMs(process.env.MATCHER_RECONCILE_INTERVAL_MS);
+
+export interface SingleFlight<T> {
+  (): Promise<T>;
+  /** Wait for the current flight to settle; used to drain cleanly on shutdown. */
+  waitForIdle(): Promise<void>;
+}
+
+/** Coalesce overlapping timer callbacks onto one promise, then reopen after settlement. */
+export function createSingleFlight<T>(task: () => Promise<T>): SingleFlight<T> {
+  let inFlight: Promise<T> | undefined;
+  const run = (() => {
+    if (inFlight) return inFlight;
+    const current = task();
+    const guarded = current.finally(() => {
+      if (inFlight === guarded) inFlight = undefined;
+    });
+    inFlight = guarded;
+    return guarded;
+  }) as SingleFlight<T>;
+  run.waitForIdle = async () => {
+    const current = inFlight;
+    if (current) await current.then(() => undefined, () => undefined);
+  };
+  return run;
+}
 
 export function isRuleCacheExpired(lastRefreshedAt: number, now: number, ttlMs = CACHE_TTL_MS): boolean {
   return lastRefreshedAt === 0 || now < lastRefreshedAt || now - lastRefreshedAt >= ttlMs;
@@ -38,7 +75,7 @@ export async function startMatcher(): Promise<void> {
   }
 
   async function runOnce(): Promise<void> {
-    await Promise.all([refreshRuleCache(), backfillOutbox()]);
+    await refreshRuleCache();
     const events = await db.alerts.claimPendingAlertEvents(100);
     if (events.length === 0) return;
     log.info({ count: events.length }, 'matcher claimed alert_events');
@@ -73,22 +110,30 @@ export async function startMatcher(): Promise<void> {
     }
   }
 
-  const loop = setInterval(() => {
-    runOnce().catch((error: unknown) => {
-      log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher loop failed');
-    });
-  }, 5000);
-
-  const reconcileLoop = setInterval(() => {
-    Promise.all([
+  const runTick = createSingleFlight(runOnce);
+  const runReconcile = createSingleFlight(async () => {
+    await Promise.all([
       backfillOutbox(),
       db.activity.pruneOlderThan(Math.floor(Date.now() / 1000) - 90 * 24 * 60 * 60),
-    ]).catch((error: unknown) => {
+    ]);
+  });
+
+  // The outbox write now shares the message transaction. This reconciliation is
+  // a low-frequency integrity net, not part of the 5-second delivery hot path.
+  await runReconcile();
+  await runTick();
+
+  const loop = setInterval(() => {
+    runTick().catch((error: unknown) => {
+      log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher loop failed');
+    });
+  }, MATCHER_TICK_INTERVAL_MS);
+
+  const reconcileLoop = setInterval(() => {
+    runReconcile().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher reconcile loop failed');
     });
-  }, 30_000);
-
-  await runOnce();
+  }, MATCHER_RECONCILE_INTERVAL_MS);
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -96,6 +141,7 @@ export async function startMatcher(): Promise<void> {
     clearInterval(loop);
     clearInterval(reconcileLoop);
     log.info({ signal }, 'matcher shutting down');
+    await Promise.all([runTick.waitForIdle(), runReconcile.waitForIdle()]);
     await db.close();
     process.exit(0);
   }

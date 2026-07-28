@@ -16,6 +16,7 @@ import { gotoWithRetry, sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { persistMessagesAtomically } from '../services/collector/messages.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
+import { requireQueryMessagesCount } from '../weibo/urls.js';
 
 export type HistoryCrawlerMode = 'simple' | 'full';
 
@@ -42,6 +43,18 @@ interface Options {
   restMaxMs: number;
   dryRun: boolean;
   headed: boolean;
+}
+
+export function historyCrawlerPageSize(
+  mode: HistoryCrawlerMode,
+  requestedPageSize: number,
+  configuredPageSize: number,
+): number {
+  if (mode === 'simple') return SIMPLE_PAGE_SIZE;
+  return requireQueryMessagesCount(
+    requestedPageSize > 0 ? requestedPageSize : configuredPageSize,
+    'page-size',
+  );
 }
 
 interface Target {
@@ -285,9 +298,7 @@ export async function runHistoryCrawler(mode: HistoryCrawlerMode, argv = process
   const shouldStop = { value: false };
 
   if (opts.headed) config.headless = false;
-  const pageSize = mode === 'simple'
-    ? SIMPLE_PAGE_SIZE
-    : (opts.pageSize > 0 ? opts.pageSize : config.queryCount);
+  const pageSize = historyCrawlerPageSize(mode, opts.pageSize, config.queryCount);
 
   const databaseUrl = resolveDatabaseUrl(config.databaseUrl);
   log.info({ databaseUrl: databaseLogTarget(databaseUrl) }, 'connecting');

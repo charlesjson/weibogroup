@@ -9,11 +9,20 @@ import { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { persistBatch } from './persist.js';
 import type { WeiboMessage } from '../weibo/api.js';
+import { BoundedOperationalError } from '../utils/error-summary.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 async function makeDb(): Promise<ChatDatabase> {
   return createTestDatabase();
+}
+
+function rawPool(db: ChatDatabase): {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+} {
+  return (db as unknown as {
+    pool: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
+  }).pool;
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
@@ -85,6 +94,128 @@ describe('persistBatch', () => {
     await db.close();
   });
 
+  test('volatile raw message metadata does not turn an unchanged message into a saved update', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const firstUser = {
+      id: 'u1', screen_name: 'Alice', followers_count: 1,
+      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
+    };
+    const secondUser = {
+      ...firstUser,
+      followers_count: 2,
+      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=2&ssig=new',
+    };
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: firstUser })]);
+    const second = await persistBatch(
+      db,
+      'acc1',
+      'g1',
+      [rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: secondUser })],
+    );
+
+    assert.equal(second.saved, 0);
+    await db.close();
+  });
+
+  test('volatile user profile signatures do not rewrite an otherwise unchanged user row', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const firstUser = {
+      id: 'u1', screen_name: 'Alice', followers_count: 1,
+      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=1&ssig=old',
+    };
+    const secondUser = {
+      ...firstUser,
+      profile_image_url: 'https://tvax.example/avatar.jpg?Expires=2&ssig=new',
+    };
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: firstUser })]);
+    await rawPool(db).query("UPDATE users SET updated_at = 123 WHERE account_id = 'acc1' AND uid = 'u1'");
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'same', { from_user: secondUser })]);
+    const result = await rawPool(db).query("SELECT updated_at FROM users WHERE account_id = 'acc1' AND uid = 'u1'");
+
+    assert.equal(Number(result.rows[0]?.updated_at), 123);
+    await db.close();
+  });
+
+  test('a real avatar path change refreshes both the relational URL and user raw JSON', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const firstUrl = 'https://tvax.example/old-avatar.jpg?Expires=1&ssig=old';
+    const secondUrl = 'https://tvax.example/new-avatar.jpg?Expires=2&ssig=new';
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'same', {
+      from_user: { id: 'u1', screen_name: 'Alice', profile_image_url: firstUrl },
+    })]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'same', {
+      from_user: { id: 'u1', screen_name: 'Alice', profile_image_url: secondUrl },
+    })]);
+    const result = await rawPool(db).query(
+      "SELECT avatar_url, raw_json FROM users WHERE account_id = 'acc1' AND uid = 'u1'",
+    );
+
+    assert.equal(result.rows[0]?.avatar_url, secondUrl);
+    assert.equal((result.rows[0]?.raw_json as Record<string, unknown>)?.profile_image_url, secondUrl);
+    await db.close();
+  });
+
+  test('deduplicates sender upserts within one API page', async () => {
+    let userUpserts = 0;
+    const db = {
+      messages: {
+        async upsertUser() { userUpserts += 1; },
+        async upsertMessage() { return { changed: false, inserted: false }; },
+        async upsertAsset() {},
+      },
+    };
+
+    await persistBatch(db as never, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'one'),
+      rawMsg('2', 1001, 'u1', 'Alice', 'two'),
+      rawMsg('3', 1002, 'u1', 'Alice', 'three'),
+    ]);
+
+    assert.equal(userUpserts, 1);
+  });
+
+  test('bounds database errors from user and asset writes', async () => {
+    const rawDatabaseError = new Error('Failed query: insert into users ...\nparams: private-message-body');
+    const userDb = {
+      messages: {
+        async upsertUser() { throw rawDatabaseError; },
+        async upsertMessage() { return { changed: false, inserted: false }; },
+        async upsertAsset() {},
+      },
+    };
+    await assert.rejects(
+      () => persistBatch(userDb as never, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'hello')]),
+      (error: unknown) => error instanceof BoundedOperationalError
+        && /upsertUser failed/.test(error.message)
+        && !/private-message-body|insert into users/.test(error.message),
+    );
+
+    const assetDb = {
+      messages: {
+        async upsertUser() {},
+        async upsertMessage() { return { changed: true, inserted: true }; },
+        async upsertAsset() { throw new Error('Failed query: insert asset\nparams: private-asset'); },
+      },
+    };
+    await assert.rejects(
+      () => persistBatch(assetDb as never, 'acc1', 'g1', [
+        rawMsg('1', 1000, 'u1', 'Alice', 'https://example.com/asset.jpg'),
+      ]),
+      (error: unknown) => error instanceof BoundedOperationalError
+        && /upsertAsset failed/.test(error.message)
+        && !/private-asset|insert asset/.test(error.message),
+    );
+  });
+
   test('upsert updates existing message content', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -128,6 +259,49 @@ describe('persistBatch', () => {
     assert.equal(msgs[0].senderUid, 'u99');
     assert.equal(msgs[0].senderName, 'Charlie');
 
+    await db.close();
+  });
+});
+
+describe('group persistence idempotency', () => {
+  test('re-syncing an unchanged contact group does not rewrite its row', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await db.groups.upsertGroup('acc1', 'g1', 'Group', { id: 'g1', type: 2 }, false);
+    await rawPool(db).query("UPDATE groups SET updated_at = 123 WHERE account_id = 'acc1' AND group_id = 'g1'");
+
+    await db.groups.upsertGroup('acc1', 'g1', 'Group', { id: 'g1', type: 2 }, false);
+    const result = await rawPool(db).query("SELECT updated_at FROM groups WHERE account_id = 'acc1' AND group_id = 'g1'");
+
+    assert.equal(Number(result.rows[0]?.updated_at), 123);
+    await db.close();
+  });
+
+  test('volatile contact counters do not rewrite a group but meaningful metadata still does', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await db.groups.upsertGroup('acc1', 'g1', 'Group', {
+      id: 'g1', type: 2, member_count: 10, lastChangeTime: 1, online_status: 0, position: 0,
+    }, false);
+    await rawPool(db).query("UPDATE groups SET updated_at = 123 WHERE account_id = 'acc1' AND group_id = 'g1'");
+
+    await db.groups.upsertGroup('acc1', 'g1', 'Group', {
+      id: 'g1', type: 2, member_count: 10, lastChangeTime: 2, online_status: 1, position: 5,
+    }, false);
+    let result = await rawPool(db).query(
+      "SELECT updated_at, raw_json FROM groups WHERE account_id = 'acc1' AND group_id = 'g1'",
+    );
+    assert.equal(Number(result.rows[0]?.updated_at), 123);
+    assert.equal((result.rows[0]?.raw_json as Record<string, unknown>)?.lastChangeTime, 1);
+
+    await db.groups.upsertGroup('acc1', 'g1', 'Group', {
+      id: 'g1', type: 2, member_count: 11, lastChangeTime: 3, online_status: 1, position: 5,
+    }, false);
+    result = await rawPool(db).query(
+      "SELECT updated_at, raw_json FROM groups WHERE account_id = 'acc1' AND group_id = 'g1'",
+    );
+    assert.notEqual(Number(result.rows[0]?.updated_at), 123);
+    assert.equal((result.rows[0]?.raw_json as Record<string, unknown>)?.member_count, 11);
     await db.close();
   });
 });

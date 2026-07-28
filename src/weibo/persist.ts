@@ -15,6 +15,7 @@ import { normalizeMessage, type NormalizedMessage } from './normalizer.js';
 import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
+import { BoundedOperationalError } from '../utils/error-summary.js';
 
 const log = rootLogger.child({ module: 'persist' });
 
@@ -38,6 +39,14 @@ export interface PersistBatchResult {
 export interface IngestPolicy {
   source: string;
   alertEligible: boolean;
+}
+
+async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>): Promise<T> {
+  try {
+    return await write();
+  } catch (error) {
+    throw new BoundedOperationalError(context, error);
+  }
 }
 
 /**
@@ -65,6 +74,9 @@ export async function persistBatch(
   let oldestMid: string | undefined;
   let lastMessageTime: number | undefined;
 
+  const normalizedMessages: NormalizedMessage[] = [];
+  const usersByUid = new Map<string, NonNullable<NormalizedMessage['user']>>();
+
   for (const raw of rawMessages) {
     // A single malformed message (missing id, unexpected shape) must not abort
     // the whole page — that would stall the cursor and wedge the crawler into
@@ -80,24 +92,37 @@ export async function persistBatch(
       continue;
     }
 
-    if (normalized.user) await db.messages.upsertUser(normalized.user);
+    normalizedMessages.push(normalized);
+    if (normalized.user) usersByUid.set(normalized.user.uid, normalized.user);
+  }
+
+  // A latest/history page commonly contains many messages from the same sender.
+  // Upsert each sender once per page instead of issuing one user write per message.
+  for (const user of usersByUid.values()) {
+    await boundedDatabaseWrite(
+      `persistBatch upsertUser failed for ${accountId}/${user.uid}`,
+      () => db.messages.upsertUser(user),
+    );
+  }
+
+  for (const normalized of normalizedMessages) {
     normalized.message.source = ingest.source;
     normalized.message.alertEligible = ingest.alertEligible;
-    let write: { changed: boolean; inserted: boolean };
-    try {
-      write = await db.messages.upsertMessage(normalized.message);
-    } catch (error) {
-      throw new Error(
-        `persistBatch: upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      );
-    }
+    const write = await boundedDatabaseWrite(
+      `persistBatch upsertMessage failed for ${accountId}/${groupId}/${normalized.message.messageId}`,
+      () => db.messages.upsertMessage(normalized.message),
+    );
     if (write.changed) {
       saved += 1;
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);
     }
 
-    for (const asset of normalized.assets) await db.messages.upsertAsset(asset);
+    for (const asset of normalized.assets) {
+      await boundedDatabaseWrite(
+        `persistBatch upsertAsset failed for ${accountId}/${groupId}/${normalized.message.messageId}/${asset.assetType}`,
+        () => db.messages.upsertAsset(asset),
+      );
+    }
 
     const mid = normalized.message.messageId;
     if (!newestMid || compareMessageId(mid, newestMid) > 0) newestMid = mid;

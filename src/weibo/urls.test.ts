@@ -5,6 +5,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  QUERY_MESSAGES_MAX_COUNT,
   WEIBO_SOURCE,
   queryMessagesUrl,
   queryContactsUrl,
@@ -52,6 +53,13 @@ describe('queryMessagesUrl', () => {
     const url = queryMessagesUrl('g1', '0', 30);
     assert.equal(getParams(url).max_mid, '0');
     assert.equal(getParams(url).count, '30');
+  });
+
+  test('rejects counts outside the upstream query_messages limit', () => {
+    assert.equal(QUERY_MESSAGES_MAX_COUNT, 50);
+    assert.throws(() => queryMessagesUrl('g1', '0', 0), /count must be an integer from 1 to 50/);
+    assert.throws(() => queryMessagesUrl('g1', '0', 51), /count must be an integer from 1 to 50/);
+    assert.throws(() => queryMessagesUrl('g1', '0', 1.5), /count must be an integer from 1 to 50/);
   });
 });
 

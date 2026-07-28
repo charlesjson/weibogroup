@@ -4,6 +4,7 @@ import { WeiboApiError } from '../weibo/api.js';
 import {
   acquireVerificationLease, boundaryFileSlug, isTransientQueryError,
   queryPageWithRetry, selectVerificationStartCursor,
+  verificationExitCode, verificationOutputFilename, verificationPageSize,
   type VerificationCursorQuery, type VerificationLeaseDb,
 } from './verify-range-cookies.js';
 
@@ -156,5 +157,36 @@ describe('verify-range-cookies', () => {
     assert.equal(boundaryFileSlug('2026-06-15'), '2026-06-15');
     assert.equal(boundaryFileSlug('2026-06-15 12:00'), '2026-06-15T1200');
     assert.equal(boundaryFileSlug('2026-06-15T13:00:59'), '2026-06-15T130059');
+  });
+
+  test('caps verification pages at the upstream query_messages limit', () => {
+    assert.equal(verificationPageSize(undefined), 50);
+    assert.equal(verificationPageSize('20'), 20);
+    assert.equal(verificationPageSize('50'), 50);
+    assert.throws(() => verificationPageSize('51'), /page-size must be an integer from 1 to 50/);
+    assert.throws(() => verificationPageSize('abc'), /page-size must be an integer from 1 to 50/);
+  });
+
+  test('treats skipped or interrupted verification as inconclusive instead of missing=0 success', () => {
+    assert.equal(verificationExitCode([]), 3);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'range-start' }]), 0);
+    assert.equal(verificationExitCode([{ missingCount: 2, stoppedReason: 'range-start' }]), 2);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'account-leased' }]), 3);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'lease-lost' }]), 3);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'cursor-stalled' }]), 3);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'interrupted' }]), 3);
+    assert.equal(verificationExitCode([{ missingCount: 0, stoppedReason: 'source-exhausted' }]), 3);
+    assert.equal(verificationExitCode([{ missingCount: Number.NaN, stoppedReason: 'range-start' }]), 3);
+  });
+
+  test('filtered verification outputs do not overwrite the unfiltered range result', () => {
+    assert.equal(
+      verificationOutputFilename('2026-07-01', '2026-07-02'),
+      'verify-range-2026-07-01-2026-07-02.json',
+    );
+    assert.equal(
+      verificationOutputFilename('2026-07-01', '2026-07-02', 'acc/1', '群 A'),
+      'verify-range-2026-07-01-2026-07-02-account-acc_1-group-群_A.json',
+    );
   });
 });

@@ -191,7 +191,19 @@ describe('listMessages', () => {
       rawJson: { content: '[doge][doge]', type: 1 },
     });
 
-    await db.messages.upsertMessage({
+    const firstRecall = await db.messages.upsertMessage({
+      accountId: 'acc1',
+      groupId: 'g1',
+      messageId: '1',
+      messageTime: 1000,
+      content: '你撤回了一条消息',
+      messageType: 344,
+      subType: 101,
+      recallStatus: 0,
+      mediaType: 0,
+      rawJson: { content: '你撤回了一条消息', template: '你撤回了一条消息', type: 344, sub_type: 101, recall_status: 0 },
+    });
+    const repeatedRecall = await db.messages.upsertMessage({
       accountId: 'acc1',
       groupId: 'g1',
       messageId: '1',
@@ -205,6 +217,8 @@ describe('listMessages', () => {
     });
 
     const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(firstRecall.changed, true);
+    assert.equal(repeatedRecall.changed, false, 'an identical recall placeholder must not rewrite the preserved row');
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, '[doge][doge]');
     assert.equal(msgs[0].isRecalled, 1);
@@ -526,6 +540,38 @@ describe('history jobs', () => {
     assert.ok(done);
     assert.equal(done.status, 'failed');
     assert.equal(done.error, 'network error');
+    await db.close();
+  });
+
+  test('history job failures bound durable error text', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const job = await db.groups.enqueueHistoryJob('acc1', 'g1', 20);
+    const claimed = await db.groups.claimDueHistoryJob('acc1', 'w1');
+    assert.ok(claimed);
+
+    const done = await db.groups.failHistoryJob(
+      job.id,
+      `database failure ${'x'.repeat(10_000)}`,
+      {},
+      fence('w1', claimed.claimGeneration),
+    );
+
+    assert.ok(done);
+    assert.ok((done.error?.length ?? 0) <= 2_048);
+    await db.close();
+  });
+
+  test('history job repositories reject page counts above the upstream limit', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+
+    await assert.rejects(() => db.groups.enqueueHistoryJob('acc1', 'g1', 51), /requestCount.*1 to 50/);
+    await assert.rejects(() => db.groups.enqueueBackfillJob('acc1', 'g1', { requestCount: 51 }), /requestCount.*1 to 50/);
+    await assert.rejects(
+      () => db.groups.enqueueInitialBackfillJob('acc1', 'g1', { requestCount: 51 }),
+      /requestCount.*1 to 50/,
+    );
     await db.close();
   });
 

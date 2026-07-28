@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isRuleCacheExpired } from './matcher-service.js';
+import { createSingleFlight, isRuleCacheExpired, matcherReconcileIntervalMs } from './matcher-service.js';
 
 test('rule cache expires after its TTL', () => {
   assert.equal(isRuleCacheExpired(1_000, 10_999, 10_000), false);
@@ -13,4 +13,63 @@ test('rule cache refreshes defensively if the supplied clock moves backwards', (
 
 test('an uninitialized rule cache timestamp is expired', () => {
   assert.equal(isRuleCacheExpired(0, 1, 10_000), true);
+});
+
+test('single-flight coalesces overlapping matcher ticks and allows the next tick afterwards', async () => {
+  let calls = 0;
+  let release: (() => void) | undefined;
+  const run = createSingleFlight(async () => {
+    calls += 1;
+    await new Promise<void>((resolve) => { release = resolve; });
+    return calls;
+  });
+
+  const first = run();
+  const overlapping = run();
+  assert.equal(calls, 1);
+  release?.();
+  assert.equal(await first, 1);
+  assert.equal(await overlapping, 1);
+
+  const next = run();
+  assert.equal(calls, 2);
+  release?.();
+  assert.equal(await next, 2);
+});
+
+test('single-flight clears a rejected task so a later matcher tick can retry', async () => {
+  let calls = 0;
+  const run = createSingleFlight(async () => {
+    calls += 1;
+    if (calls === 1) throw new Error('temporary failure');
+    return 'ok';
+  });
+
+  await assert.rejects(run(), /temporary failure/);
+  assert.equal(await run(), 'ok');
+  assert.equal(calls, 2);
+});
+
+test('single-flight exposes a shutdown drain for the current task', async () => {
+  let release: (() => void) | undefined;
+  const run = createSingleFlight(async () => {
+    await new Promise<void>((resolve) => { release = resolve; });
+  });
+
+  void run();
+  let drained = false;
+  const drain = run.waitForIdle().then(() => { drained = true; });
+  await Promise.resolve();
+  assert.equal(drained, false);
+  release?.();
+  await drain;
+  assert.equal(drained, true);
+});
+
+test('matcher reconciliation defaults to 15 minutes and rejects unsafe short/invalid values', () => {
+  assert.equal(matcherReconcileIntervalMs(undefined), 15 * 60 * 1000);
+  assert.equal(matcherReconcileIntervalMs('60000'), 60_000);
+  assert.equal(matcherReconcileIntervalMs('30000'), 60_000);
+  assert.equal(matcherReconcileIntervalMs('999999999999'), 2_147_483_647);
+  assert.equal(matcherReconcileIntervalMs('invalid'), 15 * 60 * 1000);
 });

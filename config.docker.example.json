@@ -5,6 +5,7 @@
   "databaseUrl": "postgres://postgres:postgres@postgres:5432/weibogroup",
   "captureDir": "/app/data/captures",
   "pollIntervalMs": 15000,
+  "contactSyncIntervalMs": 900000,
   "realtimeEnabled": true,
   "realtimeConnectTimeoutMs": 30000,
   "historyScrollPages": 30,

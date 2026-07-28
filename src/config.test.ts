@@ -92,4 +92,18 @@ describe('loadConfig', () => {
       /lexicalWeight and semanticWeight/,
     );
   });
+
+  test('rejects query_messages page sizes above the upstream limit', () => {
+    assert.equal(loadConfig(writeConfig({ queryCount: 50 })).queryCount, 50);
+    assert.throws(() => loadConfig(writeConfig({ queryCount: 51 })), /queryCount must be an integer from 1 to 50/);
+  });
+
+  test('uses a low-frequency configurable contact sync interval', () => {
+    assert.equal(loadConfig(writeConfig({})).contactSyncIntervalMs, 15 * 60 * 1000);
+    assert.equal(loadConfig(writeConfig({ contactSyncIntervalMs: 5 * 60 * 1000 })).contactSyncIntervalMs, 5 * 60 * 1000);
+    assert.throws(
+      () => loadConfig(writeConfig({ contactSyncIntervalMs: 15_000 })),
+      /contactSyncIntervalMs/,
+    );
+  });
 });

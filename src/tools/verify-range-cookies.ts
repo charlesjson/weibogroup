@@ -1,13 +1,15 @@
-import { writeFileSync } from 'node:fs';
+import { renameSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { Pool } from 'pg';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { formatZonedDateTime, rangeBoundaryEpoch } from '../time.js';
 import { minMessageId } from '../utils/message-id.js';
+import { sleepInterruptibly } from '../utils/navigation.js';
 import { randInt } from '../utils/random.js';
 import { createCookieWeiboGateway } from '../weibo/gateway.js';
 import { WeiboApiError, type WeiboMessage } from '../weibo/api.js';
+import { QUERY_MESSAGES_MAX_COUNT, requireQueryMessagesCount } from '../weibo/urls.js';
 
 function getArg(name: string): string | undefined {
   const eqArg = process.argv.find((arg) => arg.startsWith(`--${name}=`));
@@ -39,6 +41,60 @@ export function boundaryFileSlug(input: string): string {
   return input.trim().replace(/[T ]/, 'T').replace(/:/g, '');
 }
 
+function filterFileSlug(input: string): string {
+  return input.trim().replace(/[^\p{L}\p{N}._-]+/gu, '_').replace(/^_+|_+$/g, '') || 'filter';
+}
+
+export function verificationOutputFilename(
+  fromDate: string,
+  toDate: string,
+  accountFilter?: string,
+  groupFilter?: string,
+): string {
+  const suffix = [
+    accountFilter ? `account-${filterFileSlug(accountFilter)}` : '',
+    groupFilter ? `group-${filterFileSlug(groupFilter)}` : '',
+  ].filter(Boolean).join('-');
+  return `verify-range-${boundaryFileSlug(fromDate)}-${boundaryFileSlug(toDate)}${suffix ? `-${suffix}` : ''}.json`;
+}
+
+export function verificationPageSize(raw: string | undefined): number {
+  const value = raw == null || raw.trim() === '' ? QUERY_MESSAGES_MAX_COUNT : Number(raw);
+  return requireQueryMessagesCount(value, 'page-size');
+}
+
+export type VerificationStopReason =
+  | 'range-start'
+  | 'source-exhausted'
+  | 'account-leased'
+  | 'lease-lost'
+  | 'cursor-stalled'
+  | 'interrupted';
+
+export interface VerificationResultSummary {
+  missingCount: number;
+  stoppedReason: VerificationStopReason;
+}
+
+const SUCCESSFUL_STOP_REASONS = new Set<VerificationStopReason>(['range-start']);
+
+export function verificationExitCode(results: readonly VerificationResultSummary[]): 0 | 2 | 3 {
+  if (results.length === 0) return 3;
+  if (results.some((result) => (
+    !Number.isSafeInteger(result.missingCount)
+    || result.missingCount < 0
+    || !SUCCESSFUL_STOP_REASONS.has(result.stoppedReason)
+  ))) return 3;
+  return results.some((result) => result.missingCount > 0) ? 2 : 0;
+}
+
+class VerificationInterruptedError extends Error {
+  constructor() {
+    super('verification interrupted');
+    this.name = 'VerificationInterruptedError';
+  }
+}
+
 export const TRANSIENT_RETRY_DELAYS_MS = [10_000, 30_000, 90_000];
 
 /**
@@ -58,6 +114,7 @@ export async function queryPageWithRetry<T>(
   fetchPage: () => Promise<T>,
   renewLease: () => Promise<boolean>,
   delaysMs: readonly number[] = TRANSIENT_RETRY_DELAYS_MS,
+  shouldStop?: () => boolean,
 ): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -67,7 +124,7 @@ export async function queryPageWithRetry<T>(
       const delay = delaysMs[attempt];
       const detail = error instanceof Error ? error.message : String(error);
       console.warn(`  transient fetch failure (${detail}); retry ${attempt + 1}/${delaysMs.length} in ${Math.round(delay / 1000)}s`);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!(await sleepInterruptibly(delay, shouldStop))) throw new VerificationInterruptedError();
       // Backoffs can outlive the lease TTL; a lost lease means another owner
       // may be crawling, so abort instead of racing it.
       if (!(await renewLease())) throw error;
@@ -149,7 +206,7 @@ async function main(): Promise<void> {
   const toDate = getArg('to');
   const groupFilter = getArg('group');
   const accountFilter = getArg('account');
-  const pageSize = Math.max(1, Math.min(Number(getArg('page-size') || 50), 100));
+  const pageSize = verificationPageSize(getArg('page-size'));
   const minDelayMs = Number(getArg('min-delay')) * 1000 || DEFAULT_MIN_DELAY_MS;
   const maxDelayMs = Math.max(minDelayMs, Number(getArg('max-delay')) * 1000 || DEFAULT_MAX_DELAY_MS);
 
@@ -171,7 +228,17 @@ async function main(): Promise<void> {
   const pool = new Pool({ connectionString: databaseUrl });
   const checkedAtEpoch = Math.floor(Date.now() / 1000);
   const checkedAt = formatZonedDateTime(checkedAtEpoch, config.timezone);
-  const results: Array<Record<string, unknown>> = [];
+  const results: Array<Record<string, unknown> & VerificationResultSummary> = [];
+  let interruptedSignal: NodeJS.Signals | undefined;
+  const requestShutdown = (signal: NodeJS.Signals): void => {
+    if (interruptedSignal) return;
+    interruptedSignal = signal;
+    console.warn(`Received ${signal}; stopping after the current request and releasing the account lease.`);
+  };
+  const onSigint = (): void => requestShutdown('SIGINT');
+  const onSigterm = (): void => requestShutdown('SIGTERM');
+  process.on('SIGINT', onSigint);
+  process.on('SIGTERM', onSigterm);
 
   try {
     const groupRows = await pool.query<{
@@ -208,6 +275,7 @@ async function main(): Promise<void> {
             accountId,
             groupId: String(group.group_id),
             groupName: String(group.name),
+            missingCount: 0,
             stoppedReason: 'account-leased',
           });
         }
@@ -243,20 +311,40 @@ async function main(): Promise<void> {
           const missing: Array<{ id: string; time?: number; senderName?: string; content?: string }> = [];
           let apiInRange = 0;
           let pageNo = 0;
-          let stoppedReason = 'range-start';
+          let stoppedReason: VerificationStopReason = 'range-start';
 
           console.log(`${groupName} (${accountId}/${groupId})`);
           console.log(`  DB: ${dbStats.rows[0]?.count ?? 0} messages`);
 
           while (true) {
+            if (interruptedSignal) {
+              stoppedReason = 'interrupted';
+              break;
+            }
             if (!(await lease.renew())) {
               stoppedReason = 'lease-lost';
               break;
             }
-            const page = await queryPageWithRetry(() => gateway.queryMessages(groupId, cursor, pageSize), lease.renew);
+            let page;
+            try {
+              page = await queryPageWithRetry(
+                () => gateway.queryMessages(groupId, cursor, pageSize),
+                lease.renew,
+                TRANSIENT_RETRY_DELAYS_MS,
+                () => interruptedSignal !== undefined,
+              );
+            } catch (error) {
+              if (error instanceof VerificationInterruptedError || interruptedSignal) {
+                stoppedReason = 'interrupted';
+                break;
+              }
+              throw error;
+            }
             const messages = page.messages || [];
             if (messages.length === 0) {
-              stoppedReason = 'empty-page';
+              // An empty page before observing a message older than fromTs does
+              // not prove that the requested interval was fully traversed.
+              stoppedReason = 'source-exhausted';
               break;
             }
             pageNo += 1;
@@ -291,7 +379,13 @@ async function main(): Promise<void> {
               break;
             }
             cursor = nextCursor;
-            await new Promise((resolve) => setTimeout(resolve, randInt(minDelayMs, maxDelayMs)));
+            if (!(await sleepInterruptibly(
+              randInt(minDelayMs, maxDelayMs),
+              () => interruptedSignal !== undefined,
+            ))) {
+              stoppedReason = 'interrupted';
+              break;
+            }
           }
 
           const result = {
@@ -309,23 +403,31 @@ async function main(): Promise<void> {
           };
           results.push(result);
           console.log(`  done: pages=${pageNo}, apiInRange=${apiInRange}, missing=${missing.length}, stop=${stoppedReason}\n`);
+          if (interruptedSignal) break;
         }
       } finally {
         await lease.release().catch(() => undefined);
       }
+      if (interruptedSignal) break;
     }
   } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
     await pool.end();
     await db.close();
   }
 
-  const output = `verify-range-${boundaryFileSlug(fromDate)}-${boundaryFileSlug(toDate)}.json`;
-  writeFileSync(output, JSON.stringify({ checkedAt, checkedAtEpoch, fromDate, toDate, timeZone: config.timezone, results }, null, 2));
+  const output = verificationOutputFilename(fromDate, toDate, accountFilter, groupFilter);
+  const temporaryOutput = `${output}.tmp-${process.pid}`;
+  writeFileSync(temporaryOutput, JSON.stringify({ checkedAt, checkedAtEpoch, fromDate, toDate, timeZone: config.timezone, results }, null, 2));
+  renameSync(temporaryOutput, output);
 
   const totalMissing = results.reduce((sum, result) => sum + Number(result.missingCount || 0), 0);
+  const exitCode = verificationExitCode(results);
   console.log(`Saved: ${output}`);
   console.log(`Total missing: ${totalMissing}`);
-  if (totalMissing > 0) process.exitCode = 2;
+  if (exitCode === 3) console.warn('Verification was inconclusive for one or more groups; inspect stoppedReason in the result file.');
+  process.exitCode = interruptedSignal ? 130 : exitCode;
 }
 
 if (/verify-range-cookies\.[tj]s$/.test(process.argv[1] ?? '')) {
