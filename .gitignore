@@ -20,3 +20,10 @@ test-results/
 profiles/
 
 .playwright-mcp/
+
+# Local backups, scratch files, and generated review/verification reports
+backups/
+scratchpad/
+architecture-review-*.html
+codex-review-findings.md
+verify-range-*.json
