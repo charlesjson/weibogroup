@@ -24,7 +24,6 @@ redisUrl: redis://redis:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# One-time setup secret for the first registered administrator. Normal Viewer
-# and management sign-in uses username/password; /api/v1 uses per-user wg_ai_* tokens.
-adminToken: change-me
+# The first intranet registration automatically becomes the administrator.
+# Later public self-registration remains disabled unless explicitly enabled.
 registrationEnabled: false

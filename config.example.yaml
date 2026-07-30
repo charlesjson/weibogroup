@@ -46,9 +46,6 @@ chromiumArgs: []
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# One-time setup secret for the first registered administrator; can also be set
-# with ADMIN_TOKEN or WEIBO_ADMIN_TOKEN. It is not used for normal sign-in.
-adminToken: change-me
 # After the bootstrap administrator is registered, allow additional public sign-ups.
 registrationEnabled: false
 

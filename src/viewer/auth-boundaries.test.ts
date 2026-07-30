@@ -14,14 +14,13 @@ import { registerApiRoutes } from './routes/api.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
 import { BOOTSTRAP_OWNER_ID } from '../db/repo/auth.js';
 
-const adminToken = 'boundary-admin-secret';
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p', profilesRootDir: '/tmp',
   databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15000,
   contactSyncIntervalMs: 900000, timezone: 'Asia/Shanghai',
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
-  redisChannel: 'x', redisConnectTimeoutMs: 2000, adminToken,
+  redisChannel: 'x', redisConnectTimeoutMs: 2000,
   registrationEnabled: false,
   semanticSearch: {
     enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small',
@@ -44,7 +43,7 @@ describe('external AI and browser UI auth boundaries', () => {
     db = await createTestDatabase();
     await db.auth.register({
       username: 'boundary-admin', passwordHash: 'test-only-password-hash',
-      setupAuthorized: true, registrationEnabled: false,
+      registrationEnabled: false,
     });
     apiToken = generateApiToken();
     const apiTokenRecord = await db.apiTokens.create({

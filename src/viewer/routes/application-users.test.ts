@@ -30,13 +30,11 @@ describe('administrator application-user management', () => {
     const admin = await db.auth.register({
       username: 'admin-manager',
       passwordHash: await hashPassword('administrator password'),
-      setupAuthorized: true,
       registrationEnabled: false,
     });
     const member = await db.auth.register({
       username: 'ordinary-member',
       passwordHash: await hashPassword('ordinary member password'),
-      setupAuthorized: false,
       registrationEnabled: true,
     });
     adminId = admin.id;

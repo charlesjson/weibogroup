@@ -39,7 +39,6 @@ export async function loginUser(username: string, password: string): Promise<Aut
 export async function registerUser(input: {
   username: string;
   password: string;
-  setupToken?: string;
 }): Promise<AuthUser> {
   const result = await fetchJson<{ user: AuthUser }>('/api/auth/register', {
     method: 'POST',

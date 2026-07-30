@@ -27,7 +27,6 @@ function testConfig(registrationEnabled = false): AppConfig {
     chromiumArgs: [],
     redisChannel: 'x',
     redisConnectTimeoutMs: 2000,
-    adminToken: 'setup-secret',
     registrationEnabled,
     semanticSearch: {
       enabled: false,
@@ -66,7 +65,7 @@ function cookieFrom(response: { headers: Record<string, string | number | string
 }
 
 describe('registered user HTTP authentication', () => {
-  test('first registration requires the setup secret and creates the administrator session', async () => {
+  test('first registration creates the administrator session without a setup token', async () => {
     const { app, db } = await createAuthApp();
     try {
       const status = await app.inject({ method: 'GET', url: '/api/auth/status' });
@@ -75,18 +74,10 @@ describe('registered user HTTP authentication', () => {
       const unauthenticatedMe = await app.inject({ method: 'GET', url: '/api/auth/me?source=test' });
       assert.equal(unauthenticatedMe.statusCode, 401);
 
-      const rejected = await app.inject({
-        method: 'POST',
-        url: '/api/auth/register',
-        payload: { username: 'Admin', password: 'a sufficiently long password', setupToken: 'wrong' },
-      });
-      assert.equal(rejected.statusCode, 403);
-      assert.equal(rejected.json().code, 'INVALID_SETUP_TOKEN');
-
       const registered = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
-        payload: { username: 'Admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+        payload: { username: 'Admin', password: 'a sufficiently long password' },
       });
       assert.equal(registered.statusCode, 201);
       assert.equal(registered.json().user.username, 'admin');
@@ -119,7 +110,7 @@ describe('registered user HTTP authentication', () => {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
-        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+        payload: { username: 'admin', password: 'a sufficiently long password' },
       });
       const disabled = await app.inject({
         method: 'POST',
@@ -156,7 +147,7 @@ describe('registered user HTTP authentication', () => {
       await app.inject({
         method: 'POST',
         url: '/api/auth/register',
-        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+        payload: { username: 'admin', password: 'a sufficiently long password' },
       });
       const registered = await app.inject({
         method: 'POST',
@@ -185,7 +176,7 @@ describe('registered user HTTP authentication', () => {
       const registered = await app.inject({
         method: 'POST',
         url: '/api/auth/register',
-        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+        payload: { username: 'admin', password: 'a sufficiently long password' },
       });
       const userId = String(registered.json().user.id);
       const token = 'expired-route-session';

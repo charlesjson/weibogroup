@@ -9,7 +9,6 @@ const session = useAuthSession();
 const { t } = useI18n({ useScope: 'global' });
 const username = ref('');
 const password = ref('');
-const setupToken = ref('');
 const busy = ref(false);
 const error = ref('');
 const registerMode = ref(false);
@@ -26,13 +25,11 @@ async function submit(): Promise<void> {
       await session.register({
         username: username.value,
         password: password.value,
-        ...(setupRequired.value ? { setupToken: setupToken.value } : {}),
       });
     } else {
       await session.login(username.value, password.value);
     }
     password.value = '';
-    setupToken.value = '';
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -81,10 +78,6 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
       <label>
         <span>{{ t('auth.password') }}</span>
         <input v-model="password" name="password" type="password" :autocomplete="actionIsRegister ? 'new-password' : 'current-password'" minlength="12" maxlength="256" required />
-      </label>
-      <label v-if="setupRequired">
-        <span>{{ t('auth.setupToken') }}</span>
-        <input v-model="setupToken" name="setupToken" type="password" autocomplete="off" required />
       </label>
       <div v-if="error" class="auth-error" role="alert">{{ error }}</div>
       <button class="auth-submit" type="submit" :disabled="busy">

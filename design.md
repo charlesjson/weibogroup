@@ -104,7 +104,7 @@ matrix, and persist idempotency. No browser needed anywhere in the suite.
 The prior review's roadmap has been substantially executed: quantum ✅,
 job + account leases ✅, durable alert eligibility ✅, walk-core consolidation
 ✅, monotonic cursor (`advanceOldestMid`, repo/groups.ts:267) ✅, viewer auth
-gate (bearer `ADMIN_TOKEN` `onRequest` hook, viewer-service.ts:130) ✅ — the
+gate (registered-user database Sessions shared by Viewer/admin) ✅ — the
 old "no auth" finding is stale. What prior docs **under-weighted** is the
 subject of this design: request pacing, error semantics, the viewer as a
 second uncoordinated acquisition plane, and observability. Those are now the

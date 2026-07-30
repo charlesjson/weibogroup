@@ -20,7 +20,7 @@ const config = {
   contactSyncIntervalMs: 900_000, timezone: 'Asia/Shanghai',
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30_000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
-  redisChannel: 'x', redisConnectTimeoutMs: 2000, adminToken: 'setup-secret',
+  redisChannel: 'x', redisConnectTimeoutMs: 2000,
   registrationEnabled: true,
   semanticSearch: {
     enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small',
@@ -52,11 +52,11 @@ describe('registered-user resource isolation', () => {
     db = await createTestDatabase();
     const admin = await db.auth.register({
       username: 'tenant-admin', passwordHash: 'test-only-password-hash',
-      setupAuthorized: true, registrationEnabled: false,
+      registrationEnabled: false,
     });
     const member = await db.auth.register({
       username: 'tenant-member', passwordHash: 'test-only-password-hash',
-      setupAuthorized: false, registrationEnabled: true,
+      registrationEnabled: true,
     });
     adminId = admin.id;
     memberId = member.id;

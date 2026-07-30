@@ -86,9 +86,6 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
-      # One-time first-administrator setup secret. Empty env falls back to
-      # adminToken in config/config.yaml; never inject a checked-in credential.
-      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       REGISTRATION_ENABLED: ${REGISTRATION_ENABLED:-false}
       SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}

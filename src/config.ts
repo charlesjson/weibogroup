@@ -23,7 +23,6 @@ export interface AppConfig {
   redisUrl?: string;
   redisChannel: string;
   redisConnectTimeoutMs: number;
-  adminToken?: string;
   /** Allow self-service registrations after the bootstrap administrator has been activated. */
   registrationEnabled: boolean;
   semanticSearch: SemanticSearchConfig;
@@ -152,8 +151,6 @@ export function loadConfig(path?: string): AppConfig {
     redisUrl: typeof raw.redisUrl === 'string' && raw.redisUrl.trim() ? raw.redisUrl : undefined,
     redisChannel: typeof raw.redisChannel === 'string' && raw.redisChannel.trim() ? raw.redisChannel : 'weibogroup:group-updates',
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
-    adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
-      ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
     registrationEnabled,
     semanticSearch,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',

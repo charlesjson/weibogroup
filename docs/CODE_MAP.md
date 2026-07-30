@@ -59,7 +59,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
 | `src/api-token.ts` | AI API Token 的格式、生成、哈希、前缀、scope/status 解析及状态计算。 |
-| `src/auth/password.ts` | Application User 用户名 normalize/校验、异步 scrypt 密码 hash/校验和 constant-time setup secret 比较。 |
+| `src/auth/password.ts` | Application User 用户名 normalize/校验以及异步 scrypt 密码 hash/校验。 |
 | `src/auth/password.test.ts` | 用户名规则、随机 salt、密码验证和长度边界。 |
 | `src/auth/session.ts` | 生成随机 opaque browser session Token、SHA-256 存储 hash、Cookie 读取/序列化和过期 Cookie。 |
 | `src/auth/session.test.ts` | session Token/hash 稳定性、Cookie 属性、过期和非法 Cookie 解析。 |
@@ -283,7 +283,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、统一用户 Session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
-| `auth.ts` | `/api/auth/status|register|login|me|logout`；首注册用 setup secret 激活 admin，后续注册受开关控制，并签发/撤销 opaque Session。 |
+| `auth.ts` | `/api/auth/status|register|login|me|logout`；内网首注册由数据库行锁原子激活 admin，无需部署 Token；后续注册受开关控制，并签发/撤销 opaque Session。 |
 | `application-users.ts` | admin-only 注册用户管理：列表/创建、用户名/角色/状态修改、密码重置和全 Session 撤销；明确禁止当前 admin 自我变更。 |
 | `v1.ts` | 以 `external`/`browser` 边界模式注册查询 REST：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；`/api/v1` 仅含 17 个 AI 只读操作，`/api/ui` 额外挂载 Viewer 消息发送。 |
 | `v1-schemas.ts` | v1/OpenAPI 共享的严格 JSON response/key/error schema。 |

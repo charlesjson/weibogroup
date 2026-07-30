@@ -53,11 +53,11 @@ describe('crawler status and health routes', () => {
   test('admin crawler status is auth-gated and reports stale heartbeat as offline', async () => {
     const db = await createTestDatabase();
     const app = Fastify();
-    const config = { ...baseConfig, adminToken: 'secret' };
+    const config = { ...baseConfig };
     try {
       await db.auth.register({
         username: 'crawler-admin', passwordHash: 'test-only-password-hash',
-        setupAuthorized: true, registrationEnabled: false,
+        registrationEnabled: false,
       });
       await db.accounts.upsertAccount({
         accountId: 'acc-status',

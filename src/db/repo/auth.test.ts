@@ -6,8 +6,7 @@ import { createTestDatabase } from '../testing.js';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { hashSessionToken } from '../../auth/session.js';
 import {
-  RegistrationDisabledError, SelfUserManagementError, SetupAuthorizationRequiredError,
-  UsernameTakenError,
+  RegistrationDisabledError, SelfUserManagementError, UsernameTakenError,
 } from './auth.js';
 
 describe('AuthRepo', () => {
@@ -16,28 +15,44 @@ describe('AuthRepo', () => {
   before(async () => { db = await createTestDatabase(); });
   after(async () => { await db.close(); });
 
-  test('activates the bootstrap user as the first administrator only with setup authorization', async () => {
+  test('activates the first registered user as the bootstrap administrator', async () => {
     const passwordHash = await hashPassword('bootstrap owner password');
-    await assert.rejects(
-      db.auth.register({ username: 'owner', passwordHash, setupAuthorized: false, registrationEnabled: false }),
-      SetupAuthorizationRequiredError,
-    );
     const owner = await db.auth.register({
-      username: 'owner', passwordHash, setupAuthorized: true, registrationEnabled: false,
+      username: 'owner', passwordHash, registrationEnabled: false,
     });
     assert.equal(owner.id, 'legacy-owner');
     assert.equal(owner.role, 'admin');
     assert.equal((await db.auth.registrationStatus()).setupRequired, false);
   });
 
+  test('serializes concurrent first registrations to exactly one administrator', async () => {
+    const raceDb = await createTestDatabase();
+    try {
+      const passwordHash = await hashPassword('concurrent bootstrap password');
+      const results = await Promise.allSettled([
+        raceDb.auth.register({ username: 'first-racer', passwordHash, registrationEnabled: false }),
+        raceDb.auth.register({ username: 'second-racer', passwordHash, registrationEnabled: false }),
+      ]);
+      const fulfilled = results.filter((result) => result.status === 'fulfilled');
+      const rejected = results.find((result) => result.status === 'rejected');
+      assert.equal(fulfilled.length, 1);
+      assert.equal(fulfilled[0]?.value.id, 'legacy-owner');
+      assert.equal(fulfilled[0]?.value.role, 'admin');
+      assert.ok(rejected?.status === 'rejected');
+      assert.ok(rejected.reason instanceof RegistrationDisabledError);
+    } finally {
+      await raceDb.close();
+    }
+  });
+
   test('blocks later registration unless explicitly enabled', async () => {
     const passwordHash = await hashPassword('another secure password');
     await assert.rejects(
-      db.auth.register({ username: 'closed', passwordHash, setupAuthorized: false, registrationEnabled: false }),
+      db.auth.register({ username: 'closed', passwordHash, registrationEnabled: false }),
       RegistrationDisabledError,
     );
     const user = await db.auth.register({
-      username: 'second-user', passwordHash, setupAuthorized: false, registrationEnabled: true,
+      username: 'second-user', passwordHash, registrationEnabled: true,
     });
     assert.equal(user.role, 'user');
   });
@@ -46,7 +61,7 @@ describe('AuthRepo', () => {
     const passwordHash = await hashPassword('duplicate username password');
     await assert.rejects(
       db.auth.register({
-        username: 'second-user', passwordHash, setupAuthorized: false, registrationEnabled: true,
+        username: 'second-user', passwordHash, registrationEnabled: true,
       }),
       UsernameTakenError,
     );

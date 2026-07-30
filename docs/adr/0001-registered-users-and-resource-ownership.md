@@ -5,7 +5,8 @@
 
 ## Context
 
-The application currently has one deployment-wide `ADMIN_TOKEN`. Viewer and
+Before the registered-user migration, the application had one deployment-wide
+`ADMIN_TOKEN`. Viewer and
 management traffic share a signed cookie derived from that secret, while Weibo
 accounts, AI API tokens and notification configuration are global rows. Adding
 self-contained registered users without ownership at the data layer would turn
@@ -29,8 +30,10 @@ every account ID, channel ID and rule ID into an IDOR boundary.
    lifecycle semantics and is outside this change.
 6. Upgrade existing installations through a pending Bootstrap Administrator.
    The first registered user receives the `admin` role. Existing rows are
-   assigned to that user; first registration requires the deployment setup
-   secret and activates permanent username/password credentials.
+   assigned to that user. Because the supported deployment is an intranet,
+   first registration requires only permanent username/password credentials;
+   a database row lock serializes concurrent attempts so exactly one caller
+   activates the administrator.
 7. Subsequent self-registration is deployment-configurable and disabled by
    default. The registration endpoint remains available for first-administrator setup;
    operators may explicitly enable open registration.
@@ -56,9 +59,9 @@ every account ID, channel ID and rule ID into an IDOR boundary.
 - The migration uses owner defaults only for the one-time historical backfill,
   then drops them. Repository compatibility helpers make legacy/system intent
   explicit while direct owner-less SQL writes fail closed.
-- Existing `ADMIN_TOKEN` becomes a bootstrap/setup secret, not an everyday UI
-  credential. Browser sessions become revocable without rotating deployment
-  configuration.
+- `ADMIN_TOKEN` and `adminToken` are removed from runtime configuration and
+  Compose. Browser sessions remain independently revocable without rotating
+  deployment configuration.
 - Administrators can stop another user's browser and AI access without deleting
   that user's data. Re-enabling the user restores eligibility for unrevoked AI
   Tokens, while revoked Browser Sessions require a fresh login.

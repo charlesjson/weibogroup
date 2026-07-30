@@ -1,3 +1,75 @@
+# Intranet bootstrap without ADMIN_TOKEN
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+Remove `ADMIN_TOKEN`/`adminToken` from first-administrator registration and
+Docker Compose. In the supported intranet deployment, the first successful
+username/password registration becomes the administrator atomically.
+
+## Plan
+
+1. [x] Remove setup-token validation and configuration from the backend while
+   retaining the bootstrap row lock and later-registration switch.
+2. [x] Remove the setup-token field from the shared AuthGate, API client,
+   localized copy and Playwright scenario.
+3. [x] Remove `ADMIN_TOKEN` from Compose, active/example config and current
+   architecture/API documentation without including unrelated Compose edits.
+4. [x] Run focused/full verification and review.
+5. [x] Create a task-scoped commit and rebuild Viewer/Nginx.
+
+## Guardrails
+
+- The database row lock remains the authority that chooses exactly one first
+  administrator during concurrent registration attempts.
+- `registrationEnabled=false` still closes self-registration after bootstrap;
+  administrators can create later users from the registered-user form.
+- `/api/v1` continues to require per-user `wg_ai_*` Bearer Tokens. Removing the
+  bootstrap secret does not make AI or browser data APIs anonymous.
+- Preserve the user's existing collector logging hunk in `docker-compose.yml`
+  as an unstaged, uncommitted change.
+
+## Verification
+
+- [x] Auth repository/route focused tests — 12 passed, including concurrent bootstrap
+- [x] First-admin frontend Playwright test
+- [x] `npm run typecheck`
+- [x] `npm test` — 600 passed
+- [x] `npm run build`
+- [x] `npm run test:frontend` — 58 passed
+- [x] `git diff --check`
+- [x] Standards/spec review found no unresolved issue
+- [x] Task-scoped commit and Viewer/Nginx rebuild; container environment and
+  mounted config both report Token absent, health/auth/setup-page probes return HTTP 200
+
+## Implementation notes
+
+- `AuthRepo.register()` still locks the deterministic `legacy-owner` row before
+  deciding whether the request is bootstrap or later registration. A concurrent
+  regression proves exactly one request becomes admin when later registration
+  is closed.
+- `/api/auth/register` now has the same strict username/password body for first
+  and later registration. The removed `setupToken` field is not retained as a
+  hidden compatibility credential.
+- `adminToken`, `ADMIN_TOKEN` and `WEIBO_ADMIN_TOKEN` are no longer part of
+  `AppConfig`; the active config, all examples and Viewer Compose environment
+  no longer carry the secret.
+- The first registration remains public only while the bootstrap row is pending.
+  After it succeeds, `registrationEnabled=false` closes self-registration and
+  administrators create users through `/admin/application-users`.
+
+## Review result
+
+- **Standards:** the change removes a cross-layer special case rather than
+  adding another authentication path. Route schema, repository transaction,
+  API client and AuthGate now share one registration contract.
+- **Spec:** first registration no longer asks for or validates a deployment
+  Token, Docker Compose no longer injects it, and the first user still becomes
+  administrator without weakening `/api/ui`, `/api/admin`, `/ws` or `/api/v1`.
+
+---
+
 # Administrator-managed registered users
 
 **Date:** 2026-07-30 · **Branch:** `dev`
@@ -132,8 +204,8 @@ and Monitoring Rules, and no request can observe or mutate another user's data.
    stored. Minimum password length is 12 characters.
 3. Browser auth uses a random opaque `wg_session` cookie and a database session
    hash with expiry/revocation. `/api/ui`, `/api/admin` and `/ws` all resolve the
-   same Application User. `ADMIN_TOKEN` is retained only as the first-owner
-   setup secret and legacy upgrade bridge.
+   same Application User. The later intranet-bootstrap change removed the
+   deployment setup Token; the bootstrap row lock remains the concurrency guard.
 4. The first registration activates a deterministic Bootstrap Administrator,
    receives the `admin` role, and adopts all existing data. Later registration follows `registrationEnabled`, which
    defaults to false and must be enabled explicitly for open self-registration.
@@ -173,7 +245,7 @@ and Monitoring Rules, and no request can observe or mutate another user's data.
 
 - Do not expose registration until every request-facing global/account query is
   owner-scoped; partial tenancy is less safe than the existing single-user model.
-- Never store plaintext passwords, raw browser session tokens or setup secrets.
+- Never store plaintext passwords or raw browser session tokens.
 - Do not let an authenticated user claim an already-owned Weibo Account, channel,
   target, rule, job, onboarding session or AI API Token by guessing its ID.
 - Existing accounts/messages/rules/API Tokens must remain usable by the Bootstrap

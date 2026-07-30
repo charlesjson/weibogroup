@@ -174,9 +174,6 @@ chromiumArgs:
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# One-time setup secret for the first registered administrator. Can also be
-# supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN; normal sign-in uses a password.
-adminToken: "change-me"
 registrationEnabled: false          # allow later public registrations
 
 # Optional semantic/hybrid message search. The provider must implement the
@@ -213,7 +210,6 @@ from the admin UI and enable group tracking there; `accounts` and
 | `catchupIntervalMsRange` | `[3000, 8000]` | Jittered floor for catch-up history jobs |
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
-| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | One-time secret required only when registering the first administrator; existing data is assigned to that user |
 | `registrationEnabled` | `false` | Allow public registrations after the first administrator exists; `REGISTRATION_ENABLED` overrides it |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
@@ -232,10 +228,10 @@ by the create call; the database stores its SHA-256 hash and list responses show
 only a short prefix.
 
 ```bash
-# First setup (the first registered user becomes the administrator).
+# Intranet first setup (the first registered user becomes the administrator).
 curl -c cookies.txt -X POST http://localhost:8787/api/auth/register \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"replace-with-a-long-password","setupToken":"'"$ADMIN_TOKEN"'"}'
+  -d '{"username":"admin","password":"replace-with-a-long-password"}'
 
 # Later sign-in uses the same account for Viewer and management.
 curl -c cookies.txt -X POST http://localhost:8787/api/auth/login \
@@ -420,8 +416,9 @@ clients and always requires a valid Bearer API Token. The built-in browser
 Viewer uses a separate `/api/ui/*` namespace plus `/ws`; those requests require
 the opaque, revocable HttpOnly `wg_session` created by `POST /api/auth/login` or
 `POST /api/auth/register`. Viewer and `/api/admin` use the same registered-user
-identity. `ADMIN_TOKEN` is submitted only for first-administrator setup and is
-never used as an everyday browser credential.
+identity. `ADMIN_TOKEN` is not part of the runtime configuration. In an
+uninitialized intranet deployment, the first successful username/password
+registration atomically becomes the administrator.
 
 The generated AI contract is deliberately read-only: message sending exists
 only on `/api/ui`, while onboarding, export and history-job operator controls
@@ -432,7 +429,7 @@ machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
 blank fields are rejected instead of silently broadening a query.
 
 Open `/` or `/admin`. On a fresh/upgraded installation, the shared AuthGate asks
-for a username, password and setup token; the first registered user becomes the
+for a username and password; the first registered user becomes the
 administrator and adopts all existing data. Later users can register only when
 `registrationEnabled` is enabled. Each user owns multiple Weibo accounts, AI
 tokens, Telegram/Discord channels, targets and monitoring rules. The same

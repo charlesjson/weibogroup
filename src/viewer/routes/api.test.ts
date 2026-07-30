@@ -30,7 +30,6 @@ const config = {
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
-  adminToken: 'api-test-admin-token',
   semanticSearch: {
     enabled: false,
     baseUrl: 'https://api.openai.com/v1',
@@ -70,7 +69,7 @@ describe('viewer API + OpenAPI', () => {
     db = await createTestDatabase();
     await db.auth.register({
       username: 'api-test-admin', passwordHash: 'test-only-password-hash',
-      setupAuthorized: true, registrationEnabled: false,
+      registrationEnabled: false,
     });
     defaultApiToken = generateApiToken();
     await db.apiTokens.create({

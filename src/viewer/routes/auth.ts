@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ViewerContext } from '../context.js';
 import {
-  hashPassword, isValidPassword, isValidUsername, normalizeUsername, safeSecretEqual, verifyPassword,
+  hashPassword, isValidPassword, isValidUsername, normalizeUsername, verifyPassword,
 } from '../../auth/password.js';
 import {
   generateSessionToken,
@@ -13,15 +13,13 @@ import {
   cookieValue,
 } from '../../auth/session.js';
 import {
-  RegistrationDisabledError, SetupAuthorizationRequiredError, UsernameTakenError,
-  type AppUserRecord,
+  RegistrationDisabledError, UsernameTakenError, type AppUserRecord,
 } from '../../db/repo/auth.js';
 import { requirePrincipal } from '../user-auth.js';
 
 interface RegisterBody {
   username: string;
   password: string;
-  setupToken?: string;
 }
 
 interface LoginBody {
@@ -73,16 +71,7 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
   });
 
   app.post<{ Body: RegisterBody }>('/api/auth/register', {
-    schema: {
-      hide: true,
-      body: {
-        ...credentialsSchema,
-        properties: {
-          ...credentialsSchema.properties,
-          setupToken: { type: 'string', maxLength: 512 },
-        },
-      },
-    },
+    schema: { hide: true, body: credentialsSchema },
   }, async (request, reply) => {
     const username = normalizeUsername(request.body.username);
     if (!isValidUsername(username)) {
@@ -99,25 +88,15 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     if (!status.setupRequired && !context.config.registrationEnabled) {
       return reply.code(403).send({ code: 'REGISTRATION_DISABLED', error: 'Registration is disabled' });
     }
-    const setupAuthorized = status.setupRequired
-      && Boolean(context.config.adminToken)
-      && safeSecretEqual(request.body.setupToken ?? '', context.config.adminToken ?? '');
-    if (status.setupRequired && !context.config.adminToken) {
-      return reply.code(503).send({ code: 'SETUP_SECRET_UNAVAILABLE', error: 'ADMIN_TOKEN is required for first-administrator setup' });
-    }
     try {
       const user = await context.db.auth.register({
         username,
         passwordHash: await hashPassword(request.body.password),
-        setupAuthorized,
         registrationEnabled: context.config.registrationEnabled,
       });
       await establishSession(request, reply, context, user);
       return reply.code(201).send({ user: publicUser(user) });
     } catch (error) {
-      if (error instanceof SetupAuthorizationRequiredError) {
-        return reply.code(403).send({ code: 'INVALID_SETUP_TOKEN', error: 'The setup token is invalid' });
-      }
       if (error instanceof RegistrationDisabledError) {
         return reply.code(403).send({ code: 'REGISTRATION_DISABLED', error: 'Registration is disabled' });
       }

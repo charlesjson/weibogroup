@@ -77,7 +77,7 @@ test('returns to the login gate when the established browser session expires', a
   await expect(page.getByLabel(/密码/)).toBeVisible();
 });
 
-test('first setup registers the administrator with the deployment token', async ({ page }) => {
+test('first intranet setup registers the administrator without a deployment token', async ({ page }) => {
   let submitted: Record<string, unknown> = {};
   await page.route('**/api/auth/me', (route) => route.fulfill({
     status: 401,
@@ -95,13 +95,11 @@ test('first setup registers the administrator with the deployment token', async 
   await expect(page.getByRole('heading', { name: '创建首个管理员' })).toBeVisible();
   await page.getByLabel('用户名').fill('first-admin');
   await page.getByLabel(/密码/).fill('first-admin-password');
-  await page.getByLabel(/首次设置 Token/).fill('deployment-secret');
   await page.getByRole('button', { name: '创建管理员' }).click();
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
   expect(submitted).toEqual({
     username: 'first-admin',
     password: 'first-admin-password',
-    setupToken: 'deployment-secret',
   });
 });
 

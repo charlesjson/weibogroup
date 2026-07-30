@@ -26,7 +26,7 @@ async function login(username: string, password: string): Promise<void> {
   user.value = await loginUser(username, password);
 }
 
-async function register(input: { username: string; password: string; setupToken?: string }): Promise<void> {
+async function register(input: { username: string; password: string }): Promise<void> {
   user.value = await registerUser(input);
   status.value = { setupRequired: false, registrationEnabled: status.value?.registrationEnabled ?? false };
 }

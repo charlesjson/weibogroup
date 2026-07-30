@@ -34,7 +34,6 @@ export interface ManagedAppUserRecord extends AppUserRecord {
 }
 
 export class RegistrationDisabledError extends Error {}
-export class SetupAuthorizationRequiredError extends Error {}
 export class UsernameTakenError extends Error {}
 export class ManagedUserNotFoundError extends Error {}
 export class SelfUserManagementError extends Error {}
@@ -75,7 +74,6 @@ export class AuthRepo {
   async register(input: {
     username: string;
     passwordHash: string;
-    setupAuthorized: boolean;
     registrationEnabled: boolean;
   }): Promise<AppUserRecord> {
     try {
@@ -94,7 +92,6 @@ export class AuthRepo {
         const setupRequired = Boolean(status?.setup_required);
         const activeUsers = Number(status?.active_users ?? 0);
         if (setupRequired && activeUsers === 0) {
-          if (!input.setupAuthorized) throw new SetupAuthorizationRequiredError('Setup authorization is required');
           const [row] = await tx
             .update(appUsers)
             .set({

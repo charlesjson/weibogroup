@@ -53,8 +53,9 @@ audited separately from Browser Session traffic.
 ## Bootstrap Administrator
 
 The Bootstrap Administrator is the first registered user, receives the `admin`
-role, adopts pre-existing unowned data, and must prove possession of
-the deployment's setup secret before choosing permanent login credentials.
+role, and adopts pre-existing unowned data. In the supported intranet deployment
+model, the first successful registration is serialized by a database row lock
+and requires only the permanent username and password.
 
 ## User Lifecycle Administration
 

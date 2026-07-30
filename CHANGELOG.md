@@ -34,10 +34,11 @@ All notable changes to this project are documented here.
   registered-user identity, while AI Tokens resolve their owning user. The old `apiTokenRequired` /
   `API_TOKEN_REQUIRED`, `/api/history/*`, and `/api/assets/proxy` boundaries are
   removed.
-- **`ADMIN_TOKEN` is setup-only.** It authorizes creation of the first
-  administrator and is no longer an everyday Viewer/admin credential. Later
-  self-registration is controlled by `registrationEnabled`, disabled by
-  default.
+- **Intranet bootstrap no longer uses `ADMIN_TOKEN`.** The first successful
+  username/password registration atomically activates the administrator and
+  adopts existing data. `ADMIN_TOKEN`/`adminToken` were removed from the REST
+  body, application configuration and Docker Compose; later self-registration
+  remains controlled by `registrationEnabled`, disabled by default.
 
 ### Fixed
 

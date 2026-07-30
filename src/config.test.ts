@@ -13,18 +13,6 @@ function writeConfig(body: Record<string, unknown>): string {
 }
 
 describe('loadConfig', () => {
-  test('uses ADMIN_TOKEN before file adminToken', () => {
-    const previous = process.env.ADMIN_TOKEN;
-    process.env.ADMIN_TOKEN = 'from-env';
-    try {
-      const config = loadConfig(writeConfig({ adminToken: 'from-file' }));
-      assert.equal(config.adminToken, 'from-env');
-    } finally {
-      if (previous == null) delete process.env.ADMIN_TOKEN;
-      else process.env.ADMIN_TOKEN = previous;
-    }
-  });
-
   test('keeps later registration closed by default and accepts an environment override', () => {
     const previous = process.env.REGISTRATION_ENABLED;
     try {
