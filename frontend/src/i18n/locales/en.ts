@@ -14,6 +14,10 @@ export default {
     },
     viewer: {
       title: 'Weibo Group Messages',
+      loginTitle: 'Sign in to the Viewer',
+      loginHelp: 'Enter the administrator token to create a secure browser session. The token is submitted once and is not stored in browser storage.',
+      login: 'Sign in',
+      loggingIn: 'Signing in…',
       selectGroup: 'Select a group',
       messageCount: '{count} messages',
       invalidDate: 'Invalid date format',

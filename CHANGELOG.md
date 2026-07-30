@@ -2,6 +2,39 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-30]
+
+### Added
+
+- **Durable code map and AI REST audit.** `docs/CODE_MAP.md` now describes every
+  maintained source/config/test file and recommended reading path;
+  `docs/REST_API_AUDIT.md` inventories and evaluates all 17 OpenAPI/MCP tools.
+- **Signed browser Viewer sessions.** Anonymous Viewer requests now show a
+  bilingual `ADMIN_TOKEN` login gate. Successful login creates a signed,
+  expiring, HttpOnly `wg_admin` Cookie used by `/api/ui/*`, `/ws`, Viewer media,
+  and bounded history requests without exposing admin or AI tokens to frontend
+  storage.
+
+### Changed
+
+- **External AI and browser traffic have separate auth boundaries.**
+  `/api/v1/*` now always requires a `wg_ai_*` Bearer API Token and contains only
+  the 17 read operations used by OpenAPI/MCP. The built-in Viewer uses the
+  hidden `/api/ui/*` namespace, while history-job operator controls live under
+  `/api/admin/history/jobs/*`. The old `apiTokenRequired` /
+  `API_TOKEN_REQUIRED`, `/api/history/*`, and `/api/assets/proxy` boundaries are
+  removed.
+- **Compose no longer injects a checked-in admin credential.** An empty
+  `ADMIN_TOKEN` environment value falls back to the configured file value
+  instead of supplying a known default secret.
+
+### Fixed
+
+- **Group-member pagination reports a reachable total.**
+  `listGroupMembers.total` now counts the same scraped-profile join returned in
+  `members`, so an AI client no longer pages forever for raw membership rows
+  that the endpoint cannot return.
+
 ## [2026-07-19]
 
 ### Added

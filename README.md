@@ -174,11 +174,9 @@ chromiumArgs:
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# Admin API/UI auth. Can also be supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
+# Admin API and browser Viewer auth. Can also be supplied as
+# ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
 adminToken: "change-me"
-
-# Require Bearer tokens for /api/v1 (API_TOKEN_REQUIRED env overrides this).
-apiTokenRequired: false
 
 # Optional semantic/hybrid message search. The provider must implement the
 # OpenAI-compatible POST /embeddings contract with 1536-dimensional vectors.
@@ -214,8 +212,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `catchupIntervalMsRange` | `[3000, 8000]` | Jittered floor for catch-up history jobs |
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
-| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*`; UI login sets an HttpOnly session cookie |
-| `apiTokenRequired` | `false` | Set `API_TOKEN_REQUIRED=true` to require an `api:read`/`api:write` Bearer token on `/api/v1/*` |
+| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*` and browser Viewer login; login sets a signed HttpOnly session cookie for `/api/ui/*`, media and WebSocket traffic |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
 | `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
@@ -389,16 +386,25 @@ The viewer exposes a documented, versioned REST API for data queries:
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
 - **Token management:** `http://localhost:8787/admin/api-tokens`
 
-The resource-oriented `/api/v1/*` surface is the canonical query surface for
-both the built-in UI and external AI/tool clients. The generated AI contract is
-deliberately read-only: message sending, onboarding, and bulk export routes are
-implemented for the UI but hidden from tool discovery. Every visible operation
-has a stable `operationId`, strict parameters and response objects, Bearer-token
-security, documented defaults, safe non-live parameter/envelope examples, and
+The resource-oriented `/api/v1/*` surface is exclusively for external AI/tool
+clients and always requires a valid Bearer API Token. The built-in browser
+Viewer uses a separate `/api/ui/*` namespace plus `/ws`; those requests require
+the signed HttpOnly `wg_admin` session created by `POST /api/admin/login`. The
+raw `ADMIN_TOKEN` is submitted only to the login endpoint and is never placed in
+frontend source, localStorage, a URL, or a JavaScript-readable cookie.
+
+The generated AI contract is deliberately read-only: message sending exists
+only on `/api/ui`, while onboarding, export and history-job operator controls
+remain under `/api/admin`. Every visible operation has a stable `operationId`,
+strict parameters and response objects, mandatory Bearer-token security,
+documented defaults, safe non-live parameter/envelope examples, and
 machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
 blank fields are rejected instead of silently broadening a query.
 
-Create a Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
+Open `/` and enter `ADMIN_TOKEN` when prompted to establish the browser session;
+the same session also authorizes Viewer media, WebSocket updates, bounded
+one-page history requests, and normal admin navigation. External clients must
+instead create a Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
 as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
 is sufficient for every operation in the generated OpenAPI document.
 `api:write` is a separate scope and does not imply `api:read`.

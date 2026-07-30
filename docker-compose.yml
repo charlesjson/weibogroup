@@ -86,8 +86,9 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: viewer
       LOG_DIR: /app/logs
-      ADMIN_TOKEN: ${ADMIN_TOKEN:-fa3d8a715117bc4c147ce53cec3eec44}
-      API_TOKEN_REQUIRED: ${API_TOKEN_REQUIRED:-false}
+      # Empty env falls back to adminToken in config/config.yaml. Never inject a
+      # checked-in default credential into the running viewer.
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       SEMANTIC_SEARCH_ENABLED: ${SEMANTIC_SEARCH_ENABLED:-false}
       EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}

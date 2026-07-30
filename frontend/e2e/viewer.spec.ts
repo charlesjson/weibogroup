@@ -30,6 +30,54 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
 });
 
+test('logs in with ADMIN_TOKEN after an anonymous viewer request is rejected', async ({ page }) => {
+  let authenticated = false;
+  let submittedToken = '';
+  await page.route('**/api/ui/accounts?*', async (route) => {
+    if (authenticated) return route.fallback();
+    return route.fulfill({
+      status: 401,
+      json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
+    });
+  });
+  await page.route('**/api/admin/login', async (route) => {
+    submittedToken = String(route.request().postDataJSON().token ?? '');
+    authenticated = true;
+    return route.fulfill({
+      json: { ok: true },
+      headers: { 'set-cookie': 'wg_admin=opaque-session; Path=/; HttpOnly; SameSite=Lax' },
+    });
+  });
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '登录消息 Viewer' })).toBeVisible();
+  await page.getByPlaceholder('ADMIN_TOKEN').fill('viewer-admin-secret');
+  await page.getByRole('button', { name: '登录', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
+  expect(submittedToken).toBe('viewer-admin-secret');
+  const browserState = await page.evaluate(() => ({
+    cookie: document.cookie,
+    localValues: Object.values(localStorage),
+  }));
+  expect(browserState.cookie).not.toContain('wg_admin');
+  expect(browserState.cookie).not.toContain('viewer-admin-secret');
+  expect(browserState.localValues).not.toContain('viewer-admin-secret');
+});
+
+test('returns to the login gate when the established browser session expires', async ({ page }) => {
+  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({
+    status: 401,
+    json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
+  }));
+
+  await page.locator('.composer textarea').fill('session expired');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: '登录消息 Viewer' })).toBeVisible();
+  await expect(page.getByPlaceholder('ADMIN_TOKEN')).toBeVisible();
+});
+
 test('searches, navigates to a result and supports Ctrl+F focus', async ({ page }) => {
   const search = page.getByPlaceholder(/搜索消息/);
   await page.keyboard.press('Control+f');
@@ -45,12 +93,12 @@ test('jumps by date and sends a text message', async ({ page }) => {
   const date = page.getByTitle('跳转到指定日期');
   await date.fill('2026-07-01');
   await page.getByTitle('跳转到该日期最早消息').click();
-  await expect.poll(() => api.requestsFor('GET', '/api/v1/messages/jump').length).toBe(1);
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages/jump').length).toBe(1);
 
   const composer = page.locator('.composer textarea');
   await composer.fill('浏览器测试消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '浏览器测试消息',
@@ -59,7 +107,7 @@ test('jumps by date and sends a text message', async ({ page }) => {
 });
 
 test('distinguishes a date-jump request failure from an empty date', async ({ page }) => {
-  await page.route('**/api/v1/messages/jump?*', (route) => route.fulfill({
+  await page.route('**/api/ui/messages/jump?*', (route) => route.fulfill({
     status: 500,
     json: { code: 'INTERNAL_ERROR', error: 'Internal server error' },
   }));
@@ -95,7 +143,7 @@ test('replies to a message from its context menu', async ({ page }) => {
   await composer.fill(' 收到 ');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '「@张三:服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n 收到 ',
@@ -112,7 +160,7 @@ test('normalizes an image placeholder inside the native sender-prefixed quote', 
   await page.locator('.composer textarea').fill('可惜那会没空调');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  const sendPath = '/api/v1/accounts/acc-1/groups/group-1/messages';
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '「@楼雨晴Lo:图片」\n- - - - - - - - - - - - - - -\n可惜那会没空调',
@@ -131,13 +179,13 @@ test('switches the complete viewer UI to English', async ({ page }) => {
 
 test('shows request failures and remains usable at a mobile viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.route('**/api/v1/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
+  await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({ status: 500, json: { error: '发送被拒绝' } }));
   await startReply(page);
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  // fetchJson surfaces "<status> <detail>" (the status prefix is relied on by the
-  // 401 login check), so the composer shows "发送失败：500 发送被拒绝".
+  // HttpError keeps "<status> <detail>" as its human-readable message, so the
+  // composer shows "发送失败：500 发送被拒绝" while auth code uses typed status.
   await expect(page.getByText(/发送失败：.*发送被拒绝/)).toBeVisible();
   await expect(page.locator('.composer-reply')).toBeVisible();
   await expect(composer).toHaveValue('失败消息');

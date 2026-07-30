@@ -2155,6 +2155,222 @@ REST behavior.
 
 ---
 
+# Code map and LLM-facing REST API audit
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+Create a durable source-code map that explains the responsibility of every
+maintained code file, then independently audit and exercise the REST API as an
+LLM/tool-call boundary: route design, schemas, authentication, pagination,
+errors, OpenAPI discoverability, and runtime behaviour.
+
+## Background
+
+- Backend entry points live under `src/app/`; the HTTP server is assembled by
+  `src/services/viewer-service.ts:45-149` and route modules under
+  `src/viewer/routes/`.
+- The public, token-authenticated API is mounted from
+  `src/viewer/routes/v1.ts:453-1155`, with shared JSON/OpenAPI schemas in
+  `src/viewer/routes/v1-schemas.ts:1-455` and API-token enforcement in
+  `src/viewer/api-token-auth.ts:42-103`.
+- The same public contract is exposed to models through the MCP bridge in
+  `src/mcp/openapi-tools.ts:411-441`, so the audit must check both the REST
+  representation and how the OpenAPI document is converted into model tools.
+- The repository already has unit/integration coverage and prior API/MCP work
+  recorded in `task.md`; this pass reviews the current tree rather than assuming
+  those conclusions still hold.
+
+## Design decisions
+
+1. The code map covers every maintained source/config/test/deployment file, but
+   groups generated/runtime artifacts instead of listing them file by file.
+2. The REST audit treats executable schemas and tests as the contract, and
+   separates the 17 AI-visible `/api/v1` operations from browser/admin routes.
+3. Confirmed defects may be fixed with focused regression coverage; broader v2
+   redesign suggestions remain documented rather than expanding this audit.
+
+## Implementation steps
+
+1. [x] Inventory maintained source, test, migration, deployment, and frontend
+   files; read their exports/call graph and record each file's responsibility.
+2. [x] Write `docs/CODE_MAP.md` as the first-read guide for future agents,
+   including architecture flow, entry points, per-file descriptions, generated
+   artifacts, and recommended reading order.
+3. [x] Enumerate every REST route and OpenAPI operation; review resource naming,
+   HTTP semantics, request/response schemas, pagination, filtering, batching,
+   error envelopes, auth scopes, side-effect safety, and LLM usability.
+4. [x] Run focused API/OpenAPI/MCP tests, full type checking and backend tests;
+   add targeted regression coverage or fixes for confirmed defects.
+5. [x] Record findings and verification in `docs/REST_API_AUDIT.md`, update this
+   checklist, and run `git diff --check`.
+
+## Guardrails
+
+- Do not modify or remove the user's unrelated working-tree changes and
+  untracked artifacts.
+- Treat the checked-in OpenAPI schemas and executable tests as the contract;
+  do not infer success from documentation alone.
+- Prefer deterministic, bounded model-facing operations. Preserve opaque
+  cursors, structured error codes, explicit limits, and same-origin token use.
+- Separate public `/api/v1` findings from browser/admin/internal routes so an
+  internal convenience endpoint is not accidentally recommended to models.
+- Documentation must describe maintained code, not `node_modules`, runtime
+  profiles, logs, database dumps, built `public/` output, or generated reports
+  file by file.
+
+## Verification
+
+- [x] Focused REST/OpenAPI/MCP contract tests — 77 passed (57 REST/OpenAPI + 20 MCP)
+- [x] `npm run typecheck`
+- [x] `npm test` — 566 passed
+- [x] `npm run build`
+- [x] `git diff --check`
+
+## Review result
+
+- Added `docs/CODE_MAP.md`, covering every maintained code/config/migration/test
+  file and the recommended reading paths for backend, frontend, REST and MCP work.
+- Added `docs/REST_API_AUDIT.md`, including the 17-tool inventory, live health/
+  OpenAPI probes, design strengths, unresolved auth/deployment findings and v2
+  recommendations.
+- Fixed one confirmed contract defect: `listGroupMembers.total` counted raw
+  membership rows while `members` contained only scraped profiles. It now counts
+  the same joined profile result domain, with a regression test.
+- Live probes confirmed the current containers are healthy and expose 17 tools;
+  they also confirmed anonymous `/api/v1` access when `apiTokenRequired=false`
+  and the unauthenticated `/api/history/*` boundary recorded in the audit.
+
+---
+
+# Split browser UI sessions from the external AI API
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+Make the external `/api/v1` contract unconditionally Bearer-token protected
+without breaking the built-in Viewer. Browser traffic moves to a separate,
+cookie-authenticated `/api/ui` boundary; state-changing history controls move
+under the existing admin boundary; the Viewer never receives or stores an AI
+Token. The existing Admin → AI API Token creation page remains the deliberate
+one-time secret-display flow for operators.
+
+## Background (file:line anchors)
+
+- `src/viewer/api-token-auth.ts:42-50` currently permits anonymous `/api/v1`
+  requests whenever `apiTokenRequired=false`; `src/config.ts:102-105` and
+  `docker-compose.yml:94-95` make that the default deployment behavior.
+- Viewer clients call `/api/v1` directly from `frontend/src/api/accounts.ts` and
+  `frontend/src/api/messages.ts`, while `frontend/src/utils/api.ts` sends only
+  same-origin cookies. Simply forcing the current Token hook on would make the
+  Viewer unusable.
+- The existing signed `wg_admin` cookie is created in
+  `src/services/viewer-service.ts:123-139`, but signing/parsing/validation are
+  private functions in that service and cannot be reused by a UI auth hook.
+- `src/viewer/routes/v1.ts` mixes the 17 AI-visible read operations with hidden
+  UI-only message sending, export and onboarding mirrors. `src/viewer/openapi.ts`
+  hides the latter, but they still share the external namespace.
+- `src/viewer/routes/history.ts:47-210` exposes job creation and operator
+  mutations under unauthenticated `/api/history/*`; the Viewer only needs the
+  bounded one-page request, while the admin Jobs page owns backfill/cancel/
+  pause/resume/retry.
+- Media proxy requests are currently made through anonymous
+  `/api/assets/proxy` from `frontend/src/utils/assets.ts`.
+
+## Design decisions
+
+1. **External boundary:** `/api/v1/*` always requires a valid API Token. The
+   runtime bypass and `apiTokenRequired` configuration are removed. Only the 17
+   read operations are registered there and remain the sole OpenAPI/MCP source.
+2. **Browser boundary:** the same read handlers are also registered, hidden
+   from OpenAPI, below `/api/ui/*`. UI routes require a valid signed HttpOnly
+   `wg_admin` session. Message sending is registered only on `/api/ui`.
+3. **One implementation, two registrations:** `registerQueryRoutes` accepts an
+   `external`/`browser` boundary mode and derives the namespace/write capability,
+   so an external registration cannot accidentally enable UI writes. Route/business
+   logic is not copied. An encapsulated
+   Fastify plugin marks the `/api/ui` registration `hide=true`.
+4. **Shared session primitive:** extract constant-time admin-token comparison,
+   cookie parsing, session creation and validation into
+   `src/viewer/session-auth.ts`. Admin and UI hooks consume the same primitive.
+5. **UI login:** Viewer renders a small ADMIN_TOKEN login gate on a 401, calls
+   the existing `/api/admin/login`, and then reloads through `/api/ui`. The raw
+   token is submitted once and never stored in localStorage or a readable
+   cookie.
+6. **State routes:** bounded Viewer history-page submission moves to
+   `/api/ui/history/jobs`; backfill/cancel/pause/resume/retry move to
+   `/api/admin/history/jobs/*`. Old `/api/history/*` routes are removed.
+7. **Media:** the protected proxy moves to `/api/ui/assets/proxy` so message and
+   avatar bytes follow the same browser session boundary.
+8. **Deployment:** remove the known fallback admin secret from Compose. An empty
+   `ADMIN_TOKEN` environment value falls back to the configured file token; no
+   checked-in default credential is injected.
+
+## Implementation steps
+
+1. [x] Add session/auth contract tests first: valid/expired/tampered cookie,
+   anonymous v1 rejection, Token success, anonymous UI rejection, session UI
+   success, and OpenAPI containing only `/api/v1` reads.
+2. [x] Extract shared session helpers; wire admin auth/login and a new UI/WS
+   session hook to them; make the API Token hook unconditionally required.
+3. [x] Parameterize query-route registration; mount reads at `/api/v1` and
+   `/api/ui`, keep message send only at `/api/ui`, and remove unused hidden v1
+   export/onboarding mirrors.
+4. [x] Move history and asset routes to their protected namespaces; update
+   backend tests and reject every old `/api/history/*`/`/api/assets/proxy` path.
+5. [x] Change frontend API clients, mocks and E2E expectations to `/api/ui` or
+   `/api/admin`; add the Viewer login gate and bilingual strings.
+6. [x] Remove `apiTokenRequired` from config/examples/Compose/README; document
+   the two auth boundaries and migration behavior in `CODE_MAP` and the audit.
+7. [x] Run focused backend/E2E tests throughout, then typecheck, all backend
+   tests, production build, complete frontend E2E, and `git diff --check`.
+8. [x] Run the required Standards/Spec code review, repair findings, rerun the
+   affected verification and commit only this task's files plus the preceding
+   code-map/API-audit work; preserve unrelated user artifacts.
+
+## Guardrails
+
+- Never use `wg_ai_*` values as Viewer credentials or place them in Viewer
+  source, HTML, localStorage, URL parameters or JavaScript-readable cookies.
+  The existing admin token-management page may display a newly generated raw
+  token once, but must not persist it beyond that in-memory operator flow.
+- Keep `/api/v1` paths, operationIds, query semantics and MCP tool count stable
+  for authenticated external clients.
+- Browser/UI schemas must be hidden from Swagger so duplicate operationIds do
+  not enter the generated AI document.
+- The UI session may authorize browser operations, but it must not create an API
+  Token audit record; API Token calls retain the existing audit semantics.
+- Preserve the user's existing `.dockerignore`, Docker logging change, reports,
+  backups, scratchpad and verification JSON files.
+- Do not deploy/rebuild running containers until source, full tests and review
+  are green.
+
+## Verification
+
+- [x] Focused backend auth/REST/OpenAPI/MCP — 85 passed / 0 failed.
+- [x] Focused frontend Viewer/admin/model routes — 37 passed / 0 failed.
+- [x] `npm run typecheck`.
+- [x] `npm test` — 573 passed / 0 failed.
+- [x] `npm run build`.
+- [x] `npm run test:frontend` — 56 passed / 0 failed.
+- [x] `git diff --check`.
+- [x] Standards/Spec review; all findings repaired and re-reviewed clean.
+
+## Post-implementation review
+
+- **Standards:** initial plan-state, stringly HTTP-error, duplicated history
+  request, route naming and boundary-option findings were repaired. Final
+  re-review found no remaining `CLAUDE.md` violation or reportable smell.
+- **Spec:** preserved `GET /api/admin/history-jobs`, hardened canonical session
+  parsing and fixed-length secret comparison, added runtime session-expiry login,
+  locked the OpenAPI/MCP count to exactly 17, and proved UI/WS calls do not create
+  API Token audit records. Final re-review found no remaining requirement,
+  correctness or scope issue.
+
+---
+
 # Crawler scheduling, verification, and persistence amplification fixes
 
 ## Goal

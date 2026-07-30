@@ -31,16 +31,16 @@ export async function listMessages<T extends Message = Message>(params: URLSearc
     messages?: T[];
     nextCursor?: string | null;
     search?: SearchExecutionMetadata | null;
-  }>(`/api/v1/messages?${params}`);
+  }>(`/api/ui/messages?${params}`);
   return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null, search: data.search ?? null };
 }
 
 export async function messageContext(params: URLSearchParams): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>(`/api/v1/messages/context?${params}`)).messages ?? [];
+  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/context?${params}`)).messages ?? [];
 }
 
 export async function messageWindow(params: URLSearchParams): Promise<Message[]> {
-  return (await fetchJson<{ messages: Message[] }>(`/api/v1/messages/window?${params}`)).messages ?? [];
+  return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`)).messages ?? [];
 }
 
 export async function searchMessages(params: URLSearchParams): Promise<SearchResult[]> {
@@ -49,12 +49,12 @@ export async function searchMessages(params: URLSearchParams): Promise<SearchRes
 
 /** Resolves the first message id in a date range; null only when none exists. */
 export async function jumpToMessage(params: URLSearchParams): Promise<string | null> {
-  const data = await fetchJson<{ messageId: string | null }>(`/api/v1/messages/jump?${params}`);
+  const data = await fetchJson<{ messageId: string | null }>(`/api/ui/messages/jump?${params}`);
   return data.messageId;
 }
 
 export async function sendGroupMessage(accountId: string, groupId: string, content: string): Promise<void> {
-  await fetchJson(`/api/v1/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
+  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ content }),

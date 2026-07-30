@@ -6,7 +6,6 @@ import { isRecord } from '../utils/helpers.js';
 
 export interface ApiTokenAuthOptions {
   db: Pick<ChatDatabase, 'apiTokens'>;
-  required: boolean;
 }
 
 function authError(code: string, error: string): { code: string; error: string } {
@@ -45,7 +44,6 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
 
     const authorization = request.headers.authorization;
     if (authorization === undefined) {
-      if (!options.required) return;
       return reply.code(401).send(authError('API_TOKEN_REQUIRED', 'A Bearer API token is required'));
     }
 

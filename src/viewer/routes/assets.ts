@@ -3,7 +3,7 @@ import { AssetProxyError, proxyAsset } from '../services/weibo/asset-proxy.js';
 import type { ViewerContext } from '../context.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get<{ Querystring: { accountId: string; url: string; filename?: string } }>('/api/assets/proxy', {
+  app.get<{ Querystring: { accountId: string; url: string; filename?: string } }>('/api/ui/assets/proxy', {
     schema: {
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId', 'url'],

@@ -14,6 +14,10 @@ export default {
     },
     viewer: {
       title: '微博群组消息',
+      loginTitle: '登录消息 Viewer',
+      loginHelp: '请输入管理员 Token 以创建安全的浏览器会话。Token 仅提交一次，不会保存到浏览器存储中。',
+      login: '登录',
+      loggingIn: '登录中…',
       selectGroup: '请选择群组',
       messageCount: '{count} 条消息',
       invalidDate: '日期格式无效',

@@ -7,6 +7,7 @@ import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
 import ContextMenu from './ContextMenu.vue';
+import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
@@ -14,6 +15,8 @@ import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import { jumpToMessage } from '../api/messages';
+import { createAdminSession } from '../api/session';
+import { AUTHENTICATION_REQUIRED_EVENT, HttpError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
@@ -28,6 +31,9 @@ const focusMessageId = ref<string | null>(null);
 const replyToMessage = ref<Message | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
+const needsLogin = ref(false);
+const adminTokenInput = ref('');
+const loginBusy = ref(false);
 const accountRailCollapsed = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
@@ -332,6 +338,46 @@ function onGlobalKeydown(event: KeyboardEvent): void {
   }
 }
 
+async function initializeViewer(): Promise<void> {
+  const { accountId, groupId, messageId } = readUrlState();
+  if (accountId) activeAccountId.value = accountId;
+  if (groupId) activeGroupId.value = groupId;
+  if (messageId) focusMessageId.value = messageId;
+  await refreshAccounts();
+  await loadMessages();
+}
+
+async function loadViewer(): Promise<void> {
+  errorMsg.value = '';
+  try {
+    await initializeViewer();
+    needsLogin.value = false;
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : String(error);
+    needsLogin.value = error instanceof HttpError && error.status === 401;
+  }
+}
+
+async function loginViewer(): Promise<void> {
+  loginBusy.value = true;
+  errorMsg.value = '';
+  try {
+    await createAdminSession(adminTokenInput.value);
+    adminTokenInput.value = '';
+    needsLogin.value = false;
+    await loadViewer();
+  } catch (error) {
+    errorMsg.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    loginBusy.value = false;
+  }
+}
+
+function requireViewerLogin(): void {
+  needsLogin.value = true;
+  errorMsg.value = '';
+}
+
 useWebSocket((event: RealtimeEvent) => {
   if (event.type === 'account-status') {
     handleAccountStatus(event);
@@ -359,21 +405,16 @@ useWebSocket((event: RealtimeEvent) => {
   if (!searchQuery.value) void onLoadNewer(false);
 });
 
-onMounted(async () => {
-  try {
-    const { accountId, groupId, messageId } = readUrlState();
-    if (accountId) activeAccountId.value = accountId;
-    if (groupId) activeGroupId.value = groupId;
-    if (messageId) focusMessageId.value = messageId;
-    await refreshAccounts();
-    await loadMessages();
-  } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
-  }
+onMounted(() => {
+  window.addEventListener(AUTHENTICATION_REQUIRED_EVENT, requireViewerLogin);
+  void loadViewer();
 });
 
 onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
-onUnmounted(() => window.removeEventListener('keydown', onGlobalKeydown));
+onUnmounted(() => {
+  window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, requireViewerLogin);
+  window.removeEventListener('keydown', onGlobalKeydown);
+});
 onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
 watch([activeAccountId, activeGroupId], () => { replyToMessage.value = null; });
 watchEffect(() => { document.title = t('viewer.title'); });
@@ -395,7 +436,34 @@ watchEffect(() => { document.title = t('viewer.title'); });
     @close="closeContextMenu"
   />
 
-  <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
+  <div v-if="needsLogin" class="viewer-login-shell">
+    <form class="viewer-login-card" @submit.prevent="loginViewer">
+      <div class="viewer-login-header">
+        <div>
+          <div class="viewer-login-kicker">Viewer Session</div>
+          <h1>{{ $t('viewer.loginTitle') }}</h1>
+        </div>
+        <LocaleSwitcher />
+      </div>
+      <p>{{ $t('viewer.loginHelp') }}</p>
+      <label class="viewer-login-field">
+        <span>ADMIN_TOKEN</span>
+        <input
+          v-model="adminTokenInput"
+          type="password"
+          autocomplete="current-password"
+          placeholder="ADMIN_TOKEN"
+          required
+          :aria-invalid="Boolean(errorMsg)"
+        />
+      </label>
+      <div v-if="errorMsg" class="viewer-login-error" role="alert">{{ errorMsg }}</div>
+      <button type="submit" :disabled="loginBusy">
+        {{ loginBusy ? $t('viewer.loggingIn') : $t('viewer.login') }}
+      </button>
+    </form>
+  </div>
+  <div v-else-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
     <AccountRail
       :accounts="accounts"
@@ -452,6 +520,101 @@ watchEffect(() => { document.title = t('viewer.title'); });
 </template>
 
 <style scoped>
+.viewer-login-shell {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  background:
+    radial-gradient(circle at top left, rgb(181 63 55 / 10%), transparent 34%),
+    var(--body-bg);
+}
+
+.viewer-login-card {
+  width: min(100%, 460px);
+  padding: 28px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-panel);
+  box-shadow: 0 18px 60px rgb(45 34 25 / 12%);
+}
+
+.viewer-login-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.viewer-login-kicker {
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.viewer-login-card h1 {
+  margin: 5px 0 0;
+  font-size: 24px;
+}
+
+.viewer-login-card p {
+  margin: 16px 0 20px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+.viewer-login-field {
+  display: grid;
+  gap: 7px;
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.viewer-login-field input {
+  width: 100%;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  padding: 11px 12px;
+  background: var(--color-wash);
+  color: var(--color-ink);
+  font: inherit;
+  letter-spacing: normal;
+}
+
+.viewer-login-field input:focus {
+  border-color: var(--color-accent);
+  outline: 2px solid rgb(181 63 55 / 16%);
+}
+
+.viewer-login-error {
+  margin-top: 12px;
+  color: var(--color-danger);
+  font-size: 12px;
+}
+
+.viewer-login-card button[type='submit'] {
+  width: 100%;
+  margin-top: 18px;
+  border: 0;
+  border-radius: 7px;
+  padding: 11px 16px;
+  background: var(--color-accent);
+  color: white;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.viewer-login-card button[type='submit']:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
 .error-banner {
   display: grid;
   place-items: center;

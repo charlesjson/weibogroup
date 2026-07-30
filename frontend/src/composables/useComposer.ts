@@ -23,7 +23,7 @@ export function useComposer() {
     sending.value = true;
     status.value = translate('viewer.sending');
     try {
-      await fetchJson(`/api/v1/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
+      await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ content }),

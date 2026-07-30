@@ -27,7 +27,7 @@ export async function startBackfill(payload: {
   intervalSeconds: number;
   durationMinutes: number;
 }): Promise<void> {
-  await fetchJson('/api/history/jobs/backfill', {
+  await fetchJson('/api/admin/history/jobs/backfill', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
@@ -35,19 +35,19 @@ export async function startBackfill(payload: {
 }
 
 export async function cancelHistoryJob(id: number): Promise<void> {
-  await fetchJson(`/api/history/jobs/${id}/cancel`, { method: 'POST' });
+  await fetchJson(`/api/admin/history/jobs/${id}/cancel`, { method: 'POST' });
 }
 
 export async function pauseHistoryJob(id: number): Promise<void> {
-  await fetchJson(`/api/history/jobs/${id}/pause`, { method: 'POST' });
+  await fetchJson(`/api/admin/history/jobs/${id}/pause`, { method: 'POST' });
 }
 
 export async function resumeHistoryJob(id: number): Promise<void> {
-  await fetchJson(`/api/history/jobs/${id}/resume`, { method: 'POST' });
+  await fetchJson(`/api/admin/history/jobs/${id}/resume`, { method: 'POST' });
 }
 
 export async function retryHistoryJob(id: number): Promise<void> {
-  await fetchJson(`/api/history/jobs/${id}/retry`, { method: 'POST' });
+  await fetchJson(`/api/admin/history/jobs/${id}/retry`, { method: 'POST' });
 }
 
 /** Viewer "load older" path: request one more page of history for a group. */
@@ -57,7 +57,7 @@ export async function requestHistoryPage(
   count: number,
   pages = 1,
 ): Promise<{ ok?: boolean; job?: HistoryJob }> {
-  return fetchJson<{ ok?: boolean; job?: HistoryJob }>('/api/history/jobs', {
+  return fetchJson<{ ok?: boolean; job?: HistoryJob }>('/api/ui/history/jobs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ accountId, groupId, count, pages }),

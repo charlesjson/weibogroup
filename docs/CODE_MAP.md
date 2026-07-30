@@ -1,0 +1,583 @@
+# 代码地图（未来阅读入口）
+
+> 最后更新：2026-07-30，基于 `dev` 分支当前源码。
+>
+> 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
+
+## 1. 阅读范围与使用方法
+
+本文覆盖仓库中需要维护的源码、测试、构建配置、Docker/Nginx 配置和数据库迁移。
+以下内容不按文件逐个解释：`node_modules/`、`public/` 构建产物、`data/` 数据库文件、`logs/`、`captures/`、`profiles/`、`.weibo-profile/`、`backups/`、`test-results/`、Playwright 临时记录以及 `verify-range-*.json` 等运行产物。
+
+开始任何任务时建议按下面顺序阅读：
+
+1. `CLAUDE.md`：仓库工作约定；新任务必须先更新 `task.md`，然后执行。
+2. 本文：定位服务入口、模块边界和相关测试。
+3. `README.md`：部署、配置、REST/MCP 使用方式。
+4. 与任务直接相关的入口文件和同名测试；例如 REST API 从 `src/services/viewer-service.ts` → `src/viewer/routes/api.ts` → 具体 route。
+5. 如果涉及历史问题，再看 `task.md`、`CHANGELOG.md` 和 `docs/bug-*.md`，不要先读这些大文档。
+
+## 2. 系统总览
+
+系统以 PostgreSQL 为事实源，Redis 只承担可重建的事件通知和媒体缓存辅助：
+
+```text
+Weibo Web/API/Bayeux
+        │
+        ▼
+collector ── messages/users/groups/jobs/sessions/heartbeats ──► PostgreSQL
+        │                                                        │
+        └──────────── Redis realtime hint ───────────────┐       │
+                                                         ▼       ▼
+                                                      viewer / REST / WebSocket
+                                                         │
+                                                         ├── Vue viewer/admin UI
+                                                         └── OpenAPI ─► MCP stdio adapter ─► LLM
+
+PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
+                                      ├── telegram-worker ─► Telegram
+                                      └── discord-worker  ─► Discord
+```
+
+### 服务入口
+
+| 文件 | 作用 |
+|---|---|
+| `src/app/collector.ts` | `collector` 进程的极薄入口，调用 `startCollector()`，统一记录致命错误。 |
+| `src/app/viewer.ts` | `viewer` 进程入口，启动 Fastify、REST、静态页面和 WebSocket。 |
+| `src/app/matcher.ts` | 规则匹配进程入口，消费告警事件并生成推送任务。 |
+| `src/app/telegram-worker.ts` | Telegram 命令、绑定和消息投递 worker 入口。 |
+| `src/app/discord-worker.ts` | Discord gateway、命令和投递 worker 入口。 |
+| `src/app/mcp.ts` | MCP stdio 入口；stdout 只保留协议帧，启动错误写 stderr。 |
+
+## 3. 后端基础文件
+
+| 文件 | 作用 |
+|---|---|
+| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速和语义搜索配置。 |
+| `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索边界、抓取 page size 和联系人同步周期。 |
+| `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
+| `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
+| `src/api-token.ts` | AI API Token 的格式、生成、哈希、前缀、scope/status 解析及状态计算。 |
+| `src/time.ts` | IANA 时区下的日期/时间格式化和日边界计算，是 REST 日期过滤与通知时间显示的共同基础。 |
+| `src/time.test.ts` | 日期、闰日、HH:mm/HH:mm:ss、时区日边界和非法输入测试。 |
+| `src/types.ts` | 后端与前端共享的无依赖 wire types：实时事件、消息、账户、群、任务、用户和统计响应。 |
+| `src/types/segmentit.d.ts` | 为没有完整 TypeScript 类型的 `segmentit` 包补声明。 |
+
+## 4. 数据库层 `src/db/`
+
+### 4.1 组合、schema 与查询公共件
+
+| 文件 | 作用 |
+|---|---|
+| `src/db/index.ts` | `ChatDatabase` 数据层组合根；创建 pg Pool/Drizzle、串行执行迁移、装配各 repo、提供事务和健康检查。 |
+| `src/db/schema.ts` | PostgreSQL 全部 Drizzle 表、约束和索引定义；数据库结构的代码真相。 |
+| `src/db/types.ts` | 数据库存储记录、查询参数、分页 cursor、任务记录及公共 select 字段类型。 |
+| `src/db/utils.ts` | 消息查询公共 SQL：搜索词解析、LIKE 转义、超长 message ID 排序、批量 hydrate 消息与附件。 |
+| `src/db/shared.ts` | 数据库当前 epoch 的共享 SQL 表达式。 |
+| `src/db/time-bucket.ts` | daily/weekly/monthly 的 PostgreSQL 时区分桶表达式。 |
+| `src/db/testing.ts` | 为测试创建隔离 PostgreSQL schema、运行迁移并返回临时 `ChatDatabase`。 |
+| `src/db.test.ts` | 数据层主回归集：账户/群/消息、排序、分页、搜索、历史任务、session gap 和 fencing 等。 |
+| `src/db-admin.test.ts` | 管理查询、导出、统计、用户资料和关键词等数据库行为。 |
+| `src/db/management.test.ts` | 账户归档/恢复/永久删除、消息回收站、历史任务控制和手工资料同步。 |
+| `src/db/schema-cleanup.test.ts` | 在临时 schema 中验证通知模型清理迁移确实删除旧表/旧列。 |
+
+### 4.2 Repository
+
+| 文件 | 作用 |
+|---|---|
+| `src/db/repo/accounts.ts` | 账户 CRUD、管理列表和 keyset 分页、归档/恢复/清理、session 状态、账户 lease、cookie/profile 元数据。 |
+| `src/db/repo/groups.ts` | 群、crawl state/session/gap、历史任务队列、租约 fencing、暂停/恢复/重试、profile-sync/catch-up 调度；数据层最复杂的控制面文件。 |
+| `src/db/repo/messages.ts` | 用户/消息/附件 upsert，消息过滤/搜索/分页/context/window/batch，导出/抽样/回收站、媒体缓存和统计。 |
+| `src/db/repo/users.ts` | 抓取用户资料、按 UID 批量读取、账户/群成员作用域列表与计数、成员关系和待抓取 UID。 |
+| `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
+| `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
+| `src/db/repo/onboarding.ts` | QR/SMS 登录 onboarding session 的创建、领取、code/resend/人工验证 relay、取消与过期。 |
+| `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
+| `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
+| `src/db/repo/alerts.ts` | `alert_events` outbox 插入、补偿回填、领取、完成和 dead-letter。 |
+| `src/db/repo/rules.ts` | 通知规则 CRUD、作用域校验、rule hit/push job、推送策略计数及统计查询。 |
+| `src/db/repo/targets.ts` | Telegram/Discord 推送目标 CRUD 和远端元数据回填。 |
+| `src/db/repo/whitelist.ts` | 聊天/用户授权 grant、权限查询、一次性绑定 auth code。 |
+| `src/db/repo/telegram.ts` | Telegram bot/channel 配置的读取、写入、启停和删除。 |
+| `src/db/repo/discord.ts` | Discord bot/application 配置的公开/秘密字段读取、写入和删除。 |
+| `src/db/repo/activity.ts` | 管理活动日志写入、过滤列表和保留期清理。 |
+| `src/db/repo/keywords.ts` | 对消息内容做字面量关键词时序统计。 |
+
+对应测试：
+
+| 文件 | 重点 |
+|---|---|
+| `src/db/repo/api-tokens.test.ts` | Token 聚合指标、审计过滤/分页和级联删除。 |
+| `src/db/repo/commands.test.ts` | FIFO、活跃命令去重、stale pending/running 过期。 |
+| `src/db/repo/heartbeats.test.ts` | session 状态、heartbeat、realtime 时间和外部请求计数。 |
+| `src/db/repo/notify.test.ts` | Discord/target/rule/whitelist/push job/activity repo 的集成行为。 |
+| `src/db/repo/onboarding.test.ts` | onboarding 状态机、code/resend/人工验证和终态。 |
+
+## 5. Weibo 领域与传输 `src/weibo/`
+
+| 文件 | 作用 |
+|---|---|
+| `src/weibo/urls.ts` | 所有 Weibo API URL 构造；集中约束 `query_messages` 最大 count。 |
+| `src/weibo/api.ts` | 页面内 fetch、联系人/群消息/群成员/用户资料/fid meta 请求，响应断言和统一错误分类。 |
+| `src/weibo/gateway.ts` | 为 collector 提供窄 `WeiboGateway` 接口；可由 Playwright page 或 cookie HTTP 实现。 |
+| `src/weibo/browser.ts` | Chromium persistent context 启动、profile lock 识别与安全恢复。 |
+| `src/weibo/cookies.ts` | 生成指定 URL 可用的 Cookie header，判断关键 Weibo cookie 是否存在。 |
+| `src/weibo/webim.ts` | WebIM handshake URL 和请求 payload 的纯构造函数。 |
+| `src/weibo/history-walk.ts` | 单页向后抓取的共享 helper，统一 cursor、exhausted 和目标边界语义。 |
+| `src/weibo/classifier.ts` | 把原始消息分为用户消息、系统消息和细分类别。 |
+| `src/weibo/normalizer.ts` | 原始 Weibo 消息标准化；抽取 sender、类型、撤回状态和顶层 fid 附件。 |
+| `src/weibo/persist.ts` | 批量落库用户/群/消息/附件，控制 ingest policy、幂等写入和错误边界。 |
+| `src/weibo/realtime.ts` | Bayeux 长轮询监听、握手、网络故障分类、退避与 page 恢复。 |
+| `src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem` | Weibo 相关 HTTPS 链使用的 CA 证书素材。 |
+
+同名测试验证：
+
+- `src/weibo/urls.test.ts`：URL 参数和 count 上限。
+- `src/weibo/api.test.ts`：auth/rate-limit/risk/malformed 分类及敏感上游错误隔离。
+- `src/weibo/gateway.test.ts`：cookie gateway 与 typed auth error。
+- `src/weibo/browser.test.ts`：Chrome `Singleton*` 锁恢复，不误杀活进程。
+- `src/weibo/normalizer.test.ts`：附件抽取不把嵌套微博 fid 当上传附件。
+- `src/weibo/persist.test.ts`：幂等、volatile metadata 去噪、撤回、附件和错误限长。
+- `src/weibo/realtime.test.ts`：网络错误识别、退避、governor 汇报和 listener 恢复。
+
+## 6. Collector 服务
+
+### 6.1 总编排
+
+| 文件 | 作用 |
+|---|---|
+| `src/services/collector-service.ts` | collector composition root：加载账户、supervisor、浏览器/session、公平 acquisition tick、独立 watchdog、一次性模式和优雅退出。 |
+| `src/services/collector-service.test.ts` | `--once`、fair scheduling、needs-login、取消优先、主机 suspend 和 watchdog 隔离。 |
+| `src/services/collector/types.ts` | collector 内部的运行账户和已解析群类型。 |
+| `src/services/collector/supervisor.ts` | 动态增删账户 worker，保证每个启用账户最多一个 runtime。 |
+
+### 6.2 `src/services/collector/`
+
+| 文件 | 作用 |
+|---|---|
+| `accounts.ts` | 从数据库加载 runtime accounts、同步联系人/群列表、筛选 tracked groups。 |
+| `session.ts` | 登录检测、primary info 摘要、cookie/profile 同步和 session 刷新。 |
+| `governor.ts` | 每账户限速、请求优先级、circuit breaker、session degraded/needs-login 状态机。 |
+| `messages.ts` | latest poll、原子消息+alert+cursor 持久化以及实时更新发布。 |
+| `latest-scheduler.ts` | 合并重复 latest trigger，启动/恢复/长中断时建立抓取 session 和 gap。 |
+| `history.ts` | 历史任务 quantum、lease/fence、catch-up、backfill、profile sync、重试、时钟修复和 gap reconciler。 |
+| `commands.ts` | 执行 viewer 发来的 sync-latest/fetch-older/repair-fids command quantum。 |
+| `fid-queue.ts` | 缺失附件 fid 元数据的有界去重队列与 deadline drain。 |
+| `realtime-worker.ts` | 启动单账户 realtime listener，将认证/网络结果反馈给 governor。 |
+| `onboarding.ts` | 驱动 QR/SMS 登录 session、安全交换 profile 目录并创建正式账户。 |
+
+对应测试：
+
+- `commands.test.ts`：命令执行、count clamp、cursor 前进和 fid 修复。
+- `fid-queue.test.ts`：去重、容量淘汰和 deadline。
+- `governor.test.ts`：令牌桶、优先级、breaker、risk/auth 状态。
+- `history.test.ts`：纯边界函数；`history.quantum.test.ts`：任务完整状态机、fence、stall、gap 和 profile batch。
+- `latest-scheduler.test.ts`：single-flight、恢复 session 和 outage gap。
+- `messages.test.ts`：ingest policy 与事务回滚。
+- `onboarding.test.ts`：profile swap lease 安全。
+- `realtime-worker.test.ts`：认证失败和普通网络失败的不同处理。
+- `session.test.ts`：登录页面识别、敏感信息摘要和 cookie diff。
+
+### 6.3 资料抓取
+
+| 文件 | 作用 |
+|---|---|
+| `src/services/profile-scraper.ts` | 拉取群成员、抓用户 show/career 资料、限速、超时、批次续跑和失败哨兵。 |
+| `src/services/profile-scraper.test.ts` | transient/auth/risk/not-found、deadline、批次续跑与 degraded pacing。 |
+
+## 7. 通知与规则系统
+
+### 7.1 纯领域层 `src/notify/`
+
+| 文件 | 作用 |
+|---|---|
+| `provider.ts` | 平台无关的 NotificationProvider/target/message 接口。 |
+| `alert-payload.ts` | collector/matcher 之间的 alert event payload 构建和严格解析。 |
+| `ingest-sources.ts` | 允许触发规则的来源枚举和默认值。 |
+| `rule-intake.ts` | 管理 API/机器人规则输入的拆分、校验、normalize 和 patch 解析。 |
+| `rules.ts` | contains/exact/regex 匹配、作用域匹配、静默时段/throttle/max-per-hour 决策。 |
+| `match-event.ts` | 单个 `alert_event` 的完整规则匹配，写 rule hits 和 push jobs。 |
+| `delivery.ts` | 平台无关 push job pump、payload 解析和投递状态流转。 |
+| `push-worker.ts` | 重试延迟、永久错误识别和 sent/failed/dead 状态应用。 |
+| `render.ts` | Telegram HTML / Discord 文本模板渲染、转义、截断和时区格式化。 |
+| `auth.ts` | 一次性 auth code、grant 级别比较及 canRead/canWrite/canOwn。 |
+| `commands-core.ts` | Telegram/Discord 共用的 help/status/rules/stats/grant 等命令业务。 |
+| `bot-i18n.ts` | 机器人中英文语言选择和少量命令文案插值。 |
+| `proxy.ts` | HTTP/SOCKS 代理配置归一化和 undici agent 创建。 |
+| `stats.ts` | 推送成功率、平台/频道聚合和 overview 构造。 |
+
+每个主要纯模块都有同名 `.test.ts`；重点分别是 payload 镜像、权限矩阵、规则输入、规则策略、投递状态、渲染时区和统计聚合。
+
+| 测试文件 | 重点 |
+|---|---|
+| `src/notify/alert-payload.test.ts` | payload build/parse 与 SQL backfill 生成的结构一致。 |
+| `src/notify/auth.test.ts` | 一次性 code、grant 创建和默认权限。 |
+| `src/notify/bot-i18n.test.ts` | 机器人 locale 选择和文案插值。 |
+| `src/notify/commands-core.test.ts` | owner/admin/viewer/unauthorized 命令权限矩阵。 |
+| `src/notify/delivery.test.ts` | sent/retry/dead 状态机和 push pump。 |
+| `src/notify/match-event.test.ts` | 规则 fan-out、来源过滤、throttle 和 dead-letter。 |
+| `src/notify/render.test.ts` | Telegram/Discord 模板与时区格式。 |
+| `src/notify/rule-intake.test.ts` | 规则 draft/patch 的 normalize 与校验。 |
+| `src/notify/rules.test.ts` | 三种匹配模式、静默时段、限频和作用域。 |
+| `src/notify/stats.test.ts` | 成功率、channel 汇总和 overview。 |
+
+### 7.2 Matcher、Telegram 与 Discord
+
+| 文件 | 作用 |
+|---|---|
+| `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight。 |
+| `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight 和 reconciliation 周期。 |
+| `src/services/telegram-worker-service.ts` | Telegram polling、命令路由、绑定、权限和 Telegram push job 消费。 |
+| `src/services/telegram-worker-service.test.ts` | shutdown 时对 stalled promise 的有界等待。 |
+| `src/services/telegram-notifier.ts` | Telegram Bot API token 验证、getChat 元数据和实际消息发送。 |
+| `src/services/telegram/targets.ts` | 解析 `@username`、t.me 链接、数字 chat ID，去重并返回 warning。 |
+| `src/services/telegram/binding.ts` | 使用一次性 code 把私聊/群聊绑定为 grant 和推送 target。 |
+| `src/services/telegram/admin-override.ts` | 环境配置的 Telegram admin ID/username override。 |
+| `src/services/telegram/proxy.ts` | 重新导出共享通知代理实现，保持 Telegram 目录边界。 |
+| `src/services/telegram/targets.test.ts` | Telegram target 解析。 |
+| `src/services/telegram/binding.test.ts` | 私聊/群聊绑定、code 单次使用和元数据 normalize。 |
+| `src/services/telegram/admin-override.test.ts` | admin override 解析与匹配。 |
+| `src/services/discord-worker-service.ts` | Discord client 生命周期、slash command、绑定/权限和 push job 消费。 |
+| `src/services/discord/provider.ts` | Discord channel resolution、发送、命令注册和永久错误分类。 |
+| `src/services/discord/proxy.ts` | 根据代理配置创建 Discord REST/WebSocket dispatcher。 |
+| `src/services/discord/targets.ts` | Discord channel ID/URL 解析、去重和预览。 |
+| `src/services/discord/targets.test.ts` | Discord target 解析和 warning。 |
+
+## 8. 语义搜索 `src/semantic-search/`
+
+| 文件 | 作用 |
+|---|---|
+| `embedding-client.ts` | OpenAI-compatible `/embeddings` 客户端；校验顺序、维度、零向量并限制错误文本。 |
+| `embedding-client.test.ts` | 请求/响应 shape、索引顺序、错误响应和无 API key provider。 |
+| `service.ts` | 后台 embedding reconciliation/index worker；lexical/semantic/hybrid 查询、RRF/分数、cursor 模式固定和显式降级元数据。 |
+| `service.test.ts` | 向量建索引、概念检索、stale vector 排除和失败重试。 |
+
+## 9. Viewer、REST、OpenAPI 与 WebSocket
+
+### 9.1 服务组装
+
+| 文件 | 作用 |
+|---|---|
+| `src/services/viewer-service.ts` | 创建 Fastify、数据库、semantic worker、asset cache、Swagger、静态资源和 WebSocket；提供 `/api/admin/login`、安装共享 admin session auth，并负责优雅关闭。 |
+| `src/viewer/context.ts` | route/service 共享的 ViewerContext。 |
+| `src/viewer/fastify.d.ts` | 扩展 Fastify request/route config，承载 API Token audit 和自定义 scope。 |
+| `src/viewer/api-token-auth.ts` | 对 `/api/v1/*` 无条件执行 Bearer API Token 校验、read/write scope 判断和每请求审计。 |
+| `src/viewer/session-auth.ts` | `wg_admin` 签名 session 的创建、Cookie 序列化、过期/签名校验和 constant-time secret 比较。 |
+| `src/viewer/ui-session-auth.ts` | 对 `/api/ui/*` 与 `/ws` 强制校验签名 HttpOnly browser session。 |
+| `src/viewer/session-auth.test.ts` | session round-trip、过期、篡改、Cookie 属性和 secret 比较回归。 |
+| `src/viewer/auth-boundaries.test.ts` | 外部 AI Token、浏览器 session、WS、旧 namespace 移除及 OpenAPI 隔离的跨边界契约测试。 |
+| `src/viewer/openapi.ts` | AI 专用 OpenAPI：只显示有 tag 且未 hide 的 v1 route，补 security、错误响应、参数/响应示例。 |
+| `src/viewer/ws/realtime.ts` | Redis subscriber + DB polling reconcile，管理 WS clients 并广播群/任务/账户状态。 |
+
+### 9.2 Route 模块 `src/viewer/routes/`
+
+| 文件 | 作用 |
+|---|---|
+| `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、浏览器 session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
+| `v1.ts` | 以 `external`/`browser` 边界模式注册查询 REST：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；`/api/v1` 仅含 17 个 AI 只读操作，`/api/ui` 额外挂载 Viewer 消息发送。 |
+| `v1-schemas.ts` | v1/OpenAPI 共享的严格 JSON response/key/error schema。 |
+| `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
+| `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序。 |
+| `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除。 |
+| `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
+| `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
+| `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
+| `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
+| `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
+| `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
+| `static.ts` | SPA fallback、admin 路由映射、静态文件路径穿越防护和 HTML cache control。 |
+| `api.test.ts` | route/OpenAPI 主契约测试：17 个 AI tools、鉴权、分页、搜索、batch、错误封装、管理 API 和 onboarding。 |
+| `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
+
+### 9.3 Viewer 服务辅助
+
+| 文件 | 作用 |
+|---|---|
+| `src/viewer/services/common.ts` | 日期范围严格解析、active 群判断，并重导出通用解析/compact helper。 |
+| `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
+| `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存和过期清理。 |
+| `src/viewer/services/account-profile.ts` | 永久删账户时只允许删除 profile root 的安全子目录。 |
+| `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
+| `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
+| `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
+| `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
+| `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
+| `src/viewer/services/weibo/webimTransport.ts` | 发送消息所需 WebIM handshake transport。 |
+| `src/services/verification-action.ts` | 解析 onboarding 人工验证的 click/drag 坐标动作，拒绝隐式数值转换。 |
+| `src/services/wordcloud.ts` | 对有界消息样本分词、停用词过滤、计数和 truncation metadata。 |
+
+对应测试：`account-profile.test.ts`、`export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、`weibo/client.test.ts` 分别验证文件边界、导出安全、搜索展示、代理 SSRF/大小限制和 viewer→collector command 行为。
+
+## 10. LLM/MCP 适配层 `src/mcp/`
+
+| 文件 | 作用 |
+|---|---|
+| `openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化为严格 MCP input/output schema。 |
+| `http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，并生成 structuredContent 或稳定的 MCP error。 |
+| `bounded-fetch.ts` | header + streamed body 共用 deadline；按 Content-Length 和实际字节数限制响应。 |
+| `server.ts` | MCP 配置解析、同源 OpenAPI Token 策略、catalog 构建、工具注册和 stdio 生命周期。 |
+| `openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
+| `http-tools.test.ts` | 参数映射、Bearer、body、错误码、dot segment、超时和响应大小。 |
+| `server.test.ts` | URL/整数配置、跨源 Token 不泄露、启动错误净化。 |
+| `stdio.test.ts` | 用官方 MCP client 启动真实 stdio 子进程，验证 list/call tool。 |
+
+## 11. 通用工具和测试素材
+
+| 文件 | 作用 |
+|---|---|
+| `src/utils/helpers.ts` | `isRecord`、安全数字/字符串解析、limit 和公开消息 compact。 |
+| `src/utils/message-id.ts` | 用 BigInt-safe 语义比较超长 message ID。 |
+| `src/utils/backoff.ts` | 指数/线性退避纯函数。 |
+| `src/utils/navigation.ts` | Playwright `goto` 重试和可中断 sleep。 |
+| `src/utils/random.ts` | 小型随机整数 helper。 |
+| `src/utils/connection-string.ts` | 日志中的数据库/连接 URL 去凭据和 query。 |
+| `src/utils/error-summary.ts` | 抽取最深层数据库错误、结构化日志字段和持久化错误长度上限。 |
+| `src/testing/fake-weibo.ts` | scripted gateway、原始消息 fixture、deferred、publisher/logger stub。 |
+
+测试文件：`connection-string.test.ts`、`error-summary.test.ts`、`message-id.test.ts`、`navigation.test.ts` 覆盖对应边界。
+
+## 12. 一次性工具与运维脚本
+
+### `src/tools/`
+
+| 文件 | 作用 |
+|---|---|
+| `history-crawl-core.ts` | 独立全量历史 crawler 核心，领取账户 lease 后按页回溯。 |
+| `history-crawl.ts` | `npm run history` CLI 参数解析和核心调用。 |
+| `probe-history.ts` | 小型历史 API 探针，用于观察分页响应。 |
+| `research.ts` | Playwright 网络研究/抓包辅助。 |
+| `verify-range-cookies.ts` | 使用数据库 cookie + account lease 验证指定时间范围完整性，生成 fail-closed 报告。 |
+| `verify-range.ts` | 旧版/页面式范围验证工具，保留作兼容与对照。 |
+| `history-crawl-core.test.ts` | 独立 crawler page size 和 lease 安全。 |
+| `verify-range-cookies.test.ts` | 起始 cursor、lease、重试、停止原因和退出码。 |
+
+### `scripts/` 与 `tests/`
+
+| 文件 | 作用 |
+|---|---|
+| `scripts/weibo-login.ts` | 手工启动浏览器完成 Weibo 登录并保存 profile。 |
+| `scripts/analyze-login.ts` | 分析登录相关抓包/页面数据。 |
+| `scripts/smoke-onboarding.ts` | 对 onboarding REST 做人工 smoke 流程。 |
+| `scripts/verify-matcher-parity.ts` | 检查 matcher/规则结果与数据库数据一致性。 |
+| `scripts/dump-db.sh` | 使用 `pg_dump` 生成数据库备份。 |
+| `tests/search-from-filter.mjs` | 针对 `from:` 搜索过滤的独立浏览器/接口验证脚本。 |
+
+## 13. 前端 `frontend/`
+
+### 13.1 入口、类型、样式和国际化
+
+| 文件 | 作用 |
+|---|---|
+| `frontend/index.html` | 普通消息查看器 Vite HTML 入口。 |
+| `frontend/admin.html` | 管理后台 Vite HTML 入口。 |
+| `frontend/src/main.ts` | 挂载 `ViewerApp`、i18n 和全局 viewer 样式。 |
+| `frontend/src/admin.ts` | 挂载 `AdminApp`、i18n 和管理样式。 |
+| `frontend/src/types.ts` | 重导出后端共享 wire types，并补前端 search/scroll 类型。 |
+| `frontend/src/env.d.ts` | Vue/Vite 模块类型声明。 |
+| `frontend/src/style.css` | viewer 全局布局、主题和响应式样式。 |
+| `frontend/src/design-preview.css` | 历史设计预览/实验样式，不是核心业务状态。 |
+| `frontend/src/i18n/index.ts` | Vue I18n 实例、locale 切换、持久化和非组件翻译 helper。 |
+| `frontend/src/i18n/locales/zh-CN.ts` | 简体中文全部 UI 文案。 |
+| `frontend/src/i18n/locales/en.ts` | 英文全部 UI 文案；新增 key 必须与中文同步。 |
+| `frontend/src/components/LocaleSwitcher.vue` | 中英文切换控件。 |
+
+### 13.2 HTTP API clients `frontend/src/api/`
+
+| 文件 | 作用 |
+|---|---|
+| `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
+| `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
+| `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
+| `session.ts` | 将一次性 `ADMIN_TOKEN` 交换为服务端签名 HttpOnly browser session；不持久化原始 secret。 |
+| `admin.ts` | 管理分析、旧关键词提醒兼容接口和 onboarding。 |
+| `apiTokens.ts` | API Token 管理和审计类型/调用。 |
+| `semanticSearch.ts` | 语义索引状态、run/reindex。 |
+| `trash.ts` | 消息回收站列表、恢复和永久删除。 |
+
+### 13.3 Composables
+
+| 文件 | 作用 |
+|---|---|
+| `useAccounts.ts` | 加载账户并应用 WebSocket account-status。 |
+| `useGroups.ts` | 群加载、tracked toggle 和拖动排序持久化。 |
+| `useMessages.ts` | 消息分页、context/window、历史 job 联动、切组 generation 防竞态。 |
+| `useSearch.ts` | 搜索请求、结果状态和 debounce/cancel。 |
+| `useComposer.ts` | 发送消息、长度限制、错误/倒计时状态。 |
+| `useWebSocket.ts` | 对受 `wg_admin` session 保护的 `/ws` 建连、重连和实时事件分发。 |
+| `useUrlState.ts` | URL 中的 account/group/message 深链读写。 |
+| `useLightbox.ts` | 全局媒体 lightbox 状态。 |
+
+### 13.4 Viewer 组件
+
+| 文件 | 作用 |
+|---|---|
+| `ViewerApp.vue` | viewer 顶层状态机；匿名读取收到 401 时显示 ADMIN_TOKEN 登录门，成功后只依赖 HttpOnly session；同时组合账户、群、消息、搜索、发送、WS、URL 和右键菜单。 |
+| `AccountRail.vue` | 左侧账户选择栏和在线/头像展示。 |
+| `GroupColumn.vue` | 群列表、tracked/active 状态和选择。 |
+| `TopBar.vue` | 当前群标题、搜索、语言等顶部操作。 |
+| `SearchBox.vue` | 搜索输入、结果下拉和结果定位。 |
+| `MessageList.vue` | 消息虚拟/滚动容器、加载旧消息和 scroll snapshot。 |
+| `MessageItem.vue` | 普通消息气泡、头像、链接、搜索高亮和附件。 |
+| `SystemMessage.vue` | 系统消息独立展示。 |
+| `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
+| `Composer.vue` | 文本发送、reply quote、长度显示和快捷键。 |
+| `ContextMenu.vue` | 原生定位的消息右键菜单及关闭行为。 |
+
+### 13.5 Admin 组件
+
+| 文件 | 作用 |
+|---|---|
+| `AdminApp.vue` | 管理后台路由/tab 和全局数据编排：账户、用户、统计、任务、通知、Token 等。 |
+| `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
+| `AccountGroupList.vue` | 账户下群列表、资料同步和成员面板入口。 |
+| `AddAccountModal.vue` | QR/SMS onboarding UI、轮询、验证码和人工验证交互。 |
+| `UsersView.vue` | 用户数据库的账户/群过滤、分页和详情。 |
+| `GroupMembersPanel.vue` | 单群成员资料分页。 |
+| `UserProfileModal.vue` | 用户详细资料弹窗。 |
+| `StatsChart.vue` | 消息时间序列图表和过滤器。 |
+| `KeywordStats.vue` | 关键词时序统计。 |
+| `UserStats.vue` | 按用户消息量统计。 |
+| `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
+| `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
+| `JobsLog.vue` | 历史任务过滤、轮询、分页和操作编排。 |
+| `jobs/BackfillForm.vue` | 创建 backfill job 的表单。 |
+| `jobs/JobsTable.vue` | 历史任务表格与动作按钮。 |
+| `jobs/model.ts` | 任务状态 label、active 集合和时间/时长格式化。 |
+| `TrashManager.vue` | 软删除消息筛选、选择、恢复和永久删除。 |
+| `ApiTokenManager.vue` | Token 创建/一次性 secret 展示、撤销/销毁、审计和语义索引管理。 |
+| `TelegramConfig.vue` | 通知中心薄壳，挂载统一 Telegram/Discord `NotifyPhase1`。 |
+| `telegram/NotifyPhase1.vue` | 通知中心大型页面：channel/target/grant/rule/stat/job/log 全部交互。 |
+| `telegram/model.ts` | 通知中心实体类型、解析/格式化和默认模板纯函数。 |
+| `telegram/telegram.css` | 通知中心专用样式。 |
+| `ModalDialog.vue` | 基于原生 `<dialog>` 的可复用确认/表单弹窗。 |
+
+### 13.6 前端工具
+
+| 文件 | 作用 |
+|---|---|
+| `frontend/src/utils/api.ts` | `fetchJson`/`fetchVoid` 与带结构化 status/code 的 `HttpError`，统一非 2xx 错误处理。 |
+| `frontend/src/utils/assets.ts` | 决定附件/头像是否走受 session 保护的 `/api/ui/assets/proxy`，并构建 fid/proxy URL。 |
+| `frontend/src/utils/format.ts` | 时间和头像 fallback 格式化。 |
+| `frontend/src/utils/messageReply.ts` | 从消息生成回复目标、引用前缀和剩余草稿长度。 |
+| `frontend/src/utils/telegram.ts` | 前端唯一允许导入后端 Telegram target resolver 的边界重导出。 |
+
+### 13.7 E2E
+
+| 文件 | 作用 |
+|---|---|
+| `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper。 |
+| `frontend/e2e/viewer.spec.ts` | viewer 主流程：列表、搜索、跳转、发送、回复、错误和移动端。 |
+| `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/用户/统计/导出/i18n/Token/语义搜索/回收站。 |
+| `frontend/e2e/admin-operations.spec.ts` | 真实操作流：backfill、规则、频道、账户归档、profile sync、任务暂停。 |
+| `frontend/e2e/notify-center.spec.ts` | 通知中心各 section、modal、CRUD 和统计交互。 |
+| `frontend/e2e/models.spec.ts` | 通知模型、任务格式化、asset URL 和 reply 纯函数。 |
+| `frontend/e2e/exploratory.spec.ts` | 随机交互 smoke，确认 viewer/admin 不崩溃。 |
+| `frontend/e2e/tsconfig.json` | E2E 的 Node 类型配置。 |
+
+## 14. 构建、部署和仓库配置
+
+| 文件 | 作用 |
+|---|---|
+| `package.json` | 服务、测试、typecheck、Vite、历史工具等 npm scripts 和依赖版本。 |
+| `package-lock.json` | 锁定依赖树。 |
+| `tsconfig.json` | 后端 NodeNext/strict TypeScript 配置。 |
+| `frontend/tsconfig.json` | Vue/bundler/DOM 类型和共享后端边界 alias。 |
+| `vite.config.ts` | 双 HTML 入口、Vue/Tailwind、`@backend` alias、输出 `public/`、dev proxy 和 HTML cache-busting。 |
+| `playwright.config.ts` | Chromium E2E、Vite webServer、trace/retry 和本地 proxy bypass。 |
+| `drizzle.config.ts` | Drizzle schema/migration 生成配置；只 generate，不对 live DB 使用 push。 |
+| `build.sh` | 构建前端、重建 Compose 并重启 Nginx 的便捷脚本。 |
+| `docker-compose.yml` | PostgreSQL/Redis/collector/viewer/matcher/Telegram/Discord/Nginx 服务、volume、healthcheck 和环境变量。 |
+| `docker/collector.Dockerfile` | 基于 Playwright 镜像，安装 Chrome，打包 collector + migration。 |
+| `docker/viewer.Dockerfile` | 构建 Vue 后打包 viewer、源码、migration 和 `public/`。 |
+| `docker/telegram.Dockerfile` | worker 共用镜像；也构建前端，因为共享源码边界在 build 阶段需要。 |
+| `nginx/nginx.conf` | HTTPS 终止、安全头、gzip、静态 cache、WebSocket 和 viewer reverse proxy。 |
+| `nginx/gen-cert.sh` | 生成本地自签名 TLS 证书。 |
+| `.dockerignore` | 缩小 Docker build context，排除运行数据、测试、工具和本地报告。 |
+| `.gitignore` | 排除依赖、构建和运行产物。 |
+| `config.example.yaml` / `config.example.json` | 本地配置模板。 |
+| `config.docker.example.yaml` / `config.docker.example.json` | Docker 配置模板。 |
+| `config/config.yaml` | 当前 Docker 运行配置；可能包含环境专用值，不应复制进公开文档。 |
+| `config/.gitkeep` / `profiles/.gitkeep` | 保留空运行目录。 |
+
+## 15. PostgreSQL 迁移 `drizzle-pg/`
+
+| 文件 | 作用 |
+|---|---|
+| `0000_dizzy_sprite.sql` | 初始账户、群、用户、消息、附件、历史任务、crawl state/cache 表。 |
+| `0001_pretty_shriek.sql` | 旧关键词提醒模型。 |
+| `0002_nappy_amazoness.sql` | 短期 settings 表。 |
+| `0003_tearful_frog.sql` | 初始 Telegram bot/job 模型并移除 settings。 |
+| `0004_slim_phantom.sql` | Telegram 账户/群过滤字段。 |
+| `0005_nimble_orchid.sql` | Telegram 多 target、关键词和模板。 |
+| `0006_amber_keyword_hits.sql` | 旧 keyword hit/delivery 表。 |
+| `0007_solid_keyword_fks.sql` | 旧关键词表与消息的复合外键。 |
+| `0008_handy_route_split.sql` | 引入 alert event outbox，拆分匹配与投递。 |
+| `0009_tidy_indexes_fks.sql` | pg_trgm、消息搜索索引和外键/索引整理。 |
+| `0010_fine_recalled_flag.sql` | 消息 `is_recalled` 及历史数据回填。 |
+| `0011_jsonb_raw_json.sql` | raw JSON 从 text 转 jsonb。 |
+| `0012_repair_message_search_index.sql` | 修复部署中错误的 message search index。 |
+| `0013_account_onboarding_sessions.sql` | 账户 onboarding session。 |
+| `0014_telegram_admin_chat_ids.sql` | Telegram admin chat IDs。 |
+| `0015_history_job_schedule.sql` | 历史任务间隔和持续时间。 |
+| `0016_ingest_policy_job_leases.sql` | 消息来源/告警资格、历史任务 lease 和账户 lease。 |
+| `0017_notify_model_phase1.sql` | 新通知模型第一阶段：channel/target/grant/rule/job/activity。 |
+| `0018_discord_configs.sql` | Discord 配置。 |
+| `0019_notify_cleanup_phase3.sql` | 删除旧关键词/Telegram 通知模型和废弃列。 |
+| `0020_crawler_governor.sql` | worker heartbeat、crawl command、session/governor/job payload 基础。 |
+| `0021_onboarding_sms_resend.sql` | SMS resend relay。 |
+| `0022_onboarding_manual_verification.sql` | 人工验证码图片/提示/输入 relay。 |
+| `0023_rule_ingest_sources.sql` | 规则可选 ingest source。 |
+| `0024_group_display_order.sql` | 群显示顺序。 |
+| `0025_remove_nested_fid_assets.sql` | 清理错误保存的嵌套微博 fid 附件。 |
+| `0026_catchup_integrity.sql` | history claim generation fencing、session 顺序和 gap 完整性。 |
+| `0027_api_tokens.sql` | AI API Token 存储。 |
+| `0028_management_lifecycle.sql` | 账户归档、消息软删除和管理生命周期。 |
+| `0029_api_token_audit.sql` | Token 聚合使用指标和请求审计日志。 |
+| `0030_semantic_search.sql` | pgvector、message embedding 表和 revision。 |
+| `0031_drop_unused_message_search.sql` | 删除不服务实际查询形状的旧 B-tree。 |
+| `bootstrap_telegram.sql` | 早期 Telegram/关键词环境的手工 bootstrap，主要用于历史兼容，不是新部署首选。 |
+| `meta/_journal.json` | Drizzle 迁移顺序真相。 |
+| `meta/0000_snapshot.json`、`0001_snapshot.json`、`0002_snapshot.json` | 早期 Drizzle schema snapshots；后续迁移以手写 SQL 为主。 |
+| `meta/_journal.json.tmp` | 历史临时 journal 文件；不要把它当迁移真相。 |
+
+## 16. 文档文件
+
+| 文件 | 作用 |
+|---|---|
+| `README.md` | 用户/开发者主说明、架构、配置、部署、REST 和 MCP。 |
+| `task.md` | 按时间追加的工作计划、设计决策和验证结果；很长，只按相关标题搜索。 |
+| `CHANGELOG.md` | 已完成变更的用户可见记录。 |
+| `CLAUDE.md` | 本仓库 agent 工作约定。 |
+| `design.md` | UI/产品历史设计说明。 |
+| `ARCHITECTURE_OPINION.md` | 架构评审意见。 |
+| `CRAWLER_ARCHITECTURE_REVIEW.md` | crawler 专项评审。 |
+| `REFACTOR_PLAN.md` | 历史重构计划。 |
+| `BUGS.md` | 历史问题清单。 |
+| `HISTORY_CRAWLER.md` | 历史抓取工具/流程说明。 |
+| `LOGIN_FLOW.md` | Weibo 登录流程说明。 |
+| `task.crawler.md` / `task.crawler-governor.md` | crawler 与 governor 的历史专项任务文档。 |
+| `docs/bug-2026-07-10-clock-skew-timezone-catchup.md` | 时钟偏差、时区和 catch-up 缺陷说明。 |
+| `docs/bug-2026-07-15-catchup-integrity-defects.md` | catch-up 完整性缺陷和修复要求。 |
+| `docs/bug-2026-07-15-rtc-clock-rollback-stale-jobs.md` | RTC 回拨导致 stale job 的缺陷说明。 |
+| `docs/archive/frontend-designs/*` | 已归档的前端设计候选，只作视觉历史参考，不是当前实现。 |
+
+## 17. REST/API 修改时的固定检查路径
+
+1. route：`src/viewer/routes/v1.ts`。
+2. response schema：`src/viewer/routes/v1-schemas.ts`。
+3. auth/audit：`src/viewer/api-token-auth.ts`。
+4. OpenAPI enrichment：`src/viewer/openapi.ts`。
+5. MCP 编译/执行：`src/mcp/openapi-tools.ts`、`src/mcp/http-tools.ts`。
+6. 数据查询：相关 `src/db/repo/*.ts`。
+7. 契约测试：`src/viewer/routes/api.test.ts` 和 `src/mcp/*.test.ts`。
+8. 用户文档：`README.md`，审查记录见 `docs/REST_API_AUDIT.md`。
+
+新增 AI 可见 operation 时必须同时满足：稳定且唯一的 `operationId`、严格 `additionalProperties: false`、明确 limit/default、结构化错误、只读语义或明确隐藏、响应对象可被 MCP structured output 表达、同一分页 cursor 不允许跨 filter 使用。
+
+## 18. 保持本文不过期
+
+- 新增/删除/改名维护文件时，同一提交更新本文对应表格。
+- 改服务入口或跨模块数据流时，先改第 2 节架构图。
+- 改 `/api/v1`、OpenAPI 或 MCP 时，更新第 17 节和 `docs/REST_API_AUDIT.md`。
+- 不要把运行产物、个人 Token、cookie、数据库连接凭据或真实 profile 路径写进本文。

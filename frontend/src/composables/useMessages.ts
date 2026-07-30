@@ -1,7 +1,7 @@
 import { ref, onUnmounted } from 'vue';
-import { fetchJson } from '../utils/api';
 import { listMessages, messageContext, messageWindow } from '../api/messages';
-import type { HistoryJob, HistoryJobUpdateEvent, Message } from '../types';
+import { requestHistoryPage } from '../api/jobs';
+import type { HistoryJobUpdateEvent, Message } from '../types';
 import { translate } from '../i18n';
 
 const INITIAL_LIMIT = 120;
@@ -111,14 +111,7 @@ export function useMessages() {
 
       if (!older.length) {
         if (pendingHistoryJobId.value !== null) return { snapshot: null }; // already waiting
-        const result = await fetchJson<{ ok?: boolean; job?: HistoryJob }>(
-          '/api/history/jobs',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ accountId, groupId, count: PAGE_SIZE, pages: 1 }),
-          },
-        );
+        const result = await requestHistoryPage(accountId, groupId, PAGE_SIZE, 1);
         if (!result.ok || !result.job) {
           historyHint.value = translate('viewer.historySubmitFailed');
           return { snapshot: null };

@@ -16,6 +16,7 @@ import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
 import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
+import { ADMIN_SESSION_COOKIE, createAdminSessionValue } from '../session-auth.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -26,7 +27,7 @@ const config = {
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000,
-  apiTokenRequired: false,
+  adminToken: 'api-test-admin-token',
   semanticSearch: {
     enabled: false,
     baseUrl: 'https://api.openai.com/v1',
@@ -60,11 +61,29 @@ describe('viewer API + OpenAPI', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
   let context: ViewerContext;
+  let defaultApiToken: string;
 
   before(async () => {
     db = await createTestDatabase();
+    defaultApiToken = generateApiToken();
+    await db.apiTokens.create({
+      name: 'Route-test default token',
+      tokenHash: hashApiToken(defaultApiToken),
+      prefix: apiTokenPrefix(defaultApiToken),
+      scopes: ['api:read', 'api:write'],
+    });
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
+    const defaultSessionCookie = `${ADMIN_SESSION_COOKIE}=${createAdminSessionValue(config.adminToken!)}`;
+    app.addHook('onRequest', async (request) => {
+      if (request.headers['x-test-no-auto-auth'] === '1') return;
+      if (request.url.startsWith('/api/v1/') && request.headers.authorization === undefined) {
+        request.headers.authorization = `Bearer ${defaultApiToken}`;
+      }
+      if (request.url.startsWith('/api/ui/') && request.headers.cookie === undefined) {
+        request.headers.cookie = defaultSessionCookie;
+      }
+    });
     context = {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
@@ -72,6 +91,9 @@ describe('viewer API + OpenAPI', () => {
       publicDir: '/tmp', websocketClients: new Set(),
     };
     await registerApiRoutes(app, context, () => {});
+    app.post('/api/v1/test-write', {
+      schema: { hide: true, operationId: 'testWrite' },
+    }, async () => ({ ok: true }));
     await app.ready();
   });
 
@@ -143,7 +165,7 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.ok(catalog.tools.length > 0);
+    assert.equal(catalog.tools.length, 17);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
@@ -185,6 +207,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
+    assert.equal(operations.length, 17, 'AI OpenAPI tool count stays stable');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
@@ -328,9 +351,8 @@ describe('viewer API + OpenAPI', () => {
 
     const insufficientScope = await app.inject({
       method: 'POST',
-      url: '/api/v1/accounts/a/groups/g/messages',
+      url: '/api/v1/test-write',
       headers: { authorization: `Bearer ${secret}` },
-      payload: { content: 'not sent' },
     });
     assert.equal(insufficientScope.statusCode, 403);
     assert.equal(insufficientScope.json().code, 'API_TOKEN_SCOPE_REQUIRED');
@@ -363,10 +385,8 @@ describe('viewer API + OpenAPI', () => {
     const auditLogs = jsonRows(auditBody.logs);
     assert.deepEqual(auditLogs.map((entry) => entry.statusCode), [401, 403, 200]);
     assert.deepEqual(auditLogs.map((entry) => entry.operationId), [
-      'listAccounts', 'sendGroupMessage', 'listAccounts',
+      'listAccounts', 'testWrite', 'listAccounts',
     ]);
-    assert.equal(auditLogs[1]?.accountId, 'a');
-    assert.equal(auditLogs[1]?.groupId, 'g');
     assert.deepEqual(auditLogs.map((entry) => entry.errorCode), [
       'API_TOKEN_REVOKED', 'API_TOKEN_SCOPE_REQUIRED', undefined,
     ]);
@@ -401,15 +421,15 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!afterDestroy.some((entry) => entry.id === tokenId));
   });
 
-  test('API token auth rejects missing tokens in required mode and rejects expired tokens', async () => {
-    const requiredApp = Fastify();
-    registerApiTokenAuthHook(requiredApp, { db, required: true });
-    requiredApp.get('/api/v1/probe', async () => ({ ok: true }));
-    requiredApp.post('/api/v1/probe', async () => ({ ok: true }));
-    requiredApp.post('/api/v1/probe-read', { config: { apiTokenScope: 'api:read' } }, async () => ({ ok: true }));
-    await requiredApp.ready();
+  test('API token auth always rejects missing tokens and rejects expired tokens', async () => {
+    const protectedApp = Fastify();
+    registerApiTokenAuthHook(protectedApp, { db });
+    protectedApp.get('/api/v1/probe', async () => ({ ok: true }));
+    protectedApp.post('/api/v1/probe', async () => ({ ok: true }));
+    protectedApp.post('/api/v1/probe-read', { config: { apiTokenScope: 'api:read' } }, async () => ({ ok: true }));
+    await protectedApp.ready();
     try {
-      const missing = await requiredApp.inject({ method: 'GET', url: '/api/v1/probe' });
+      const missing = await protectedApp.inject({ method: 'GET', url: '/api/v1/probe' });
       assert.equal(missing.statusCode, 401);
       assert.equal(missing.json().code, 'API_TOKEN_REQUIRED');
 
@@ -421,7 +441,7 @@ describe('viewer API + OpenAPI', () => {
         scopes: ['api:read'],
         expiresAt: Math.floor(Date.now() / 1000) - 1,
       });
-      const expired = await requiredApp.inject({
+      const expired = await protectedApp.inject({
         method: 'GET', url: '/api/v1/probe', headers: { authorization: `Bearer ${expiredSecret}` },
       });
       assert.equal(expired.statusCode, 401);
@@ -434,7 +454,7 @@ describe('viewer API + OpenAPI', () => {
         prefix: apiTokenPrefix(readSecret),
         scopes: ['api:read'],
       });
-      const readPost = await requiredApp.inject({
+      const readPost = await protectedApp.inject({
         method: 'POST', url: '/api/v1/probe-read', headers: { authorization: `Bearer ${readSecret}` },
       });
       assert.equal(readPost.statusCode, 200);
@@ -446,13 +466,13 @@ describe('viewer API + OpenAPI', () => {
         prefix: apiTokenPrefix(writeSecret),
         scopes: ['api:write'],
       });
-      const write = await requiredApp.inject({
+      const write = await protectedApp.inject({
         method: 'POST', url: '/api/v1/probe', headers: { authorization: `Bearer ${writeSecret}` },
       });
       assert.equal(write.statusCode, 200);
       assert.equal(write.json().ok, true);
     } finally {
-      await requiredApp.close();
+      await protectedApp.close();
     }
   });
 
@@ -894,10 +914,10 @@ describe('viewer API + OpenAPI', () => {
     await db.groups.upsertGroup(accountId, groupId, 'Job Control Group');
     const job = await db.groups.enqueueBackfillJob(accountId, groupId);
 
-    const paused = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/pause` });
+    const paused = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/pause` });
     assert.equal(paused.statusCode, 200);
     assert.equal(paused.json().job.status, 'paused');
-    const resumed = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/resume` });
+    const resumed = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/resume` });
     assert.equal(resumed.statusCode, 200);
     assert.equal(resumed.json().job.status, 'queued');
 
@@ -907,7 +927,7 @@ describe('viewer API + OpenAPI', () => {
       job.id, 'test failure', {},
       { owner: 'api-job-worker', claimGeneration: claimed.claimGeneration },
     );
-    const retried = await app.inject({ method: 'POST', url: `/api/history/jobs/${job.id}/retry` });
+    const retried = await app.inject({ method: 'POST', url: `/api/admin/history/jobs/${job.id}/retry` });
     assert.equal(retried.statusCode, 200);
     assert.equal(retried.json().job.retryOfJobId, job.id);
 
@@ -1094,8 +1114,8 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(statusRes.statusCode, 404);
   });
 
-  test('GET /api/v1/analytics/export?format=json returns JSON', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/v1/analytics/export?accountId=a&groupId=g&format=json' });
+  test('GET /api/admin/export?format=json returns JSON', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/admin/export?accountId=a&groupId=g&format=json' });
     assert.equal(res.statusCode, 200);
     assert.match(res.headers['content-type'] as string, /application\/json/);
     assert.ok(Array.isArray(JSON.parse(res.body)));
@@ -1107,7 +1127,6 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages/jump?accountId=a&groupId=g&from=2026-02-31&to=2026-03-01',
       '/api/v1/messages/timeline?from=2026-13-01',
       '/api/v1/analytics/wordcloud?accountId=a&groupId=g&to=2026-00-10',
-      '/api/v1/analytics/export?accountId=a&groupId=g&from=2026-02-31&format=json',
     ];
     for (const url of invalidRequests) {
       const response = await app.inject({ method: 'GET', url });
@@ -1169,6 +1188,26 @@ describe('viewer API + OpenAPI', () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/users?groupId=group-without-account' });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
+  });
+
+  test('group-member total counts only profiles that the endpoint can return', async () => {
+    const accountId = 'api-member-total-account';
+    const groupId = 'api-member-total-group';
+    const profiledUid = 'api-member-profiled';
+    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Member Total Group');
+    await db.users.upsertGroupMember(accountId, groupId, profiledUid);
+    await db.users.upsertGroupMember(accountId, groupId, 'api-member-not-yet-scraped');
+    await db.users.upsertUserProfile({ uid: profiledUid, screenName: 'Profiled Member' });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/v1/accounts/${accountId}/groups/${groupId}/members?limit=1&offset=0`,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().members.length, 1);
+    assert.equal(response.json().members[0]?.uid, profiledUid);
+    assert.equal(response.json().total, 1);
   });
 
   test('v1 path identifiers are decoded exactly once', async () => {
@@ -1432,7 +1471,7 @@ describe('viewer API + OpenAPI', () => {
 
     const exported = await app.inject({
       method: 'GET',
-      url: `/api/v1/analytics/export?accountId=${accountId}&groupId=${groupId}&format=json&limit=1`,
+      url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&format=json&limit=1`,
     });
     assert.equal(exported.statusCode, 200);
     assert.equal(exported.headers['x-result-count'], '1');
@@ -1452,20 +1491,20 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(result.sampleSize, 2);
   });
 
-  test('POST /api/v1/onboarding creates a session; GET polls it', async () => {
+  test('POST /api/admin/onboarding creates a session; GET polls it', async () => {
     const created = await app.inject({
-      method: 'POST', url: '/api/v1/onboarding',
+      method: 'POST', url: '/api/admin/onboarding',
       payload: { mode: 'qr', label: 'api-test' },
     });
     assert.equal(created.statusCode, 200);
     const id = created.json().session.id as number;
     assert.ok(id > 0);
 
-    const polled = await app.inject({ method: 'GET', url: `/api/v1/onboarding/${id}` });
+    const polled = await app.inject({ method: 'GET', url: `/api/admin/onboarding/${id}` });
     assert.equal(polled.statusCode, 200);
     assert.equal(polled.json().session.status, 'pending');
 
-    const missing = await app.inject({ method: 'GET', url: '/api/v1/onboarding/9999999' });
+    const missing = await app.inject({ method: 'GET', url: '/api/admin/onboarding/9999999' });
     assert.equal(missing.statusCode, 404);
   });
 
@@ -1487,18 +1526,15 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('verification actions reject implicitly coerced coordinates', async () => {
-    for (const prefix of ['/api/admin/onboarding', '/api/v1/onboarding']) {
-      const session = await db.onboarding.createSession({ mode: 'qr' });
-      await db.onboarding.update(session.id, { status: 'awaiting_verification' });
-
-      const response = await app.inject({
-        method: 'POST',
-        url: `${prefix}/${session.id}/verification-action`,
-        payload: { type: 'click', xRatio: null, yRatio: '' },
-      });
-      assert.equal(response.statusCode, 400, prefix);
-      assert.equal((await db.onboarding.getSession(session.id))?.verificationInput, undefined, prefix);
-    }
+    const invalidSession = await db.onboarding.createSession({ mode: 'qr' });
+    await db.onboarding.update(invalidSession.id, { status: 'awaiting_verification' });
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/admin/onboarding/${invalidSession.id}/verification-action`,
+      payload: { type: 'click', xRatio: null, yRatio: '' },
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal((await db.onboarding.getSession(invalidSession.id))?.verificationInput, undefined);
 
     const session = await db.onboarding.createSession({ mode: 'qr' });
     await db.onboarding.update(session.id, { status: 'awaiting_verification' });
@@ -1516,14 +1552,10 @@ describe('viewer API + OpenAPI', () => {
 
   test('onboarding session IDs reject values outside the database integer boundary', async () => {
     const unsafeId = '999999999999999999999999';
-    for (const url of [
-      `/api/admin/onboarding/${unsafeId}`,
-      `/api/v1/onboarding/${unsafeId}`,
-    ]) {
-      const response = await app.inject({ method: 'GET', url });
-      assert.equal(response.statusCode, 400, url);
-      assert.equal(response.json().code, 'INVALID_REQUEST', url);
-    }
+    const url = `/api/admin/onboarding/${unsafeId}`;
+    const response = await app.inject({ method: 'GET', url });
+    assert.equal(response.statusCode, 400, url);
+    assert.equal(response.json().code, 'INVALID_REQUEST', url);
   });
 
   test('admin auth-code endpoints create, mask, and revoke binding codes', async () => {

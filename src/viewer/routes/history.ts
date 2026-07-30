@@ -44,7 +44,7 @@ export function registerHistoryRoutes(
       cursorMid: job.cursorMid, error: job.error,
     });
   };
-  app.get<{ Querystring: { accountId: string; groupId: string } }>('/api/history/jobs/active', {
+  app.get<{ Querystring: { accountId: string; groupId: string } }>('/api/ui/history/jobs/active', {
     schema: {
       querystring: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
@@ -56,7 +56,7 @@ export function registerHistoryRoutes(
     return { job: await context.db.groups.getActiveHistoryJob(accountId, groupId) ?? null };
   });
 
-  app.get<{ Params: { id: string } }>('/api/history/jobs/:id', {
+  app.get<{ Params: { id: string } }>('/api/ui/history/jobs/:id', {
     schema: {
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
     },
@@ -67,7 +67,7 @@ export function registerHistoryRoutes(
     return { job };
   });
 
-  app.post<{ Body: HistoryJobBody }>('/api/history/jobs', {
+  app.post<{ Body: HistoryJobBody }>('/api/ui/history/jobs', {
     schema: {
       body: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
@@ -89,7 +89,7 @@ export function registerHistoryRoutes(
 
   // Deep backfill: walk a designated group's history back to the beginning, like
   // `npm run history --group …`. Runs in the collector until exhausted or stopped.
-  app.post<{ Body: BackfillJobBody }>('/api/history/jobs/backfill', {
+  app.post<{ Body: BackfillJobBody }>('/api/admin/history/jobs/backfill', {
     schema: {
       body: {
         type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
@@ -119,7 +119,7 @@ export function registerHistoryRoutes(
 
   // Stop a running/queued job — the "Ctrl+C" equivalent. The collector finishes the
   // current page (no data loss) and seals the job as canceled.
-  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/cancel', {
+  app.post<{ Params: { id: string } }>('/api/admin/history/jobs/:id/cancel', {
     schema: {
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
     },
@@ -132,7 +132,7 @@ export function registerHistoryRoutes(
     return { ok: true, job };
   });
 
-  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/pause', {
+  app.post<{ Params: { id: string } }>('/api/admin/history/jobs/:id/pause', {
     schema: {
       hide: true,
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
@@ -155,7 +155,7 @@ export function registerHistoryRoutes(
     return { ok: true, job };
   });
 
-  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/resume', {
+  app.post<{ Params: { id: string } }>('/api/admin/history/jobs/:id/resume', {
     schema: {
       hide: true,
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },
@@ -178,7 +178,7 @@ export function registerHistoryRoutes(
     return { ok: true, job };
   });
 
-  app.post<{ Params: { id: string } }>('/api/history/jobs/:id/retry', {
+  app.post<{ Params: { id: string } }>('/api/admin/history/jobs/:id/retry', {
     schema: {
       hide: true,
       params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: idParam } },

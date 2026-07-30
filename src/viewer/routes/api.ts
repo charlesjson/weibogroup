@@ -8,9 +8,10 @@ import { registerCrawlerStatusRoutes } from './crawler-status.js';
 import { registerHistoryRoutes } from './history.js';
 import { registerOnboardingRoutes } from './onboarding.js';
 import { registerNotifyRoutes } from './notify.js';
-import { registerV1Routes } from './v1.js';
+import { registerQueryRoutes } from './v1.js';
 import { registerApiTokenRoutes } from './api-tokens.js';
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
+import { registerUiSessionAuthHook } from '../ui-session-auth.js';
 import { registerSemanticSearchRoutes } from './semantic-search.js';
 import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -43,7 +44,8 @@ export async function registerApiRoutes(
     }
     return reply.send(error);
   });
-  registerApiTokenAuthHook(app, { db: context.db, required: context.config.apiTokenRequired });
+  registerApiTokenAuthHook(app, { db: context.db });
+  registerUiSessionAuthHook(app, context.config);
   registerApiTokenRoutes(app, context);
   registerSemanticSearchRoutes(app, context);
   registerCrawlerStatusRoutes(app, context);
@@ -53,5 +55,11 @@ export async function registerApiRoutes(
   registerAssetRoutes(app, context);
   registerAdminRoutes(app, context);
   registerNotifyRoutes(app, context);
-  registerV1Routes(app, context, broadcast);
+  registerQueryRoutes(app, context, broadcast, 'external');
+  await app.register(async (uiApp) => {
+    uiApp.addHook('onRoute', (routeOptions) => {
+      routeOptions.schema = { ...(routeOptions.schema ?? {}), hide: true };
+    });
+    registerQueryRoutes(uiApp, context, broadcast, 'browser');
+  });
 }

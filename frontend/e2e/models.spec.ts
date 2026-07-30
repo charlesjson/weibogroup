@@ -59,7 +59,7 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
   const message = { messageId: '1', accountId: 'a/b', groupId: 'g' };
   expect(shouldProxyAsset(image, image.url)).toBe(true);
   expect(shouldProxyAsset(link, link.url)).toBe(false);
-  expect(resolvedAssetUrl(image, message)).toContain('/api/assets/proxy?accountId=a%2Fb');
+  expect(resolvedAssetUrl(image, message)).toContain('/api/ui/assets/proxy?accountId=a%2Fb');
   expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
   expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
 });

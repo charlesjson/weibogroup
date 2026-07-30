@@ -46,12 +46,12 @@ chromiumArgs: []
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# Admin UI/API auth; can also be set with ADMIN_TOKEN or WEIBO_ADMIN_TOKEN.
+# Admin API and browser Viewer auth; can also be set with ADMIN_TOKEN or
+# WEIBO_ADMIN_TOKEN.
 adminToken: change-me
 
-# Require Bearer API tokens for /api/v1. Keep false during development; set
-# API_TOKEN_REQUIRED=true in production after creating a token in the admin API.
-apiTokenRequired: false
+# /api/v1 always requires a Bearer API token. Browser UI requests use the
+# signed HttpOnly admin session created by /api/admin/login.
 
 # Optional semantic/hybrid search. The provider must implement the
 # OpenAI-compatible POST /embeddings contract and return 1536-dimensional

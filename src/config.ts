@@ -24,8 +24,6 @@ export interface AppConfig {
   redisChannel: string;
   redisConnectTimeoutMs: number;
   adminToken?: string;
-  /** Require a valid API token on /api/v1 routes. Defaults to false during development. */
-  apiTokenRequired: boolean;
   semanticSearch: SemanticSearchConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
@@ -99,10 +97,6 @@ export function loadConfig(path?: string): AppConfig {
   const catchupIntervalMsRange: [number, number] = Array.isArray(rawCatchupRange) && rawCatchupRange.length >= 2
     ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
     : [3000, 8000];
-  const apiTokenRequired = parseBooleanSetting(
-    process.env.API_TOKEN_REQUIRED !== undefined ? process.env.API_TOKEN_REQUIRED : raw.apiTokenRequired,
-    'API_TOKEN_REQUIRED',
-  ) ?? false;
   const rawSemanticSearch = (raw.semanticSearch ?? {}) as Partial<SemanticSearchConfig>;
   const semanticSearchEnabled = parseBooleanSetting(
     process.env.SEMANTIC_SEARCH_ENABLED !== undefined
@@ -154,7 +148,6 @@ export function loadConfig(path?: string): AppConfig {
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
       ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
-    apiTokenRequired,
     semanticSearch,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {

@@ -148,13 +148,11 @@ const apiTokenAuditFixture: MockApiTokenAuditRecord[] = [
     tokenId: 91,
     requestId: 'req-error-501',
     method: 'POST',
-    route: '/api/v1/accounts/:accountId/groups/:groupId/messages',
-    operationId: 'sendGroupMessage',
-    accountId: 'acc-1',
-    groupId: 'group-1',
-    statusCode: 403,
+    route: '/api/v1/messages/batch',
+    operationId: 'getMessagesBatch',
+    statusCode: 400,
     durationMs: 54,
-    errorCode: 'API_TOKEN_SCOPE_REQUIRED',
+    errorCode: 'INVALID_REQUEST',
     createdAt: 1_700_000_200,
   },
 ];
@@ -237,7 +235,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     }
     requests.push(request);
 
-    if (path === '/api/v1/accounts') return route.fulfill({ json: { accounts: [account], nextCursor: null } });
+    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [account], nextCursor: null } });
     if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });
     if (/^\/api\/admin\/accounts\/[^/]+\/(archive|restore)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });
@@ -324,12 +322,12 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       apiTokens.splice(tokenIndex, 1);
       return route.fulfill({ status: 204, body: '' });
     }
-    if (path === '/api/v1/groups') return route.fulfill({ json: { groups, nextCursor: null } });
-    if (path === '/api/v1/users') return route.fulfill({ json: { users: [user], total: 1 } });
-    if (path === '/api/v1/accounts/acc-1/groups/group-1/members') {
+    if (path === '/api/ui/groups') return route.fulfill({ json: { groups, nextCursor: null } });
+    if (path === '/api/ui/users') return route.fulfill({ json: { users: [user], total: 1 } });
+    if (path === '/api/ui/accounts/acc-1/groups/group-1/members') {
       return route.fulfill({ json: { members: [user], total: 1 } });
     }
-    if (path === '/api/v1/messages') {
+    if (path === '/api/ui/messages') {
       // Both the search dropdown and the main pane hit this endpoint. Only the
       // dropdown (useSearch) sends order=desc + limit=100 — give it the marker
       // fixture; every other query (incl. the main pane's q filter) gets the
@@ -342,10 +340,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       }
       return route.fulfill({ json: { messages, nextCursor: null } });
     }
-    if (path === '/api/v1/messages/window' || path === '/api/v1/messages/context') {
+    if (path === '/api/ui/messages/window' || path === '/api/ui/messages/context') {
       return route.fulfill({ json: { messages } });
     }
-    if (path === '/api/v1/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
+    if (path === '/api/ui/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {
       return route.fulfill({ json: { buckets: [{ label: '2026-07-01', count: 2 }, { label: '2026-07-02', count: 3 }] } });
     }
@@ -441,7 +439,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         body: 'messageId,content\n1001,test',
       });
     }
-    if (path === '/api/assets/proxy') {
+    if (path === '/api/ui/assets/proxy') {
       return route.fulfill({ status: 200, contentType: 'image/gif', body: Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64') });
     }
     return route.fulfill({ json: { ok: true } });

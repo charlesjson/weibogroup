@@ -24,5 +24,6 @@ redisUrl: redis://redis:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
+# Required for /api/admin and the signed browser Viewer session. External
+# /api/v1 calls use independently managed wg_ai_* Bearer tokens.
 adminToken: change-me
-apiTokenRequired: false

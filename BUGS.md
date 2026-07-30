@@ -11,11 +11,11 @@ Validation completed during the original review: TypeScript checks passed, the p
 
 ### Critical
 
-1. **The HTTP API has no authentication or authorization boundary.**
-   Nginx exposes the viewer API, but neither Nginx nor Fastify authenticates callers. Any network client that can reach the service can send Weibo messages, delete archived messages, change Telegram configuration, or create onboarding sessions. Relevant locations: `nginx/nginx.conf`, `src/services/viewer-service.ts`, `src/viewer/routes/admin.ts`, and `src/viewer/routes/v1.ts`.
+1. **✅ 已解决：HTTP API 缺少鉴权边界。**
+   当前 `/api/v1/*` 始终要求独立 `wg_ai_*` Bearer Token；`/api/ui/*` 与 `/ws` 使用签名 HttpOnly `wg_admin` session；管理操作位于 `/api/admin/*`。边界回归见 `src/viewer/auth-boundaries.test.ts`。
 
-2. **The v1 onboarding endpoint exposes sensitive session fields.**
-   `GET /api/v1/onboarding/:id` returns the raw database object, including `phone`, `codeInput`, `profileDir`, and claim metadata. Session IDs are sequential and therefore enumerable. The admin endpoint already has a safer DTO that omits these fields, but the v1 endpoint does not use it. See `src/viewer/routes/v1.ts:271` and `src/viewer/routes/onboarding.ts:6`.
+2. **✅ 已解决：v1 onboarding endpoint 暴露敏感 session 字段。**
+   `/api/v1/onboarding*` mirrors 已删除；onboarding 只保留受 admin auth 保护并返回安全 DTO 的 `/api/admin/onboarding*` 实现。
 
 3. **The Docker profile-volume change loses existing browser login state during upgrade.**
    `docker-compose.yml` replaces the `./profiles:/app/profiles` bind mount with a new `weibo-profiles` named volume without migrating existing data. Existing installations therefore start with an empty Chromium profile and lose their authenticated Weibo session. This has already occurred in the current environment. See `docker-compose.yml:47`.

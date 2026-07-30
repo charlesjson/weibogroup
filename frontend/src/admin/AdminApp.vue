@@ -15,7 +15,8 @@ import ApiTokenManager from './ApiTokenManager.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
-import { fetchJson } from '../utils/api';
+import { fetchJson, HttpError } from '../utils/api';
+import { createAdminSession } from '../api/session';
 import {
   archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
 } from '../api/accounts';
@@ -173,7 +174,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   } catch (error) {
     if (activeTab.value === 'apiTokens') return;
     errorMsg.value = error instanceof Error ? error.message : String(error);
-    if (errorMsg.value.startsWith('401 ')) needsLogin.value = true;
+    if (error instanceof HttpError && error.status === 401) needsLogin.value = true;
   }
 }
 
@@ -181,11 +182,7 @@ async function loginAdmin(): Promise<void> {
   loginBusy.value = true;
   errorMsg.value = '';
   try {
-    await fetchJson('/api/admin/login', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token: adminTokenInput.value }),
-    });
+    await createAdminSession(adminTokenInput.value);
     needsLogin.value = false;
     adminTokenInput.value = '';
     if (activeTab.value !== 'apiTokens') await loadAdminDataOnce();

@@ -2,7 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
-import { parseVerificationAction } from '../../services/verification-action.js';
 import type { MessagePageCursor, MessagePageQuery, MessageSearchMode } from '../../db/types.js';
 import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
@@ -11,7 +10,6 @@ import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseDayRange, withActiveFlag,
 } from '../services/common.js';
-import { exportFilenameBase, sendMessageExport, type ExportFormat } from '../services/export.js';
 import { sendGroupTextMessage } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
 import { presentSearchRows } from '../services/search-presentation.js';
@@ -144,25 +142,6 @@ interface SendGroupMessageBody {
   content: string;
 }
 
-interface StartOnboardingBody {
-  mode: 'qr' | 'sms';
-  label?: string;
-  phone?: string;
-}
-
-interface OnboardingIdParams {
-  id: number;
-}
-
-const onboardingIdParamsSchema = {
-  type: 'object' as const,
-  additionalProperties: false,
-  required: ['id'],
-  properties: {
-    id: { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX },
-  },
-};
-
 interface PaginationQuery {
   limit?: number;
   offset?: number;
@@ -227,14 +206,6 @@ interface WordCloudRequestQuery extends AccountGroupParams {
   senderUid?: string;
   from?: string;
   to?: string;
-  limit?: number;
-}
-
-interface MessageExportQuery extends AccountGroupParams {
-  senderUid?: string;
-  from?: string;
-  to?: string;
-  format?: ExportFormat;
   limit?: number;
 }
 
@@ -479,15 +450,18 @@ async function addGroupCrawlHealth(
  * Versioned, resource-oriented REST surface for external data queries and the UI.
  * Adds OpenAPI tags + response schemas for the docs at /api/docs.
  */
-export function registerV1Routes(
+export function registerQueryRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
+  boundary: 'external' | 'browser',
 ): void {
   const db = context.db;
+  const prefix = boundary === 'external' ? '/api/v1' : '/api/ui';
+  const route = (path: string): string => `${prefix}${path}`;
 
   // ── Accounts & groups ──────────────────────────────────────────────────────
-  app.get<{ Querystring: CursorPaginationQuery }>('/api/v1/accounts', {
+  app.get<{ Querystring: CursorPaginationQuery }>(route('/accounts'), {
     schema: {
       operationId: 'listAccounts',
       tags: ['accounts'],
@@ -526,7 +500,7 @@ export function registerV1Routes(
     };
   });
 
-  app.get<{ Querystring: GroupListRequestQuery }>('/api/v1/groups', {
+  app.get<{ Querystring: GroupListRequestQuery }>(route('/groups'), {
     schema: {
       operationId: 'listGroups',
       tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
@@ -566,7 +540,7 @@ export function registerV1Routes(
     };
   });
 
-  app.get<{ Params: AccountGroupParams; Querystring: PaginationQuery }>('/api/v1/accounts/:accountId/groups/:groupId/members', {
+  app.get<{ Params: AccountGroupParams; Querystring: PaginationQuery }>(route('/accounts/:accountId/groups/:groupId/members'), {
     schema: {
       operationId: 'listGroupMembers',
       tags: ['users'], summary: 'List a group\'s members',
@@ -593,11 +567,14 @@ export function registerV1Routes(
     const { accountId, groupId } = request.params;
     const { limit = 200, offset = 0 } = request.query;
     const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset });
-    const total = await db.users.getGroupMemberCount(accountId, groupId);
+    // This endpoint lists scraped profiles, not raw membership rows. Keep the
+    // advertised total in the same result domain so clients do not keep paging
+    // for members that cannot appear until their profile has been scraped.
+    const total = await db.users.countUserProfiles({ accountId, groupId });
     return { members, total };
   });
 
-  app.get<{ Querystring: UserListQuery }>('/api/v1/users', {
+  app.get<{ Querystring: UserListQuery }>(route('/users'), {
     schema: {
       operationId: 'listUsers',
       tags: ['users'], summary: 'List scraped user profiles',
@@ -633,7 +610,7 @@ export function registerV1Routes(
     return { users, total };
   });
 
-  app.post<{ Body: UserBatchBody }>('/api/v1/users/batch', {
+  app.post<{ Body: UserBatchBody }>(route('/users/batch'), {
     config: { apiTokenScope: 'api:read' },
     schema: {
       operationId: 'getUsersBatch',
@@ -665,7 +642,7 @@ export function registerV1Routes(
     return { users, missingUids: request.body.uids.filter((uid) => !found.has(uid)) };
   });
 
-  app.get<{ Params: { uid: string } }>('/api/v1/users/:uid', {
+  app.get<{ Params: { uid: string } }>(route('/users/:uid'), {
     schema: {
       operationId: 'getUserProfile',
       tags: ['users'], summary: 'Get one scraped user profile',
@@ -693,7 +670,7 @@ export function registerV1Routes(
   });
 
   // ── Messages ───────────────────────────────────────────────────────────────
-  app.get<{ Querystring: MessageListQuery }>('/api/v1/messages', {
+  app.get<{ Querystring: MessageListQuery }>(route('/messages'), {
     schema: {
       operationId: 'searchMessages',
       tags: ['messages'], summary: 'List/search messages with cursor pagination',
@@ -767,7 +744,7 @@ export function registerV1Routes(
     };
   });
 
-  app.post<{ Body: MessageBatchBody }>('/api/v1/messages/batch', {
+  app.post<{ Body: MessageBatchBody }>(route('/messages/batch'), {
     config: { apiTokenScope: 'api:read' },
     schema: {
       operationId: 'getMessagesBatch',
@@ -805,7 +782,7 @@ export function registerV1Routes(
     };
   });
 
-  app.post<{ Body: AssetBatchBody }>('/api/v1/assets/batch', {
+  app.post<{ Body: AssetBatchBody }>(route('/assets/batch'), {
     config: { apiTokenScope: 'api:read' },
     schema: {
       operationId: 'getAssetsBatch',
@@ -845,7 +822,7 @@ export function registerV1Routes(
     };
   });
 
-  app.get<{ Querystring: MessageContextQuery }>('/api/v1/messages/context', {
+  app.get<{ Querystring: MessageContextQuery }>(route('/messages/context'), {
     schema: {
       operationId: 'getMessageContext',
       tags: ['messages'], summary: 'Fetch messages around a target message',
@@ -883,7 +860,7 @@ export function registerV1Routes(
     };
   });
 
-  app.get<{ Querystring: MessageWindowQuery }>('/api/v1/messages/window', {
+  app.get<{ Querystring: MessageWindowQuery }>(route('/messages/window'), {
     schema: {
       operationId: 'getMessageWindow',
       tags: ['messages'], summary: 'Fetch a message window around a cursor',
@@ -915,7 +892,7 @@ export function registerV1Routes(
     };
   });
 
-  app.get<{ Querystring: MessageJumpQuery }>('/api/v1/messages/jump', {
+  app.get<{ Querystring: MessageJumpQuery }>(route('/messages/jump'), {
     schema: {
       operationId: 'findFirstMessageInRange',
       tags: ['messages'], summary: 'Find the first message in a date range',
@@ -947,7 +924,7 @@ export function registerV1Routes(
     return { messageId: messageId ?? null };
   });
 
-  app.get<{ Querystring: MessageTimelineQuery }>('/api/v1/messages/timeline', {
+  app.get<{ Querystring: MessageTimelineQuery }>(route('/messages/timeline'), {
     schema: {
       operationId: 'getMessageTimeline',
       tags: ['messages', 'analytics'], summary: 'Message volume timeline with the same filters as message search',
@@ -996,29 +973,31 @@ export function registerV1Routes(
     };
   });
 
-  app.post<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>('/api/v1/accounts/:accountId/groups/:groupId/messages', {
-    schema: {
-      hide: true,
-      operationId: 'sendGroupMessage',
-      tags: ['messages'], summary: 'Send a text message to a group',
-      params: {
-        type: 'object', required: ['accountId', 'groupId'],
-        properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+  if (boundary === 'browser') {
+    app.post<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(route('/accounts/:accountId/groups/:groupId/messages'), {
+      schema: {
+        hide: true,
+        operationId: 'sendGroupMessage',
+        tags: ['messages'], summary: 'Send a text message to a group',
+        params: {
+          type: 'object', required: ['accountId', 'groupId'],
+          properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+        },
+        body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } } },
+        response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
       },
-      body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } } },
-      response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
-    },
-  }, async (request) => {
-    const { accountId, groupId } = request.params;
-    const { content } = request.body;
-    rootLogger.info({ accountId, groupId, len: content.length }, 'v1 message send');
-    const event = await sendGroupTextMessage(context, accountId, groupId, content);
-    broadcast(event);
-    return { ok: true, event };
-  });
+    }, async (request) => {
+      const { accountId, groupId } = request.params;
+      const { content } = request.body;
+      rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
+      const event = await sendGroupTextMessage(context, accountId, groupId, content);
+      broadcast(event);
+      return { ok: true, event };
+    });
+  }
 
   // ── Analytics ──────────────────────────────────────────────────────────────
-  app.get('/api/v1/analytics/stats', {
+  app.get(route('/analytics/stats'), {
     schema: {
       operationId: 'getPlatformStats',
       tags: ['analytics'], summary: 'Aggregate platform stats',
@@ -1037,7 +1016,7 @@ export function registerV1Routes(
     },
   }, async () => db.messages.getAdminStats());
 
-  app.get<{ Querystring: UserMessageStatsQuery }>('/api/v1/analytics/user-messages', {
+  app.get<{ Querystring: UserMessageStatsQuery }>(route('/analytics/user-messages'), {
     schema: {
       operationId: 'listUserMessageStats',
       tags: ['analytics'], summary: 'Per-user message counts',
@@ -1074,7 +1053,7 @@ export function registerV1Routes(
     return { users, nextOffset: rows.length > pageSize ? pageOffset + users.length : null };
   });
 
-  app.get<{ Querystring: KeywordStatsQuery }>('/api/v1/analytics/keyword-stats', {
+  app.get<{ Querystring: KeywordStatsQuery }>(route('/analytics/keyword-stats'), {
     schema: {
       operationId: 'getKeywordStats',
       tags: ['keywords'], summary: 'Keyword hit counts over time',
@@ -1112,7 +1091,7 @@ export function registerV1Routes(
     ) };
   });
 
-  app.get<{ Querystring: WordCloudRequestQuery }>('/api/v1/analytics/wordcloud', {
+  app.get<{ Querystring: WordCloudRequestQuery }>(route('/analytics/wordcloud'), {
     // Let the handler turn required-field validation into the stable API error
     // envelope instead of Fastify's framework-specific validation response.
     attachValidation: true,
@@ -1174,102 +1153,4 @@ export function registerV1Routes(
     });
   });
 
-  app.get<{ Querystring: MessageExportQuery }>('/api/v1/analytics/export', {
-    schema: {
-      hide: true,
-      operationId: 'exportMessages',
-      tags: ['analytics'], summary: 'Export messages as CSV or XLSX',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
-        properties: {
-          accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema,
-          senderUid: nonBlankIdentifierSchema,
-          from: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          to: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
-          format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
-          limit: { type: 'integer', minimum: 1, maximum: 100000 },
-        },
-      },
-      response: { 400: errorObject },
-    },
-  }, async (request, reply) => {
-    const { accountId, groupId, senderUid, from, to, format = 'csv', limit } = request.query;
-    const range = parseDayRange(from, to, context.config.timezone);
-    if (!range.ok) return reply.code(400).send(apiError(range.code, range.error));
-    const exported = await db.messages.exportMessagesResult({
-      accountId, groupId, senderUid, from: range.fromTs, to: range.toTs, limit,
-    });
-    return sendMessageExport(
-      reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone,
-    );
-  });
-
-  // ── Onboarding (documented mirror of /api/admin/onboarding) ─────────────────
-  app.post<{ Body: StartOnboardingBody }>('/api/v1/onboarding', {
-    schema: {
-      hide: true,
-      operationId: 'startOnboarding',
-      tags: ['onboarding'], summary: 'Start a browser-login onboarding session',
-      body: {
-        type: 'object', required: ['mode'],
-        properties: { mode: { type: 'string', enum: ['qr', 'sms'] }, label: { type: 'string' }, phone: { type: 'string', pattern: '^\\d{6,20}$' } },
-      },
-      response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject },
-    },
-  }, async (request, reply) => {
-    const { mode, label, phone } = request.body;
-    if (mode === 'sms' && !phone) { reply.code(400); return apiError('PHONE_REQUIRED', 'phone is required for SMS onboarding'); }
-    return { session: await db.onboarding.createSession({ mode, label, phone }) };
-  });
-
-  app.get<{ Params: OnboardingIdParams }>('/api/v1/onboarding/:id', {
-    schema: {
-      hide: true,
-      operationId: 'getOnboarding',
-      tags: ['onboarding'], summary: 'Poll an onboarding session',
-      params: onboardingIdParamsSchema,
-      response: { 200: { type: 'object', properties: { session: openObject } }, 404: errorObject },
-    },
-  }, async (request, reply) => {
-    const session = await db.onboarding.getSession(request.params.id);
-    if (!session) { reply.code(404); return apiError('ONBOARDING_NOT_FOUND', 'session not found'); }
-    return { session };
-  });
-
-  app.post<{ Params: OnboardingIdParams }>('/api/v1/onboarding/:id/resend-code', {
-    schema: {
-      hide: true,
-      operationId: 'resendOnboardingCode',
-      tags: ['onboarding'], summary: 'Request another SMS onboarding code',
-      params: onboardingIdParamsSchema,
-      response: { 200: { type: 'object', properties: { session: openObject } }, 409: errorObject },
-    },
-  }, async (request, reply) => {
-    const session = await db.onboarding.requestSmsResend(request.params.id);
-    if (!session) { reply.code(409); return apiError('ONBOARDING_NOT_AWAITING_CODE', 'SMS code can only be resent while the session is awaiting a code'); }
-    return { session };
-  });
-
-  app.post<{ Params: OnboardingIdParams; Body: unknown }>('/api/v1/onboarding/:id/verification-action', {
-    schema: {
-      hide: true,
-      operationId: 'submitOnboardingVerification',
-      tags: ['onboarding'], summary: 'Submit an operator click/drag for a manual verification challenge',
-      params: onboardingIdParamsSchema,
-      body: { type: 'object', required: ['type'], additionalProperties: true },
-      response: { 200: { type: 'object', properties: { session: openObject } }, 400: errorObject, 404: errorObject, 409: errorObject },
-    },
-  }, async (request, reply) => {
-    const { id } = request.params;
-    const action = parseVerificationAction(request.body);
-    if (!action) { reply.code(400); return apiError('INVALID_VERIFICATION_ACTION', 'invalid verification action'); }
-    const existing = await db.onboarding.getSession(id);
-    if (!existing) { reply.code(404); return apiError('ONBOARDING_NOT_FOUND', 'session not found'); }
-    if (existing.status !== 'awaiting_verification') {
-      reply.code(409);
-      return apiError('ONBOARDING_NOT_AWAITING_VERIFICATION', 'verification action can only be submitted while awaiting verification');
-    }
-    const session = await db.onboarding.setVerificationAction(id, JSON.stringify(action));
-    return { session: session ?? existing };
-  });
 }

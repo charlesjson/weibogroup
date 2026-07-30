@@ -1,6 +1,18 @@
 const DEFAULT_TIMEOUT_MS = 30_000;
+export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required';
 
 type TimedRequestInit = RequestInit & { timeoutMs?: number };
+
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    detail: string,
+  ) {
+    super(`${status} ${detail}`);
+    this.name = 'HttpError';
+  }
+}
 
 async function withCheckedResponse<T>(
   url: string,
@@ -17,7 +29,11 @@ async function withCheckedResponse<T>(
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as Record<string, unknown>;
       const detail = String(body.error || response.statusText);
-      throw new Error(`${response.status} ${detail}`);
+      const code = typeof body.code === 'string' ? body.code : undefined;
+      if (response.status === 401 && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event(AUTHENTICATION_REQUIRED_EVENT));
+      }
+      throw new HttpError(response.status, code, detail);
     }
     return await consume(response);
   } finally {

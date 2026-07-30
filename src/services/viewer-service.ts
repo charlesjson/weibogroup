@@ -1,5 +1,4 @@
 import { join } from 'node:path';
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifySwagger from '@fastify/swagger';
@@ -16,25 +15,12 @@ import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
-
-function signSession(value: string, config: AppConfig): string {
-  return createHmac('sha256', config.adminToken || '').update(value).digest('hex');
-}
-
-function cookieValue(header: string | undefined, name: string): string | undefined {
-  if (!header) return undefined;
-  for (const part of header.split(';')) {
-    const [key, ...rest] = part.trim().split('=');
-    if (key === name) return rest.join('=');
-  }
-  return undefined;
-}
-
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  return ab.length === bb.length && timingSafeEqual(ab, bb);
-}
+import {
+  createAdminSessionValue,
+  hasValidAdminSession,
+  safeSecretEqual,
+  serializeAdminSessionCookie,
+} from '../viewer/session-auth.js';
 
 export function registerAdminAuthHook(app: FastifyInstance, config: AppConfig): void {
   app.addHook('onRequest', async (request, reply) => {
@@ -43,18 +29,8 @@ export function registerAdminAuthHook(app: FastifyInstance, config: AppConfig): 
       return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
     }
     const auth = request.headers.authorization || '';
-    if (auth.startsWith('Bearer ') && safeEqual(auth.slice('Bearer '.length), config.adminToken)) return;
-    const session = cookieValue(request.headers.cookie, 'wg_admin');
-    if (session) {
-      const [payload64, sig] = session.split('.');
-      try {
-        const payload = Buffer.from(payload64, 'base64url').toString('utf8');
-        const expires = Number(payload.split(':')[1] || '0');
-        if (expires > Math.floor(Date.now() / 1000) && safeEqual(sig || '', signSession(payload, config))) return;
-      } catch {
-        // fall through to 401
-      }
-    }
+    if (auth.startsWith('Bearer ') && safeSecretEqual(auth.slice('Bearer '.length), config.adminToken)) return;
+    if (hasValidAdminSession(request.headers.cookie, config.adminToken)) return;
     return reply.code(401).send({ error: '未认证' });
   });
 }
@@ -94,8 +70,8 @@ export async function startViewer(): Promise<void> {
     websocketClients: new Set(),
   };
 
-  // OpenAPI must be registered before the route modules so every route (legacy
-  // /api/* and the new /api/v1/*) is captured from its JSON schema. UI at /api/docs.
+  // OpenAPI must be registered before the route modules so the external
+  // /api/v1 contract is captured from its JSON schemas. UI lives at /api/docs.
   await app.register(fastifySwagger, createOpenApiOptions());
   await app.register(fastifySwaggerUi, {
     routePrefix: '/api/docs',
@@ -131,11 +107,9 @@ export async function startViewer(): Promise<void> {
   }, async (request, reply) => {
     if (!config.adminToken) return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
     const token = String((request.body as { token?: string }).token || '');
-    if (!safeEqual(token, config.adminToken)) return reply.code(401).send({ error: '认证失败' });
-    const expires = Math.floor(Date.now() / 1000) + 7 * 24 * 60 * 60;
-    const payload = 'admin:' + expires;
-    const session = Buffer.from(payload).toString('base64url') + '.' + signSession(payload, config);
-    reply.header('set-cookie', 'wg_admin=' + session + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + (7 * 24 * 60 * 60));
+    if (!safeSecretEqual(token, config.adminToken)) return reply.code(401).send({ error: '认证失败' });
+    const session = createAdminSessionValue(config.adminToken);
+    reply.header('set-cookie', serializeAdminSessionCookie(session, { secure: request.protocol === 'https' }));
     return { ok: true };
   });
 

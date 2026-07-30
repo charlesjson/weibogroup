@@ -9,11 +9,11 @@ test('starts a backfill and cancels a running history job', async ({ page }) => 
   await form.locator('select').nth(0).selectOption('acc-1');
   await form.locator('select').nth(1).selectOption('group-1');
   await form.getByRole('button', { name: '开始抓取历史' }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/history/jobs/backfill').length).toBe(1);
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/history/jobs/backfill').length).toBe(1);
   await expect(page.getByText('已开始抓取历史')).toBeVisible();
 
   await page.getByRole('button', { name: '停止', exact: true }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/history/jobs/21/cancel').length).toBe(1);
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/history/jobs/21/cancel').length).toBe(1);
 });
 
 test('disables and deletes a notification rule', async ({ page }) => {
@@ -64,5 +64,5 @@ test('opens message trash and pauses an active history job', async ({ page }) =>
 
   await page.getByRole('tab', { name: '抓取日志' }).click();
   await page.getByRole('button', { name: '暂停', exact: true }).click();
-  await expect.poll(() => api.requestsFor('POST', '/api/history/jobs/21/pause').length).toBe(1);
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/history/jobs/21/pause').length).toBe(1);
 });

@@ -4,7 +4,7 @@ type ProxyableAsset = Pick<Asset, 'assetType'> & Partial<Pick<Asset, 'url' | 'as
 type AssetOwnerMessage = Pick<Message, 'accountId'>;
 
 export function proxiedAssetUrl(accountId: string, url: string): string {
-  return `/api/assets/proxy?accountId=${encodeURIComponent(accountId)}&url=${encodeURIComponent(url)}`;
+  return `/api/ui/assets/proxy?accountId=${encodeURIComponent(accountId)}&url=${encodeURIComponent(url)}`;
 }
 
 export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {

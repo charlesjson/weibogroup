@@ -104,12 +104,12 @@ test('shows API token usage metrics and filters its request audit log', async ({
   await expect.poll(() => api.requestsFor('GET', '/api/admin/api-tokens/91/audit').length).toBe(1);
   await expect(page.getByRole('heading', { name: '“Claude 研究助手”调用审计' })).toBeVisible();
   await expect(page.getByText('listAccounts', { exact: true })).toBeVisible();
-  await expect(page.getByText('API_TOKEN_SCOPE_REQUIRED', { exact: true })).toBeVisible();
+  await expect(page.getByText('INVALID_REQUEST', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: '错误', exact: true }).click();
   await expect.poll(() => api.requestsFor('GET', '/api/admin/api-tokens/91/audit').length).toBe(2);
   await expect(page.getByText('listAccounts', { exact: true })).toHaveCount(0);
-  await expect(page.getByText('sendGroupMessage', { exact: true })).toBeVisible();
+  await expect(page.getByText('getMessagesBatch', { exact: true })).toBeVisible();
 });
 
 test('shows semantic index coverage and supports run and rebuild controls', async ({ page }) => {
@@ -134,7 +134,7 @@ test('shows semantic index coverage and supports run and rebuild controls', asyn
 test('opens token management directly without loading unrelated account data', async ({ page }) => {
   await installMockApi(page);
   await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));
-  await page.route('**/api/v1/accounts', (route) => route.fulfill({ status: 500, json: { error: 'unrelated account failure' } }));
+  await page.route('**/api/ui/accounts', (route) => route.fulfill({ status: 500, json: { error: 'unrelated account failure' } }));
 
   await assertMountedWithoutErrors(page, '/admin.html');
   await expect(page).toHaveURL(/\/admin\/api-tokens$/);
