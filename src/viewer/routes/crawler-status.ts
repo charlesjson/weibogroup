@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
 import { buildAccountWorkerHealth, HEARTBEAT_STALE_SECONDS } from '../services/crawler-health.js';
+import { requirePrincipal } from '../user-auth.js';
 
 export function registerCrawlerStatusRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get('/health/live', async () => ({ ok: true }));
@@ -14,13 +15,14 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
     }
   });
 
-  app.get('/api/admin/crawler/status', async () => {
+  app.get('/api/admin/crawler/status', async (request) => {
     const now = await context.db.groups.currentEpoch();
+    const ownerUserId = requirePrincipal(request).userId;
     const [accounts, leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
-      context.db.accounts.listCrawlerAccounts(),
+      context.db.accounts.listCrawlerAccounts(ownerUserId),
       context.db.accounts.listAccountLeases(),
       context.db.heartbeats.listHeartbeats(),
-      context.db.groups.getHistoryJobAggregates(now),
+      context.db.groups.getHistoryJobAggregates(now, ownerUserId),
       context.db.commands.getCommandBacklogAggregates(),
     ]);
 

@@ -7,12 +7,12 @@ import { apiTokenPrefix, generateApiToken, hashApiToken } from '../api-token.js'
 import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
-import { registerAdminAuthHook } from '../services/viewer-service.js';
 import { createAssetCache } from './services/asset-cache.js';
 import type { ViewerContext } from './context.js';
 import { createOpenApiOptions } from './openapi.js';
 import { registerApiRoutes } from './routes/api.js';
-import { ADMIN_SESSION_COOKIE, createAdminSessionValue } from './session-auth.js';
+import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
+import { BOOTSTRAP_OWNER_ID } from '../db/repo/auth.js';
 
 const adminToken = 'boundary-admin-secret';
 const config = {
@@ -22,6 +22,7 @@ const config = {
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],
   redisChannel: 'x', redisConnectTimeoutMs: 2000, adminToken,
+  registrationEnabled: false,
   semanticSearch: {
     enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small',
     dimensions: 1536, batchSize: 64, pollIntervalMs: 5000, reconcileLimit: 1000,
@@ -41,8 +42,13 @@ describe('external AI and browser UI auth boundaries', () => {
 
   before(async () => {
     db = await createTestDatabase();
+    await db.auth.register({
+      username: 'boundary-admin', passwordHash: 'test-only-password-hash',
+      setupAuthorized: true, registrationEnabled: false,
+    });
     apiToken = generateApiToken();
     const apiTokenRecord = await db.apiTokens.create({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'Boundary read token', tokenHash: hashApiToken(apiToken),
       prefix: apiTokenPrefix(apiToken), scopes: ['api:read'],
     });
@@ -52,7 +58,6 @@ describe('external AI and browser UI auth boundaries', () => {
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
-    registerAdminAuthHook(app, config);
     const context: ViewerContext = {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
@@ -62,7 +67,13 @@ describe('external AI and browser UI auth boundaries', () => {
     await registerApiRoutes(app, context, () => undefined);
     app.get('/ws', async () => ({ ok: true }));
     await app.ready();
-    sessionCookie = `${ADMIN_SESSION_COOKIE}=${createAdminSessionValue(adminToken)}`;
+    const sessionToken = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    sessionCookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
   });
 
   after(async () => {
@@ -82,11 +93,11 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(authorized.statusCode, 200);
   });
 
-  test('requires a signed browser session on ui routes', async () => {
-    const auditBefore = await db.apiTokens.get(apiTokenId);
+  test('requires a registered-user browser session on ui routes', async () => {
+    const auditBefore = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
     const anonymous = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
     assert.equal(anonymous.statusCode, 401);
-    assert.equal(anonymous.json().code, 'UI_SESSION_REQUIRED');
+    assert.equal(anonymous.json().code, 'AUTHENTICATION_REQUIRED');
 
     const authorized = await app.inject({
       method: 'GET', url: '/api/ui/accounts', headers: { cookie: sessionCookie },
@@ -95,13 +106,13 @@ describe('external AI and browser UI auth boundaries', () => {
 
     const anonymousWs = await app.inject({ method: 'GET', url: '/ws' });
     assert.equal(anonymousWs.statusCode, 401);
-    assert.equal(anonymousWs.json().code, 'UI_SESSION_REQUIRED');
+    assert.equal(anonymousWs.json().code, 'AUTHENTICATION_REQUIRED');
 
     const authorizedWs = await app.inject({
       method: 'GET', url: '/ws', headers: { cookie: sessionCookie },
     });
     assert.equal(authorizedWs.statusCode, 200);
-    const auditAfter = await db.apiTokens.get(apiTokenId);
+    const auditAfter = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
     assert.equal(auditAfter?.requestCount, auditBefore?.requestCount);
   });
 

@@ -54,6 +54,7 @@ function permanentDiscordError(code?: number): boolean {
 
 export interface DiscordProviderOptions {
   id: number;
+  ownerUserId?: string;
   label: string;
   botToken: string;
   applicationId: string;
@@ -227,6 +228,7 @@ export class DiscordProvider implements NotificationProvider {
     const chatId = String(interaction.channelId || '');
     const userId = String(interaction.user?.id || '');
     const actorLevel = await getPermission(this.db, {
+      ownerUserId: this.options.ownerUserId,
       platform: 'discord',
       channelConfigId: this.options.id,
       chatId,
@@ -234,6 +236,7 @@ export class DiscordProvider implements NotificationProvider {
       write,
     });
     return {
+      ownerUserId: this.options.ownerUserId,
       platform: 'discord',
       channelConfigId: this.options.id,
       chatId,
@@ -246,6 +249,7 @@ export class DiscordProvider implements NotificationProvider {
 
   private async audit(scope: CommandScope, action: string): Promise<void> {
     await this.db.activity.log({
+      ownerUserId: this.options.ownerUserId,
       kind: 'command',
       platform: scope.platform,
       channelConfigId: scope.channelConfigId,
@@ -267,6 +271,7 @@ export class DiscordProvider implements NotificationProvider {
     if (!code) return '用法：/bind code:<授权码>';
     const channel = interaction.channel;
     await this.db.targets.upsertTarget({
+      ownerUserId: this.options.ownerUserId,
       platform: 'discord',
       channelConfigId: this.options.id,
       chatId: String(interaction.channelId),
@@ -275,6 +280,7 @@ export class DiscordProvider implements NotificationProvider {
       source: 'bot',
     });
     const result = await redeemAuthCode(this.db, {
+      ownerUserId: this.options.ownerUserId,
       code,
       platform: 'discord',
       channelConfigId: this.options.id,
@@ -315,6 +321,7 @@ export class DiscordProvider implements NotificationProvider {
 
 export function discordProviderFromRow(db: ChatDatabase, row: {
   id: number;
+  ownerUserId: string;
   label: string;
   botToken: string;
   applicationId: string;
@@ -328,6 +335,7 @@ export function discordProviderFromRow(db: ChatDatabase, row: {
 }, timeZone?: string): DiscordProvider {
   return new DiscordProvider(db, {
     id: row.id,
+    ownerUserId: row.ownerUserId,
     label: row.label,
     botToken: row.botToken,
     applicationId: row.applicationId,

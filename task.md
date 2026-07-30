@@ -1,3 +1,156 @@
+# Registered users, unified browser authentication, and per-user resources
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+Replace the deployment-wide Viewer/admin identity with registered Application
+Users. Viewer and management pages share one revocable login session; each user
+owns multiple Weibo Accounts, AI API Tokens, Telegram/Discord channels, targets
+and Monitoring Rules, and no request can observe or mutate another user's data.
+
+## Background (file:line anchors)
+
+- `src/services/viewer-service.ts:22-116` authenticates `/api/admin` and browser
+  traffic with one global `ADMIN_TOKEN`; `src/viewer/session-auth.ts:1-71`
+  creates a stateless HMAC cookie with no user identity or revocation row.
+- `src/db/schema.ts:15-136` stores API Tokens, accounts and onboarding sessions
+  without an owner. `src/db/schema.ts:423-669` likewise stores notification
+  channels, targets, grants, rules, jobs and activity globally.
+- `src/viewer/routes/v1.ts:453-1156` permits account-optional discovery,
+  message and analytics calls, so tenancy cannot be implemented only by
+  checking explicit `accountId` parameters; global queries must also be scoped.
+- `src/viewer/routes/notify.ts:363-948` and repositories under
+  `src/db/repo/{telegram,discord,targets,whitelist,rules,activity}.ts` expose
+  numeric identifiers that would become cross-user IDORs without repository
+  ownership predicates.
+- `src/services/collector/`, matcher and notification workers intentionally
+  process the whole deployment. Request-facing scoping must not prevent those
+  background processors from handling every user's resources.
+
+## Domain and architecture decisions
+
+1. Canonical terms and invariants live in `CONTEXT.md`; the hard-to-reverse
+   ownership/auth migration is recorded in ADR 0001.
+2. Registration uses normalized username + password. Passwords use Node's
+   asynchronous `scrypt` with per-user random salt; plaintext is never logged or
+   stored. Minimum password length is 12 characters.
+3. Browser auth uses a random opaque `wg_session` cookie and a database session
+   hash with expiry/revocation. `/api/ui`, `/api/admin` and `/ws` all resolve the
+   same Application User. `ADMIN_TOKEN` is retained only as the first-owner
+   setup secret and legacy upgrade bridge.
+4. The first registration activates a deterministic Bootstrap Administrator,
+   receives the `admin` role, and adopts all existing data. Later registration follows `registrationEnabled`, which
+   defaults to false and must be enabled explicitly for open self-registration.
+5. Ownership is direct `owner_user_id`, not a speculative workspace/team model.
+   One Weibo Account remains globally exclusive to one user.
+6. Request-facing repositories receive an explicit owner identity and enforce
+   it in SQL. Route checks improve 404/403 errors but are not the final invariant.
+   Background-worker methods remain intentionally deployment-wide.
+7. API Tokens carry their owner's identity into `/api/v1`; the 17 tool names and
+   paths stay stable while every result becomes owner-scoped.
+8. Frontend Viewer and Admin share one auth module/component supporting setup,
+   registration, login, logout and current-user restore. No password or session
+   token enters localStorage.
+
+## Implementation steps
+
+1. [x] Add migration/schema/types for users, sessions and ownership; backfill all
+   current rows to the Bootstrap Owner without losing existing accounts/rules.
+2. [x] Add password/session/auth repositories with tests: setup registration,
+   optional open registration, login, expiry, logout and session revocation.
+3. [x] Replace global admin/session hooks with one principal hook for UI/admin/WS;
+   make API Token auth establish the token owner's principal.
+4. [x] Add ownership-aware account/onboarding/history/assets/crawler/admin query
+   interfaces and deny cross-user account IDs, including global analytics/trash.
+5. [x] Scope all 17 AI operations and API-token lifecycle/audit to the owner while
+   preserving OpenAPI/MCP paths, operation IDs and pagination contracts.
+6. [x] Scope Telegram/Discord channels, targets, grants, auth codes, rules, hits,
+   push jobs and activity logs; enforce same-owner channel/target/account rules.
+7. [x] Replace Viewer/Admin token login gates with shared username/password setup,
+   registration/login/current-user/logout UI and bilingual strings.
+8. [x] Add two-user integration/E2E coverage proving accounts, messages, jobs,
+   tokens and notification rules are isolated; update README/code map/API audit.
+9. [x] Run focused tests throughout, full backend/frontend/type/build verification,
+   required Standards/Spec review, repair findings and commit only task files.
+
+## Guardrails
+
+- Do not expose registration until every request-facing global/account query is
+  owner-scoped; partial tenancy is less safe than the existing single-user model.
+- Never store plaintext passwords, raw browser session tokens or setup secrets.
+- Do not let an authenticated user claim an already-owned Weibo Account, channel,
+  target, rule, job, onboarding session or AI API Token by guessing its ID.
+- Existing accounts/messages/rules/API Tokens must remain usable by the Bootstrap
+  Owner after migration; background collection and notification delivery continue.
+- Keep `/api/v1`'s 17 paths/operationIds and Bearer semantics stable.
+- Preserve the user's `.dockerignore`, collector logging hunk, reports, backups,
+  scratchpad and verification JSON files.
+
+## Verification
+
+- [x] Auth/password/session focused tests — first-admin, later-user, duplicate-name,
+  expiry, logout/revocation and tenant-boundary suites pass
+- [x] Two-user account/message/API-token isolation tests
+- [x] Two-user notification ownership tests, including rule source-account validation
+- [x] `npm run typecheck`
+- [x] `npm test` — 596 passed
+- [x] `npm run build`
+- [x] `npm run test:frontend` — 57 passed
+- [x] `git diff --check`
+- [x] Standards/Spec review and task-scoped commit
+
+## Implementation notes
+
+- Migration `0032_registered_users.sql` creates a pending `legacy-owner`, assigns
+  all historical resources to it, and adds owner foreign keys/indexes. The
+  first authorized registration activates that exact row as `admin`; a row lock
+  prevents two concurrent first registrations from both becoming administrators.
+- Browser sessions are random opaque values in `wg_session`; only SHA-256 hashes
+  are stored, logout revokes the row, and last-seen writes are throttled to avoid
+  polling-driven write amplification. WebSocket bindings retain that hash and
+  revalidate it before private event delivery, closing revoked/expired sessions.
+- Owner columns use a temporary migration default only to backfill historical
+  rows, then drop it so direct owner-less SQL writes fail closed. Legacy/system
+  repository compatibility is centralized in `src/db/ownership.ts`.
+- Matcher rule loading drains 5000-row pages until complete; a 5001-rule
+  regression prevents older users' rules from disappearing behind a global cap.
+- Onboarding always leases the resolved UID, including the first profile for a
+  brand-new account, and rechecks owner inside the lease before replacing the
+  permanent profile directory.
+- Manual account creation uses that same UID lease, rechecks global ownership
+  after acquisition, and returns `ACCOUNT_BUSY` instead of racing onboarding.
+- Permanent account deletion holds the account lease, locks the owner row in
+  the deletion transaction and renames the Profile to a durable tombstone.
+  Collector startup under a live account lease restores a rollback tombstone;
+  new account/onboarding flows discard a committed deletion tombstone before
+  installing or claiming the same Profile path.
+- Duplicate usernames map Drizzle's wrapped PostgreSQL `23505` cause to HTTP
+  409 `USERNAME_TAKEN`; expired Sessions fail both repository resolution and
+  `/api/auth/me`. Closed registration rejects before performing expensive
+  scrypt work, while the repository keeps the transactional recheck.
+- Group mutations, user-triggered manual/backfill/profile-sync job creation and
+  media proxy lookup carry owner predicates into the final repository/SQL
+  operation rather than relying only on an earlier route check.
+- The source-account rule guard now has a typed `RuleSourceAccountScopeError`
+  mapped to HTTP 400. Its regression uses an owned target so it proves the
+  cross-user `sourceAccounts` check rather than failing earlier on target scope.
+- Owner-scoping exposed one joined SQL defect in crawler status: an unqualified
+  `updated_at` became ambiguous after joining accounts. The aggregate now
+  qualifies all history-job columns and has a focused route regression.
+
+## Review result
+
+- Standards review found no hard standards breach. Its findings about duplicated
+  error traversal, an unused legacy Profile remover and crash recovery for
+  staged Profile directories were repaired.
+- Spec review reports no unresolved gap: first-registration admin serialization,
+  owner-scoped AI/browser access, final history/account mutation predicates,
+  WebSocket Session revocation, matcher pagination and UID lease coordination
+  all match the task invariants.
+
+---
+
 # Refactor: catch-up fetching robustness — no historical message may be lost
 
 **Date:** 2026-07-15 · **Branch:** `dev`

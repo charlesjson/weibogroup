@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import Fastify from 'fastify';
 import type { AppConfig } from '../../config.js';
+import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { registerAdminAuthHook } from '../../services/viewer-service.js';
+import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import type { ViewerContext } from '../context.js';
+import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerCrawlerStatusRoutes } from './crawler-status.js';
 
 const baseConfig = {
@@ -53,6 +55,10 @@ describe('crawler status and health routes', () => {
     const app = Fastify();
     const config = { ...baseConfig, adminToken: 'secret' };
     try {
+      await db.auth.register({
+        username: 'crawler-admin', passwordHash: 'test-only-password-hash',
+        setupAuthorized: true, registrationEnabled: false,
+      });
       await db.accounts.upsertAccount({
         accountId: 'acc-status',
         configId: 'cfg-status',
@@ -86,7 +92,13 @@ describe('crawler status and health routes', () => {
       await db.groups.enqueueHistoryJob('acc-status', 'grp-active', 20, 1);
       await db.commands.enqueueCommand({ accountId: 'acc-status', groupId: 'grp-active', kind: 'fetch-older' });
 
-      registerAdminAuthHook(app, config);
+      const sessionToken = generateSessionToken();
+      await db.auth.createSession({
+        userId: BOOTSTRAP_OWNER_ID,
+        tokenHash: hashSessionToken(sessionToken),
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      });
+      registerUserSessionAuthHook(app, db);
       registerCrawlerStatusRoutes(app, { db, config } as ViewerContext);
       await app.ready();
 
@@ -96,9 +108,9 @@ describe('crawler status and health routes', () => {
       const authorized = await app.inject({
         method: 'GET',
         url: '/api/admin/crawler/status',
-        headers: { authorization: 'Bearer secret' },
+        headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
       });
-      assert.equal(authorized.statusCode, 200);
+      assert.equal(authorized.statusCode, 200, authorized.body);
       const body = authorized.json() as {
         accounts: Array<{
           accountId: string;

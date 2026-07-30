@@ -21,9 +21,14 @@ describe('onboarding profile swap lease guard', () => {
     await rm(tempRoot, { recursive: true, force: true });
   });
 
-  test('does nothing for a new account with no existing profile directory', async () => {
-    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-new', join(tempRoot, 'uid-new'), 1);
-    assert.equal(lease, undefined);
+  test('locks a new UID before its first profile directory is installed', async () => {
+    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-new', 1);
+    assert.equal(lease.leaseKey, 'uid-new');
+    await assert.rejects(
+      () => acquireOnboardingProfileSwapLease(db, 'uid-new', 2),
+      /currently holds the account lease/,
+    );
+    await lease.release();
   });
 
   test('refuses to replace an account profile while a collector lease is held', async () => {
@@ -33,7 +38,7 @@ describe('onboarding profile swap lease guard', () => {
     assert.equal(await db.accounts.acquireAccountLease('cfg-busy', 'collector', 60), true);
 
     await assert.rejects(
-      () => acquireOnboardingProfileSwapLease(db, 'uid-busy', finalDir, 2),
+      () => acquireOnboardingProfileSwapLease(db, 'uid-busy', 2),
       /currently holds the account lease/,
     );
   });
@@ -43,7 +48,7 @@ describe('onboarding profile swap lease guard', () => {
     await mkdir(finalDir);
     await db.accounts.upsertAccount({ accountId: 'uid-idle', configId: 'cfg-idle', profileDir: finalDir });
 
-    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', finalDir, 3);
+    const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', 3);
     assert.ok(lease);
     assert.equal(lease.leaseKey, 'cfg-idle');
     assert.equal(await db.accounts.acquireAccountLease('cfg-idle', 'collector', 60), false);

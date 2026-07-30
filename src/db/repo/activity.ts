@@ -3,11 +3,13 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { activityLogs } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export class ActivityRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async log(entry: {
+    ownerUserId?: string;
     kind: string;
     action: string;
     platform?: string;
@@ -17,6 +19,7 @@ export class ActivityRepo {
     detailJson?: Record<string, unknown>;
   }): Promise<void> {
     await this.db.insert(activityLogs).values({
+      ownerUserId: ownerOrBootstrap(entry.ownerUserId),
       kind: entry.kind,
       action: entry.action,
       platform: entry.platform ?? '',
@@ -36,9 +39,11 @@ export class ActivityRepo {
     from?: number;
     to?: number;
     limit?: number;
+    ownerUserId?: string;
   } = {}): Promise<Array<typeof activityLogs.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(activityLogs.platform, filters.platform));
+    if (filters.ownerUserId) where.push(eq(activityLogs.ownerUserId, filters.ownerUserId));
     if (filters.channelConfigId != null) where.push(eq(activityLogs.channelConfigId, filters.channelConfigId));
     if (filters.kind) where.push(eq(activityLogs.kind, filters.kind));
     if (filters.chatId) where.push(eq(activityLogs.chatId, filters.chatId));

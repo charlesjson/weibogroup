@@ -17,7 +17,7 @@ import {
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { escapeLikePattern, messageIdOrderExpr, messageTimeOrderExpr } from '../utils.js';
-import { messageEmbeddings, messages, users } from '../schema.js';
+import { accounts, messageEmbeddings, messages, users } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
@@ -41,6 +41,7 @@ export interface SemanticCandidate {
 }
 
 export interface SemanticCandidateQuery {
+  ownerUserId?: string;
   accountId?: string;
   groupId?: string;
   senderUid?: string;
@@ -295,6 +296,11 @@ export class MessageEmbeddingsRepo {
       isNotNull(messageEmbeddings.embedding),
       sql`${messageEmbeddings.sourceRevision} = ${messages.embeddingRevision}`,
     ];
+    if (query.ownerUserId) conditions.push(inArray(
+      messages.accountId,
+      this.db.select({ accountId: accounts.accountId }).from(accounts)
+        .where(eq(accounts.ownerUserId, query.ownerUserId)),
+    ));
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
     if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
@@ -339,7 +345,7 @@ export class MessageEmbeddingsRepo {
     return rows.map((row) => ({ ...row, semanticScore: Number(row.semanticScore) }));
   }
 
-  async stats(model: string): Promise<MessageEmbeddingStats> {
+  async stats(model: string, ownerUserId?: string): Promise<MessageEmbeddingStats> {
     const [row] = await this.db
       .select({
         eligible: sql<number>`count(*)::int`,
@@ -364,7 +370,15 @@ export class MessageEmbeddingsRepo {
       })
       .from(messages)
       .leftJoin(messageEmbeddings, messageJoinCondition())
-      .where(and(eq(messages.isDeleted, 0), nonBlankContentCondition()));
+      .where(and(
+        eq(messages.isDeleted, 0),
+        nonBlankContentCondition(),
+        ownerUserId ? inArray(
+          messages.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts)
+            .where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
+      ));
     return {
       eligible: Number(row?.eligible ?? 0),
       ready: Number(row?.ready ?? 0),

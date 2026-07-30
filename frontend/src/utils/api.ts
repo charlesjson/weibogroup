@@ -1,7 +1,10 @@
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required';
 
-type TimedRequestInit = RequestInit & { timeoutMs?: number };
+export type ApiRequestInit = RequestInit & {
+  timeoutMs?: number;
+  notifyAuthenticationRequired?: boolean;
+};
 
 export class HttpError extends Error {
   constructor(
@@ -16,10 +19,14 @@ export class HttpError extends Error {
 
 async function withCheckedResponse<T>(
   url: string,
-  options: TimedRequestInit | undefined,
+  options: ApiRequestInit | undefined,
   consume: (response: Response) => T | Promise<T>,
 ): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...fetchOptions } = options ?? {};
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    notifyAuthenticationRequired = true,
+    ...fetchOptions
+  } = options ?? {};
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -30,7 +37,7 @@ async function withCheckedResponse<T>(
       const body = await response.json().catch(() => ({})) as Record<string, unknown>;
       const detail = String(body.error || response.statusText);
       const code = typeof body.code === 'string' ? body.code : undefined;
-      if (response.status === 401 && typeof window !== 'undefined') {
+      if (notifyAuthenticationRequired && response.status === 401 && typeof window !== 'undefined') {
         window.dispatchEvent(new Event(AUTHENTICATION_REQUIRED_EVENT));
       }
       throw new HttpError(response.status, code, detail);
@@ -41,11 +48,11 @@ async function withCheckedResponse<T>(
   }
 }
 
-export async function fetchJson<T = unknown>(url: string, options?: TimedRequestInit): Promise<T> {
+export async function fetchJson<T = unknown>(url: string, options?: ApiRequestInit): Promise<T> {
   return withCheckedResponse(url, options, (response) => response.json() as Promise<T>);
 }
 
 /** Sends a request whose successful response intentionally has no JSON body. */
-export async function fetchVoid(url: string, options?: TimedRequestInit): Promise<void> {
+export async function fetchVoid(url: string, options?: ApiRequestInit): Promise<void> {
   await withCheckedResponse(url, options, () => undefined);
 }

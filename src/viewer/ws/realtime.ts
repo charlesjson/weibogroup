@@ -10,21 +10,66 @@ export function sendSocket(ws: WebSocket, body: unknown): void {
 
 export function createRealtimeBroadcaster(context: ViewerContext): {
   broadcast(payload: RealtimeEvent | { type: 'ready' }): void;
-  registerConnection(socket: WebSocket): void;
+  registerConnection(socket: WebSocket, identity: { ownerUserId: string; sessionTokenHash: string }): void;
   startPollingFallback(intervalMs?: number): NodeJS.Timeout;
   startSubscriber(): Promise<{ available: boolean; close(): Promise<void> }>;
 } {
   const realtimeStateCache = new Map<string, string>();
   let lastHistoryJobUpdatedAt = 0;
   const accountLastHeartbeat = new Map<string, number>(); // accountId → ms timestamp
+  const socketIdentities = new WeakMap<WebSocket, { ownerUserId: string; sessionTokenHash: string }>();
   const ACCOUNT_OFFLINE_MS = 90_000;
 
-  function broadcast(payload: RealtimeEvent | { type: 'ready' }): void {
-    for (const ws of context.websocketClients) sendSocket(ws, payload);
+  async function deliverToActiveSessions(
+    payload: RealtimeEvent | { type: 'ready' },
+    ownerUserId?: string,
+  ): Promise<void> {
+    const sockets = [...context.websocketClients].filter((socket) => {
+      const identity = socketIdentities.get(socket);
+      return identity && (!ownerUserId || identity.ownerUserId === ownerUserId);
+    });
+    const activeHashes = await context.db.auth.activeSessionTokenHashes(
+      sockets.flatMap((socket) => {
+        const hash = socketIdentities.get(socket)?.sessionTokenHash;
+        return hash ? [hash] : [];
+      }),
+      Math.floor(Date.now() / 1000),
+    );
+    for (const socket of sockets) {
+      const hash = socketIdentities.get(socket)?.sessionTokenHash;
+      if (!hash || !activeHashes.has(hash)) {
+        context.websocketClients.delete(socket);
+        socket.close(1008, 'Session expired');
+        continue;
+      }
+      sendSocket(socket, payload);
+    }
   }
 
-  function registerConnection(socket: WebSocket): void {
+  function broadcast(payload: RealtimeEvent | { type: 'ready' }): void {
+    if (!('accountId' in payload) || typeof payload.accountId !== 'string') {
+      void deliverToActiveSessions(payload).catch((error: unknown) => {
+        rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'ws session validation failed');
+      });
+      return;
+    }
+    // Resolve ownership for every event rather than caching it indefinitely:
+    // an archived account may be purged and later registered by another user.
+    void context.db.accounts.getAccount(payload.accountId).then((account) => {
+      const ownerUserId = typeof account?.ownerUserId === 'string' ? account.ownerUserId : undefined;
+      if (!ownerUserId) return;
+      return deliverToActiveSessions(payload, ownerUserId);
+    }).catch((error: unknown) => {
+      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'ws event owner lookup failed');
+    });
+  }
+
+  function registerConnection(
+    socket: WebSocket,
+    identity: { ownerUserId: string; sessionTokenHash: string },
+  ): void {
     context.websocketClients.add(socket);
+    socketIdentities.set(socket, identity);
     sendSocket(socket, { type: 'ready' });
     rootLogger.info({ clients: context.websocketClients.size }, 'ws client connected');
     socket.on('close', () => {

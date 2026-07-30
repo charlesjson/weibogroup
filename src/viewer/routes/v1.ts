@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
+import { requirePrincipal } from '../user-auth.js';
 import type { MessagePageCursor, MessagePageQuery, MessageSearchMode } from '../../db/types.js';
 import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
@@ -426,9 +427,10 @@ async function addGroupCrawlHealth(
   context: ViewerContext,
   rows: Array<Record<string, unknown>>,
   accountId?: string,
+  ownerUserId?: string,
 ): Promise<Array<Record<string, unknown>>> {
   const [gapCounts, nowEpoch] = await Promise.all([
-    context.db.groups.getOpenGapCounts(accountId),
+    context.db.groups.getOpenGapCounts(accountId, ownerUserId),
     context.db.groups.currentEpoch(),
   ]);
   const openGapsByGroup = new Map(gapCounts.map((gap) => [`${gap.accountId}\0${gap.groupId}`, gap.openGapCount]));
@@ -493,7 +495,11 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid account-page cursor');
     }
-    const page = await db.accounts.listAccountsPage({ limit: request.query.limit ?? 100, cursor });
+    const page = await db.accounts.listAccountsPage({
+      limit: request.query.limit ?? 100,
+      cursor,
+      ownerUserId: requirePrincipal(request).userId,
+    });
     return {
       accounts: page.accounts.map((account) => ({ ...account, enabled: account.enabled !== 0 })),
       nextCursor: encodeResourceCursor('accounts', 'all', page.nextCursor),
@@ -533,9 +539,10 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
     }
-    const page = await db.groups.listGroupsPage({ accountId, limit, cursor });
+    const ownerUserId = requirePrincipal(request).userId;
+    const page = await db.groups.listGroupsPage({ accountId, limit, cursor, ownerUserId });
     return {
-      groups: await addGroupCrawlHealth(context, page.groups, accountId),
+      groups: await addGroupCrawlHealth(context, page.groups, accountId, ownerUserId),
       nextCursor: encodeResourceCursor('groups', groupCursorFilterKey(accountId), page.nextCursor),
     };
   });
@@ -566,11 +573,12 @@ export function registerQueryRoutes(
   }, async (request) => {
     const { accountId, groupId } = request.params;
     const { limit = 200, offset = 0 } = request.query;
-    const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset });
+    const ownerUserId = requirePrincipal(request).userId;
+    const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset, ownerUserId });
     // This endpoint lists scraped profiles, not raw membership rows. Keep the
     // advertised total in the same result domain so clients do not keep paging
     // for members that cannot appear until their profile has been scraped.
-    const total = await db.users.countUserProfiles({ accountId, groupId });
+    const total = await db.users.countUserProfiles({ accountId, groupId, ownerUserId });
     return { members, total };
   });
 
@@ -602,7 +610,7 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('ACCOUNT_ID_REQUIRED', 'accountId is required when groupId is provided');
     }
-    const opts = { accountId, groupId };
+    const opts = { accountId, groupId, ownerUserId: requirePrincipal(request).userId };
     const users = await db.users.listUserProfiles({
       ...opts, limit, offset,
     });
@@ -637,7 +645,9 @@ export function registerQueryRoutes(
       },
     },
   }, async (request) => {
-    const users = await db.users.getUserProfilesByUids(request.body.uids);
+    const users = await db.users.getUserProfilesByUids(
+      request.body.uids, requirePrincipal(request).userId,
+    );
     const found = new Set(users.map((user) => String(user.uid)));
     return { users, missingUids: request.body.uids.filter((uid) => !found.has(uid)) };
   });
@@ -661,7 +671,7 @@ export function registerQueryRoutes(
     },
   }, async (request, reply) => {
     const { uid } = request.params;
-    const profile = await db.users.getUserProfile(uid);
+    const profile = await db.users.getUserProfile(uid, requirePrincipal(request).userId);
     if (!profile) {
       reply.code(404);
       return apiError('USER_NOT_FOUND', 'User not found');
@@ -717,6 +727,7 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid message-page cursor');
     }
+    parsed.pageQuery.ownerUserId = requirePrincipal(request).userId;
     let result: SearchMessagesResult;
     try {
       result = await context.semanticSearch.searchMessages(
@@ -772,7 +783,9 @@ export function registerQueryRoutes(
       },
     },
   }, async (request) => {
-    const messages = await db.messages.getMessagesByKeys(request.body.keys);
+    const messages = await db.messages.getMessagesByKeys(
+      request.body.keys, requirePrincipal(request).userId,
+    );
     const found = new Set(messages.map((message) => (
       `${String(message.accountId)}\0${String(message.groupId)}\0${String(message.messageId)}`
     )));
@@ -809,7 +822,9 @@ export function registerQueryRoutes(
       },
     },
   }, async (request) => {
-    const assets = await db.messages.getAssetsByKeys(request.body.keys);
+    const assets = await db.messages.getAssetsByKeys(
+      request.body.keys, requirePrincipal(request).userId,
+    );
     const found = new Set(assets.map((asset) => (
       `${String(asset.accountId)}\0${String(asset.groupId)}\0${String(asset.messageId)}`
       + `\0${String(asset.assetType)}\0${String(asset.assetKey)}`
@@ -849,6 +864,7 @@ export function registerQueryRoutes(
     const { accountId, groupId, messageId, before = 30, after = 30, raw } = request.query;
     const messages = await db.messages.messageContext({
       accountId, groupId, messageId, before, after,
+      ownerUserId: requirePrincipal(request).userId,
     });
     if (messages.length === 0) {
       reply.code(404);
@@ -888,6 +904,7 @@ export function registerQueryRoutes(
     return {
       messages: compactMessages(await db.messages.messageWindow({
         accountId, groupId, limit, beforeMessageId, afterMessageId, senderUid,
+        ownerUserId: requirePrincipal(request).userId,
       })),
     };
   });
@@ -920,7 +937,9 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError(range.code, range.error);
     }
-    const messageId = await db.messages.findFirstMessageInRange(accountId, groupId, range.fromTs!, range.toTs!);
+    const messageId = await db.messages.findFirstMessageInRange(
+      accountId, groupId, range.fromTs!, range.toTs!, requirePrincipal(request).userId,
+    );
     return { messageId: messageId ?? null };
   });
 
@@ -969,6 +988,7 @@ export function registerQueryRoutes(
         fromTs: range.fromTs,
         toTs: range.toTs,
         timezone: context.config.timezone,
+        ownerUserId: requirePrincipal(request).userId,
       }),
     };
   });
@@ -986,9 +1006,12 @@ export function registerQueryRoutes(
         body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } } },
         response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
       },
-    }, async (request) => {
+    }, async (request, reply) => {
       const { accountId, groupId } = request.params;
       const { content } = request.body;
+      if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
       rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
       const event = await sendGroupTextMessage(context, accountId, groupId, content);
       broadcast(event);
@@ -1014,7 +1037,7 @@ export function registerQueryRoutes(
         },
       },
     },
-  }, async () => db.messages.getAdminStats());
+  }, async (request) => db.messages.getAdminStats(requirePrincipal(request).userId));
 
   app.get<{ Querystring: UserMessageStatsQuery }>(route('/analytics/user-messages'), {
     schema: {
@@ -1048,6 +1071,7 @@ export function registerQueryRoutes(
     const rows = await db.messages.getUserMessageStats(accountId, groupId, {
       limit: pageSize + 1,
       offset: pageOffset,
+      ownerUserId: requirePrincipal(request).userId,
     });
     const users = rows.slice(0, pageSize);
     return { users, nextOffset: rows.length > pageSize ? pageOffset + users.length : null };
@@ -1088,6 +1112,7 @@ export function registerQueryRoutes(
     const p = parsePeriod(period);
     return { buckets: await db.keywords.getKeywordTimeSeries(
       normalizedKeyword, p, accountId, groupId, context.config.timezone,
+      requirePrincipal(request).userId,
     ) };
   });
 
@@ -1147,6 +1172,7 @@ export function registerQueryRoutes(
       return apiError(range.code, range.error);
     }
     return buildWordCloudResult(db, {
+      ownerUserId: requirePrincipal(request).userId,
       accountId, groupId, senderUid,
       fromTs: range.fromTs, toTs: range.toTs,
       limit,

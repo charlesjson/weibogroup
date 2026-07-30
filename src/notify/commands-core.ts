@@ -5,6 +5,7 @@ import { canOwn, canRead, canWrite } from './auth.js';
 import { isRuleMatchType, ruleKeywordsError, splitList } from './rule-intake.js';
 
 export interface CommandScope {
+  ownerUserId?: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -118,6 +119,7 @@ export async function cmdAddRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   const keywords = splitList(arg);
   if (keywords.length === 0) return '用法：/addrule <关键词>';
   const target = await db.targets.upsertTarget({
+    ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
     chatId: scope.chatId,
@@ -125,6 +127,7 @@ export async function cmdAddRuleCore(db: ChatDatabase, scope: CommandScope, arg:
     enabled: true,
   });
   const rule = await db.rules.createRule({
+    ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
     targetId: target.id,
@@ -181,7 +184,7 @@ export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   } else {
     patch[column] = value;
   }
-  await db.rules.updateRule(ruleId, patch);
+  await db.rules.updateRule(ruleId, patch, scope.ownerUserId);
   return ['✅ 已更新规则 #' + ruleId + ' 的 ' + field, '旧值：' + display(previous), '新值：' + display(patch[column])].join('\n');
 }
 
@@ -192,7 +195,7 @@ export async function cmdSetRuleMutedCore(db: ChatDatabase, scope: CommandScope,
   if (!Number.isInteger(ruleId) || ruleId <= 0) return '用法：/' + (muted ? 'mute' : 'unmute') + ' <规则ID>（用 /rules 查看）';
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return '未找到本会话的规则 #' + ruleId;
-  await db.rules.updateRule(ruleId, { enabled: !muted });
+  await db.rules.updateRule(ruleId, { enabled: !muted }, scope.ownerUserId);
   return muted ? '🔇 已静音规则 #' + ruleId : '🔔 已恢复规则 #' + ruleId;
 }
 
@@ -207,7 +210,7 @@ export async function cmdDelRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   if (!canOwn(scope.actorLevel) && rule.createdBy !== actorCreatedBy) {
     return '⛔ 权限不足：只有 owner 可以删除他人创建的规则';
   }
-  await db.rules.deleteRule(ruleId);
+  await db.rules.deleteRule(ruleId, scope.ownerUserId);
   return '🗑️ 已删除规则 #' + ruleId;
 }
 
@@ -217,7 +220,7 @@ export async function cmdStatsCore(db: ChatDatabase, scope: CommandScope, arg = 
   const days = Math.min(30, Math.max(1, Number((arg.match(/\d+/)?.[0]) || '7')));
   const since = Math.floor(Date.now() / 1000) - days * 24 * 60 * 60;
   const rows = await db.rules.listRulesForChat(scope);
-  const pushes = (await db.rules.listRecentPushJobs({ platform: scope.platform, channelConfigId: scope.channelConfigId, limit: 500 }))
+  const pushes = (await db.rules.listRecentPushJobs({ ownerUserId: scope.ownerUserId, platform: scope.platform, channelConfigId: scope.channelConfigId, limit: 500 }))
     .filter((job) => job.targetChat === scope.chatId && job.createdAt >= since);
   const sent = pushes.filter((job) => job.status === 'sent').length;
   const failed = pushes.filter((job) => job.status === 'failed' || job.status === 'dead').length;
@@ -234,7 +237,7 @@ export async function cmdRecentCore(db: ChatDatabase, scope: CommandScope, arg: 
   const denied = requireRead(scope);
   if (denied) return denied;
   const limit = Math.min(10, Math.max(1, Number(arg.trim() || '5')));
-  const rows = (await db.rules.listRecentPushJobs({ platform: scope.platform, channelConfigId: scope.channelConfigId, limit: 50 }))
+  const rows = (await db.rules.listRecentPushJobs({ ownerUserId: scope.ownerUserId, platform: scope.platform, channelConfigId: scope.channelConfigId, limit: 50 }))
     .filter((row) => row.targetChat === scope.chatId)
     .slice(0, limit);
   if (rows.length === 0) return '暂无最近推送。';
@@ -250,6 +253,7 @@ export async function cmdGrantCore(db: ChatDatabase, scope: CommandScope, arg: s
   const level = match[2].toLowerCase() as PermissionLevel;
   if (!userId) return '用法：/grant <userId> <owner|admin|viewer>';
   const grant = await db.whitelist.upsertGrant({
+    ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
     chatId: scope.chatId,
@@ -269,12 +273,13 @@ export async function cmdRevokeCore(db: ChatDatabase, scope: CommandScope, arg: 
   const userId = arg.trim().replace(/^<@!?(\d+)>$/, '$1');
   if (!userId) return '用法：/revoke <userId>';
   const grants = await db.whitelist.listGrants({
+    ownerUserId: scope.ownerUserId,
     platform: scope.platform,
     channelConfigId: scope.channelConfigId,
     chatId: scope.chatId,
   });
   const grant = grants.find((row) => row.userId === userId);
   if (!grant) return '未找到本会话内用户 ' + userId + ' 的授权';
-  await db.whitelist.updateGrant(grant.id, { enabled: false });
+  await db.whitelist.updateGrant(grant.id, { enabled: false }, scope.ownerUserId);
   return '✅ 已撤销 ' + userId + ' 的授权';
 }

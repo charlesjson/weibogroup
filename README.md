@@ -174,9 +174,10 @@ chromiumArgs:
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# Admin API and browser Viewer auth. Can also be supplied as
-# ADMIN_TOKEN / WEIBO_ADMIN_TOKEN.
+# One-time setup secret for the first registered administrator. Can also be
+# supplied as ADMIN_TOKEN / WEIBO_ADMIN_TOKEN; normal sign-in uses a password.
 adminToken: "change-me"
+registrationEnabled: false          # allow later public registrations
 
 # Optional semantic/hybrid message search. The provider must implement the
 # OpenAI-compatible POST /embeddings contract with 1536-dimensional vectors.
@@ -212,7 +213,8 @@ from the admin UI and enable group tracking there; `accounts` and
 | `catchupIntervalMsRange` | `[3000, 8000]` | Jittered floor for catch-up history jobs |
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
-| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | Required for `/api/admin/*` and browser Viewer login; login sets a signed HttpOnly session cookie for `/api/ui/*`, media and WebSocket traffic |
+| `adminToken` | `ADMIN_TOKEN` / `WEIBO_ADMIN_TOKEN` env | One-time secret required only when registering the first administrator; existing data is assigned to that user |
+| `registrationEnabled` | `false` | Allow public registrations after the first administrator exists; `REGISTRATION_ENABLED` overrides it |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
 | `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
@@ -230,9 +232,19 @@ by the create call; the database stores its SHA-256 hash and list responses show
 only a short prefix.
 
 ```bash
-# Create a read-only AI token (admin Bearer token shown here is ADMIN_TOKEN).
+# First setup (the first registered user becomes the administrator).
+curl -c cookies.txt -X POST http://localhost:8787/api/auth/register \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"replace-with-a-long-password","setupToken":"'"$ADMIN_TOKEN"'"}'
+
+# Later sign-in uses the same account for Viewer and management.
+curl -c cookies.txt -X POST http://localhost:8787/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"replace-with-a-long-password"}'
+
+# Create a read-only AI token owned by the signed-in user.
 curl -X POST http://localhost:8787/api/admin/api-tokens \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -b cookies.txt \
   -H 'Content-Type: application/json' \
   -d '{"name":"AI reader","scopes":["api:read"]}'
 
@@ -342,7 +354,7 @@ Health and status endpoints:
 ```bash
 curl http://localhost:8787/health/live
 curl http://localhost:8787/health/ready
-curl -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:8787/api/admin/crawler/status
+curl -b cookies.txt http://localhost:8787/api/admin/crawler/status
 ```
 
 `/health/ready` checks PostgreSQL. `/api/admin/crawler/status` reports per-account
@@ -389,9 +401,10 @@ The viewer exposes a documented, versioned REST API for data queries:
 The resource-oriented `/api/v1/*` surface is exclusively for external AI/tool
 clients and always requires a valid Bearer API Token. The built-in browser
 Viewer uses a separate `/api/ui/*` namespace plus `/ws`; those requests require
-the signed HttpOnly `wg_admin` session created by `POST /api/admin/login`. The
-raw `ADMIN_TOKEN` is submitted only to the login endpoint and is never placed in
-frontend source, localStorage, a URL, or a JavaScript-readable cookie.
+the opaque, revocable HttpOnly `wg_session` created by `POST /api/auth/login` or
+`POST /api/auth/register`. Viewer and `/api/admin` use the same registered-user
+identity. `ADMIN_TOKEN` is submitted only for first-administrator setup and is
+never used as an everyday browser credential.
 
 The generated AI contract is deliberately read-only: message sending exists
 only on `/api/ui`, while onboarding, export and history-job operator controls
@@ -401,10 +414,14 @@ documented defaults, safe non-live parameter/envelope examples, and
 machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
 blank fields are rejected instead of silently broadening a query.
 
-Open `/` and enter `ADMIN_TOKEN` when prompted to establish the browser session;
-the same session also authorizes Viewer media, WebSocket updates, bounded
-one-page history requests, and normal admin navigation. External clients must
-instead create a Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
+Open `/` or `/admin`. On a fresh/upgraded installation, the shared AuthGate asks
+for a username, password and setup token; the first registered user becomes the
+administrator and adopts all existing data. Later users can register only when
+`registrationEnabled` is enabled. Each user owns multiple Weibo accounts, AI
+tokens, Telegram/Discord channels, targets and monitoring rules. The same
+session authorizes Viewer media, owner-filtered WebSocket updates, history
+requests and management navigation. External clients must instead create a
+Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
 as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
 is sufficient for every operation in the generated OpenAPI document.
 `api:write` is a separate scope and does not imply `api:read`.
@@ -416,7 +433,7 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
 | `listAccounts` | `GET /api/v1/accounts` | Cursor-page monitored accounts and their group/message totals. Start discovery here. |
 | `listGroups` | `GET /api/v1/groups` | Cursor-page groups with message coverage and crawl-gap flags (`hasOpenGap`, `openGapCount`). |
 | `listGroupMembers` | `GET /api/v1/accounts/:accountId/groups/:groupId/members` | Offset-page stored member profiles for one account/group pair. |
-| `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles globally or by account/group membership. |
+| `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles in the Token owner's data, optionally narrowed by account/group membership. |
 | `getUsersBatch` | `POST /api/v1/users/batch` | Read up to 200 profiles in one call and report missing UIDs. |
 | `getUserProfile` | `GET /api/v1/users/:uid` | Fetch one scraped profile by a returned `uid`. |
 | `searchMessages` | `GET /api/v1/messages` | Cursor-page chronological, lexical, semantic, or hybrid message results with scores, snippets, and highlights. |
@@ -426,7 +443,7 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
 | `getMessageWindow` | `GET /api/v1/messages/window` | Fetch older/newer messages around an ID. |
 | `findFirstMessageInRange` | `GET /api/v1/messages/jump` | Find the first message in an inclusive date range. |
 | `getMessageTimeline` | `GET /api/v1/messages/timeline` | Count matching messages over daily/weekly/monthly buckets. |
-| `getPlatformStats` | `GET /api/v1/analytics/stats` | Return global archive totals. |
+| `getPlatformStats` | `GET /api/v1/analytics/stats` | Return archive totals for the Token owner's accounts. |
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | Deterministic offset pages of per-user message counts. |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |

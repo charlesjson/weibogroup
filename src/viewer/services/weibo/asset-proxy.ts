@@ -210,14 +210,15 @@ export async function proxyAsset(
   context: ViewerContext,
   accountId: string,
   rawUrl: string,
+  ownerUserId?: string,
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
-  const account = await context.db.accounts.getAccount(accountId);
+  const account = await context.db.accounts.getAccount(accountId, ownerUserId);
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
 
   const assetUrl = parseAssetUrl(rawUrl);
   const cacheable = isCacheableHost(assetUrl);
   if (cacheable) {
-    const cached = await context.assetCache.get(rawUrl);
+    const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
       return {
         status: 200,
@@ -274,7 +275,7 @@ export async function proxyAsset(
   }
 
   if (cacheable && isImage) {
-    context.assetCache.set(rawUrl, { contentType, data: body }).catch(() => undefined);
+    context.assetCache.set(rawUrl, accountId, { contentType, data: body }).catch(() => undefined);
   }
 
   return {

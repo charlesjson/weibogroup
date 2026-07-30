@@ -15,8 +15,7 @@ import ApiTokenManager from './ApiTokenManager.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
-import { fetchJson, HttpError } from '../utils/api';
-import { createAdminSession } from '../api/session';
+import { fetchJson } from '../utils/api';
 import {
   archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
 } from '../api/accounts';
@@ -26,9 +25,6 @@ const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
-const needsLogin = ref(false);
-const adminTokenInput = ref('');
-const loginBusy = ref(false);
 const { t } = useI18n({ useScope: 'global' });
 type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
 const DEFAULT_TAB: TabId = 'accounts';
@@ -174,22 +170,6 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   } catch (error) {
     if (activeTab.value === 'apiTokens') return;
     errorMsg.value = error instanceof Error ? error.message : String(error);
-    if (error instanceof HttpError && error.status === 401) needsLogin.value = true;
-  }
-}
-
-async function loginAdmin(): Promise<void> {
-  loginBusy.value = true;
-  errorMsg.value = '';
-  try {
-    await createAdminSession(adminTokenInput.value);
-    needsLogin.value = false;
-    adminTokenInput.value = '';
-    if (activeTab.value !== 'apiTokens') await loadAdminDataOnce();
-  } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    loginBusy.value = false;
   }
 }
 
@@ -328,26 +308,12 @@ watch(activeTab, (tab) => {
     errorMsg.value = '';
     return;
   }
-  if (!adminDataLoaded.value && !needsLogin.value) void loadAdminDataForActiveTab();
+  if (!adminDataLoaded.value) void loadAdminDataForActiveTab();
 });
 </script>
 
 <template>
   <div class="admin-shell">
-    <div v-if="needsLogin" class="admin-main" style="max-width:520px;margin:12vh auto;min-height:auto;">
-      <form class="panel admin-login-form admin-form admin-form-card" @submit.prevent="loginAdmin">
-        <h2>{{ $t('admin.ui.telegram.phase1.loginTitle') }}</h2>
-        <p class="header-sub">{{ $t('admin.ui.telegram.phase1.loginHelp') }}</p>
-        <label class="admin-field">
-          <span class="admin-field-label">ADMIN_TOKEN</span>
-          <input v-model="adminTokenInput" class="admin-control" type="password" autocomplete="current-password" placeholder="ADMIN_TOKEN" required :aria-invalid="Boolean(errorMsg)" />
-        </label>
-        <div v-if="errorMsg" class="admin-feedback error" role="alert">{{ errorMsg }}</div>
-        <button class="admin-btn" type="submit" :disabled="loginBusy">{{ loginBusy ? $t('admin.ui.telegram.phase1.loggingIn') : $t('admin.ui.telegram.phase1.login') }}</button>
-      </form>
-    </div>
-
-    <template v-else>
     <div class="admin-topbar">
       <div class="admin-header">
         <div class="header-copy">
@@ -568,7 +534,6 @@ watch(activeTab, (tab) => {
     </div>
 
     <AddAccountModal :open="showAddAccount" @close="showAddAccount = false" @added="onAccountAdded" />
-    </template>
   </div>
 </template>
 

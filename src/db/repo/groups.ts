@@ -72,6 +72,44 @@ export class GroupsRepo {
     private messagesRepo: MessagesRepo,
   ) {}
 
+  private async insertOwnedHistoryJob(input: {
+    accountId: string;
+    groupId: string;
+    ownerUserId: string;
+    jobKind: string;
+    requestCount: number;
+    requestedPages: number;
+    intervalSeconds?: number;
+    durationSeconds?: number;
+    cursorMid?: string | null;
+    payloadJson?: unknown;
+    nextRunAt?: number | SQL;
+  }): Promise<number | undefined> {
+    const payloadJson = input.payloadJson === undefined ? null : JSON.stringify(input.payloadJson);
+    const inserted = await this.db.execute(sql`
+      INSERT INTO history_jobs (
+        account_id, group_id, status, job_kind, request_count, requested_pages,
+        interval_seconds, duration_seconds, fetched_count, saved_count,
+        exhausted, cursor_mid, payload_json, next_run_at, error,
+        created_at, started_at, finished_at, updated_at
+      )
+      SELECT
+        ${input.accountId}, ${input.groupId}, 'queued', ${input.jobKind},
+        ${input.requestCount}, ${input.requestedPages},
+        ${input.intervalSeconds ?? 6}, ${input.durationSeconds ?? 0}, 0, 0,
+        0, ${input.cursorMid ?? null}, ${payloadJson}::jsonb, ${input.nextRunAt ?? nowEpochSql}, NULL,
+        ${nowEpochSql}, NULL, NULL, ${nowEpochSql}
+      FROM groups g
+      INNER JOIN accounts a ON a.account_id = g.account_id
+      WHERE g.account_id = ${input.accountId}
+        AND g.group_id = ${input.groupId}
+        AND a.owner_user_id = ${input.ownerUserId}
+      ON CONFLICT DO NOTHING
+      RETURNING id
+    `);
+    return inserted.rows[0] ? Number((inserted.rows[0] as { id: unknown }).id) : undefined;
+  }
+
   async currentEpoch(): Promise<number> {
     const result = await this.db.execute(sql`SELECT ${nowEpochSql} AS "nowEpoch"`);
     return Number((result.rows[0] as { nowEpoch?: unknown } | undefined)?.nowEpoch || 0);
@@ -113,15 +151,27 @@ export class GroupsRepo {
       .execute();
   }
 
-  async setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
+  async setGroupTracked(
+    accountId: string,
+    groupId: string,
+    tracked: boolean,
+    ownerUserId?: string,
+  ): Promise<void> {
     await this.db
       .update(groups)
       .set({ tracked: tracked ? 1 : 0, updatedAt: nowEpochSql })
-      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .where(and(
+        eq(groups.accountId, accountId),
+        eq(groups.groupId, groupId),
+        ownerUserId ? inArray(
+          groups.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
+      ))
       .execute();
   }
 
-  async setGroupOrder(accountId: string, orderedGroupIds: string[]): Promise<void> {
+  async setGroupOrder(accountId: string, orderedGroupIds: string[], ownerUserId?: string): Promise<void> {
     const uniqueGroupIds = Array.from(new Set(orderedGroupIds.map((id) => id.trim()).filter(Boolean)));
     if (uniqueGroupIds.length === 0) return;
 
@@ -138,10 +188,15 @@ export class GroupsRepo {
       WHERE g.account_id = ordered.account_id
         AND g.group_id = ordered.group_id
         AND g.account_id = ${accountId}
+        AND (${ownerUserId ?? null}::text IS NULL OR EXISTS (
+          SELECT 1 FROM accounts a
+          WHERE a.account_id = g.account_id
+            AND a.owner_user_id = ${ownerUserId ?? null}
+        ))
     `);
   }
 
-  async listGroups(accountId?: string): Promise<Array<Record<string, unknown>>> {
+  async listGroups(accountId?: string, ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
     const latestSessionSq = this.db
       .select({
         maxId: sql<number>`MAX(${crawlSessions.id})`.as('max_id'),
@@ -168,6 +223,7 @@ export class GroupsRepo {
         gapFilledAt: crawlSessions.gapFilledAt,
       })
       .from(groups)
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
       .leftJoin(
         messages,
         and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
@@ -177,7 +233,10 @@ export class GroupsRepo {
         eq(latestSessionSq.groupId, groups.groupId),
       ))
       .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
-      .where(accountId ? eq(groups.accountId, accountId) : undefined)
+      .where(and(
+        accountId ? eq(groups.accountId, accountId) : undefined,
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+      ))
       .groupBy(
         groups.accountId, groups.groupId, groups.name, groups.tracked, groups.displayOrder,
         crawlSessions.sessionNewest, crawlSessions.sessionOldest,
@@ -190,6 +249,7 @@ export class GroupsRepo {
   /** Keyset-paginated group listing using the same stable display order. */
   async listGroupsPage(options: {
     accountId?: string;
+    ownerUserId?: string;
     limit: number;
     cursor?: GroupListCursor;
   }): Promise<GroupListPage> {
@@ -206,6 +266,7 @@ export class GroupsRepo {
     const displayOrder = sql<number>`coalesce(${groups.displayOrder}, 2147483647)`;
     const conditions: SQL[] = [];
     if (options.accountId) conditions.push(eq(groups.accountId, options.accountId));
+    if (options.ownerUserId) conditions.push(eq(accounts.ownerUserId, options.ownerUserId));
     if (options.cursor) {
       const cursorDisplayOrder = options.cursor.displayOrder ?? 2_147_483_647;
       conditions.push(sql`(
@@ -230,6 +291,7 @@ export class GroupsRepo {
         gapFilledAt: crawlSessions.gapFilledAt,
       })
       .from(groups)
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
       .leftJoin(
         messages,
         and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
@@ -309,11 +371,20 @@ export class GroupsRepo {
       .execute();
   }
 
-  async getGroup(accountId: string, groupId: string): Promise<{ accountId: string; groupId: string; name: string } | undefined> {
+  async getGroup(
+    accountId: string,
+    groupId: string,
+    ownerUserId?: string,
+  ): Promise<{ accountId: string; groupId: string; name: string } | undefined> {
     const rows = await this.db
       .select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
       .from(groups)
-      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .where(and(
+        eq(groups.accountId, accountId),
+        eq(groups.groupId, groupId),
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+      ))
       .limit(1)
       .execute();
     return rows[0] ? {
@@ -423,18 +494,23 @@ export class GroupsRepo {
     return gaps;
   }
 
-  async getOpenGapCounts(accountId?: string): Promise<Array<{ accountId: string; groupId: string; openGapCount: number }>> {
+  async getOpenGapCounts(
+    accountId?: string,
+    ownerUserId?: string,
+  ): Promise<Array<{ accountId: string; groupId: string; openGapCount: number }>> {
     const accountFilter = accountId ?? null;
     const result = await this.db.execute(sql`
       SELECT account_id AS "accountId", group_id AS "groupId", count(*) AS "openGapCount"
       FROM (
         SELECT
-          account_id,
-          group_id,
-          gap_filled_at,
-          row_number() OVER (PARTITION BY account_id, group_id ORDER BY id ASC) AS rn
-        FROM crawl_sessions
-        WHERE (${accountFilter}::text IS NULL OR account_id = ${accountFilter})
+          s.account_id,
+          s.group_id,
+          s.gap_filled_at,
+          row_number() OVER (PARTITION BY s.account_id, s.group_id ORDER BY s.id ASC) AS rn
+        FROM crawl_sessions s
+        INNER JOIN accounts a ON a.account_id = s.account_id
+        WHERE (${accountFilter}::text IS NULL OR s.account_id = ${accountFilter})
+          AND (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
       ) sessions
       WHERE rn > 1 AND gap_filled_at IS NULL
       GROUP BY account_id, group_id
@@ -528,13 +604,21 @@ export class GroupsRepo {
 
   // ── History Jobs ───────────────────────────────────────────────────────────
 
-  async getActiveHistoryJob(accountId: string, groupId: string): Promise<HistoryJobRecord | undefined> {
+  async getActiveHistoryJob(
+    accountId: string,
+    groupId: string,
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
     const rows = await this.db
       .select()
       .from(historyJobs)
       .where(and(
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
+        ownerUserId ? inArray(
+          historyJobs.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
         inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
       ))
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
@@ -542,7 +626,12 @@ export class GroupsRepo {
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async getActiveHistoryJobForKind(accountId: string, groupId: string, jobKind: string): Promise<HistoryJobRecord | undefined> {
+  async getActiveHistoryJobForKind(
+    accountId: string,
+    groupId: string,
+    jobKind: string,
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
     const rows = await this.db
       .select()
       .from(historyJobs)
@@ -550,6 +639,10 @@ export class GroupsRepo {
         eq(historyJobs.accountId, accountId),
         eq(historyJobs.groupId, groupId),
         eq(historyJobs.jobKind, jobKind),
+        ownerUserId ? inArray(
+          historyJobs.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
         inArray(historyJobs.status, ['queued', 'running', 'paused', 'canceling']),
       ))
       .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
@@ -557,26 +650,54 @@ export class GroupsRepo {
     return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async enqueueHistoryJob(accountId: string, groupId: string, requestCount: number, requestedPages = 1): Promise<HistoryJobRecord> {
+  async enqueueHistoryJob(
+    accountId: string,
+    groupId: string,
+    requestCount: number,
+    requestedPages?: number,
+  ): Promise<HistoryJobRecord>;
+  async enqueueHistoryJob(
+    accountId: string,
+    groupId: string,
+    requestCount: number,
+    requestedPages: number,
+    ownerUserId: string,
+  ): Promise<HistoryJobRecord | undefined>;
+  async enqueueHistoryJob(
+    accountId: string,
+    groupId: string,
+    requestCount: number,
+    requestedPages = 1,
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
     requireQueryMessagesCount(requestCount, 'history job requestCount');
-    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'manual');
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'manual', ownerUserId);
     if (existing) return existing;
 
     const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
     // onConflictDoNothing + the partial unique index close the select-then-insert
     // race (F-DEDUP): two concurrent enqueues yield exactly one active job.
-    const [inserted] = await this.db
-      .insert(historyJobs)
-      .values({
-        accountId, groupId, status: 'queued', jobKind: 'manual', requestCount, requestedPages,
-        fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
-        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
-      })
-      .onConflictDoNothing()
-      .returning({ id: historyJobs.id });
+    let insertedId: number | undefined;
+    if (ownerUserId) {
+      insertedId = await this.insertOwnedHistoryJob({
+        accountId, groupId, ownerUserId, jobKind: 'manual',
+        requestCount, requestedPages, cursorMid,
+      });
+    } else {
+      const [inserted] = await this.db
+        .insert(historyJobs)
+        .values({
+          accountId, groupId, status: 'queued', jobKind: 'manual', requestCount, requestedPages,
+          fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
+          error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
+        })
+        .onConflictDoNothing()
+        .returning({ id: historyJobs.id });
+      insertedId = inserted?.id;
+    }
 
-    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'manual') as HistoryJobRecord;
-    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+    if (insertedId == null) return this.getActiveHistoryJobForKind(accountId, groupId, 'manual', ownerUserId);
+    return this.getHistoryJob(Number(insertedId), ownerUserId);
   }
 
   /**
@@ -588,9 +709,21 @@ export class GroupsRepo {
   async enqueueBackfillJob(
     accountId: string,
     groupId: string,
+    options?: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number },
+  ): Promise<HistoryJobRecord>;
+  async enqueueBackfillJob(
+    accountId: string,
+    groupId: string,
+    options: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number },
+    ownerUserId: string,
+  ): Promise<HistoryJobRecord | undefined>;
+  async enqueueBackfillJob(
+    accountId: string,
+    groupId: string,
     options: { requestCount?: number; intervalSeconds?: number; durationSeconds?: number } = {},
-  ): Promise<HistoryJobRecord> {
-    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill');
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill', ownerUserId);
     if (existing) return existing;
 
     const requestCount = requireQueryMessagesCount(
@@ -601,20 +734,29 @@ export class GroupsRepo {
     const durationSeconds = Math.max(0, Math.min(Math.floor(options.durationSeconds ?? 0), 604800));
 
     const cursorMid = (await this.messagesRepo.oldestMessageId(accountId, groupId)) || '0';
-    const [inserted] = await this.db
-      .insert(historyJobs)
-      .values({
-        accountId, groupId, status: 'queued', jobKind: 'backfill',
-        requestCount, requestedPages: 0,
-        intervalSeconds, durationSeconds,
-        fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
-        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
-      })
-      .onConflictDoNothing()
-      .returning({ id: historyJobs.id });
+    let insertedId: number | undefined;
+    if (ownerUserId) {
+      insertedId = await this.insertOwnedHistoryJob({
+        accountId, groupId, ownerUserId, jobKind: 'backfill',
+        requestCount, requestedPages: 0, intervalSeconds, durationSeconds, cursorMid,
+      });
+    } else {
+      const [inserted] = await this.db
+        .insert(historyJobs)
+        .values({
+          accountId, groupId, status: 'queued', jobKind: 'backfill',
+          requestCount, requestedPages: 0,
+          intervalSeconds, durationSeconds,
+          fetchedCount: 0, savedCount: 0, exhausted: 0, cursorMid,
+          error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
+        })
+        .onConflictDoNothing()
+        .returning({ id: historyJobs.id });
+      insertedId = inserted?.id;
+    }
 
-    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'backfill') as HistoryJobRecord;
-    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+    if (insertedId == null) return this.getActiveHistoryJobForKind(accountId, groupId, 'backfill', ownerUserId);
+    return this.getHistoryJob(Number(insertedId), ownerUserId);
   }
 
   async hasCompletedInitialBackfillJob(accountId: string, groupId: string): Promise<boolean> {
@@ -665,30 +807,52 @@ export class GroupsRepo {
   async enqueueProfileSyncJob(
     accountId: string,
     groupId: string,
+    options?: { intervalSeconds?: number; nextRunAt?: number; nextRunDelaySeconds?: number; payloadJson?: unknown },
+  ): Promise<HistoryJobRecord>;
+  async enqueueProfileSyncJob(
+    accountId: string,
+    groupId: string,
+    options: { intervalSeconds?: number; nextRunAt?: number; nextRunDelaySeconds?: number; payloadJson?: unknown },
+    ownerUserId: string,
+  ): Promise<HistoryJobRecord | undefined>;
+  async enqueueProfileSyncJob(
+    accountId: string,
+    groupId: string,
     options: { intervalSeconds?: number; nextRunAt?: number; nextRunDelaySeconds?: number; payloadJson?: unknown } = {},
-  ): Promise<HistoryJobRecord> {
-    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync', ownerUserId);
     if (existing) return existing;
 
     const intervalSeconds = Math.max(1, Math.min(Math.floor(options.intervalSeconds ?? 86_400), 86_400));
     const nextRunAt = options.nextRunDelaySeconds != null
       ? sql<number>`${nowEpochSql} + ${Math.max(0, Math.floor(options.nextRunDelaySeconds))}`
       : options.nextRunAt ?? nowEpochSql;
-    const [inserted] = await this.db
-      .insert(historyJobs)
-      .values({
-        accountId, groupId, status: 'queued', jobKind: 'profile-sync',
+    let insertedId: number | undefined;
+    if (ownerUserId) {
+      insertedId = await this.insertOwnedHistoryJob({
+        accountId, groupId, ownerUserId, jobKind: 'profile-sync',
         requestCount: 0, requestedPages: 1, intervalSeconds,
-        fetchedCount: 0, savedCount: 0, exhausted: 0,
-        cursorMid: null, payloadJson: options.payloadJson ?? { intervalSeconds },
-        nextRunAt,
-        error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
-      })
-      .onConflictDoNothing()
-      .returning({ id: historyJobs.id });
+        payloadJson: options.payloadJson ?? { intervalSeconds }, nextRunAt,
+      });
+    } else {
+      const [inserted] = await this.db
+        .insert(historyJobs)
+        .values({
+          accountId, groupId, status: 'queued', jobKind: 'profile-sync',
+          requestCount: 0, requestedPages: 1, intervalSeconds,
+          fetchedCount: 0, savedCount: 0, exhausted: 0,
+          cursorMid: null, payloadJson: options.payloadJson ?? { intervalSeconds },
+          nextRunAt,
+          error: null, createdAt: nowEpochSql, startedAt: null, finishedAt: null, updatedAt: nowEpochSql,
+        })
+        .onConflictDoNothing()
+        .returning({ id: historyJobs.id });
+      insertedId = inserted?.id;
+    }
 
-    if (!inserted) return await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync') as HistoryJobRecord;
-    return await this.getHistoryJob(Number(inserted.id)) as HistoryJobRecord;
+    if (insertedId == null) return this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync', ownerUserId);
+    return this.getHistoryJob(Number(insertedId), ownerUserId);
   }
 
   async enqueueCatchupJob(opts: {
@@ -1105,7 +1269,7 @@ export class GroupsRepo {
    * it as `canceled` (via markHistoryJobCanceled). Already-finished jobs are left
    * untouched. Returns the (possibly unchanged) job, or undefined if not found.
    */
-  async requestCancelHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+  async requestCancelHistoryJob(id: number, ownerUserId?: string): Promise<HistoryJobRecord | undefined> {
     await this.db.execute(sql`
       UPDATE history_jobs
       SET status = CASE
@@ -1128,25 +1292,37 @@ export class GroupsRepo {
           updated_at = ${nowEpochSql}
       WHERE id = ${id}
         AND status IN ('queued', 'running', 'paused', 'canceling')
+        AND (${ownerUserId ?? null}::text IS NULL OR EXISTS (
+          SELECT 1 FROM accounts a
+          WHERE a.account_id = history_jobs.account_id
+            AND a.owner_user_id = ${ownerUserId ?? null}
+        ))
     `);
-    return this.getHistoryJob(id);
+    return this.getHistoryJob(id, ownerUserId);
   }
 
   /** Pause a queued/running job and fence any in-flight page result. */
-  async pauseHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+  async pauseHistoryJob(id: number, ownerUserId?: string): Promise<HistoryJobRecord | undefined> {
     const [row] = await this.db
       .update(historyJobs)
       .set({
         status: 'paused', pausedAt: nowEpochSql,
         leaseOwner: null, leaseExpiresAt: null, updatedAt: nowEpochSql,
       })
-      .where(and(eq(historyJobs.id, id), inArray(historyJobs.status, ['queued', 'running'])))
+      .where(and(
+        eq(historyJobs.id, id),
+        inArray(historyJobs.status, ['queued', 'running']),
+        ownerUserId ? inArray(
+          historyJobs.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
+      ))
       .returning({ id: historyJobs.id });
-    return row ? this.getHistoryJob(id) : undefined;
+    return row ? this.getHistoryJob(id, ownerUserId) : undefined;
   }
 
   /** Resume a manually paused job without charging the paused wall time to its duration budget. */
-  async resumeHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
+  async resumeHistoryJob(id: number, ownerUserId?: string): Promise<HistoryJobRecord | undefined> {
     const result = await this.db.execute(sql`
       UPDATE history_jobs
       SET status = 'queued',
@@ -1161,15 +1337,50 @@ export class GroupsRepo {
           lease_expires_at = NULL,
           updated_at = ${nowEpochSql}
       WHERE id = ${id} AND status = 'paused'
+        AND (${ownerUserId ?? null}::text IS NULL OR EXISTS (
+          SELECT 1 FROM accounts a
+          WHERE a.account_id = history_jobs.account_id
+            AND a.owner_user_id = ${ownerUserId ?? null}
+        ))
       RETURNING id
     `);
-    return result.rows.length > 0 ? this.getHistoryJob(id) : undefined;
+    return result.rows.length > 0 ? this.getHistoryJob(id, ownerUserId) : undefined;
   }
 
   /** Clone a failed job from its last durable cursor, preserving the failed row as audit history. */
-  async retryFailedHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
-    const original = await this.getHistoryJob(id);
+  async retryFailedHistoryJob(id: number, ownerUserId?: string): Promise<HistoryJobRecord | undefined> {
+    const original = await this.getHistoryJob(id, ownerUserId);
     if (!original || original.status !== 'failed') return undefined;
+    if (ownerUserId) {
+      const inserted = await this.db.execute(sql`
+        INSERT INTO history_jobs (
+          account_id, group_id, status, job_kind, request_count, requested_pages,
+          interval_seconds, duration_seconds, fetched_count, saved_count, exhausted,
+          cursor_mid, target_mid, session_id, payload_json, error,
+          lease_owner, lease_expires_at, next_run_at, attempts, pages_done,
+          completion_reason, paused_at, retry_of_job_id,
+          created_at, started_at, finished_at, updated_at
+        )
+        SELECT
+          original.account_id, original.group_id, 'queued', original.job_kind,
+          original.request_count, original.requested_pages,
+          original.interval_seconds, original.duration_seconds,
+          original.fetched_count, original.saved_count, 0,
+          original.cursor_mid, original.target_mid, original.session_id, original.payload_json, NULL,
+          NULL, NULL, ${nowEpochSql}, 0, original.pages_done,
+          NULL, NULL, original.id,
+          ${nowEpochSql}, NULL, NULL, ${nowEpochSql}
+        FROM history_jobs original
+        INNER JOIN accounts a ON a.account_id = original.account_id
+        WHERE original.id = ${id}
+          AND original.status = 'failed'
+          AND a.owner_user_id = ${ownerUserId}
+        ON CONFLICT DO NOTHING
+        RETURNING id
+      `);
+      const insertedId = inserted.rows[0] ? Number((inserted.rows[0] as { id: unknown }).id) : undefined;
+      return insertedId == null ? undefined : this.getHistoryJob(insertedId, ownerUserId);
+    }
     const [inserted] = await this.db
       .insert(historyJobs)
       .values({
@@ -1208,19 +1419,38 @@ export class GroupsRepo {
   }
 
   /** Trigger a profile refresh now, accelerating the periodic successor when one exists. */
-  async requestProfileSyncJob(accountId: string, groupId: string): Promise<HistoryJobRecord> {
-    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync');
-    if (!existing) return this.enqueueProfileSyncJob(accountId, groupId, { nextRunAt: 0 });
+  async requestProfileSyncJob(accountId: string, groupId: string): Promise<HistoryJobRecord>;
+  async requestProfileSyncJob(
+    accountId: string,
+    groupId: string,
+    ownerUserId: string,
+  ): Promise<HistoryJobRecord | undefined>;
+  async requestProfileSyncJob(
+    accountId: string,
+    groupId: string,
+    ownerUserId?: string,
+  ): Promise<HistoryJobRecord | undefined> {
+    const existing = await this.getActiveHistoryJobForKind(accountId, groupId, 'profile-sync', ownerUserId);
+    if (!existing) return ownerUserId
+      ? this.enqueueProfileSyncJob(accountId, groupId, { nextRunAt: 0 }, ownerUserId)
+      : this.enqueueProfileSyncJob(accountId, groupId, { nextRunAt: 0 });
     if (existing.status === 'running' || existing.status === 'canceling') return existing;
     if (existing.status === 'paused') {
-      const resumed = await this.resumeHistoryJob(existing.id);
-      if (resumed) return resumed;
+      const resumed = await this.resumeHistoryJob(existing.id, ownerUserId);
+      if (resumed) return ownerUserId ? this.getHistoryJob(resumed.id, ownerUserId) : resumed;
     }
     await this.db
       .update(historyJobs)
       .set({ nextRunAt: nowEpochSql, updatedAt: nowEpochSql })
-      .where(and(eq(historyJobs.id, existing.id), eq(historyJobs.status, 'queued')));
-    return await this.getHistoryJob(existing.id) as HistoryJobRecord;
+      .where(and(
+        eq(historyJobs.id, existing.id),
+        eq(historyJobs.status, 'queued'),
+        ownerUserId ? inArray(
+          historyJobs.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
+      ));
+    return this.getHistoryJob(existing.id, ownerUserId);
   }
 
   /** Lightweight status read the collector polls between pages to detect a stop. */
@@ -1256,9 +1486,18 @@ export class GroupsRepo {
     return this.getHistoryJob(id);
   }
 
-  async getHistoryJob(id: number): Promise<HistoryJobRecord | undefined> {
-    const rows = await this.db.select().from(historyJobs).where(eq(historyJobs.id, id)).limit(1);
-    return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+  async getHistoryJob(id: number, ownerUserId?: string): Promise<HistoryJobRecord | undefined> {
+    if (!ownerUserId) {
+      const rows = await this.db.select().from(historyJobs).where(eq(historyJobs.id, id)).limit(1);
+      return mapHistoryJobRow(rows[0] as unknown as Record<string, unknown> | undefined);
+    }
+    const rows = await this.db
+      .select({ job: historyJobs })
+      .from(historyJobs)
+      .innerJoin(accounts, eq(accounts.accountId, historyJobs.accountId))
+      .where(and(eq(historyJobs.id, id), eq(accounts.ownerUserId, ownerUserId)))
+      .limit(1);
+    return mapHistoryJobRow(rows[0]?.job as unknown as Record<string, unknown> | undefined);
   }
 
   async listRecentHistoryJobs(sinceUpdatedAt?: number): Promise<HistoryJobRecord[]> {
@@ -1273,7 +1512,7 @@ export class GroupsRepo {
       .filter((row): row is HistoryJobRecord => Boolean(row));
   }
 
-  async getHistoryJobAggregates(now = Math.floor(Date.now() / 1000)): Promise<Array<{
+  async getHistoryJobAggregates(now = Math.floor(Date.now() / 1000), ownerUserId?: string): Promise<Array<{
     accountId: string;
     queueDepth: number;
     oldestDueAt: number | null;
@@ -1282,15 +1521,17 @@ export class GroupsRepo {
     const since = now - 24 * 60 * 60;
     const result = await this.db.execute(sql`
       SELECT
-        account_id AS "accountId",
-        count(*) FILTER (WHERE status IN ('queued', 'running', 'paused', 'canceling')) AS "queueDepth",
-        min(next_run_at) FILTER (WHERE status IN ('queued', 'running', 'canceling')) AS "oldestDueAt",
+        j.account_id AS "accountId",
+        count(*) FILTER (WHERE j.status IN ('queued', 'running', 'paused', 'canceling')) AS "queueDepth",
+        min(j.next_run_at) FILTER (WHERE j.status IN ('queued', 'running', 'canceling')) AS "oldestDueAt",
         count(*) FILTER (
-          WHERE status = 'failed'
-            AND coalesce(finished_at, updated_at, 0) >= ${since}
+          WHERE j.status = 'failed'
+            AND coalesce(j.finished_at, j.updated_at, 0) >= ${since}
         ) AS "failedJobs24h"
-      FROM history_jobs
-      GROUP BY account_id
+      FROM history_jobs j
+      INNER JOIN accounts a ON a.account_id = j.account_id
+      WHERE (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
+      GROUP BY j.account_id
     `);
     return result.rows.map((row) => ({
       accountId: String((row as { accountId?: unknown }).accountId),
@@ -1321,17 +1562,21 @@ export class GroupsRepo {
   }
 
   async listHistoryJobsAdmin(opts: {
-    accountId?: string; status?: string; limit?: number; offset?: number;
+    accountId?: string; status?: string; limit?: number; offset?: number; ownerUserId?: string;
   }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
     const lim = Math.min(opts.limit ?? 50, 200);
     const off = opts.offset ?? 0;
     const conditions: SQL[] = [];
     if (opts.accountId) conditions.push(eq(historyJobs.accountId, opts.accountId));
+    if (opts.ownerUserId) conditions.push(eq(accounts.ownerUserId, opts.ownerUserId));
     if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));
     const where = conditions.length ? and(...conditions) : undefined;
 
     const cnt = sql<number>`count(*)`;
-    const totalRow = await this.db.select({ cnt }).from(historyJobs).where(where).limit(1);
+    const totalRow = await this.db.select({ cnt })
+      .from(historyJobs)
+      .innerJoin(accounts, eq(accounts.accountId, historyJobs.accountId))
+      .where(where).limit(1);
     const total = Number(totalRow[0]?.cnt ?? 0);
 
     const rows = await this.db

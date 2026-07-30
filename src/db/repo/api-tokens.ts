@@ -6,11 +6,13 @@ import {
   type ApiTokenRecord,
   type ApiTokenScope,
 } from '../../api-token.js';
-import { apiTokenAuditLogs, apiTokens } from '../schema.js';
+import type { AppUserRole } from './auth.js';
+import { apiTokenAuditLogs, apiTokens, appUsers } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
 export interface CreateApiTokenInput {
+  ownerUserId: string;
   name: string;
   tokenHash: string;
   prefix: string;
@@ -19,6 +21,9 @@ export interface CreateApiTokenInput {
 }
 
 export interface StoredApiToken extends ApiTokenRecord {
+  ownerUserId: string;
+  ownerUsername?: string;
+  ownerRole?: AppUserRole;
   tokenHash: string;
 }
 
@@ -63,13 +68,14 @@ function mapStoredToken(row: ApiTokenRow): StoredApiToken {
   };
   return {
     ...base,
+    ownerUserId: row.ownerUserId,
     tokenHash: row.tokenHash,
     status: resolveApiTokenStatus({ expiresAt: base.expiresAt, revokedAt: base.revokedAt }),
   };
 }
 
 function publicToken(row: ApiTokenRow): ApiTokenRecord {
-  const { tokenHash: _tokenHash, ...record } = mapStoredToken(row);
+  const { tokenHash: _tokenHash, ownerUserId: _ownerUserId, ...record } = mapStoredToken(row);
   return record;
 }
 
@@ -80,6 +86,7 @@ export class ApiTokensRepo {
     const [row] = await this.db
       .insert(apiTokens)
       .values({
+        ownerUserId: input.ownerUserId,
         name: input.name,
         tokenHash: input.tokenHash,
         prefix: input.prefix,
@@ -92,27 +99,36 @@ export class ApiTokensRepo {
     return publicToken(row);
   }
 
-  async list(): Promise<ApiTokenRecord[]> {
+  async list(ownerUserId: string): Promise<ApiTokenRecord[]> {
     const rows = await this.db
       .select()
       .from(apiTokens)
+      .where(eq(apiTokens.ownerUserId, ownerUserId))
       .orderBy(desc(apiTokens.createdAt), desc(apiTokens.id));
     return rows.map(publicToken);
   }
 
-  async get(id: number): Promise<ApiTokenRecord | undefined> {
-    const [row] = await this.db.select().from(apiTokens).where(eq(apiTokens.id, id)).limit(1);
+  async get(ownerUserId: string, id: number): Promise<ApiTokenRecord | undefined> {
+    const [row] = await this.db.select().from(apiTokens).where(and(
+      eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id),
+    )).limit(1);
     return row ? publicToken(row) : undefined;
   }
 
   /** Internal authentication lookup. Callers must never serialize this record. */
   async findByHash(tokenHash: string): Promise<StoredApiToken | undefined> {
     const [row] = await this.db
-      .select()
+      .select({ token: apiTokens, owner: appUsers })
       .from(apiTokens)
-      .where(eq(apiTokens.tokenHash, tokenHash))
+      .innerJoin(appUsers, eq(appUsers.id, apiTokens.ownerUserId))
+      .where(and(eq(apiTokens.tokenHash, tokenHash), eq(appUsers.status, 'active')))
       .limit(1);
-    return row ? mapStoredToken(row) : undefined;
+    if (!row) return undefined;
+    return {
+      ...mapStoredToken(row.token),
+      ownerUsername: row.owner.username,
+      ownerRole: row.owner.role as AppUserRole,
+    };
   }
 
   /** Persist one completed API call and update the token's cheap summary counters atomically. */
@@ -150,7 +166,7 @@ export class ApiTokensRepo {
     });
   }
 
-  async listAuditLogs(tokenId: number, options: {
+  async listAuditLogs(ownerUserId: string, tokenId: number, options: {
     limit?: number;
     offset?: number;
     from?: number;
@@ -159,24 +175,31 @@ export class ApiTokensRepo {
   } = {}): Promise<{ logs: ApiTokenAuditRecord[]; total: number }> {
     const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const conditions: SQL[] = [eq(apiTokenAuditLogs.tokenId, tokenId)];
+    const conditions: SQL[] = [
+      eq(apiTokenAuditLogs.tokenId, tokenId),
+      eq(apiTokens.ownerUserId, ownerUserId),
+    ];
     if (options.from !== undefined) conditions.push(gte(apiTokenAuditLogs.createdAt, options.from));
     if (options.to !== undefined) conditions.push(lte(apiTokenAuditLogs.createdAt, options.to));
     if (options.outcome === 'success') conditions.push(lt(apiTokenAuditLogs.statusCode, 400));
     if (options.outcome === 'error') conditions.push(gte(apiTokenAuditLogs.statusCode, 400));
     const where = and(...conditions);
     const [countRows, rows] = await Promise.all([
-      this.db.select({ count: sql<number>`count(*)::int` }).from(apiTokenAuditLogs).where(where),
-      this.db
-        .select()
+      this.db.select({ count: sql<number>`count(*)::int` })
         .from(apiTokenAuditLogs)
+        .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
+        .where(where),
+      this.db
+        .select({ audit: apiTokenAuditLogs })
+        .from(apiTokenAuditLogs)
+        .innerJoin(apiTokens, eq(apiTokens.id, apiTokenAuditLogs.tokenId))
         .where(where)
         .orderBy(desc(apiTokenAuditLogs.createdAt), desc(apiTokenAuditLogs.id))
         .limit(limit)
         .offset(offset),
     ]);
     return {
-      logs: rows.map((row) => ({
+      logs: rows.map(({ audit: row }) => ({
         id: row.id,
         tokenId: row.tokenId,
         requestId: row.requestId,
@@ -194,19 +217,19 @@ export class ApiTokensRepo {
     };
   }
 
-  async revoke(id: number): Promise<ApiTokenRecord | undefined> {
+  async revoke(ownerUserId: string, id: number): Promise<ApiTokenRecord | undefined> {
     const [row] = await this.db
       .update(apiTokens)
       .set({ revokedAt: sql<number>`coalesce(${apiTokens.revokedAt}, extract(epoch from now())::integer)` })
-      .where(eq(apiTokens.id, id))
+      .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
       .returning();
     return row ? publicToken(row) : undefined;
   }
 
-  async destroy(id: number): Promise<boolean> {
+  async destroy(ownerUserId: string, id: number): Promise<boolean> {
     const rows = await this.db
       .delete(apiTokens)
-      .where(eq(apiTokens.id, id))
+      .where(and(eq(apiTokens.ownerUserId, ownerUserId), eq(apiTokens.id, id)))
       .returning({ id: apiTokens.id });
     return rows.length > 0;
   }

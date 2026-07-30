@@ -225,6 +225,13 @@
       "when": 1790301900000,
       "tag": "0031_drop_unused_message_search",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1790302000000,
+      "tag": "0032_registered_users",
+      "breakpoints": true
     }
   ]
 }

@@ -9,11 +9,15 @@ All notable changes to this project are documented here.
 - **Durable code map and AI REST audit.** `docs/CODE_MAP.md` now describes every
   maintained source/config/test file and recommended reading path;
   `docs/REST_API_AUDIT.md` inventories and evaluates all 17 OpenAPI/MCP tools.
-- **Signed browser Viewer sessions.** Anonymous Viewer requests now show a
-  bilingual `ADMIN_TOKEN` login gate. Successful login creates a signed,
-  expiring, HttpOnly `wg_admin` Cookie used by `/api/ui/*`, `/ws`, Viewer media,
-  and bounded history requests without exposing admin or AI tokens to frontend
-  storage.
+- **Registered users and shared Viewer/admin login.** The first registered user
+  becomes the administrator and adopts existing data; later users are regular
+  users when public registration is enabled. Username/password login creates a
+  revocable, database-backed, opaque HttpOnly `wg_session` used by `/api/ui/*`,
+  `/api/admin/*`, `/ws`, Viewer media and history requests.
+- **Per-user resource ownership.** Each user can manage multiple Weibo accounts,
+  AI API Tokens, Telegram/Discord channels, targets, grants and monitoring
+  rules. Account-derived messages, users, jobs, analytics, media and realtime
+  events are owner-scoped, with two-user IDOR regression coverage.
 
 ### Changed
 
@@ -21,12 +25,14 @@ All notable changes to this project are documented here.
   `/api/v1/*` now always requires a `wg_ai_*` Bearer API Token and contains only
   the 17 read operations used by OpenAPI/MCP. The built-in Viewer uses the
   hidden `/api/ui/*` namespace, while history-job operator controls live under
-  `/api/admin/history/jobs/*`. The old `apiTokenRequired` /
+  `/api/admin/history/jobs/*`. Viewer and management pages resolve the same
+  registered-user identity, while AI Tokens resolve their owning user. The old `apiTokenRequired` /
   `API_TOKEN_REQUIRED`, `/api/history/*`, and `/api/assets/proxy` boundaries are
   removed.
-- **Compose no longer injects a checked-in admin credential.** An empty
-  `ADMIN_TOKEN` environment value falls back to the configured file value
-  instead of supplying a known default secret.
+- **`ADMIN_TOKEN` is setup-only.** It authorizes creation of the first
+  administrator and is no longer an everyday Viewer/admin credential. Later
+  self-registration is controlled by `registrationEnabled`, disabled by
+  default.
 
 ### Fixed
 
@@ -34,6 +40,21 @@ All notable changes to this project are documented here.
   `listGroupMembers.total` now counts the same scraped-profile join returned in
   `members`, so an AI client no longer pages forever for raw membership rows
   that the endpoint cannot return.
+- **Revoked sessions stop realtime delivery.** WebSocket connections retain the
+  authenticated Session hash and revalidate it before private events; logout,
+  revocation or expiry closes the connection instead of leaving a stale stream.
+- **Large multi-user rule sets are not truncated.** Matcher loading drains all
+  5,000-row pages, and rule/profile/history/media mutations carry owner checks
+  into the final repository or SQL operation. New-account onboarding also locks
+  the UID before replacing its profile directory.
+- **Account creation and deletion survive concurrent onboarding and crashes.**
+  Manual creation shares the UID lease with onboarding. Permanent deletion uses
+  an owner-locked transaction plus a recoverable Profile tombstone; collectors
+  restore rolled-back tombstones and a later owner discards committed leftovers
+  before using the same path.
+- **Registration conflicts return stable errors.** Wrapped PostgreSQL unique
+  violations now map to 409 `USERNAME_TAKEN`, expired Sessions return 401, and a
+  closed registration endpoint rejects before spending CPU on scrypt.
 
 ## [2026-07-19]
 

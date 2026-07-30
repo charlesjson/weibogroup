@@ -1,4 +1,5 @@
-import { pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, serial, customType, foreignKey, vector } from 'drizzle-orm/pg-core';
+import { pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, serial, customType, foreignKey, vector, check } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
@@ -12,10 +13,53 @@ const pgBytea = <TName extends string>(dbName: TName) => customType<{ data: Buff
   },
 })(dbName);
 
+export const appUsers = pgTable(
+  'app_users',
+  {
+    id: text('id').primaryKey(),
+    username: text('username').notNull().unique(),
+    passwordHash: text('password_hash'),
+    role: text('role').notNull().default('user'),
+    status: text('status').notNull().default('pending'),
+    lastLoginAt: integer('last_login_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_app_users_status_created').on(t.status, t.createdAt),
+    check('app_users_username_format_check', sql`${t.username} ~ '^[a-z0-9][a-z0-9_.-]{2,31}$'`),
+    check('app_users_role_check', sql`${t.role} in ('admin', 'user')`),
+    check('app_users_status_check', sql`${t.status} in ('pending', 'active', 'disabled')`),
+    check('app_users_active_password_check', sql`${t.status} = 'pending' or ${t.passwordHash} is not null`),
+  ],
+);
+
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: integer('expires_at').notNull(),
+    lastSeenAt: integer('last_seen_at').notNull(),
+    revokedAt: integer('revoked_at'),
+    userAgent: text('user_agent'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    index('idx_user_sessions_user_active').on(t.userId, t.revokedAt, t.expiresAt),
+    index('idx_user_sessions_token_active').on(t.tokenHash, t.revokedAt, t.expiresAt),
+    foreignKey({
+      columns: [t.userId], foreignColumns: [appUsers.id], name: 'user_sessions_user_fk',
+    }).onDelete('cascade'),
+  ],
+);
+
 export const apiTokens = pgTable(
   'api_tokens',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     name: text('name').notNull(),
     tokenHash: text('token_hash').notNull().unique(),
     prefix: text('prefix').notNull(),
@@ -30,8 +74,12 @@ export const apiTokens = pgTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
+    index('idx_api_tokens_owner_created').on(t.ownerUserId, t.createdAt),
     index('idx_api_tokens_created').on(t.createdAt),
     index('idx_api_tokens_active').on(t.revokedAt, t.expiresAt),
+    foreignKey({
+      columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'api_tokens_owner_user_fk',
+    }),
   ],
 );
 
@@ -66,6 +114,7 @@ export const accounts = pgTable(
   'accounts',
   {
     accountId: text('account_id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     label: text('label'),
     profileDir: text('profile_dir').notNull(),
     uid: text('uid'),
@@ -80,7 +129,11 @@ export const accounts = pgTable(
     archivedAt: integer('archived_at'),
     updatedAt: integer('updated_at').notNull(),
   },
-  (t) => [index('idx_accounts_archived_updated').on(t.archivedAt, t.updatedAt, t.accountId)],
+  (t) => [
+    index('idx_accounts_archived_updated').on(t.archivedAt, t.updatedAt, t.accountId),
+    index('idx_accounts_owner_archived').on(t.ownerUserId, t.archivedAt, t.updatedAt),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'accounts_owner_user_fk' }),
+  ],
 );
 
 // Onboarding hand-off between the viewer (creates a request) and the collector
@@ -91,6 +144,7 @@ export const accountOnboardingSessions = pgTable(
   'account_onboarding_sessions',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     label: text('label').notNull().default(''),
     // 'qr' (scan) or 'sms' (phone + relayed verification code).
     mode: text('mode').notNull().default('qr'),
@@ -119,7 +173,11 @@ export const accountOnboardingSessions = pgTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
-  (t) => [index('idx_onboarding_status_created').on(t.status, t.createdAt)],
+  (t) => [
+    index('idx_onboarding_status_created').on(t.status, t.createdAt),
+    index('idx_onboarding_owner_created').on(t.ownerUserId, t.createdAt),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'onboarding_owner_user_fk' }),
+  ],
 );
 
 export const groups = pgTable(
@@ -424,6 +482,7 @@ export const telegramBots = pgTable(
   'telegram_bots',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     label: text('label').notNull(),
     botToken: text('bot_token').notNull(),
     enabled: integer('enabled').notNull().default(1),
@@ -438,12 +497,17 @@ export const telegramBots = pgTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
+  (t) => [
+    index('idx_telegram_bots_owner').on(t.ownerUserId, t.id),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'telegram_bots_owner_user_fk' }),
+  ],
 );
 
 export const discordConfigs = pgTable(
   'discord_configs',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     label: text('label').notNull(),
     botToken: text('bot_token').notNull(),
     applicationId: text('application_id').notNull().default(''),
@@ -459,6 +523,10 @@ export const discordConfigs = pgTable(
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
+  (t) => [
+    index('idx_discord_configs_owner').on(t.ownerUserId, t.id),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'discord_configs_owner_user_fk' }),
+  ],
 );
 
 // ── Outbox / queue tables (DB-driven alert pipeline) ───────────────────────
@@ -488,6 +556,7 @@ export const pushTargets = pgTable(
   'push_targets',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
     chatId: text('chat_id').notNull(),
@@ -500,8 +569,10 @@ export const pushTargets = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
+    index('idx_push_targets_owner').on(t.ownerUserId, t.id),
     unique('uq_push_targets_platform_channel_chat').on(t.platform, t.channelConfigId, t.chatId),
     index('idx_push_targets_platform_channel').on(t.platform, t.channelConfigId, t.enabled),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'push_targets_owner_user_fk' }),
   ],
 );
 
@@ -509,6 +580,7 @@ export const whitelistGrants = pgTable(
   'whitelist_grants',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
     chatId: text('chat_id').notNull(),
@@ -525,8 +597,10 @@ export const whitelistGrants = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
+    index('idx_whitelist_grants_owner').on(t.ownerUserId, t.id),
     unique('uq_whitelist_grants_platform_channel_chat_user').on(t.platform, t.channelConfigId, t.chatId, t.userId),
     index('idx_whitelist_grants_scope').on(t.platform, t.channelConfigId, t.chatId, t.enabled),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'whitelist_grants_owner_user_fk' }),
   ],
 );
 
@@ -534,6 +608,7 @@ export const authCodes = pgTable(
   'auth_codes',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     code: text('code').notNull().unique(),
     level: text('level').notNull().default('admin'),
     note: text('note').notNull().default(''),
@@ -543,12 +618,17 @@ export const authCodes = pgTable(
     createdBy: text('created_by').notNull().default('admin'),
     createdAt: integer('created_at').notNull(),
   },
+  (t) => [
+    index('idx_auth_codes_owner').on(t.ownerUserId, t.id),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'auth_codes_owner_user_fk' }),
+  ],
 );
 
 export const monitorRules = pgTable(
   'monitor_rules',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
     targetId: integer('target_id').notNull(),
@@ -568,6 +648,7 @@ export const monitorRules = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
+    index('idx_monitor_rules_owner').on(t.ownerUserId, t.id),
     index('idx_monitor_rules_platform_channel_enabled').on(t.platform, t.channelConfigId, t.enabled),
     index('idx_monitor_rules_target').on(t.targetId),
     foreignKey({
@@ -575,6 +656,7 @@ export const monitorRules = pgTable(
       foreignColumns: [pushTargets.id],
       name: 'monitor_rules_target_fk',
     }).onDelete('cascade'),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'monitor_rules_owner_user_fk' }),
   ],
 );
 
@@ -612,6 +694,7 @@ export const pushJobs = pgTable(
   'push_jobs',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     alertEventId: integer('alert_event_id'),
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
@@ -630,6 +713,7 @@ export const pushJobs = pgTable(
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
+    index('idx_push_jobs_owner').on(t.ownerUserId, t.createdAt),
     unique('uq_push_jobs_alert_rule_target').on(t.alertEventId, t.ruleId, t.targetChat),
     index('idx_push_jobs_platform_status_retry').on(t.platform, t.status, t.nextRetryAt),
     index('idx_push_jobs_platform_channel_created').on(t.platform, t.channelConfigId, t.createdAt),
@@ -643,6 +727,7 @@ export const pushJobs = pgTable(
       foreignColumns: [monitorRules.id],
       name: 'push_jobs_rule_fk',
     }).onDelete('set null'),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'push_jobs_owner_user_fk' }),
   ],
 );
 
@@ -650,6 +735,7 @@ export const activityLogs = pgTable(
   'activity_logs',
   {
     id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
     kind: text('kind').notNull(),
     platform: text('platform').notNull().default(''),
     channelConfigId: integer('channel_config_id').notNull().default(0),
@@ -660,7 +746,9 @@ export const activityLogs = pgTable(
     createdAt: integer('created_at').notNull(),
   },
   (t) => [
+    index('idx_activity_logs_owner').on(t.ownerUserId, t.createdAt),
     index('idx_activity_logs_kind_created').on(t.kind, t.createdAt),
     index('idx_activity_logs_chat_created').on(t.chatId, t.createdAt),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'activity_logs_owner_user_fk' }),
   ],
 );

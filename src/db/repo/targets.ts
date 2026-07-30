@@ -3,8 +3,10 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { pushTargets } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export interface TargetInput {
+  ownerUserId?: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -26,6 +28,7 @@ export class TargetsRepo {
     const [row] = await this.db
       .insert(pushTargets)
       .values({
+        ownerUserId: ownerOrBootstrap(input.ownerUserId),
         platform: input.platform,
         channelConfigId: input.channelConfigId,
         chatId: input.chatId,
@@ -47,9 +50,11 @@ export class TargetsRepo {
           enabled: sql`excluded.enabled`,
           updatedAt: nowEpochSql,
         },
+        ...(input.ownerUserId ? { setWhere: eq(pushTargets.ownerUserId, input.ownerUserId) } : {}),
       })
       .returning({ id: pushTargets.id })
       .execute();
+    if (!row) throw new Error('push target belongs to another user');
     return row;
   }
 
@@ -58,9 +63,11 @@ export class TargetsRepo {
     channelConfigId?: number;
     enabled?: boolean;
     q?: string;
+    ownerUserId?: string;
   } = {}): Promise<Array<typeof pushTargets.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(pushTargets.platform, filters.platform));
+    if (filters.ownerUserId) where.push(eq(pushTargets.ownerUserId, filters.ownerUserId));
     if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.enabled != null) where.push(eq(pushTargets.enabled, filters.enabled ? 1 : 0));
     if (filters.q?.trim()) {
@@ -75,12 +82,14 @@ export class TargetsRepo {
       .execute();
   }
 
-  async getTarget(id: number): Promise<typeof pushTargets.$inferSelect | undefined> {
-    const rows = await this.db.select().from(pushTargets).where(eq(pushTargets.id, id)).limit(1).execute();
+  async getTarget(id: number, ownerUserId?: string): Promise<typeof pushTargets.$inferSelect | undefined> {
+    const rows = await this.db.select().from(pushTargets).where(and(
+      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
+    )).limit(1).execute();
     return rows[0];
   }
 
-  async updateTarget(id: number, patch: TargetPatch): Promise<void> {
+  async updateTarget(id: number, patch: TargetPatch, ownerUserId?: string): Promise<void> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.chatId !== undefined) update.chatId = patch.chatId;
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
@@ -88,11 +97,15 @@ export class TargetsRepo {
     if (patch.username !== undefined) update.username = patch.username;
     if (patch.source !== undefined) update.source = patch.source;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
-    await this.db.update(pushTargets).set(update).where(eq(pushTargets.id, id)).execute();
+    await this.db.update(pushTargets).set(update).where(and(
+      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 
-  async deleteTarget(id: number): Promise<void> {
-    await this.db.delete(pushTargets).where(eq(pushTargets.id, id)).execute();
+  async deleteTarget(id: number, ownerUserId?: string): Promise<void> {
+    await this.db.delete(pushTargets).where(and(
+      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 
   async backfillTelegramTargetMetadata(input: {

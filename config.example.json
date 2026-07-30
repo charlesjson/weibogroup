@@ -18,5 +18,6 @@
   ],
   "redisChannel": "weibogroup:group-updates",
   "redisConnectTimeoutMs": 2000,
-  "adminToken": "change-me"
+  "adminToken": "change-me",
+  "registrationEnabled": false
 }

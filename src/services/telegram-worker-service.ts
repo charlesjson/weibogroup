@@ -185,6 +185,7 @@ export async function startTelegramWorker(): Promise<void> {
       const chatId = String(ctx.chat.id);
       const userId = ctx.from?.id != null ? String(ctx.from.id) : '';
       let actorLevel = await getPermission(db, {
+        ownerUserId: botRow.ownerUserId,
         platform: 'telegram',
         channelConfigId: botRow.id,
         chatId,
@@ -195,6 +196,7 @@ export async function startTelegramWorker(): Promise<void> {
         actorLevel = 'owner';
       }
       return {
+        ownerUserId: botRow.ownerUserId,
         platform: 'telegram',
         channelConfigId: botRow.id,
         chatId,
@@ -208,6 +210,7 @@ export async function startTelegramWorker(): Promise<void> {
     async function audit(scope: CommandScope | undefined, action: string): Promise<void> {
       if (!scope) return;
       await db.activity.log({
+        ownerUserId: botRow.ownerUserId,
         kind: 'command',
         platform: scope.platform,
         channelConfigId: scope.channelConfigId,
@@ -221,6 +224,7 @@ export async function startTelegramWorker(): Promise<void> {
       if (!ctx.chat?.id) return;
       const username: string = 'username' in ctx.chat && ctx.chat.username ? '@' + ctx.chat.username : '';
       await db.targets.upsertTarget({
+        ownerUserId: botRow.ownerUserId,
         platform: 'telegram',
         channelConfigId: botRow.id,
         chatId: String(ctx.chat.id),
@@ -243,6 +247,7 @@ export async function startTelegramWorker(): Promise<void> {
       const result = await bindTelegramChat({
         db,
         botId: botRow.id,
+        ownerUserId: botRow.ownerUserId,
         rawCode: code,
         chat: ctx.chat,
         actor: ctx.from,

@@ -25,6 +25,22 @@ describe('loadConfig', () => {
     }
   });
 
+  test('keeps later registration closed by default and accepts an environment override', () => {
+    const previous = process.env.REGISTRATION_ENABLED;
+    try {
+      delete process.env.REGISTRATION_ENABLED;
+      assert.equal(loadConfig(writeConfig({})).registrationEnabled, false);
+      assert.equal(loadConfig(writeConfig({ registrationEnabled: true })).registrationEnabled, true);
+      process.env.REGISTRATION_ENABLED = 'false';
+      assert.equal(loadConfig(writeConfig({ registrationEnabled: true })).registrationEnabled, false);
+      process.env.REGISTRATION_ENABLED = 'invalid';
+      assert.throws(() => loadConfig(writeConfig({})), /REGISTRATION_ENABLED/);
+    } finally {
+      if (previous == null) delete process.env.REGISTRATION_ENABLED;
+      else process.env.REGISTRATION_ENABLED = previous;
+    }
+  });
+
   test('rejects legacy static account configuration', () => {
     assert.throws(
       () => loadConfig(writeConfig({ accounts: [{ id: 'default', profileDir: '.p', targetGroups: [] }] })),

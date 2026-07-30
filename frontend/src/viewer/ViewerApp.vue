@@ -7,7 +7,6 @@ import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
 import ContextMenu from './ContextMenu.vue';
-import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
@@ -15,8 +14,6 @@ import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import { jumpToMessage } from '../api/messages';
-import { createAdminSession } from '../api/session';
-import { AUTHENTICATION_REQUIRED_EVENT, HttpError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
@@ -31,9 +28,6 @@ const focusMessageId = ref<string | null>(null);
 const replyToMessage = ref<Message | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
-const needsLogin = ref(false);
-const adminTokenInput = ref('');
-const loginBusy = ref(false);
 const accountRailCollapsed = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
@@ -351,31 +345,9 @@ async function loadViewer(): Promise<void> {
   errorMsg.value = '';
   try {
     await initializeViewer();
-    needsLogin.value = false;
   } catch (error) {
     errorMsg.value = error instanceof Error ? error.message : String(error);
-    needsLogin.value = error instanceof HttpError && error.status === 401;
   }
-}
-
-async function loginViewer(): Promise<void> {
-  loginBusy.value = true;
-  errorMsg.value = '';
-  try {
-    await createAdminSession(adminTokenInput.value);
-    adminTokenInput.value = '';
-    needsLogin.value = false;
-    await loadViewer();
-  } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
-  } finally {
-    loginBusy.value = false;
-  }
-}
-
-function requireViewerLogin(): void {
-  needsLogin.value = true;
-  errorMsg.value = '';
 }
 
 useWebSocket((event: RealtimeEvent) => {
@@ -406,13 +378,11 @@ useWebSocket((event: RealtimeEvent) => {
 });
 
 onMounted(() => {
-  window.addEventListener(AUTHENTICATION_REQUIRED_EVENT, requireViewerLogin);
   void loadViewer();
 });
 
 onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => {
-  window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, requireViewerLogin);
   window.removeEventListener('keydown', onGlobalKeydown);
 });
 onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
@@ -436,34 +406,7 @@ watchEffect(() => { document.title = t('viewer.title'); });
     @close="closeContextMenu"
   />
 
-  <div v-if="needsLogin" class="viewer-login-shell">
-    <form class="viewer-login-card" @submit.prevent="loginViewer">
-      <div class="viewer-login-header">
-        <div>
-          <div class="viewer-login-kicker">Viewer Session</div>
-          <h1>{{ $t('viewer.loginTitle') }}</h1>
-        </div>
-        <LocaleSwitcher />
-      </div>
-      <p>{{ $t('viewer.loginHelp') }}</p>
-      <label class="viewer-login-field">
-        <span>ADMIN_TOKEN</span>
-        <input
-          v-model="adminTokenInput"
-          type="password"
-          autocomplete="current-password"
-          placeholder="ADMIN_TOKEN"
-          required
-          :aria-invalid="Boolean(errorMsg)"
-        />
-      </label>
-      <div v-if="errorMsg" class="viewer-login-error" role="alert">{{ errorMsg }}</div>
-      <button type="submit" :disabled="loginBusy">
-        {{ loginBusy ? $t('viewer.loggingIn') : $t('viewer.login') }}
-      </button>
-    </form>
-  </div>
-  <div v-else-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
+  <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
     <AccountRail
       :accounts="accounts"

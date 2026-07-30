@@ -1,10 +1,10 @@
 import { join } from 'node:path';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyWebsocket from '@fastify/websocket';
-import { loadConfig, type AppConfig } from '../config.js';
+import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { createAssetCache } from '../viewer/services/asset-cache.js';
@@ -15,25 +15,6 @@ import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
-import {
-  createAdminSessionValue,
-  hasValidAdminSession,
-  safeSecretEqual,
-  serializeAdminSessionCookie,
-} from '../viewer/session-auth.js';
-
-export function registerAdminAuthHook(app: FastifyInstance, config: AppConfig): void {
-  app.addHook('onRequest', async (request, reply) => {
-    if (!request.url.startsWith('/api/admin/') || request.url === '/api/admin/login') return;
-    if (!config.adminToken) {
-      return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
-    }
-    const auth = request.headers.authorization || '';
-    if (auth.startsWith('Bearer ') && safeSecretEqual(auth.slice('Bearer '.length), config.adminToken)) return;
-    if (hasValidAdminSession(request.headers.cookie, config.adminToken)) return;
-    return reply.code(401).send({ error: '未认证' });
-  });
-}
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -96,28 +77,13 @@ export async function startViewer(): Promise<void> {
     'realtime broadcaster ready',
   );
 
-  app.post('/api/admin/login', {
-    schema: {
-      body: {
-        type: 'object',
-        required: ['token'],
-        properties: { token: { type: 'string' } },
-      },
-    },
-  }, async (request, reply) => {
-    if (!config.adminToken) return reply.code(503).send({ error: 'ADMIN_TOKEN 未配置' });
-    const token = String((request.body as { token?: string }).token || '');
-    if (!safeSecretEqual(token, config.adminToken)) return reply.code(401).send({ error: '认证失败' });
-    const session = createAdminSessionValue(config.adminToken);
-    reply.header('set-cookie', serializeAdminSessionCookie(session, { secure: request.protocol === 'https' }));
-    return { ok: true };
-  });
-
-  registerAdminAuthHook(app, config);
-
   await registerApiRoutes(app, context, realtime.broadcast);
-  app.get('/ws', { websocket: true }, (socket) => {
-    realtime.registerConnection(socket);
+  app.get('/ws', { websocket: true }, (socket, request) => {
+    const principal = request.principal!;
+    realtime.registerConnection(socket, {
+      ownerUserId: principal.userId,
+      sessionTokenHash: principal.sessionTokenHash!,
+    });
   });
   await registerStaticRoutes(app, context);
 

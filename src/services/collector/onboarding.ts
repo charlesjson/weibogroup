@@ -14,6 +14,7 @@ import {
   parseVerificationActionJson,
   type VerificationAction,
 } from '../verification-action.js';
+import { discardStagedAccountProfiles } from '../account-profile.js';
 
 const SIGNIN_URL = 'https://passport.weibo.com/sso/signin';
 const QR_SELECTOR = 'img[src*="qr.weibo"]';
@@ -109,12 +110,9 @@ class HumanVerificationRequiredError extends Error {
 export async function acquireOnboardingProfileSwapLease(
   db: ChatDatabase,
   uid: string,
-  finalDir: string,
   sessionId: number,
-): Promise<AccountLeaseHandle | undefined> {
+): Promise<AccountLeaseHandle> {
   const existingAccount = await db.accounts.getAccount(uid);
-  if (!existingAccount && !existsSync(finalDir)) return undefined;
-
   const leaseKey = String(existingAccount?.configId || uid);
   const owner = `${hostname()}#${process.pid}:onboarding:${sessionId}`;
   const acquired = await db.accounts.acquireAccountLease(leaseKey, owner, ACCOUNT_LEASE_TTL_SECONDS);
@@ -206,12 +204,21 @@ async function driveOnboarding(
 
     // Move the freshly-authenticated profile to its permanent, uid-named home.
     const finalDir = join(base, uid);
-    profileSwapLease = await acquireOnboardingProfileSwapLease(db, uid, finalDir, session.id);
+    profileSwapLease = await acquireOnboardingProfileSwapLease(db, uid, session.id);
+    // The lease is required even for a brand-new UID. Re-check ownership only
+    // after acquiring it so two users completing onboarding for the same UID
+    // cannot race the profile-directory swap.
+    const existingAccount = await db.accounts.getAccount(uid);
+    if (existingAccount && existingAccount.ownerUserId !== session.ownerUserId) {
+      throw new Error('this Weibo account already belongs to another registered user');
+    }
+    await discardStagedAccountProfiles(finalDir, config.profilesRootDir);
     if (existsSync(finalDir)) await rm(finalDir, { recursive: true, force: true }).catch(() => undefined);
     await rename(tempDir, finalDir);
 
-    await db.accounts.upsertAccount({
+    const saved = await db.accounts.upsertAccount({
       accountId: uid,
+      ownerUserId: session.ownerUserId,
       label: session.label || profile?.screen_name || profile?.name || uid,
       profileDir: finalDir,
       uid,
@@ -220,6 +227,7 @@ async function driveOnboarding(
       enabled: true,
       rawJson: primary,
     });
+    if (!saved) throw new Error('this Weibo account already belongs to another registered user');
     await db.accounts.updateAccountCookies(uid, cookies).catch(() => undefined);
     await db.onboarding.update(session.id, {
       status: 'success',

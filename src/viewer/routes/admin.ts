@@ -8,6 +8,7 @@ import type { ViewerContext } from '../context.js';
 import type { MessageResourceKey, MessageTrashTarget } from '../../db/repo/messages.js';
 import { compactMessages } from '../../utils/helpers.js';
 import { apiErrorSchema, messageResourceKeySchema, messageSchema } from './v1-schemas.js';
+import { requirePrincipal } from '../user-auth.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
@@ -100,7 +101,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   // Stats
   app.get('/api/admin/stats', {
     schema: { querystring: { type: 'object', additionalProperties: false } },
-  }, async () => context.db.messages.getAdminStats());
+  }, async (request) => context.db.messages.getAdminStats(requirePrincipal(request).userId));
 
   app.get<{ Querystring: AdminStatsScopeQuery }>('/api/admin/stats/users', {
     schema: {
@@ -115,7 +116,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
     }
     if (!accountId) return { users: [] };
-    return { users: await context.db.messages.getUserMessageStats(accountId, groupId) };
+    return { users: await context.db.messages.getUserMessageStats(accountId, groupId, {
+      ownerUserId: requirePrincipal(request).userId,
+    }) };
   });
 
   app.get<{ Querystring: AdminTimeSeriesQuery }>('/api/admin/stats/timeseries', {
@@ -135,7 +138,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     }
     const p: TimeSeriesPeriod = timeSeriesPeriod(period);
     return { buckets: await context.db.messages.getMessageTimeSeries(
-      p, accountId, groupId, { timezone: context.config.timezone },
+      p, accountId, groupId, {
+        timezone: context.config.timezone,
+        ownerUserId: requirePrincipal(request).userId,
+      },
     ) };
   });
 
@@ -162,6 +168,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     const p: TimeSeriesPeriod = timeSeriesPeriod(period);
     return { buckets: await context.db.keywords.getKeywordTimeSeries(
       normalizedKeyword, p, accountId, groupId, context.config.timezone,
+      requirePrincipal(request).userId,
     ) };
   });
 
@@ -186,6 +193,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     return buildWordCloudResult(context.db, {
+      ownerUserId: requirePrincipal(request).userId,
       accountId, groupId, senderUid,
       fromTs: range.fromTs, toTs: range.toTs,
       limit,
@@ -211,6 +219,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     const exported = await context.db.messages.exportMessagesResult({
+      ownerUserId: requirePrincipal(request).userId,
       accountId, groupId, from: range.fromTs, to: range.toTs, limit,
     });
     rootLogger.info({ accountId, groupId, from, to, format, rows: exported.rows.length }, 'export');
@@ -233,12 +242,13 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     },
   }, async (request) => {
     const { accountId, status, limit = 50, offset = 0 } = request.query;
+    const ownerUserId = requirePrincipal(request).userId;
     const [result, now, accounts, heartbeats] = await Promise.all([
       context.db.groups.listHistoryJobsAdmin({
-        accountId, status, limit, offset,
+        accountId, status, limit, offset, ownerUserId,
       }),
       context.db.groups.currentEpoch(),
-      context.db.accounts.listCrawlerAccounts(),
+      context.db.accounts.listCrawlerAccounts(ownerUserId),
       context.db.heartbeats.listHeartbeats(),
     ]);
     const workerHealthByAccount = buildAccountWorkerHealth(accounts, heartbeats, now);
@@ -282,7 +292,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     if (groupId && !accountId) {
       return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
     }
-    const result = await context.db.messages.listDeletedMessages({ accountId, groupId, limit, offset });
+    const result = await context.db.messages.listDeletedMessages({
+      accountId, groupId, limit, offset, ownerUserId: requirePrincipal(request).userId,
+    });
     return { messages: compactMessages(result.messages), total: result.total };
   });
 
@@ -309,7 +321,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request, reply) => {
     const parsed = parseTrashTarget(request.body);
     if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
-    const restored = await context.db.messages.restoreDeletedMessages(parsed.target);
+    const restored = await context.db.messages.restoreDeletedMessages(
+      parsed.target, requirePrincipal(request).userId,
+    );
     rootLogger.info({ restored }, 'messages restored from trash');
     return { ok: true, restored };
   });
@@ -334,7 +348,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request, reply) => {
     const parsed = parseTrashTarget(request.body);
     if (!parsed.ok) return reply.code(400).send({ code: parsed.code, error: parsed.error });
-    const deleted = await context.db.messages.purgeDeletedMessages(parsed.target);
+    const deleted = await context.db.messages.purgeDeletedMessages(
+      parsed.target, requirePrincipal(request).userId,
+    );
     rootLogger.info({ deleted }, 'messages permanently purged from trash');
     return { ok: true, deleted };
   });
@@ -353,13 +369,17 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request) => {
     const { accountId } = request.params;
     const { groupId } = request.query;
-    const deleted = await context.db.messages.deleteMessages(accountId, groupId);
+    const deleted = await context.db.messages.deleteMessages(
+      accountId, groupId, requirePrincipal(request).userId,
+    );
     rootLogger.info({ accountId, groupId: groupId ?? null, deleted }, 'messages deleted');
     return { ok: true, deleted };
   });
 
-  app.post('/api/admin/refetch-fid-meta', async () => {
-    const broken = await context.db.messages.listBrokenFidAssets();
+  app.post('/api/admin/refetch-fid-meta', async (request) => {
+    const broken = await context.db.messages.listBrokenFidAssets({
+      ownerUserId: requirePrincipal(request).userId,
+    });
     const groups = new Map<string, { accountId: string; groupId: string }>();
     for (const asset of broken) {
       groups.set(`${asset.accountId}:${asset.groupId}`, { accountId: asset.accountId, groupId: asset.groupId });

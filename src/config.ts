@@ -24,6 +24,8 @@ export interface AppConfig {
   redisChannel: string;
   redisConnectTimeoutMs: number;
   adminToken?: string;
+  /** Allow self-service registrations after the bootstrap administrator has been activated. */
+  registrationEnabled: boolean;
   semanticSearch: SemanticSearchConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
@@ -98,6 +100,10 @@ export function loadConfig(path?: string): AppConfig {
     ? [Number(rawCatchupRange[0]), Number(rawCatchupRange[1])]
     : [3000, 8000];
   const rawSemanticSearch = (raw.semanticSearch ?? {}) as Partial<SemanticSearchConfig>;
+  const registrationEnabled = parseBooleanSetting(
+    process.env.REGISTRATION_ENABLED !== undefined ? process.env.REGISTRATION_ENABLED : raw.registrationEnabled,
+    'REGISTRATION_ENABLED',
+  ) ?? false;
   const semanticSearchEnabled = parseBooleanSetting(
     process.env.SEMANTIC_SEARCH_ENABLED !== undefined
       ? process.env.SEMANTIC_SEARCH_ENABLED
@@ -148,6 +154,7 @@ export function loadConfig(path?: string): AppConfig {
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     adminToken: (process.env.ADMIN_TOKEN || process.env.WEIBO_ADMIN_TOKEN || undefined)
       ?? (typeof raw.adminToken === 'string' && raw.adminToken.trim() ? raw.adminToken : undefined),
+    registrationEnabled,
     semanticSearch,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {

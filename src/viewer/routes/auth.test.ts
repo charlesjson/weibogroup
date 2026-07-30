@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import Fastify from 'fastify';
+import type { AppConfig } from '../../config.js';
+import { createTestDatabase } from '../../db/testing.js';
+import type { ViewerContext } from '../context.js';
+import { registerUserSessionAuthHook } from '../user-auth.js';
+import { registerAuthRoutes } from './auth.js';
+import { hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
+
+function testConfig(registrationEnabled = false): AppConfig {
+  return {
+    chatUrl: 'https://api.weibo.com/chat#/chat',
+    profileDir: '.p',
+    profilesRootDir: '/tmp',
+    databaseUrl: '',
+    captureDir: 'captures',
+    pollIntervalMs: 15_000,
+    contactSyncIntervalMs: 900_000,
+    timezone: 'Asia/Shanghai',
+    realtimeEnabled: false,
+    realtimeConnectTimeoutMs: 30_000,
+    historyScrollPages: 0,
+    queryCount: 20,
+    webPort: 8787,
+    headless: true,
+    chromiumArgs: [],
+    redisChannel: 'x',
+    redisConnectTimeoutMs: 2000,
+    adminToken: 'setup-secret',
+    registrationEnabled,
+    semanticSearch: {
+      enabled: false,
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'text-embedding-3-small',
+      dimensions: 1536,
+      batchSize: 64,
+      pollIntervalMs: 5000,
+      reconcileLimit: 1000,
+      candidateLimit: 200,
+      requestTimeoutMs: 30_000,
+      maxInputCharacters: 6000,
+      lexicalWeight: 0.45,
+      semanticWeight: 0.55,
+    },
+    governorMode: 'enforce',
+    weiboRateLimit: { burst: 3, intervalMs: 2000 },
+    catchupIntervalMsRange: [3000, 8000],
+  };
+}
+
+async function createAuthApp(registrationEnabled = false) {
+  const db = await createTestDatabase();
+  const app = Fastify({ trustProxy: true });
+  const context = { db, config: testConfig(registrationEnabled) } as ViewerContext;
+  registerUserSessionAuthHook(app, db);
+  registerAuthRoutes(app, context);
+  await app.ready();
+  return { app, db };
+}
+
+function cookieFrom(response: { headers: Record<string, string | number | string[] | undefined> }): string {
+  const value = response.headers['set-cookie'];
+  assert.equal(typeof value, 'string');
+  return String(value).split(';', 1)[0] ?? '';
+}
+
+describe('registered user HTTP authentication', () => {
+  test('first registration requires the setup secret and creates the administrator session', async () => {
+    const { app, db } = await createAuthApp();
+    try {
+      const status = await app.inject({ method: 'GET', url: '/api/auth/status' });
+      assert.deepEqual(status.json(), { setupRequired: true, registrationEnabled: true });
+
+      const unauthenticatedMe = await app.inject({ method: 'GET', url: '/api/auth/me?source=test' });
+      assert.equal(unauthenticatedMe.statusCode, 401);
+
+      const rejected = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'Admin', password: 'a sufficiently long password', setupToken: 'wrong' },
+      });
+      assert.equal(rejected.statusCode, 403);
+      assert.equal(rejected.json().code, 'INVALID_SETUP_TOKEN');
+
+      const registered = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'Admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+      });
+      assert.equal(registered.statusCode, 201);
+      assert.equal(registered.json().user.username, 'admin');
+      assert.equal(registered.json().user.role, 'admin');
+      const setCookie = String(registered.headers['set-cookie']);
+      assert.match(setCookie, /^wg_session=/);
+      assert.match(setCookie, /HttpOnly/);
+      assert.match(setCookie, /SameSite=Lax/);
+      assert.doesNotMatch(setCookie, /; Secure/);
+
+      const cookie = cookieFrom(registered);
+      const me = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+      assert.equal(me.statusCode, 200);
+      assert.equal(me.json().user.role, 'admin');
+
+      const logout = await app.inject({ method: 'POST', url: '/api/auth/logout', headers: { cookie } });
+      assert.equal(logout.statusCode, 200);
+      assert.match(String(logout.headers['set-cookie']), /Max-Age=0/);
+      const revoked = await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie } });
+      assert.equal(revoked.statusCode, 401);
+    } finally {
+      await app.close();
+      await db.close();
+    }
+  });
+
+  test('later registration follows the switch and login rejects a wrong password', async () => {
+    const { app, db } = await createAuthApp(false);
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+      });
+      const disabled = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'member', password: 'another sufficiently long password' },
+      });
+      assert.equal(disabled.statusCode, 403);
+      assert.equal(disabled.json().code, 'REGISTRATION_DISABLED');
+
+      const wrongPassword = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        payload: { username: 'admin', password: 'this password is incorrect' },
+      });
+      assert.equal(wrongPassword.statusCode, 401);
+
+      const login = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { 'x-forwarded-proto': 'https' },
+        payload: { username: 'ADMIN', password: 'a sufficiently long password' },
+      });
+      assert.equal(login.statusCode, 200);
+      assert.match(String(login.headers['set-cookie']), /; Secure/);
+    } finally {
+      await app.close();
+      await db.close();
+    }
+  });
+
+  test('open registration creates ordinary users', async () => {
+    const { app, db } = await createAuthApp(true);
+    try {
+      await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+      });
+      const registered = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'member', password: 'another sufficiently long password' },
+      });
+      assert.equal(registered.statusCode, 201);
+      assert.equal(registered.json().user.role, 'user');
+
+      const duplicate = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'MEMBER', password: 'yet another sufficiently long password' },
+      });
+      assert.equal(duplicate.statusCode, 409);
+      assert.equal(duplicate.json().code, 'USERNAME_TAKEN');
+    } finally {
+      await app.close();
+      await db.close();
+    }
+  });
+
+  test('expired sessions cannot authenticate /api/auth/me', async () => {
+    const { app, db } = await createAuthApp();
+    try {
+      const registered = await app.inject({
+        method: 'POST',
+        url: '/api/auth/register',
+        payload: { username: 'admin', password: 'a sufficiently long password', setupToken: 'setup-secret' },
+      });
+      const userId = String(registered.json().user.id);
+      const token = 'expired-route-session';
+      await db.auth.createSession({
+        userId,
+        tokenHash: hashSessionToken(token),
+        expiresAt: Math.floor(Date.now() / 1000) - 1,
+      });
+
+      const me = await app.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { cookie: `${USER_SESSION_COOKIE}=${token}` },
+      });
+      assert.equal(me.statusCode, 401);
+      assert.equal(me.json().code, 'AUTHENTICATION_REQUIRED');
+    } finally {
+      await app.close();
+      await db.close();
+    }
+  });
+});

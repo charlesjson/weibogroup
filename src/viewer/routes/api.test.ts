@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { access, mkdtemp } from 'node:fs/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifySwagger from '@fastify/swagger';
 import type { ChatDatabase } from '../../db/index.js';
@@ -16,7 +17,9 @@ import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
 import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
-import { ADMIN_SESSION_COOKIE, createAdminSessionValue } from '../session-auth.js';
+import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
+import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
+import { stageAccountProfileDirectory } from '../../services/account-profile.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -65,8 +68,13 @@ describe('viewer API + OpenAPI', () => {
 
   before(async () => {
     db = await createTestDatabase();
+    await db.auth.register({
+      username: 'api-test-admin', passwordHash: 'test-only-password-hash',
+      setupAuthorized: true, registrationEnabled: false,
+    });
     defaultApiToken = generateApiToken();
     await db.apiTokens.create({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       name: 'Route-test default token',
       tokenHash: hashApiToken(defaultApiToken),
       prefix: apiTokenPrefix(defaultApiToken),
@@ -74,13 +82,20 @@ describe('viewer API + OpenAPI', () => {
     });
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     await app.register(fastifySwagger, createOpenApiOptions());
-    const defaultSessionCookie = `${ADMIN_SESSION_COOKIE}=${createAdminSessionValue(config.adminToken!)}`;
+    const sessionToken = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const defaultSessionCookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
     app.addHook('onRequest', async (request) => {
       if (request.headers['x-test-no-auto-auth'] === '1') return;
       if (request.url.startsWith('/api/v1/') && request.headers.authorization === undefined) {
         request.headers.authorization = `Bearer ${defaultApiToken}`;
       }
-      if (request.url.startsWith('/api/ui/') && request.headers.cookie === undefined) {
+      if ((request.url.startsWith('/api/ui/') || request.url.startsWith('/api/admin/'))
+        && request.headers.cookie === undefined) {
         request.headers.cookie = defaultSessionCookie;
       }
     });
@@ -435,6 +450,7 @@ describe('viewer API + OpenAPI', () => {
 
       const expiredSecret = generateApiToken();
       await db.apiTokens.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Expired token',
         tokenHash: hashApiToken(expiredSecret),
         prefix: apiTokenPrefix(expiredSecret),
@@ -449,6 +465,7 @@ describe('viewer API + OpenAPI', () => {
 
       const readSecret = generateApiToken();
       await db.apiTokens.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Read batch token',
         tokenHash: hashApiToken(readSecret),
         prefix: apiTokenPrefix(readSecret),
@@ -461,6 +478,7 @@ describe('viewer API + OpenAPI', () => {
 
       const writeSecret = generateApiToken();
       await db.apiTokens.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
         name: 'Write token',
         tokenHash: hashApiToken(writeSecret),
         prefix: apiTokenPrefix(writeSecret),
@@ -683,6 +701,7 @@ describe('viewer API + OpenAPI', () => {
       accountId, groupId, messageId, assetType: 'image', assetKey: 'asset-1', url: 'https://example.invalid/a.png',
     });
     await db.users.upsertUserProfile({ uid, screenName: 'Batch User' });
+    await db.users.upsertGroupMember(accountId, groupId, uid);
 
     const messageBatch = await app.inject({
       method: 'POST', url: '/api/v1/messages/batch',
@@ -870,6 +889,39 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(purged.statusCode, 200);
     assert.equal(purged.json().result.deleted.messages, 1);
     assert.equal(await db.accounts.getAccount(accountId), undefined);
+  });
+
+  test('manual account creation refuses a UID while onboarding holds its lease', async () => {
+    const accountId = 'api-account-create-busy';
+    assert.equal(await db.accounts.acquireAccountLease(accountId, 'onboarding-test-owner', 120), true);
+    try {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/admin/accounts',
+        payload: { accountId, profileDir: `/tmp/${accountId}` },
+      });
+      assert.equal(response.statusCode, 409);
+      assert.equal(response.json().code, 'ACCOUNT_BUSY');
+      assert.equal(await db.accounts.getAccount(accountId), undefined);
+    } finally {
+      await db.accounts.releaseAccountLease(accountId, 'onboarding-test-owner');
+    }
+  });
+
+  test('manual account creation discards a committed purge tombstone before claiming its profile path', async () => {
+    const accountId = 'api-account-create-after-crash';
+    const profileDir = await mkdtemp('/tmp/wg-account-create-after-crash-');
+    const staged = await stageAccountProfileDirectory(profileDir, '/tmp');
+    assert.ok(staged);
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/admin/accounts',
+      payload: { accountId, profileDir },
+    });
+    assert.equal(response.statusCode, 200);
+    await assert.rejects(access(staged.stagedDir));
+    assert.equal((await db.accounts.getAccount(accountId))?.profileDir, profileDir);
   });
 
   test('admin message trash lists, restores and purges deleted messages', async () => {

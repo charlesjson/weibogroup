@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { AssetProxyError, proxyAsset } from '../services/weibo/asset-proxy.js';
 import type { ViewerContext } from '../context.js';
+import { requirePrincipal } from '../user-auth.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get<{ Querystring: { accountId: string; url: string; filename?: string } }>('/api/ui/assets/proxy', {
@@ -17,7 +18,7 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
   }, async (request, reply) => {
     const { accountId, url, filename } = request.query;
     try {
-      const proxied = await proxyAsset(context, accountId, url);
+      const proxied = await proxyAsset(context, accountId, url, requirePrincipal(request).userId);
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
       if (filename) {
         const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');

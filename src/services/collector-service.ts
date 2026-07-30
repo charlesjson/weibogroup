@@ -12,6 +12,7 @@ import { queryPrimaryInfo } from '../weibo/api.js';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
 import { runProfileSyncBatch } from './profile-scraper.js';
+import { restoreStagedAccountProfile } from './account-profile.js';
 import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js';
 import { runCommandQuantum } from './collector/commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
@@ -149,6 +150,12 @@ async function runAccountWorker(
   });
 
   try {
+    if (await restoreStagedAccountProfile(account.profileDir, config.profilesRootDir).catch((error: unknown) => {
+      log.warn({ err: error instanceof Error ? error.message : String(error) }, 'staged account profile recovery failed');
+      return false;
+    })) {
+      log.warn('restored an account profile left staged by an interrupted purge');
+    }
     context = await launchWeiboContext(config, account.profileDir, log, { terminateProfileLockOwner: true });
     const ctx = context; // stable non-null ref for use inside closures (runMaintenance)
     const page = ctx.pages()[0] || await ctx.newPage();

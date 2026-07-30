@@ -10,19 +10,19 @@ const REDIS_TTL_S = 60 * 60;                   // 1 hour in Redis
 
 // Strip expiry/signature query params from sinaimg.cn URLs so the same
 // avatar image hits the same cache key even when the signed URL rotates.
-function normalizeCacheKey(rawUrl: string): string {
+function normalizeCacheKey(rawUrl: string, namespace: string): string {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.hostname.endsWith('.sinaimg.cn')) {
-      return `${parsed.protocol}//${parsed.hostname}${parsed.pathname}`;
+      return `${namespace}:${parsed.protocol}//${parsed.hostname}${parsed.pathname}`;
     }
   } catch { /* ignore malformed URLs */ }
-  return rawUrl;
+  return `${namespace}:${rawUrl}`;
 }
 
 export interface AssetCache {
-  get(rawUrl: string): Promise<CachedAsset | undefined>;
-  set(rawUrl: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void>;
+  get(rawUrl: string, namespace: string): Promise<CachedAsset | undefined>;
+  set(rawUrl: string, namespace: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void>;
   evictExpired(): void;
   close(): Promise<void>;
 }
@@ -52,8 +52,8 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
   }
 
   return {
-    async get(rawUrl: string): Promise<CachedAsset | undefined> {
-      const key = normalizeCacheKey(rawUrl);
+    async get(rawUrl: string, namespace: string): Promise<CachedAsset | undefined> {
+      const key = normalizeCacheKey(rawUrl, namespace);
 
       // L1: Redis
       if (redis?.isOpen) {
@@ -76,8 +76,8 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       return db.messages.getCachedAsset(key);
     },
 
-    async set(rawUrl: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void> {
-      const key = normalizeCacheKey(rawUrl);
+    async set(rawUrl: string, namespace: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void> {
+      const key = normalizeCacheKey(rawUrl, namespace);
       const expiresAt = Date.now() + DB_TTL_MS;
 
       // L2: PostgreSQL (always)

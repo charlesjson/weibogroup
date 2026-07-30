@@ -30,39 +30,38 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
 });
 
-test('logs in with ADMIN_TOKEN after an anonymous viewer request is rejected', async ({ page }) => {
+test('logs in with the shared username and password session', async ({ page }) => {
   let authenticated = false;
-  let submittedToken = '';
-  await page.route('**/api/ui/accounts?*', async (route) => {
-    if (authenticated) return route.fallback();
-    return route.fulfill({
-      status: 401,
-      json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
-    });
+  let submitted: Record<string, unknown> = {};
+  await page.route('**/api/auth/me', async (route) => {
+    return authenticated
+      ? route.fulfill({ json: { user: { id: 'viewer-user', username: 'viewer', role: 'user' } } })
+      : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' } });
   });
-  await page.route('**/api/admin/login', async (route) => {
-    submittedToken = String(route.request().postDataJSON().token ?? '');
+  await page.route('**/api/auth/login', async (route) => {
+    submitted = route.request().postDataJSON() as Record<string, unknown>;
     authenticated = true;
     return route.fulfill({
-      json: { ok: true },
-      headers: { 'set-cookie': 'wg_admin=opaque-session; Path=/; HttpOnly; SameSite=Lax' },
+      json: { user: { id: 'viewer-user', username: 'viewer', role: 'user' } },
+      headers: { 'set-cookie': 'wg_session=opaque-session; Path=/; HttpOnly; SameSite=Lax' },
     });
   });
 
   await page.reload();
-  await expect(page.getByRole('heading', { name: '登录消息 Viewer' })).toBeVisible();
-  await page.getByPlaceholder('ADMIN_TOKEN').fill('viewer-admin-secret');
+  await expect(page.getByRole('heading', { name: '登录 WeiboGroup' })).toBeVisible();
+  await page.getByLabel('用户名').fill('viewer');
+  await page.getByLabel(/密码/).fill('viewer-password-123');
   await page.getByRole('button', { name: '登录', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
-  expect(submittedToken).toBe('viewer-admin-secret');
+  expect(submitted).toEqual({ username: 'viewer', password: 'viewer-password-123' });
   const browserState = await page.evaluate(() => ({
     cookie: document.cookie,
     localValues: Object.values(localStorage),
   }));
-  expect(browserState.cookie).not.toContain('wg_admin');
-  expect(browserState.cookie).not.toContain('viewer-admin-secret');
-  expect(browserState.localValues).not.toContain('viewer-admin-secret');
+  expect(browserState.cookie).not.toContain('wg_session');
+  expect(browserState.cookie).not.toContain('viewer-password-123');
+  expect(browserState.localValues).not.toContain('viewer-password-123');
 });
 
 test('returns to the login gate when the established browser session expires', async ({ page }) => {
@@ -74,8 +73,36 @@ test('returns to the login gate when the established browser session expires', a
   await page.locator('.composer textarea').fill('session expired');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
-  await expect(page.getByRole('heading', { name: '登录消息 Viewer' })).toBeVisible();
-  await expect(page.getByPlaceholder('ADMIN_TOKEN')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '登录 WeiboGroup' })).toBeVisible();
+  await expect(page.getByLabel(/密码/)).toBeVisible();
+});
+
+test('first setup registers the administrator with the deployment token', async ({ page }) => {
+  let submitted: Record<string, unknown> = {};
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    status: 401,
+    json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+  }));
+  await page.route('**/api/auth/status', (route) => route.fulfill({
+    json: { setupRequired: true, registrationEnabled: true },
+  }));
+  await page.route('**/api/auth/register', (route) => {
+    submitted = route.request().postDataJSON() as Record<string, unknown>;
+    return route.fulfill({ json: { user: { id: 'legacy-owner', username: 'first-admin', role: 'admin' } } });
+  });
+
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '创建首个管理员' })).toBeVisible();
+  await page.getByLabel('用户名').fill('first-admin');
+  await page.getByLabel(/密码/).fill('first-admin-password');
+  await page.getByLabel(/首次设置 Token/).fill('deployment-secret');
+  await page.getByRole('button', { name: '创建管理员' }).click();
+  await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
+  expect(submitted).toEqual({
+    username: 'first-admin',
+    password: 'first-admin-password',
+    setupToken: 'deployment-secret',
+  });
 });
 
 test('searches, navigates to a result and supports Ctrl+F focus', async ({ page }) => {

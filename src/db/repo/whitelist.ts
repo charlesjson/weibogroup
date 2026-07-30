@@ -3,6 +3,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { authCodes, whitelistGrants } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export const PERMISSION_LEVELS = ['owner', 'admin', 'viewer'] as const;
 
@@ -13,6 +14,7 @@ export function isPermissionLevel(value: unknown): value is PermissionLevel {
 }
 
 export interface GrantInput {
+  ownerUserId?: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -36,6 +38,7 @@ export class WhitelistRepo {
     const [row] = await this.db
       .insert(whitelistGrants)
       .values({
+        ownerUserId: ownerOrBootstrap(input.ownerUserId),
         platform: input.platform,
         channelConfigId: input.channelConfigId,
         chatId: input.chatId,
@@ -64,9 +67,11 @@ export class WhitelistRepo {
           verifiedAt: sql`coalesce(excluded.verified_at, ${whitelistGrants.verifiedAt})`,
           updatedAt: nowEpochSql,
         },
+        ...(input.ownerUserId ? { setWhere: eq(whitelistGrants.ownerUserId, input.ownerUserId) } : {}),
       })
       .returning({ id: whitelistGrants.id })
       .execute();
+    if (!row) throw new Error('whitelist grant belongs to another user');
     return row;
   }
 
@@ -76,9 +81,11 @@ export class WhitelistRepo {
     chatId?: string;
     level?: string;
     enabled?: boolean;
+    ownerUserId?: string;
   } = {}): Promise<Array<typeof whitelistGrants.$inferSelect>> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(whitelistGrants.platform, filters.platform));
+    if (filters.ownerUserId) where.push(eq(whitelistGrants.ownerUserId, filters.ownerUserId));
     if (filters.channelConfigId != null) where.push(eq(whitelistGrants.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(whitelistGrants.chatId, filters.chatId));
     if (filters.level) where.push(eq(whitelistGrants.level, filters.level));
@@ -91,26 +98,33 @@ export class WhitelistRepo {
       .execute();
   }
 
-  async getGrant(id: number): Promise<typeof whitelistGrants.$inferSelect | undefined> {
-    const rows = await this.db.select().from(whitelistGrants).where(eq(whitelistGrants.id, id)).limit(1).execute();
+  async getGrant(id: number, ownerUserId?: string): Promise<typeof whitelistGrants.$inferSelect | undefined> {
+    const rows = await this.db.select().from(whitelistGrants).where(and(
+      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
+    )).limit(1).execute();
     return rows[0];
   }
 
-  async updateGrant(id: number, patch: GrantPatch): Promise<void> {
+  async updateGrant(id: number, patch: GrantPatch, ownerUserId?: string): Promise<void> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.level !== undefined) update.level = patch.level;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
     if (patch.displayName !== undefined) update.displayName = patch.displayName;
     if (patch.userName !== undefined) update.userName = patch.userName;
-    await this.db.update(whitelistGrants).set(update).where(eq(whitelistGrants.id, id)).execute();
+    await this.db.update(whitelistGrants).set(update).where(and(
+      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 
-  async deleteGrant(id: number): Promise<void> {
-    await this.db.delete(whitelistGrants).where(eq(whitelistGrants.id, id)).execute();
+  async deleteGrant(id: number, ownerUserId?: string): Promise<void> {
+    await this.db.delete(whitelistGrants).where(and(
+      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 
   async findEnabledGrants(scope: {
+    ownerUserId?: string;
     platform: string;
     channelConfigId: number;
     chatId: string;
@@ -122,6 +136,7 @@ export class WhitelistRepo {
       .from(whitelistGrants)
       .where(and(
         eq(whitelistGrants.platform, scope.platform),
+        scope.ownerUserId ? eq(whitelistGrants.ownerUserId, scope.ownerUserId) : undefined,
         eq(whitelistGrants.channelConfigId, scope.channelConfigId),
         eq(whitelistGrants.chatId, scope.chatId),
         eq(whitelistGrants.enabled, 1),
@@ -131,6 +146,7 @@ export class WhitelistRepo {
   }
 
   async createAuthCode(input: {
+    ownerUserId?: string;
     code: string;
     level?: PermissionLevel;
     note?: string;
@@ -141,6 +157,7 @@ export class WhitelistRepo {
     const [row] = await this.db
       .insert(authCodes)
       .values({
+        ownerUserId: ownerOrBootstrap(input.ownerUserId),
         code: input.code,
         level: input.level ?? 'admin',
         note: input.note ?? '',
@@ -155,8 +172,10 @@ export class WhitelistRepo {
     return row;
   }
 
-  async listAuthCodes(limit = 50): Promise<Array<typeof authCodes.$inferSelect>> {
-    return this.db.select().from(authCodes).orderBy(desc(authCodes.createdAt), desc(authCodes.id)).limit(limit).execute();
+  async listAuthCodes(limit = 50, ownerUserId?: string): Promise<Array<typeof authCodes.$inferSelect>> {
+    return this.db.select().from(authCodes)
+      .where(ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined)
+      .orderBy(desc(authCodes.createdAt), desc(authCodes.id)).limit(limit).execute();
   }
 
   async getAuthCodeByCode(code: string): Promise<typeof authCodes.$inferSelect | undefined> {
@@ -164,12 +183,13 @@ export class WhitelistRepo {
     return rows[0];
   }
 
-  async redeemAuthCode(code: string, now: number): Promise<typeof authCodes.$inferSelect | undefined> {
+  async redeemAuthCode(code: string, now: number, ownerUserId?: string): Promise<typeof authCodes.$inferSelect | undefined> {
     const [row] = await this.db
       .update(authCodes)
       .set({ usedCount: sql`${authCodes.usedCount} + 1` })
       .where(and(
         eq(authCodes.code, code),
+        ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined,
         sql`${authCodes.expiresAt} > ${now}`,
         sql`${authCodes.usedCount} < ${authCodes.maxUses}`,
       ))
@@ -178,7 +198,9 @@ export class WhitelistRepo {
     return row;
   }
 
-  async revokeAuthCode(id: number): Promise<void> {
-    await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(eq(authCodes.id, id)).execute();
+  async revokeAuthCode(id: number, ownerUserId?: string): Promise<void> {
+    await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(and(
+      eq(authCodes.id, id), ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 }

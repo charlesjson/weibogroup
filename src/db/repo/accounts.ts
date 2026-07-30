@@ -20,6 +20,7 @@ import {
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export interface AccountListItem {
   accountId: string;
@@ -66,11 +67,12 @@ export interface AccountPurgeResult {
 export class AccountsRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
-  async upsertAccount(account: StoredAccount): Promise<void> {
-    await this.db
+  async upsertAccount(account: StoredAccount): Promise<boolean> {
+    const rows = await this.db
       .insert(accounts)
       .values({
         accountId: account.accountId,
+        ownerUserId: ownerOrBootstrap(account.ownerUserId),
         configId: account.configId ?? null,
         label: account.label ?? null,
         profileDir: account.profileDir,
@@ -95,8 +97,13 @@ export class AccountsRepo {
           rawJson: sql`coalesce(excluded.raw_json, accounts.raw_json)`,
           updatedAt: nowEpochSql,
         },
+        // A user-originated onboarding/create may refresh its own account but
+        // must never mutate an account already claimed by another user.
+        ...(account.ownerUserId ? { setWhere: eq(accounts.ownerUserId, account.ownerUserId) } : {}),
       })
+      .returning({ accountId: accounts.accountId })
       .execute();
+    return rows.length > 0;
   }
 
   async updateSessionStatus(accountId: string, status: AccountSessionStatus, checkedAt?: number): Promise<void> {
@@ -116,7 +123,7 @@ export class AccountsRepo {
     return String(rows[0]?.sessionStatus || 'unknown') as AccountSessionStatus;
   }
 
-  async listCrawlerAccounts(): Promise<Array<{
+  async listCrawlerAccounts(ownerUserId?: string): Promise<Array<{
     accountId: string;
     configId: string | null;
     label: string | null;
@@ -128,6 +135,7 @@ export class AccountsRepo {
     const rows = await this.db
       .select({
         accountId: accounts.accountId,
+        ownerUserId: accounts.ownerUserId,
         configId: accounts.configId,
         label: accounts.label,
         screenName: accounts.screenName,
@@ -136,7 +144,10 @@ export class AccountsRepo {
         sessionCheckedAt: accounts.sessionCheckedAt,
       })
       .from(accounts)
-      .where(isNull(accounts.archivedAt))
+      .where(and(
+        isNull(accounts.archivedAt),
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+      ))
       .orderBy(asc(accounts.accountId))
       .execute();
     return rows.map((row) => ({
@@ -158,7 +169,11 @@ export class AccountsRepo {
       .execute();
   }
 
-  async updateAccount(accountId: string, patch: { label?: string | null; profileDir?: string; enabled?: boolean }): Promise<void> {
+  async updateAccount(
+    accountId: string,
+    patch: { label?: string | null; profileDir?: string; enabled?: boolean },
+    ownerUserId?: string,
+  ): Promise<void> {
     const set: { label?: string | null; profileDir?: string; enabled?: number; updatedAt: typeof nowEpochSql } = { updatedAt: nowEpochSql };
     if ('label' in patch) set.label = patch.label && patch.label.trim() ? patch.label.trim() : null;
     if (patch.profileDir != null) set.profileDir = patch.profileDir;
@@ -167,11 +182,11 @@ export class AccountsRepo {
     await this.db
       .update(accounts)
       .set(set)
-      .where(eq(accounts.accountId, accountId))
+      .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
       .execute();
   }
 
-  async listAccounts(options: { state?: AccountManagementState } = {}): Promise<AccountListItem[]> {
+  async listAccounts(options: { state?: AccountManagementState; ownerUserId?: string } = {}): Promise<AccountListItem[]> {
     // Aggregate each one-to-many relation before joining it to accounts. Joining
     // groups and messages directly creates a groups × messages intermediate set
     // and forces expensive DISTINCT work on every account list request.
@@ -216,13 +231,17 @@ export class AccountsRepo {
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
-      .where(stateWhere)
+      .where(and(stateWhere, options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined))
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
       .execute();
   }
 
   /** Keyset-paginated management/query listing, ordered like listAccounts(). */
-  async listAccountsPage(options: { limit: number; cursor?: AccountListCursor }): Promise<AccountListPage> {
+  async listAccountsPage(options: {
+    limit: number;
+    cursor?: AccountListCursor;
+    ownerUserId?: string;
+  }): Promise<AccountListPage> {
     const limit = Math.max(1, Math.floor(options.limit));
     const groupCounts = this.db
       .select({
@@ -268,7 +287,11 @@ export class AccountsRepo {
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
-      .where(and(isNull(accounts.archivedAt), cursorWhere))
+      .where(and(
+        isNull(accounts.archivedAt),
+        options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined,
+        cursorWhere,
+      ))
       .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
       .limit(limit + 1)
       .execute();
@@ -309,10 +332,11 @@ export class AccountsRepo {
       .execute();
   }
 
-  async getAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
+  async getAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
     const rows = await this.db
       .select({
         accountId: accounts.accountId,
+        ownerUserId: accounts.ownerUserId,
         configId: accounts.configId,
         label: accounts.label,
         profileDir: accounts.profileDir,
@@ -324,7 +348,7 @@ export class AccountsRepo {
         cookiesJson: accounts.cookiesJson,
       })
       .from(accounts)
-      .where(eq(accounts.accountId, accountId))
+      .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
       .limit(1);
     return rows[0];
   }
@@ -339,14 +363,14 @@ export class AccountsRepo {
   }
 
   /** Archive is reversible and immediately fences queued/running account work. */
-  async archiveAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
-    const existing = await this.getAccount(accountId);
-    if (!existing) return undefined;
-    await this.db.transaction(async (tx) => {
-      await tx
+  async archiveAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
+    return this.db.transaction(async (tx) => {
+      const [claimed] = await tx
         .update(accounts)
         .set({ enabled: 0, archivedAt: sql<number>`coalesce(${accounts.archivedAt}, ${nowEpochSql})`, updatedAt: nowEpochSql })
-        .where(eq(accounts.accountId, accountId));
+        .where(and(eq(accounts.accountId, accountId), ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined))
+        .returning();
+      if (!claimed) return undefined;
       await tx
         .update(historyJobs)
         .set({
@@ -367,28 +391,44 @@ export class AccountsRepo {
       // Keep the lease/heartbeat until the collector observes enabled=0 and
       // drains the browser. Permanent deletion checks that lease before it
       // touches profile files.
+      return claimed;
     });
-    return this.getAccount(accountId);
   }
 
   /** Restore an archived account in a disabled state; the operator enables it explicitly. */
-  async restoreAccount(accountId: string): Promise<Record<string, unknown> | undefined> {
+  async restoreAccount(accountId: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
     const [row] = await this.db
       .update(accounts)
       .set({ archivedAt: null, enabled: 0, updatedAt: nowEpochSql })
-      .where(and(eq(accounts.accountId, accountId), isNotNull(accounts.archivedAt)))
+      .where(and(
+        eq(accounts.accountId, accountId),
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+        isNotNull(accounts.archivedAt),
+      ))
       .returning({ accountId: accounts.accountId });
-    return row ? this.getAccount(accountId) : undefined;
+    return row ? this.getAccount(accountId, ownerUserId) : undefined;
   }
 
   /** Permanently remove an account and every account-scoped database record. */
-  async purgeAccount(accountId: string): Promise<AccountPurgeResult | undefined> {
-    const existing = await this.getAccount(accountId);
-    if (!existing) return undefined;
-    const configId = typeof existing.configId === 'string' && existing.configId
-      ? existing.configId
-      : accountId;
+  async purgeAccount(
+    accountId: string,
+    ownerUserId?: string,
+    beforeDelete?: (account: typeof accounts.$inferSelect) => Promise<void>,
+  ): Promise<AccountPurgeResult | undefined> {
     return this.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(accounts)
+        .where(and(
+          eq(accounts.accountId, accountId),
+          ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+          isNotNull(accounts.archivedAt),
+        ))
+        .limit(1)
+        .for('update');
+      if (!existing) return undefined;
+      await beforeDelete?.(existing);
+      const configId = existing.configId || accountId;
       const count = (result: { rowCount?: number | null }): number => Number(result.rowCount ?? 0);
       const deletedRuleHits = await tx.delete(ruleHits).where(eq(ruleHits.accountId, accountId)).execute();
       const deletedAlertEvents = await tx.delete(alertEvents).where(eq(alertEvents.accountId, accountId)).execute();
@@ -416,9 +456,15 @@ export class AccountsRepo {
           ), '[]'::jsonb)`,
           updatedAt: nowEpochSql,
         })
-        .where(sql`${monitorRules.sourceAccounts} ? ${accountId}`)
+        .where(and(
+          sql`${monitorRules.sourceAccounts} ? ${accountId}`,
+          ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
+        ))
         .execute();
-      await tx.delete(accounts).where(eq(accounts.accountId, accountId)).execute();
+      await tx.delete(accounts).where(and(
+        eq(accounts.accountId, accountId),
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+      )).execute();
       return {
         accountId,
         deleted: {

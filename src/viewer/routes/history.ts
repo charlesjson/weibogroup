@@ -5,6 +5,7 @@ import type { ViewerContext } from '../context.js';
 import type { HistoryJobRecord } from '../../db/types.js';
 import { apiErrorSchema, openObjectSchema } from './v1-schemas.js';
 import { QUERY_MESSAGES_MAX_COUNT } from '../../weibo/urls.js';
+import { requirePrincipal } from '../user-auth.js';
 
 const accountIdQS = { type: 'string' as const, minLength: 1 };
 const groupIdQS = { type: 'string' as const, minLength: 1 };
@@ -51,9 +52,16 @@ export function registerHistoryRoutes(
         properties: { accountId: accountIdQS, groupId: groupIdQS },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const { accountId, groupId } = request.query;
-    return { job: await context.db.groups.getActiveHistoryJob(accountId, groupId) ?? null };
+    if (!await context.db.groups.getGroup(accountId, groupId, requirePrincipal(request).userId)) {
+      return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
+    }
+    return {
+      job: await context.db.groups.getActiveHistoryJob(
+        accountId, groupId, requirePrincipal(request).userId,
+      ) ?? null,
+    };
   });
 
   app.get<{ Params: { id: string } }>('/api/ui/history/jobs/:id', {
@@ -62,7 +70,7 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number.parseInt(request.params.id, 10);
-    const job = await context.db.groups.getHistoryJob(id);
+    const job = await context.db.groups.getHistoryJob(id, requirePrincipal(request).userId);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     return { job };
   });
@@ -79,10 +87,12 @@ export function registerHistoryRoutes(
         },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const { accountId, groupId, count: pageCount = 20, pages: pageNum = 1 } = request.body;
+    const ownerUserId = requirePrincipal(request).userId;
+    const job = await context.db.groups.enqueueHistoryJob(accountId, groupId, pageCount, pageNum, ownerUserId);
+    if (!job) return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
     rootLogger.info({ accountId, groupId, count: pageCount, pages: pageNum }, 'history job enqueued');
-    const job = await context.db.groups.enqueueHistoryJob(accountId, groupId, pageCount, pageNum);
     broadcastJob(job);
     return { ok: true, job };
   });
@@ -102,17 +112,19 @@ export function registerHistoryRoutes(
         },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const {
       accountId, groupId, count: requestCount = 20, intervalSeconds: interval = 6, durationMinutes = 0,
     } = request.body;
+    const ownerUserId = requirePrincipal(request).userId;
     const duration = durationMinutes * 60;
-    rootLogger.info({ accountId, groupId, count: requestCount, intervalSeconds: interval, durationSeconds: duration }, 'history backfill enqueued');
     const job = await context.db.groups.enqueueBackfillJob(accountId, groupId, {
       requestCount,
       intervalSeconds: interval,
       durationSeconds: duration,
-    });
+    }, ownerUserId);
+    if (!job) return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
+    rootLogger.info({ accountId, groupId, count: requestCount, intervalSeconds: interval, durationSeconds: duration }, 'history backfill enqueued');
     broadcastJob(job);
     return { ok: true, job };
   });
@@ -125,7 +137,11 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number.parseInt(request.params.id, 10);
-    const job = await context.db.groups.requestCancelHistoryJob(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    if (!await context.db.groups.getHistoryJob(id, ownerUserId)) {
+      return reply.code(404).send({ error: 'job not found' });
+    }
+    const job = await context.db.groups.requestCancelHistoryJob(id, ownerUserId);
     if (!job) return reply.code(404).send({ error: 'job not found' });
     rootLogger.info({ id, status: job.status }, 'history job cancel requested');
     broadcastJob(job);
@@ -143,12 +159,13 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number.parseInt(request.params.id, 10);
-    const current = await context.db.groups.getHistoryJob(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    const current = await context.db.groups.getHistoryJob(id, ownerUserId);
     if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
     if (current.status !== 'queued' && current.status !== 'running') {
       return reply.code(409).send({ code: 'HISTORY_JOB_NOT_PAUSABLE', error: `Cannot pause a ${current.status} job` });
     }
-    const job = await context.db.groups.pauseHistoryJob(id);
+    const job = await context.db.groups.pauseHistoryJob(id, ownerUserId);
     if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_STATE_CHANGED', error: 'History job state changed; refresh and retry' });
     rootLogger.info({ id }, 'history job paused');
     broadcastJob(job);
@@ -166,12 +183,13 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number.parseInt(request.params.id, 10);
-    const current = await context.db.groups.getHistoryJob(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    const current = await context.db.groups.getHistoryJob(id, ownerUserId);
     if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
     if (current.status !== 'paused') {
       return reply.code(409).send({ code: 'HISTORY_JOB_NOT_RESUMABLE', error: `Cannot resume a ${current.status} job` });
     }
-    const job = await context.db.groups.resumeHistoryJob(id);
+    const job = await context.db.groups.resumeHistoryJob(id, ownerUserId);
     if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_STATE_CHANGED', error: 'History job state changed; refresh and retry' });
     rootLogger.info({ id }, 'history job resumed');
     broadcastJob(job);
@@ -189,21 +207,22 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const id = Number.parseInt(request.params.id, 10);
-    const current = await context.db.groups.getHistoryJob(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    const current = await context.db.groups.getHistoryJob(id, ownerUserId);
     if (!current) return reply.code(404).send({ code: 'HISTORY_JOB_NOT_FOUND', error: 'History job not found' });
     if (current.status !== 'failed') {
       return reply.code(409).send({ code: 'HISTORY_JOB_NOT_RETRYABLE', error: `Cannot retry a ${current.status} job` });
     }
     const active = current.jobKind === 'catchup' && current.sessionId !== undefined
       ? await context.db.groups.getActiveCatchupJobForSession(current.sessionId)
-      : await context.db.groups.getActiveHistoryJobForKind(current.accountId, current.groupId, current.jobKind);
+      : await context.db.groups.getActiveHistoryJobForKind(current.accountId, current.groupId, current.jobKind, ownerUserId);
     if (active) {
       return reply.code(409).send({
         code: 'HISTORY_JOB_ALREADY_ACTIVE',
         error: `An active replacement job already exists: ${active.id}`,
       });
     }
-    const job = await context.db.groups.retryFailedHistoryJob(id);
+    const job = await context.db.groups.retryFailedHistoryJob(id, ownerUserId);
     if (!job) return reply.code(409).send({ code: 'HISTORY_JOB_RETRY_CONFLICT', error: 'A replacement job was created concurrently' });
     rootLogger.info({ id, retryJobId: job.id }, 'history job retried');
     broadcastJob(job);
@@ -224,9 +243,10 @@ export function registerHistoryRoutes(
     },
   }, async (request, reply) => {
     const { accountId, groupId } = request.params;
-    const group = await context.db.groups.getGroup(accountId, groupId);
-    if (!group) return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
-    const job = await context.db.groups.requestProfileSyncJob(accountId, groupId);
+    const job = await context.db.groups.requestProfileSyncJob(
+      accountId, groupId, requirePrincipal(request).userId,
+    );
+    if (!job) return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
     rootLogger.info({ accountId, groupId, jobId: job.id }, 'profile sync requested manually');
     broadcastJob(job);
     return { ok: true, job };

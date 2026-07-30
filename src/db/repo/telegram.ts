@@ -1,14 +1,16 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { telegramBots } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export class TelegramRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async listEnabledTelegramBots(): Promise<Array<{
     id: number;
+    ownerUserId: string;
     label: string;
     botToken: string;
     enabled: number;
@@ -24,6 +26,7 @@ export class TelegramRepo {
     return this.db
       .select({
         id: telegramBots.id,
+        ownerUserId: telegramBots.ownerUserId,
         label: telegramBots.label,
         botToken: telegramBots.botToken,
         enabled: telegramBots.enabled,
@@ -41,7 +44,7 @@ export class TelegramRepo {
       .execute();
   }
 
-  async listTelegramBots(): Promise<Array<{
+  async listTelegramBots(ownerUserId?: string): Promise<Array<{
     id: number;
     label: string;
     botToken: string;
@@ -73,12 +76,14 @@ export class TelegramRepo {
         updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)
+      .where(ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined)
       .orderBy(asc(telegramBots.createdAt))
       .execute();
   }
 
   async upsertTelegramBot(bot: {
     id?: number;
+    ownerUserId?: string;
     label?: string;
     botToken?: string;
     enabled?: boolean;
@@ -104,12 +109,16 @@ export class TelegramRepo {
       if (bot.apiRoot !== undefined) update.apiRoot = bot.apiRoot;
       if (bot.defaultTarget !== undefined) update.defaultTarget = bot.defaultTarget;
       if (bot.remarks !== undefined) update.remarks = bot.remarks;
-      await this.db.update(telegramBots).set(update).where(eq(telegramBots.id, bot.id)).execute();
+      await this.db.update(telegramBots).set(update).where(and(
+        eq(telegramBots.id, bot.id),
+        bot.ownerUserId ? eq(telegramBots.ownerUserId, bot.ownerUserId) : undefined,
+      )).execute();
       return { id: bot.id };
     }
     const [row] = await this.db
       .insert(telegramBots)
       .values({
+        ownerUserId: ownerOrBootstrap(bot.ownerUserId),
         label: bot.label ?? 'Bot',
         botToken: bot.botToken || '',
         enabled: bot.enabled === false ? 0 : 1,
@@ -129,8 +138,9 @@ export class TelegramRepo {
     return row;
   }
 
-  async getTelegramBotById(id: number): Promise<{
+  async getTelegramBotById(id: number, ownerUserId?: string): Promise<{
     id: number;
+    ownerUserId: string;
     label: string;
     botToken: string;
     enabled: number;
@@ -148,6 +158,7 @@ export class TelegramRepo {
     const rows = await this.db
       .select({
         id: telegramBots.id,
+        ownerUserId: telegramBots.ownerUserId,
         label: telegramBots.label,
         botToken: telegramBots.botToken,
         enabled: telegramBots.enabled,
@@ -163,20 +174,22 @@ export class TelegramRepo {
         updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)
-      .where(eq(telegramBots.id, id))
+      .where(and(eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined))
       .execute();
     return rows[0];
   }
 
-  async deleteTelegramBot(id: number): Promise<void> {
-    await this.db.delete(telegramBots).where(eq(telegramBots.id, id)).execute();
+  async deleteTelegramBot(id: number, ownerUserId?: string): Promise<void> {
+    await this.db.delete(telegramBots).where(and(
+      eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 
-  async setTelegramBotEnabled(id: number, enabled: boolean): Promise<void> {
+  async setTelegramBotEnabled(id: number, enabled: boolean, ownerUserId?: string): Promise<void> {
     await this.db
       .update(telegramBots)
       .set({ enabled: enabled ? 1 : 0, updatedAt: nowEpochSql })
-      .where(eq(telegramBots.id, id))
+      .where(and(eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined))
       .execute();
   }
 }

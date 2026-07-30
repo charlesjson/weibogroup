@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
 import type { OnboardingSession } from '../../db/types.js';
 import { parseVerificationAction } from '../../services/verification-action.js';
+import { requirePrincipal } from '../user-auth.js';
 
 const PG_INTEGER_MAX = 2_147_483_647;
 
@@ -68,7 +69,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
       reply.code(400);
       return { error: 'phone is required for SMS onboarding' };
     }
-    const session = await context.db.onboarding.createSession({ mode, label, phone });
+    const session = await context.db.onboarding.createSession({
+      ownerUserId: requirePrincipal(request).userId, mode, label, phone,
+    });
     return { session: toDto(session) };
   });
 
@@ -77,7 +80,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     schema: { params: onboardingIdParamsSchema },
   }, async (request, reply) => {
     const { id } = request.params;
-    const session = await context.db.onboarding.getSession(id);
+    const session = await context.db.onboarding.getSession(id, requirePrincipal(request).userId);
     if (!session) { reply.code(404); return { error: 'session not found' }; }
     return { session: toDto(session) };
   });
@@ -91,9 +94,10 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   }, async (request, reply) => {
     const { id } = request.params;
     const { code } = request.body;
-    const session = await context.db.onboarding.getSession(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    const session = await context.db.onboarding.getSession(id, ownerUserId);
     if (!session) { reply.code(404); return { error: 'session not found' }; }
-    await context.db.onboarding.setCode(id, code);
+    await context.db.onboarding.setCode(id, code, ownerUserId);
     return { ok: true };
   });
 
@@ -104,7 +108,9 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     },
   }, async (request, reply) => {
     const { id } = request.params;
-    const session = await context.db.onboarding.requestSmsResend(id);
+    const session = await context.db.onboarding.requestSmsResend(
+      id, requirePrincipal(request).userId,
+    );
     if (!session) {
       reply.code(409);
       return { error: 'SMS code can only be resent while the session is awaiting a code' };
@@ -123,22 +129,27 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
     const { id } = request.params;
     const action = parseVerificationAction(request.body);
     if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
-    const existing = await context.db.onboarding.getSession(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    const existing = await context.db.onboarding.getSession(id, ownerUserId);
     if (!existing) { reply.code(404); return { error: 'session not found' }; }
     if (existing.status !== 'awaiting_verification') {
       reply.code(409);
       return { error: 'verification action can only be submitted while awaiting verification' };
     }
-    const session = await context.db.onboarding.setVerificationAction(id, JSON.stringify(action));
+    const session = await context.db.onboarding.setVerificationAction(id, JSON.stringify(action), ownerUserId);
     return { session: toDto(session ?? existing) };
   });
 
   // Cancel an in-flight onboarding session.
   app.post<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id/cancel', {
     schema: { params: onboardingIdParamsSchema },
-  }, async (request) => {
+  }, async (request, reply) => {
     const { id } = request.params;
-    await context.db.onboarding.cancel(id);
+    const ownerUserId = requirePrincipal(request).userId;
+    if (!await context.db.onboarding.getSession(id, ownerUserId)) {
+      return reply.code(404).send({ error: 'session not found' });
+    }
+    await context.db.onboarding.cancel(id, ownerUserId);
     return { ok: true };
   });
 }

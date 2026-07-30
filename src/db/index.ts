@@ -20,6 +20,7 @@ import { HeartbeatsRepo } from './repo/heartbeats.js';
 import { CommandsRepo } from './repo/commands.js';
 import { ApiTokensRepo } from './repo/api-tokens.js';
 import { MessageEmbeddingsRepo } from './repo/message-embeddings.js';
+import { AuthRepo } from './repo/auth.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -47,12 +48,13 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
 /**
  * Composition root for the data layer.
  *
- * Owns the pg pool + Drizzle instance and exposes the seven feature repos as
+ * Owns the pg pool + Drizzle instance and exposes feature repositories as
  * its public surface. Callers depend on the narrow repo they need
  * (`db.messages`, `db.telegram`, …) rather than on one god-facade — there is
  * intentionally no per-method delegation here.
  */
 export class ChatDatabase {
+  readonly auth: AuthRepo;
   readonly apiTokens: ApiTokensRepo;
   readonly messageEmbeddings: MessageEmbeddingsRepo;
   readonly accounts: AccountsRepo;
@@ -78,6 +80,7 @@ export class ChatDatabase {
     const db = createDb(this.pool);
 
     // Create repos in dependency order
+    this.auth = new AuthRepo(db);
     this.apiTokens = new ApiTokensRepo(db);
     this.messageEmbeddings = new MessageEmbeddingsRepo(db);
     this.messages = new MessagesRepo(db);

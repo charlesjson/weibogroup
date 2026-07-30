@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
+import { isAdministrator, requirePrincipal } from '../user-auth.js';
+import { apiErrorSchema } from './v1-schemas.js';
 
 const semanticSearchStatusSchema = {
   type: 'object',
@@ -26,7 +28,7 @@ const semanticSearchStatusSchema = {
 export function registerSemanticSearchRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get('/api/admin/semantic-search', {
     schema: { hide: true, response: { 200: semanticSearchStatusSchema } },
-  }, async () => context.semanticSearch.status());
+  }, async (request) => context.semanticSearch.status(requirePrincipal(request).userId));
 
   app.post('/api/admin/semantic-search/run', {
     schema: {
@@ -36,11 +38,15 @@ export function registerSemanticSearchRoutes(app: FastifyInstance, context: View
           type: 'object', additionalProperties: false, required: ['indexed', 'status'],
           properties: { indexed: { type: 'integer' }, status: semanticSearchStatusSchema },
         },
+        403: apiErrorSchema,
       },
     },
-  }, async () => {
+  }, async (request, reply) => {
+    if (!isAdministrator(request)) {
+      return reply.code(403).send({ code: 'ADMINISTRATOR_REQUIRED', error: 'Administrator role is required' });
+    }
     const indexed = await context.semanticSearch.runIndexBatch();
-    return { indexed, status: await context.semanticSearch.status() };
+    return { indexed, status: await context.semanticSearch.status(requirePrincipal(request).userId) };
   });
 
   app.post('/api/admin/semantic-search/reindex', {
@@ -51,10 +57,14 @@ export function registerSemanticSearchRoutes(app: FastifyInstance, context: View
           type: 'object', additionalProperties: false, required: ['reset', 'status'],
           properties: { reset: { type: 'integer' }, status: semanticSearchStatusSchema },
         },
+        403: apiErrorSchema,
       },
     },
-  }, async () => {
+  }, async (request, reply) => {
+    if (!isAdministrator(request)) {
+      return reply.code(403).send({ code: 'ADMINISTRATOR_REQUIRED', error: 'Administrator role is required' });
+    }
     const reset = await context.semanticSearch.resetIndex();
-    return { reset, status: await context.semanticSearch.status() };
+    return { reset, status: await context.semanticSearch.status(requirePrincipal(request).userId) };
   });
 }

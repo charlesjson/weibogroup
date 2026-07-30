@@ -1,11 +1,13 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { discordConfigs } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 
 export interface DiscordConfigInput {
   id?: number;
+  ownerUserId?: string;
   label?: string;
   botToken?: string;
   applicationId?: string;
@@ -22,6 +24,7 @@ export interface DiscordConfigInput {
 
 export type DiscordConfigPublic = {
   id: number;
+  ownerUserId: string;
   label: string;
   botToken: string;
   applicationId: string;
@@ -51,10 +54,11 @@ export class DiscordRepo {
       .execute();
   }
 
-  async listDiscordConfigs(): Promise<DiscordConfigPublic[]> {
+  async listDiscordConfigs(ownerUserId?: string): Promise<DiscordConfigPublic[]> {
     return this.db
       .select({
         id: discordConfigs.id,
+        ownerUserId: discordConfigs.ownerUserId,
         label: discordConfigs.label,
         botToken: discordConfigs.botToken,
         applicationId: discordConfigs.applicationId,
@@ -70,12 +74,15 @@ export class DiscordRepo {
         updatedAt: discordConfigs.updatedAt,
       })
       .from(discordConfigs)
+      .where(ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined)
       .orderBy(asc(discordConfigs.createdAt))
       .execute();
   }
 
-  async getDiscordConfigById(id: number): Promise<DiscordConfigSecret | undefined> {
-    const rows = await this.db.select().from(discordConfigs).where(eq(discordConfigs.id, id)).limit(1).execute();
+  async getDiscordConfigById(id: number, ownerUserId?: string): Promise<DiscordConfigSecret | undefined> {
+    const rows = await this.db.select().from(discordConfigs).where(and(
+      eq(discordConfigs.id, id), ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+    )).limit(1).execute();
     return rows[0];
   }
 
@@ -95,13 +102,17 @@ export class DiscordRepo {
       if (config.apiBase !== undefined) update.apiBase = config.apiBase;
       if (config.defaultTarget !== undefined) update.defaultTarget = config.defaultTarget;
       if (config.remarks !== undefined) update.remarks = config.remarks;
-      await this.db.update(discordConfigs).set(update).where(eq(discordConfigs.id, config.id)).execute();
+      await this.db.update(discordConfigs).set(update).where(and(
+        eq(discordConfigs.id, config.id),
+        config.ownerUserId ? eq(discordConfigs.ownerUserId, config.ownerUserId) : undefined,
+      )).execute();
       return { id: config.id };
     }
 
     const [row] = await this.db
       .insert(discordConfigs)
       .values({
+        ownerUserId: ownerOrBootstrap(config.ownerUserId),
         label: config.label ?? 'Discord',
         botToken: config.botToken || '',
         applicationId: config.applicationId || '',
@@ -122,7 +133,9 @@ export class DiscordRepo {
     return row;
   }
 
-  async deleteDiscordConfig(id: number): Promise<void> {
-    await this.db.delete(discordConfigs).where(eq(discordConfigs.id, id)).execute();
+  async deleteDiscordConfig(id: number, ownerUserId?: string): Promise<void> {
+    await this.db.delete(discordConfigs).where(and(
+      eq(discordConfigs.id, id), ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+    )).execute();
   }
 }

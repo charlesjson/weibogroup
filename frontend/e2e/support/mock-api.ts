@@ -200,6 +200,7 @@ export const notifyAuthCode = {
 
 export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
+  let authenticated = true;
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const semanticStatus: MockSemanticSearchStatus = {
     enabled: true,
@@ -234,6 +235,23 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return;
     }
     requests.push(request);
+
+    if (path === '/api/auth/status') {
+      return route.fulfill({ json: { setupRequired: false, registrationEnabled: true } });
+    }
+    if (path === '/api/auth/me') {
+      return authenticated
+        ? route.fulfill({ json: { user: { id: 'mock-admin', username: 'admin', role: 'admin' } } })
+        : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' } });
+    }
+    if (path === '/api/auth/login' || path === '/api/auth/register') {
+      authenticated = true;
+      return route.fulfill({ json: { user: { id: 'mock-admin', username: 'admin', role: 'admin' } } });
+    }
+    if (path === '/api/auth/logout') {
+      authenticated = false;
+      return route.fulfill({ json: { ok: true } });
+    }
 
     if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [account], nextCursor: null } });
     if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });

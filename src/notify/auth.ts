@@ -31,6 +31,7 @@ export function maxLevel(levels: Array<PermissionLevel | undefined>): Permission
 }
 
 export async function issueAuthCode(db: ChatDatabase, input: {
+  ownerUserId?: string;
   level?: PermissionLevel;
   note?: string;
   maxUses?: number;
@@ -49,6 +50,7 @@ export async function issueAuthCode(db: ChatDatabase, input: {
     const code = generateAuthCode();
     try {
       const row = await db.whitelist.createAuthCode({
+        ownerUserId: input.ownerUserId,
         code,
         level,
         note: input.note ?? '',
@@ -65,6 +67,7 @@ export async function issueAuthCode(db: ChatDatabase, input: {
 }
 
 export async function redeemAuthCode(db: ChatDatabase, input: {
+  ownerUserId?: string;
   code: string;
   platform: string;
   channelConfigId: number;
@@ -77,10 +80,11 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
 }): Promise<{ ok: true; level: PermissionLevel; grantId: number; authCodeId: number } | { ok: false; reason: 'invalid' | 'expired' }> {
   const code = normalizeAuthCode(input.code);
   const now = Math.floor(Date.now() / 1000);
-  const codeRow = await db.whitelist.redeemAuthCode(code, now);
+  const codeRow = await db.whitelist.redeemAuthCode(code, now, input.ownerUserId);
   if (!codeRow) return { ok: false, reason: 'invalid' };
   const level: PermissionLevel = isPermissionLevel(codeRow.level) ? codeRow.level : 'viewer';
   const grant = await db.whitelist.upsertGrant({
+    ownerUserId: codeRow.ownerUserId,
     platform: input.platform,
     channelConfigId: input.channelConfigId,
     chatId: input.chatId,
@@ -95,6 +99,7 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
     verifiedAt: now,
   });
   await db.activity.log({
+    ownerUserId: codeRow.ownerUserId,
     kind: 'auth',
     platform: input.platform,
     channelConfigId: input.channelConfigId,
@@ -107,6 +112,7 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
 }
 
 export async function getPermission(db: ChatDatabase, scope: {
+  ownerUserId?: string;
   platform: string;
   channelConfigId: number;
   chatId: string;

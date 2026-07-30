@@ -3,7 +3,7 @@
 > 审查日期：2026-07-30
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 17 个查询工具总体设计成熟；成员分页计数缺陷已修复，外部 AI、内置 Viewer 与管理操作的鉴权边界也已拆分。`/api/v1` 现在无条件要求 API Token，浏览器改用签名 HttpOnly session；剩余问题主要是 v2 DTO、分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 17 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。剩余问题主要是 v2 DTO、分页和查询成本等中优先级改进。**
 
 ## 1. 接口边界
 
@@ -12,14 +12,15 @@
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
 | AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 17 个未 `hide` 的只读操作进入 |
-| 浏览器 Viewer API | `/api/ui/*` | 签名 HttpOnly `wg_admin` session | 否；整个 namespace 隐藏 |
-| 管理 API | `/api/admin/*` | admin Bearer 或 HttpOnly `wg_admin` session cookie | 否 |
+| 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout 要求 `wg_session` | 否 |
+| 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
+| 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；资源按当前用户隔离 | 否 |
 | 健康与文档 | `/health/*`、`/api/docs*` | liveness/readiness 和文档按用途开放；详细 crawler 状态在 admin | 否 |
-| Viewer 实时与媒体 | `/ws`、`/api/ui/assets/proxy` | 同一签名 browser session；媒体另有 URL/host/大小限制 | 否 |
+| Viewer 实时与媒体 | `/ws`、`/api/ui/assets/proxy` | 同一用户 Session；事件/账户按 owner，媒体另有 URL/host/大小限制 | 否 |
 
 AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `/api/v1/*` operation（`src/mcp/openapi-tools.ts:411-436`）。因此隐藏的发送消息、onboarding 和导出 route 不会意外变成模型工具。
 
-浏览器登录通过 `POST /api/admin/login` 一次性提交 `ADMIN_TOKEN`，服务端返回签名、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_admin` Cookie（HTTPS 时追加 `Secure`）。Viewer 不保存原始 admin token，也不接触 `wg_ai_*` API Token；既有 Admin Token 管理页仍只在创建时向操作员显示一次新 secret。
+首个 `POST /api/auth/register` 使用 `ADMIN_TOKEN` 作为一次性 setup secret，并把迁移前数据交给首个 `admin` 用户；后续登录只提交用户名/密码。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
 
 ## 2. AI 可见的 17 个操作
 
@@ -28,7 +29,7 @@ AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `
 | `listAccounts` | `GET /api/v1/accounts` | 发现账户及群/消息总数 | keyset cursor，最大 500 |
 | `listGroups` | `GET /api/v1/groups` | 发现群及抓取覆盖/gap 状态 | keyset cursor，最大 1000 |
 | `listGroupMembers` | `GET /api/v1/accounts/:accountId/groups/:groupId/members` | 群内已抓取用户资料 | offset，最大 2000 |
-| `listUsers` | `GET /api/v1/users` | 全局或账户/群作用域用户资料 | offset，最大 2000 |
+| `listUsers` | `GET /api/v1/users` | Token owner 可见域或账户/群作用域用户资料 | offset，最大 2000 |
 | `getUsersBatch` | `POST /api/v1/users/batch` | 批量读取用户资料 | 1～200 个唯一 UID |
 | `getUserProfile` | `GET /api/v1/users/:uid` | 单用户详情 | 单对象/404 |
 | `searchMessages` | `GET /api/v1/messages` | 时间、发送者、关键词、lexical/semantic/hybrid 搜索 | cursor，最大 1000 |
@@ -38,7 +39,7 @@ AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `
 | `getMessageWindow` | `GET /api/v1/messages/window` | 以 message ID 向前/后取窗口 | 最大 200 |
 | `findFirstMessageInRange` | `GET /api/v1/messages/jump` | 找日期范围内第一条消息 | 单 ID/null |
 | `getMessageTimeline` | `GET /api/v1/messages/timeline` | 与搜索过滤一致的时间分桶 | daily/weekly/monthly |
-| `getPlatformStats` | `GET /api/v1/analytics/stats` | 全局归档总数 | 单对象 |
+| `getPlatformStats` | `GET /api/v1/analytics/stats` | Token owner 的归档总数 | 单对象 |
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | 按用户消息量排名 | offset + `nextOffset`，最大 500 |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | 字面量、大小写敏感关键词时序 | daily/weekly/monthly |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | 有界词频样本 | 最多 200 词、20,000 条消息样本 |
@@ -103,15 +104,25 @@ listAccounts
 
 ## 5. 已解决的高优先级鉴权问题
 
-### 已解决：外部 AI 与内置 Viewer 不再共用凭据边界
+### 已解决：外部 AI 凭据与统一注册用户 Session 各司其职
 
 - `src/viewer/api-token-auth.ts` 删除 `required` 旁路；所有 `/api/v1/*` 请求即使 route 不存在，也先要求 Bearer API Token，避免部署配置误把 AI 数据公开。
 - 删除 `apiTokenRequired`/`API_TOKEN_REQUIRED` 配置、示例和 Compose 注入，运行时不再有“声明了 Bearer、实际匿名放行”的模式。
 - `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。只有 `/api/ui` 注册消息发送。
-- 新增 `src/viewer/session-auth.ts` 和 `src/viewer/ui-session-auth.ts`；`/api/ui/*` 与 `/ws` 使用和 admin 相同的签名 session primitive，过期或篡改 Cookie 均失败。
-- Viewer 首次读取收到 401 时显示登录门，调用既有 `/api/admin/login` 后重新加载；E2E 断言原始 token 不进入 localStorage 或 JavaScript 可见 Cookie。
+- 新增 `app_users`、`user_sessions`、异步 scrypt 密码 hash 和 opaque Session；`/api/ui/*`、`/api/admin/*` 与 `/ws` 解析同一 Application User。
+- 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
+- Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
 
-这套设计选择了原审查建议中的第一种：AI Token 与 browser session 完全分离，而不是让 `/api/v1` 同时接受两种凭据。这样 API Token 的逐请求审计不会混入浏览器操作，`wg_ai_*` 也无需暴露给前端 JavaScript。
+AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 owner identity：前者用于模型调用和逐请求审计，后者用于 Viewer/管理操作。`/api/v1` 不接受浏览器 Cookie，`/api/ui` 不要求前端持有 `wg_ai_*`。
+
+### 已解决：多用户数据隔离不是 route-only 检查
+
+- `accounts.owner_user_id` 是消息、群、用户资料、history job 和 crawler 状态的根作用域；无 `accountId` 的全局搜索/统计也通过 owned-account 子查询过滤。
+- API Token、onboarding、Telegram/Discord channel、target、grant、auth code、rule、push job 和 activity log 直接带 owner。
+- 数字 ID 的 get/update/delete 在 repository WHERE 中同时匹配 owner；批量 message/asset keys 和 user UID 也按 owner 可见域过滤。
+- matcher 分页读完全部 enabled rules，再按 alert account owner 匹配；push job/activity 继承 rule owner，不会因 5000 条全局上限使较旧 owner 规则永久失效。
+- WebSocket 广播在发送前解析 account owner，并批量复验连接对应的 Session hash；已退出/过期连接会被关闭。asset cache key 加入 account namespace。
+- `src/viewer/tenant-isolation.test.ts` 用两个真实用户、两个 Session 和两个 API Token 验证账户、消息、用户、任务、onboarding、Token、通知资源、matcher 与 WebSocket 隔离。
 
 ### 已解决：历史任务与媒体不再留在匿名 namespace
 
@@ -173,19 +184,21 @@ OpenAPI tag 把 analytics 描述为 bounded，但：
 
 本次鉴权拆分已执行 focused REST/OpenAPI/MCP suite：
 
-- viewer API/OpenAPI：57 passed（含成员 total 回归）；
-- session/auth boundary：8 passed（Cookie 过期/篡改、v1/UI/WS、旧 namespace 和 OpenAPI 隔离）；
-- MCP HTTP/catalog/server/stdio：20 passed；
-- 合计：85 passed。
+- viewer API/OpenAPI：通过（含成员 total、UID lease 与 purge tombstone 回归）；
+- auth/session/tenant 聚焦套件：通过（首位管理员、后续注册、重名 409、
+  Session 过期/撤销、crawler status 和两用户隔离）；
+- session/auth boundary：覆盖 v1/UI/admin/WS、旧 namespace 和 OpenAPI 隔离；
+- two-user tenant isolation：覆盖 AI Token、账户/消息/用户、history/onboarding、通知资源、rule source account、matcher 和 WebSocket；
+- MCP HTTP/catalog/server/stdio：通过。
 
 覆盖内容包括 17 tools 编译、strict schema、Token 生命周期、稳定错误、cursor、搜索、semantic fallback、batch、日期/时区、word cloud、OpenAPI `$ref`、URL 安全、response deadline/size 和真实 stdio MCP 调用。
 
-完整验证结果（鉴权拆分后）：
+多用户改造全量验证：
 
 - `npm run typecheck`：通过；
-- `npm test`：573 passed；
+- `npm test`：596 passed；
 - `npm run build`：通过；
-- `npm run test:frontend`：56 passed；
+- `npm run test:frontend`：57 passed；
 - `git diff --check`：通过。
 
 ### 8.2 改造前运行探针与部署状态
@@ -207,4 +220,4 @@ OpenAPI tag 把 analytics 描述为 bounded，但：
 1. 发布鉴权边界拆分与成员 `total` 修复。
 2. v2 收窄账户 DTO，成员/用户改 cursor pagination。
 3. 给 analytics 增加 query cost/rate limits 和更明确的模型推荐 limit。
-4. 为 browser session 增加显式 logout/撤销能力和必要的 CSRF hardening（当前 SameSite=Lax、JSON 请求与同源部署已提供基础边界）。
+4. 在现有显式 logout/数据库撤销基础上，增加会话列表、“退出所有设备”和必要的 CSRF hardening。

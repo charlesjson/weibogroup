@@ -3,6 +3,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { accountOnboardingSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
+import { ownerOrBootstrap } from '../ownership.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
@@ -12,6 +13,7 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
   if (!row) return undefined;
   return {
     id: Number(row.id),
+    ownerUserId: String(row.ownerUserId),
     label: String(row.label ?? ''),
     mode: String(row.mode ?? 'qr') as OnboardingMode,
     status: String(row.status ?? 'pending') as OnboardingStatus,
@@ -36,6 +38,7 @@ function mapRow(row: Record<string, unknown> | undefined): OnboardingSession | u
 
 const COLUMNS = {
   id: accountOnboardingSessions.id,
+  ownerUserId: accountOnboardingSessions.ownerUserId,
   label: accountOnboardingSessions.label,
   mode: accountOnboardingSessions.mode,
   status: accountOnboardingSessions.status,
@@ -77,10 +80,16 @@ export interface OnboardingUpdate {
 export class OnboardingRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
-  async createSession(input: { label?: string; mode: OnboardingMode; phone?: string }): Promise<OnboardingSession> {
+  async createSession(input: {
+    ownerUserId?: string;
+    label?: string;
+    mode: OnboardingMode;
+    phone?: string;
+  }): Promise<OnboardingSession> {
     const rows = await this.db
       .insert(accountOnboardingSessions)
       .values({
+        ownerUserId: ownerOrBootstrap(input.ownerUserId),
         label: input.label ?? '',
         mode: input.mode,
         phone: input.phone ?? null,
@@ -92,9 +101,12 @@ export class OnboardingRepo {
     return mapRow(rows[0])!;
   }
 
-  async getSession(id: number): Promise<OnboardingSession | undefined> {
+  async getSession(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
     const rows = await this.db.select(COLUMNS).from(accountOnboardingSessions)
-      .where(eq(accountOnboardingSessions.id, id)).limit(1);
+      .where(and(
+        eq(accountOnboardingSessions.id, id),
+        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+      )).limit(1);
     return mapRow(rows[0]);
   }
 
@@ -144,17 +156,21 @@ export class OnboardingRepo {
   }
 
   /** Viewer relays an SMS code into a session awaiting one. */
-  async setCode(id: number, code: string): Promise<void> {
+  async setCode(id: number, code: string, ownerUserId?: string): Promise<void> {
     await this.db.update(accountOnboardingSessions)
       .set({ codeInput: code, updatedAt: nowEpochSql })
-      .where(eq(accountOnboardingSessions.id, id)).execute();
+      .where(and(
+        eq(accountOnboardingSessions.id, id),
+        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
+      )).execute();
   }
 
-  async requestSmsResend(id: number): Promise<OnboardingSession | undefined> {
+  async requestSmsResend(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {
     const rows = await this.db.update(accountOnboardingSessions)
       .set({ smsResendRequestedAt: nowEpochSql, updatedAt: nowEpochSql })
       .where(and(
         eq(accountOnboardingSessions.id, id),
+        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
         eq(accountOnboardingSessions.mode, 'sms'),
         eq(accountOnboardingSessions.status, 'awaiting_code'),
       ))
@@ -163,22 +179,28 @@ export class OnboardingRepo {
   }
 
   /** Viewer relays a click/drag action for an interactive Weibo verification challenge. */
-  async setVerificationAction(id: number, actionJson: string): Promise<OnboardingSession | undefined> {
+  async setVerificationAction(
+    id: number,
+    actionJson: string,
+    ownerUserId?: string,
+  ): Promise<OnboardingSession | undefined> {
     const rows = await this.db.update(accountOnboardingSessions)
       .set({ verificationInput: actionJson, updatedAt: nowEpochSql })
       .where(and(
         eq(accountOnboardingSessions.id, id),
+        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
         eq(accountOnboardingSessions.status, 'awaiting_verification'),
       ))
       .returning(COLUMNS);
     return mapRow(rows[0]);
   }
 
-  async cancel(id: number): Promise<void> {
+  async cancel(id: number, ownerUserId?: string): Promise<void> {
     await this.db.update(accountOnboardingSessions)
       .set({ status: 'canceled', updatedAt: nowEpochSql })
       .where(and(
         eq(accountOnboardingSessions.id, id),
+        ownerUserId ? eq(accountOnboardingSessions.ownerUserId, ownerUserId) : undefined,
         inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
       )).execute();
   }

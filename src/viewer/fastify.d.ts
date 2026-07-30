@@ -7,6 +7,13 @@ declare module 'fastify' {
   }
 
   interface FastifyRequest {
+    principal?: {
+      userId: string;
+      username: string;
+      role: 'admin' | 'user';
+      credential: 'session' | 'api-token';
+      sessionTokenHash?: string;
+    };
     apiTokenAudit?: {
       tokenId: number;
       startedAtMs: number;

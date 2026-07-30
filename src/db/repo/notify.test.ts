@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
-import type { RuleInput } from './rules.js';
+import type { RuleInput, RuleWithTarget } from './rules.js';
 
 async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
   const accountId = `acc-${suffix}`;
@@ -168,6 +168,49 @@ describe('notify db repos', () => {
     );
     const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: 301 });
     assert.equal(stored.targetId, ownedTarget.id);
+  });
+
+  test('matcher rule loading drains every page instead of truncating older users', async () => {
+    const original = db.rules.listRules.bind(db.rules);
+    const offsets: number[] = [];
+    const fakeRule = (id: number): RuleWithTarget => ({
+      id,
+      ownerUserId: 'legacy-owner',
+      platform: 'telegram',
+      channelConfigId: 1,
+      targetId: 1,
+      targetChat: 'chat',
+      targetEnabled: 1,
+      name: `rule-${id}`,
+      keywords: ['x'],
+      matchType: 'contains',
+      sourceAccounts: [],
+      sourceGroups: [],
+      sourceSenderUids: [],
+      sourceSenderNames: [],
+      ingestSources: ['realtime'],
+      template: '',
+      pushStrategy: {},
+      enabled: 1,
+      createdBy: 'test',
+      createdAt: id,
+      updatedAt: id,
+      hitCount: 0,
+    });
+    db.rules.listRules = async (filters = {}) => {
+      const offset = filters.offset ?? 0;
+      offsets.push(offset);
+      if (offset === 0) return Array.from({ length: 5000 }, (_, index) => fakeRule(index + 1));
+      if (offset === 5000) return [fakeRule(5001)];
+      return [];
+    };
+    try {
+      const rules = await db.rules.listEnabledRulesForMatcher();
+      assert.equal(rules.length, 5001);
+      assert.deepEqual(offsets, [0, 5000]);
+    } finally {
+      db.rules.listRules = original;
+    }
   });
 
   test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {

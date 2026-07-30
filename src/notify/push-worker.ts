@@ -18,6 +18,7 @@ export function isPermanentDeliveryError(errorCode?: number): boolean {
 }
 
 export async function applyPushDeliveryResult(db: ChatDatabase, input: {
+  ownerUserId?: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -33,6 +34,7 @@ export async function applyPushDeliveryResult(db: ChatDatabase, input: {
   if (input.permanent ?? input.result.permanent ?? isPermanentDeliveryError(input.result.errorCode)) {
     await db.rules.markPushJobDead(input.jobId, input.result.description || input.platform + ' ' + (input.result.errorCode || 'permanent failure'));
     await db.activity.log({
+      ownerUserId: input.ownerUserId,
       kind: 'delivery',
       platform: input.platform,
       channelConfigId: input.channelConfigId,
@@ -45,6 +47,7 @@ export async function applyPushDeliveryResult(db: ChatDatabase, input: {
   const delay = retryDelaySec(input.attempts, input.result.errorCode);
   await db.rules.markPushJobFailed(input.jobId, input.result.description || input.platform + ' send failed', delay);
   await db.activity.log({
+    ownerUserId: input.ownerUserId,
     kind: 'delivery',
     platform: input.platform,
     channelConfigId: input.channelConfigId,

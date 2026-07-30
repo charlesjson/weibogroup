@@ -1,8 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
 import { accountSchema, apiErrorSchema } from './v1-schemas.js';
-import { removeAccountProfileDirectory, UnsafeProfilePathError } from '../services/account-profile.js';
+import {
+  discardStagedAccountProfiles,
+  discardStagedProfileDirectory,
+  restoreStagedProfileDirectory,
+  stageAccountProfileDirectory,
+  type StagedProfileDirectory,
+  UnsafeProfilePathError,
+} from '../../services/account-profile.js';
+import { requirePrincipal } from '../user-auth.js';
 
 const accountIdParam = { type: 'string' as const };
 const groupIdParam = { type: 'string' as const };
@@ -25,6 +35,34 @@ interface DeleteAccountQuery {
   deleteProfile?: '0' | '1';
 }
 
+const ACCOUNT_MUTATION_LEASE_TTL_SECONDS = 300;
+
+function isStrictChild(root: string, target: string): boolean {
+  const relation = relative(root, target);
+  return relation !== '' && relation !== '..' && !relation.startsWith(`..${sep}`) && !isAbsolute(relation);
+}
+
+async function profilePathError(
+  context: ViewerContext,
+  profileDir: string,
+  accountId: string,
+): Promise<{ code: string; error: string } | undefined> {
+  const root = resolve(context.config.profilesRootDir);
+  const target = resolve(profileDir);
+  if (!isStrictChild(root, target)) {
+    return { code: 'PROFILE_PATH_OUTSIDE_ROOT', error: 'profileDir must be a child of profilesRootDir' };
+  }
+  const allAccounts = await context.db.accounts.listAccounts({ state: 'all' });
+  for (const account of allAccounts) {
+    if (account.accountId === accountId) continue;
+    const other = resolve(account.profileDir);
+    if (target === other || isStrictChild(target, other) || isStrictChild(other, target)) {
+      return { code: 'PROFILE_PATH_CONFLICT', error: 'profileDir overlaps another Weibo account profile' };
+    }
+  }
+  return undefined;
+}
+
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
   app.get<{ Querystring: { state?: 'active' | 'archived' | 'all' } }>('/api/admin/accounts', {
     schema: {
@@ -41,7 +79,10 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request) => ({
-    accounts: (await context.db.accounts.listAccounts({ state: request.query.state ?? 'all' })).map((account) => ({
+    accounts: (await context.db.accounts.listAccounts({
+      state: request.query.state ?? 'all',
+      ownerUserId: requirePrincipal(request).userId,
+    })).map((account) => ({
       ...account,
       enabled: account.enabled !== 0,
     })),
@@ -61,20 +102,73 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     },
   }, async (request, reply) => {
     const { accountId, profileDir, label, enabled } = request.body;
+    const ownerUserId = requirePrincipal(request).userId;
     const existing = await context.db.accounts.getAccount(accountId);
-    if (existing?.archivedAt != null) {
+    if (existing?.ownerUserId === ownerUserId && existing.archivedAt != null) {
       return reply.code(409).send({
         code: 'ACCOUNT_ARCHIVED',
         error: 'Restore the archived account instead of creating another account with the same ID',
       });
     }
-    await context.db.accounts.upsertAccount({
-      accountId,
-      label: label || accountId,
-      profileDir,
-      enabled: enabled !== false,
-    });
-    return { ok: true, account: await context.db.accounts.getAccount(accountId) };
+    if (existing) {
+      return reply.code(409).send({
+        code: 'ACCOUNT_ALREADY_OWNED',
+        error: 'This Weibo account already belongs to another user',
+      });
+    }
+
+    // Onboarding swaps the browser profile under a lease keyed by the eventual
+    // Weibo UID. Manual creation must use the same key so the two paths cannot
+    // install or claim one UID concurrently.
+    const createLeaseOwner = `viewer-create:${randomUUID()}`;
+    if (!await context.db.accounts.acquireAccountLease(
+      accountId, createLeaseOwner, ACCOUNT_MUTATION_LEASE_TTL_SECONDS,
+    )) {
+      return reply.code(409).send({
+        code: 'ACCOUNT_BUSY',
+        error: 'This Weibo account is currently being added by another operation',
+      });
+    }
+    try {
+      // Re-check after acquiring the lease: another creator may have committed
+      // between the optimistic read above and our lease acquisition.
+      const claimed = await context.db.accounts.getAccount(accountId);
+      if (claimed?.ownerUserId === ownerUserId && claimed.archivedAt != null) {
+        return reply.code(409).send({
+          code: 'ACCOUNT_ARCHIVED',
+          error: 'Restore the archived account instead of creating another account with the same ID',
+        });
+      }
+      if (claimed) {
+        return reply.code(409).send({
+          code: 'ACCOUNT_ALREADY_OWNED',
+          error: 'This Weibo account already belongs to another user',
+        });
+      }
+
+      const pathError = await profilePathError(context, profileDir, accountId);
+      if (pathError) return reply.code(409).send(pathError);
+      // A committed purge can leave only its hidden tombstone if the viewer
+      // crashes before cleanup. Since this creator now owns the UID lease and
+      // no account row exists, remove that old owner's profile before claim.
+      await discardStagedAccountProfiles(profileDir, context.config.profilesRootDir);
+      const saved = await context.db.accounts.upsertAccount({
+        accountId,
+        ownerUserId,
+        label: label || accountId,
+        profileDir,
+        enabled: enabled !== false,
+      });
+      if (!saved) {
+        return reply.code(409).send({
+          code: 'ACCOUNT_ALREADY_OWNED',
+          error: 'This Weibo account already belongs to another user',
+        });
+      }
+      return { ok: true, account: await context.db.accounts.getAccount(accountId, ownerUserId) };
+    } finally {
+      await context.db.accounts.releaseAccountLease(accountId, createLeaseOwner).catch(() => undefined);
+    }
   });
 
   app.patch<{ Params: AccountParams; Body: UpdateAccountBody }>('/api/admin/accounts/:accountId', {
@@ -94,18 +188,23 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     },
   }, async (request, reply) => {
     const { accountId } = request.params;
-    const existing = await context.db.accounts.getAccount(accountId);
+    const ownerUserId = requirePrincipal(request).userId;
+    const existing = await context.db.accounts.getAccount(accountId, ownerUserId);
     if (!existing) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
     if (existing.archivedAt != null) {
       return reply.code(409).send({ code: 'ACCOUNT_ARCHIVED', error: 'Restore the account before editing it' });
     }
     const body = request.body;
+    if (body.profileDir !== undefined) {
+      const pathError = await profilePathError(context, body.profileDir, accountId);
+      if (pathError) return reply.code(409).send(pathError);
+    }
     await context.db.accounts.updateAccount(accountId, {
       label: body.label,
       profileDir: body.profileDir,
       enabled: body.enabled,
-    });
-    return { ok: true, account: await context.db.accounts.getAccount(accountId) };
+    }, ownerUserId);
+    return { ok: true, account: await context.db.accounts.getAccount(accountId, ownerUserId) };
   });
 
   app.post<{ Params: AccountParams }>('/api/admin/accounts/:accountId/archive', {
@@ -121,7 +220,9 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request, reply) => {
-    const account = await context.db.accounts.archiveAccount(request.params.accountId);
+    const account = await context.db.accounts.archiveAccount(
+      request.params.accountId, requirePrincipal(request).userId,
+    );
     if (!account) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
     rootLogger.info({ accountId: request.params.accountId }, 'account archived');
     return { ok: true };
@@ -140,7 +241,9 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
     },
   }, async (request, reply) => {
-    const account = await context.db.accounts.restoreAccount(request.params.accountId);
+    const account = await context.db.accounts.restoreAccount(
+      request.params.accountId, requirePrincipal(request).userId,
+    );
     if (!account) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Archived account not found' });
     rootLogger.info({ accountId: request.params.accountId }, 'account restored');
     return { ok: true };
@@ -176,7 +279,8 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     },
   }, async (request, reply) => {
     const { accountId } = request.params;
-    const account = await context.db.accounts.getAccount(accountId);
+    const ownerUserId = requirePrincipal(request).userId;
+    const account = await context.db.accounts.getAccount(accountId, ownerUserId);
     if (!account) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
     if (account.archivedAt == null) {
       return reply.code(409).send({ code: 'ACCOUNT_NOT_ARCHIVED', error: 'Archive the account before permanent deletion' });
@@ -193,24 +297,52 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       });
     }
 
-    let profileRemoved = false;
-    if ((request.query.deleteProfile ?? '1') === '1') {
-      try {
-        profileRemoved = await removeAccountProfileDirectory(String(account.profileDir), context.config.profilesRootDir);
-      } catch (error) {
-        if (error instanceof UnsafeProfilePathError) {
-          return reply.code(409).send({
-            code: 'PROFILE_PATH_OUTSIDE_ROOT',
-            error: 'The profile path is outside profilesRootDir; retry with deleteProfile=0 after cleaning it manually',
-          });
-        }
-        throw error;
-      }
+    const purgeLeaseOwner = `viewer-purge:${randomUUID()}`;
+    if (!await context.db.accounts.acquireAccountLease(
+      workerKey, purgeLeaseOwner, ACCOUNT_MUTATION_LEASE_TTL_SECONDS,
+    )) {
+      return reply.code(409).send({
+        code: 'ACCOUNT_STILL_RUNNING',
+        error: 'The account became active; retry after its lease expires',
+      });
     }
-    const result = await context.db.accounts.purgeAccount(accountId);
-    if (!result) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
-    rootLogger.info({ accountId, profileRemoved, deleted: result.deleted }, 'account permanently deleted');
-    return { ok: true, profileRemoved, result };
+
+    let stagedProfile: StagedProfileDirectory | undefined;
+    let purgeCommitted = false;
+    try {
+      const result = await context.db.accounts.purgeAccount(accountId, ownerUserId, async (claimed) => {
+        if ((request.query.deleteProfile ?? '1') === '1') {
+          stagedProfile = await stageAccountProfileDirectory(
+            String(claimed.profileDir), context.config.profilesRootDir,
+          );
+        }
+      });
+      if (!result) return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
+      purgeCommitted = true;
+      if (stagedProfile) {
+        await discardStagedProfileDirectory(stagedProfile).catch((error: unknown) => {
+          rootLogger.warn({ accountId, err: error instanceof Error ? error.message : String(error) }, 'staged profile cleanup failed');
+        });
+      }
+      const profileRemoved = Boolean(stagedProfile);
+      rootLogger.info({ accountId, profileRemoved, deleted: result.deleted }, 'account permanently deleted');
+      return { ok: true, profileRemoved, result };
+    } catch (error) {
+      if (error instanceof UnsafeProfilePathError) {
+        return reply.code(409).send({
+          code: 'PROFILE_PATH_OUTSIDE_ROOT',
+          error: 'The profile path is outside profilesRootDir; retry with deleteProfile=0 after cleaning it manually',
+        });
+      }
+      throw error;
+    } finally {
+      if (stagedProfile && !purgeCommitted) {
+        await restoreStagedProfileDirectory(stagedProfile).catch((error: unknown) => {
+          rootLogger.error({ accountId, err: error instanceof Error ? error.message : String(error) }, 'staged profile restore failed');
+        });
+      }
+      await context.db.accounts.releaseAccountLease(workerKey, purgeLeaseOwner).catch(() => undefined);
+    }
   });
 
   app.patch<{
@@ -224,11 +356,15 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       },
       body: { type: 'object', required: ['tracked'], properties: { tracked: { type: 'boolean' } } },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const { accountId, groupId } = request.params;
+    const ownerUserId = requirePrincipal(request).userId;
     await context.db.groups.setGroupTracked(
-      accountId, groupId, request.body.tracked,
+      accountId, groupId, request.body.tracked, ownerUserId,
     );
+    if (!await context.db.groups.getGroup(accountId, groupId, ownerUserId)) {
+      return reply.code(404).send({ code: 'GROUP_NOT_FOUND', error: 'Group not found' });
+    }
     return { ok: true };
   });
 
@@ -246,10 +382,14 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
         },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const { accountId } = request.params;
     const { groupIds } = request.body;
-    await context.db.groups.setGroupOrder(accountId, groupIds);
+    const ownerUserId = requirePrincipal(request).userId;
+    if (!await context.db.accounts.getAccount(accountId, ownerUserId)) {
+      return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
+    }
+    await context.db.groups.setGroupOrder(accountId, groupIds, ownerUserId);
     return { ok: true };
   });
 

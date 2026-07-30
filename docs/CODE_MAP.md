@@ -59,6 +59,10 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
 | `src/api-token.ts` | AI API Token 的格式、生成、哈希、前缀、scope/status 解析及状态计算。 |
+| `src/auth/password.ts` | Application User 用户名 normalize/校验、异步 scrypt 密码 hash/校验和 constant-time setup secret 比较。 |
+| `src/auth/password.test.ts` | 用户名规则、随机 salt、密码验证和长度边界。 |
+| `src/auth/session.ts` | 生成随机 opaque browser session Token、SHA-256 存储 hash、Cookie 读取/序列化和过期 Cookie。 |
+| `src/auth/session.test.ts` | session Token/hash 稳定性、Cookie 属性、过期和非法 Cookie 解析。 |
 | `src/time.ts` | IANA 时区下的日期/时间格式化和日边界计算，是 REST 日期过滤与通知时间显示的共同基础。 |
 | `src/time.test.ts` | 日期、闰日、HH:mm/HH:mm:ss、时区日边界和非法输入测试。 |
 | `src/types.ts` | 后端与前端共享的无依赖 wire types：实时事件、消息、账户、群、任务、用户和统计响应。 |
@@ -71,10 +75,11 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `src/db/index.ts` | `ChatDatabase` 数据层组合根；创建 pg Pool/Drizzle、串行执行迁移、装配各 repo、提供事务和健康检查。 |
-| `src/db/schema.ts` | PostgreSQL 全部 Drizzle 表、约束和索引定义；数据库结构的代码真相。 |
+| `src/db/schema.ts` | PostgreSQL 全部 Drizzle 表、约束和索引定义；包含 Application User/Session 以及资源 `owner_user_id`，是数据库结构的代码真相。 |
 | `src/db/types.ts` | 数据库存储记录、查询参数、分页 cursor、任务记录及公共 select 字段类型。 |
 | `src/db/utils.ts` | 消息查询公共 SQL：搜索词解析、LIKE 转义、超长 message ID 排序、批量 hydrate 消息与附件。 |
 | `src/db/shared.ts` | 数据库当前 epoch 的共享 SQL 表达式。 |
+| `src/db/ownership.ts` | `legacy-owner` 引导 owner 常量与后台/历史兼容写入 helper；用户请求必须显式传 owner，数据库 owner 列本身无默认值。 |
 | `src/db/time-bucket.ts` | daily/weekly/monthly 的 PostgreSQL 时区分桶表达式。 |
 | `src/db/testing.ts` | 为测试创建隔离 PostgreSQL schema、运行迁移并返回临时 `ChatDatabase`。 |
 | `src/db.test.ts` | 数据层主回归集：账户/群/消息、排序、分页、搜索、历史任务、session gap 和 fencing 等。 |
@@ -92,6 +97,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/users.ts` | 抓取用户资料、按 UID 批量读取、账户/群成员作用域列表与计数、成员关系和待抓取 UID。 |
 | `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
 | `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
+| `src/db/repo/auth.ts` | Application User 首次管理员激活、后续注册、登录查找、Session 创建/解析/撤销；用行锁保证并发首注册只有一个 admin。 |
 | `src/db/repo/onboarding.ts` | QR/SMS 登录 onboarding session 的创建、领取、code/resend/人工验证 relay、取消与过期。 |
 | `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
 | `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
@@ -109,6 +115,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 重点 |
 |---|---|
 | `src/db/repo/api-tokens.test.ts` | Token 聚合指标、审计过滤/分页和级联删除。 |
+| `src/db/repo/auth.test.ts` | 首位用户成为 admin、接管 `legacy-owner` 数据、注册开关、重名、Session 过期与撤销。 |
 | `src/db/repo/commands.test.ts` | FIFO、活跃命令去重、stale pending/running 过期。 |
 | `src/db/repo/heartbeats.test.ts` | session 状态、heartbeat、realtime 时间和外部请求计数。 |
 | `src/db/repo/notify.test.ts` | Discord/target/rule/whitelist/push job/activity repo 的集成行为。 |
@@ -147,7 +154,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/services/collector-service.ts` | collector composition root：加载账户、supervisor、浏览器/session、公平 acquisition tick、独立 watchdog、一次性模式和优雅退出。 |
+| `src/services/collector-service.ts` | collector composition root：加载账户、supervisor、浏览器/session、公平 acquisition tick、独立 watchdog、一次性模式和优雅退出；持有账户 lease 后恢复中断 purge 留下的 Profile tombstone。 |
+| `src/services/account-profile.ts` | 账户 Profile 路径安全、永久删除 tombstone 的 stage/restore/discard，以及进程崩溃后的旧 owner 清理/回滚恢复。 |
+| `src/services/account-profile.test.ts` | Profile root 越界防护、tombstone 原子切换、精确回滚与 crash-recovery 清理。 |
 | `src/services/collector-service.test.ts` | `--once`、fair scheduling、needs-login、取消优先、主机 suspend 和 watchdog 隔离。 |
 | `src/services/collector/types.ts` | collector 内部的运行账户和已解析群类型。 |
 | `src/services/collector/supervisor.ts` | 动态增删账户 worker，保证每个启用账户最多一个 runtime。 |
@@ -165,7 +174,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `commands.ts` | 执行 viewer 发来的 sync-latest/fetch-older/repair-fids command quantum。 |
 | `fid-queue.ts` | 缺失附件 fid 元数据的有界去重队列与 deadline drain。 |
 | `realtime-worker.ts` | 启动单账户 realtime listener，将认证/网络结果反馈给 governor。 |
-| `onboarding.ts` | 驱动 QR/SMS 登录 session、安全交换 profile 目录并创建正式账户。 |
+| `onboarding.ts` | 驱动 QR/SMS 登录 session；对新/旧 UID 都先取 account lease、锁内重查 owner，清理已提交 purge 的旧 tombstone，再交换 profile 目录并创建正式账户。 |
 
 对应测试：
 
@@ -226,7 +235,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight。 |
+| `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight；matcher repo 会分页读完全部 enabled rules，不在 5000 条截断。 |
 | `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight 和 reconciliation 周期。 |
 | `src/services/telegram-worker-service.ts` | Telegram polling、命令路由、绑定、权限和 Telegram push job 消费。 |
 | `src/services/telegram-worker-service.test.ts` | shutdown 时对 stalled promise 的有界等待。 |
@@ -259,26 +268,26 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/services/viewer-service.ts` | 创建 Fastify、数据库、semantic worker、asset cache、Swagger、静态资源和 WebSocket；提供 `/api/admin/login`、安装共享 admin session auth，并负责优雅关闭。 |
+| `src/services/viewer-service.ts` | 创建 Fastify、数据库、semantic worker、owner-aware asset cache、Swagger、静态资源和 WebSocket；安装统一用户认证并负责优雅关闭。 |
 | `src/viewer/context.ts` | route/service 共享的 ViewerContext。 |
-| `src/viewer/fastify.d.ts` | 扩展 Fastify request/route config，承载 API Token audit 和自定义 scope。 |
-| `src/viewer/api-token-auth.ts` | 对 `/api/v1/*` 无条件执行 Bearer API Token 校验、read/write scope 判断和每请求审计。 |
-| `src/viewer/session-auth.ts` | `wg_admin` 签名 session 的创建、Cookie 序列化、过期/签名校验和 constant-time secret 比较。 |
-| `src/viewer/ui-session-auth.ts` | 对 `/api/ui/*` 与 `/ws` 强制校验签名 HttpOnly browser session。 |
-| `src/viewer/session-auth.test.ts` | session round-trip、过期、篡改、Cookie 属性和 secret 比较回归。 |
-| `src/viewer/auth-boundaries.test.ts` | 外部 AI Token、浏览器 session、WS、旧 namespace 移除及 OpenAPI 隔离的跨边界契约测试。 |
+| `src/viewer/fastify.d.ts` | 扩展 Fastify request/route config，承载统一 user principal、API Token audit 和自定义 scope。 |
+| `src/viewer/user-auth.ts` | 对 `/api/ui/*`、`/api/admin/*`、`/ws`、me/logout 解析 `wg_session`，建立带 userId/role 的 session principal。 |
+| `src/viewer/api-token-auth.ts` | 对 `/api/v1/*` 无条件执行 Bearer API Token 校验，建立 Token owner principal，执行 read/write scope 判断和每请求审计。 |
+| `src/viewer/auth-boundaries.test.ts` | 外部 AI Token、注册用户 Session、UI/admin/WS、旧 namespace 移除及 OpenAPI 隔离的跨边界契约测试。 |
+| `src/viewer/tenant-isolation.test.ts` | 两用户集成回归：Token、账户/消息/用户、history/onboarding、通知数字 ID、rule sourceAccounts、matcher 与 WebSocket IDOR 隔离。 |
 | `src/viewer/openapi.ts` | AI 专用 OpenAPI：只显示有 tag 且未 hide 的 v1 route，补 security、错误响应、参数/响应示例。 |
-| `src/viewer/ws/realtime.ts` | Redis subscriber + DB polling reconcile，管理 WS clients 并广播群/任务/账户状态。 |
+| `src/viewer/ws/realtime.ts` | Redis subscriber + DB polling reconcile，管理带 owner/session hash 的 WS clients；每次私有事件投递前批量复验 Session，关闭已退出/过期连接，并只投递给账户 owner。 |
 
 ### 9.2 Route 模块 `src/viewer/routes/`
 
 | 文件 | 作用 |
 |---|---|
-| `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、浏览器 session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
+| `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、统一用户 Session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
+| `auth.ts` | `/api/auth/status|register|login|me|logout`；首注册用 setup secret 激活 admin，后续注册受开关控制，并签发/撤销 opaque Session。 |
 | `v1.ts` | 以 `external`/`browser` 边界模式注册查询 REST：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；`/api/v1` 仅含 17 个 AI 只读操作，`/api/ui` 额外挂载 Viewer 消息发送。 |
 | `v1-schemas.ts` | v1/OpenAPI 共享的严格 JSON response/key/error schema。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
-| `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序。 |
+| `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序；创建与 onboarding 共用 UID lease，删除使用 owner row lock + 可恢复 Profile tombstone。 |
 | `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除。 |
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
@@ -287,7 +296,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
 | `static.ts` | SPA fallback、admin 路由映射、静态文件路径穿越防护和 HTML cache control。 |
-| `api.test.ts` | route/OpenAPI 主契约测试：17 个 AI tools、鉴权、分页、搜索、batch、错误封装、管理 API 和 onboarding。 |
+| `api.test.ts` | route/OpenAPI 主契约测试：17 个 AI tools、鉴权、分页、搜索、batch、错误封装、管理 API、onboarding 及手工账户创建/UID lease/tombstone recovery。 |
+| `auth.test.ts` | 首位 admin setup、后续注册开关、重名 409、登录/me/logout、密码错误、Session 过期与 Cookie 契约。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
 
 ### 9.3 Viewer 服务辅助
@@ -296,8 +306,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `src/viewer/services/common.ts` | 日期范围严格解析、active 群判断，并重导出通用解析/compact helper。 |
 | `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
-| `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存和过期清理。 |
-| `src/viewer/services/account-profile.ts` | 永久删账户时只允许删除 profile root 的安全子目录。 |
+| `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
@@ -307,7 +316,10 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/services/verification-action.ts` | 解析 onboarding 人工验证的 click/drag 坐标动作，拒绝隐式数值转换。 |
 | `src/services/wordcloud.ts` | 对有界消息样本分词、停用词过滤、计数和 truncation metadata。 |
 
-对应测试：`account-profile.test.ts`、`export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、`weibo/client.test.ts` 分别验证文件边界、导出安全、搜索展示、代理 SSRF/大小限制和 viewer→collector command 行为。
+对应测试：共享的 `src/services/account-profile.test.ts`，以及本目录的
+`export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、
+`weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
+代理 SSRF/大小限制和 viewer→collector command 行为。
 
 ## 10. LLM/MCP 适配层 `src/mcp/`
 
@@ -371,8 +383,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `frontend/index.html` | 普通消息查看器 Vite HTML 入口。 |
 | `frontend/admin.html` | 管理后台 Vite HTML 入口。 |
-| `frontend/src/main.ts` | 挂载 `ViewerApp`、i18n 和全局 viewer 样式。 |
-| `frontend/src/admin.ts` | 挂载 `AdminApp`、i18n 和管理样式。 |
+| `frontend/src/main.ts` | 挂载包含共享 AuthGate 的 `ViewerRoot`、i18n 和全局 viewer 样式。 |
+| `frontend/src/admin.ts` | 挂载包含共享 AuthGate 的 `AdminRoot`、i18n 和管理样式。 |
 | `frontend/src/types.ts` | 重导出后端共享 wire types，并补前端 search/scroll 类型。 |
 | `frontend/src/env.d.ts` | Vue/Vite 模块类型声明。 |
 | `frontend/src/style.css` | viewer 全局布局、主题和响应式样式。 |
@@ -381,15 +393,16 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `frontend/src/i18n/locales/zh-CN.ts` | 简体中文全部 UI 文案。 |
 | `frontend/src/i18n/locales/en.ts` | 英文全部 UI 文案；新增 key 必须与中文同步。 |
 | `frontend/src/components/LocaleSwitcher.vue` | 中英文切换控件。 |
+| `frontend/src/auth/AuthGate.vue` | Viewer/Admin 共用的认证门：首次 admin setup、登录、开放注册、Session 恢复、401 返回登录及退出。 |
 
 ### 13.2 HTTP API clients `frontend/src/api/`
 
 | 文件 | 作用 |
 |---|---|
+| `auth.ts` | 注册状态、注册、登录、当前用户和退出调用；只使用 same-origin HttpOnly Cookie，不保存密码/Session Token。 |
 | `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
 | `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
 | `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
-| `session.ts` | 将一次性 `ADMIN_TOKEN` 交换为服务端签名 HttpOnly browser session；不持久化原始 secret。 |
 | `admin.ts` | 管理分析、旧关键词提醒兼容接口和 onboarding。 |
 | `apiTokens.ts` | API Token 管理和审计类型/调用。 |
 | `semanticSearch.ts` | 语义索引状态、run/reindex。 |
@@ -399,12 +412,13 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
+| `frontend/src/auth/useAuthSession.ts` | Viewer/Admin 共享的 module-level Session 状态；恢复 me、登录、注册、退出和 401 失效处理。 |
 | `useAccounts.ts` | 加载账户并应用 WebSocket account-status。 |
 | `useGroups.ts` | 群加载、tracked toggle 和拖动排序持久化。 |
 | `useMessages.ts` | 消息分页、context/window、历史 job 联动、切组 generation 防竞态。 |
 | `useSearch.ts` | 搜索请求、结果状态和 debounce/cancel。 |
 | `useComposer.ts` | 发送消息、长度限制、错误/倒计时状态。 |
-| `useWebSocket.ts` | 对受 `wg_admin` session 保护的 `/ws` 建连、重连和实时事件分发。 |
+| `useWebSocket.ts` | 对受 `wg_session` 保护的 `/ws` 建连、重连和 owner-filtered 实时事件分发。 |
 | `useUrlState.ts` | URL 中的 account/group/message 深链读写。 |
 | `useLightbox.ts` | 全局媒体 lightbox 状态。 |
 
@@ -412,7 +426,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `ViewerApp.vue` | viewer 顶层状态机；匿名读取收到 401 时显示 ADMIN_TOKEN 登录门，成功后只依赖 HttpOnly session；同时组合账户、群、消息、搜索、发送、WS、URL 和右键菜单。 |
+| `ViewerRoot.vue` | 在 Viewer 外层挂载共享 `AuthGate`，只向已登录用户渲染 `ViewerApp`。 |
+| `ViewerApp.vue` | viewer 顶层业务状态机；组合当前 owner 的账户、群、消息、搜索、发送、WS、URL 和右键菜单。 |
 | `AccountRail.vue` | 左侧账户选择栏和在线/头像展示。 |
 | `GroupColumn.vue` | 群列表、tracked/active 状态和选择。 |
 | `TopBar.vue` | 当前群标题、搜索、语言等顶部操作。 |
@@ -428,7 +443,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `AdminApp.vue` | 管理后台路由/tab 和全局数据编排：账户、用户、统计、任务、通知、Token 等。 |
+| `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`。 |
+| `AdminApp.vue` | 当前用户的管理后台路由/tab 和数据编排：账户、用户、统计、任务、通知、Token 等。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
 | `AccountGroupList.vue` | 账户下群列表、资料同步和成员面板入口。 |
 | `AddAccountModal.vue` | QR/SMS onboarding UI、轮询、验证码和人工验证交互。 |
@@ -536,6 +552,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `0029_api_token_audit.sql` | Token 聚合使用指标和请求审计日志。 |
 | `0030_semantic_search.sql` | pgvector、message embedding 表和 revision。 |
 | `0031_drop_unused_message_search.sql` | 删除不服务实际查询形状的旧 B-tree。 |
+| `0032_registered_users.sql` | 新增 Application User 与可撤销 Session，创建 pending `legacy-owner`，用临时 default 一次性回填历史资源后立即删除 default，并加入 owner 外键与索引。 |
 | `bootstrap_telegram.sql` | 早期 Telegram/关键词环境的手工 bootstrap，主要用于历史兼容，不是新部署首选。 |
 | `meta/_journal.json` | Drizzle 迁移顺序真相。 |
 | `meta/0000_snapshot.json`、`0001_snapshot.json`、`0002_snapshot.json` | 早期 Drizzle schema snapshots；后续迁移以手写 SQL 为主。 |
@@ -546,6 +563,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `README.md` | 用户/开发者主说明、架构、配置、部署、REST 和 MCP。 |
+| `CONTEXT.md` | 本次多用户改造的领域词汇与不变量：Application User、Browser Session、Weibo Account、Notification Channel/Target/Rule 和 Bootstrap Administrator。 |
+| `docs/adr/0001-registered-users-and-resource-ownership.md` | 记录统一注册用户认证、直接 owner 归属、首位 admin 与历史数据接管的架构决策。 |
 | `task.md` | 按时间追加的工作计划、设计决策和验证结果；很长，只按相关标题搜索。 |
 | `CHANGELOG.md` | 已完成变更的用户可见记录。 |
 | `CLAUDE.md` | 本仓库 agent 工作约定。 |

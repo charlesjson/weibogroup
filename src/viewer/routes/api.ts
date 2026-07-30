@@ -11,7 +11,8 @@ import { registerNotifyRoutes } from './notify.js';
 import { registerQueryRoutes } from './v1.js';
 import { registerApiTokenRoutes } from './api-tokens.js';
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
-import { registerUiSessionAuthHook } from '../ui-session-auth.js';
+import { registerUserSessionAuthHook } from '../user-auth.js';
+import { registerAuthRoutes } from './auth.js';
 import { registerSemanticSearchRoutes } from './semantic-search.js';
 import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -44,8 +45,9 @@ export async function registerApiRoutes(
     }
     return reply.send(error);
   });
+  registerUserSessionAuthHook(app, context.db);
   registerApiTokenAuthHook(app, { db: context.db });
-  registerUiSessionAuthHook(app, context.config);
+  registerAuthRoutes(app, context);
   registerApiTokenRoutes(app, context);
   registerSemanticSearchRoutes(app, context);
   registerCrawlerStatusRoutes(app, context);

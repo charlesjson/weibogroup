@@ -5,7 +5,7 @@ import { parseAlertEventPayload } from './alert-payload.js';
 import { buildRuleMatch, evaluatePushStrategy } from './rules.js';
 
 /** Capability the per-event orchestration actually needs from the database. */
-export type MatchEventDb = Pick<ChatDatabase, 'rules' | 'alerts'>;
+export type MatchEventDb = Pick<ChatDatabase, 'rules' | 'alerts' | 'accounts'>;
 
 export interface AlertEventRow {
   id: number;
@@ -41,8 +41,15 @@ export async function processAlertEvent(
     await db.alerts.markAlertEventDead(event.id, 'invalid alert payload');
     return { outcome: 'dead', hitCount: 0, pushJobCount: 0, suppressed: [] };
   }
+  const account = await db.accounts.getAccount(event.accountId);
+  if (!account || typeof account.ownerUserId !== 'string') {
+    await db.alerts.markAlertEventDead(event.id, 'alert account owner is missing');
+    return { outcome: 'dead', hitCount: 0, pushJobCount: 0, suppressed: [] };
+  }
+  const ownerRules = rules.filter((rule) => rule.ownerUserId === account.ownerUserId);
 
   const jobs: Array<{
+    ownerUserId?: string;
     alertEventId: number;
     platform: string;
     channelConfigId: number;
@@ -55,7 +62,7 @@ export async function processAlertEvent(
   const suppressed: Array<{ ruleId: number; reason: string }> = [];
   let hitCount = 0;
 
-  for (const rule of rules) {
+  for (const rule of ownerRules) {
     const match = buildRuleMatch(rule, event, payload);
     if (!match) continue;
     const keywordsForHits = match.matchedKeywords.length > 0 ? match.matchedKeywords : [''];
@@ -85,6 +92,7 @@ export async function processAlertEvent(
     });
     if (decision.allowed) {
       jobs.push({
+        ownerUserId: rule.ownerUserId,
         alertEventId: event.id,
         platform: match.platform,
         channelConfigId: match.channelConfigId,

@@ -51,6 +51,7 @@ export interface WordEntry {
 }
 
 export interface WordCloudQuery {
+  ownerUserId?: string;
   accountId?: string;
   groupId?: string;
   /** Epoch seconds for range start (inclusive). */
@@ -85,6 +86,7 @@ export async function buildWordCloudResult(
   // Frequency counting is order-independent, so sample the most recent messages within the
   // range. This bounds memory/segmentation work regardless of how busy the group is.
   const probedRows = await db.messages.sampleMessages({
+    ownerUserId: opts.ownerUserId,
     accountId: opts.accountId,
     groupId: opts.groupId,
     from: opts.fromTs,

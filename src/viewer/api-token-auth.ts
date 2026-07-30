@@ -21,7 +21,7 @@ function requestIdentifier(request: { params: unknown; query: unknown }, key: 'a
   for (const source of [request.params, request.query]) {
     if (!isRecord(source)) continue;
     const value = source[key];
-    if (typeof value === 'string' && value) return value;
+    if (typeof value === 'string' && value && !/[\u0000-\u001f\u007f]/.test(value)) return value;
   }
   return undefined;
 }
@@ -66,6 +66,9 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
     if (token.status === 'expired') {
       return reply.code(401).send(authError('API_TOKEN_EXPIRED', 'The API token has expired'));
     }
+    if (!token.ownerUsername || !token.ownerRole) {
+      return reply.code(401).send(authError('INVALID_API_TOKEN', 'The API token owner is invalid'));
+    }
 
     const scope = requiredScope(request.method, request.routeOptions.config.apiTokenScope);
     if (!token.scopes.includes(scope)) {
@@ -73,6 +76,12 @@ export function registerApiTokenAuthHook(app: FastifyInstance, options: ApiToken
         'API_TOKEN_SCOPE_REQUIRED', `The API token requires the ${scope} scope`,
       ));
     }
+    request.principal = {
+      userId: token.ownerUserId,
+      username: token.ownerUsername,
+      role: token.ownerRole,
+      credential: 'api-token',
+    };
   });
 
   app.addHook('onSend', async (request, reply, payload) => {

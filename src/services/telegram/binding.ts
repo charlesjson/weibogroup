@@ -18,6 +18,7 @@ export interface TelegramBindingActor {
 export interface TelegramBindingInput {
   db: ChatDatabase;
   botId: number;
+  ownerUserId?: string;
   rawCode: string;
   chat?: TelegramBindingChat;
   actor?: TelegramBindingActor;
@@ -52,8 +53,12 @@ export async function bindTelegramChat(input: TelegramBindingInput): Promise<Tel
   const actorId = input.actor?.id != null ? String(input.actor.id) : '';
   const userId = chatType === 'channel' ? '' : actorId;
   const userName = input.actor?.username || '';
+  const bot = await input.db.telegram.getTelegramBotById(input.botId, input.ownerUserId);
+  if (!bot) return { ok: false, reason: 'invalid' };
+  const ownerUserId = bot.ownerUserId;
 
   await input.db.targets.upsertTarget({
+    ownerUserId,
     platform: 'telegram',
     channelConfigId: input.botId,
     chatId,
@@ -64,6 +69,7 @@ export async function bindTelegramChat(input: TelegramBindingInput): Promise<Tel
   });
 
   const result = await redeemAuthCode(input.db, {
+    ownerUserId,
     code,
     platform: 'telegram',
     channelConfigId: input.botId,
@@ -78,6 +84,7 @@ export async function bindTelegramChat(input: TelegramBindingInput): Promise<Tel
 
   if (chatType === 'group' && userId) {
     await input.db.whitelist.upsertGrant({
+      ownerUserId,
       platform: 'telegram',
       channelConfigId: input.botId,
       chatId,

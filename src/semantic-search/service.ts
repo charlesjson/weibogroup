@@ -270,8 +270,8 @@ export class SemanticSearchService {
     }
   }
 
-  async status(): Promise<SemanticSearchStatus> {
-    const stats = await this.db.messageEmbeddings.stats(this.config.model);
+  async status(ownerUserId?: string): Promise<SemanticSearchStatus> {
+    const stats = await this.db.messageEmbeddings.stats(this.config.model, ownerUserId);
     return {
       enabled: this.config.enabled,
       model: this.config.model,
@@ -409,6 +409,7 @@ export class SemanticSearchService {
     try {
       [semanticCandidates, lexicalCandidates] = await Promise.all([
         this.db.messageEmbeddings.searchCandidates({
+          ownerUserId: query.ownerUserId,
           accountId: query.accountId,
           groupId: query.groupId,
           senderUid: query.senderUid,
@@ -451,7 +452,7 @@ export class SemanticSearchService {
       }) > 0)
       : ranked;
     const pageCandidates = afterCursor.slice(0, query.limit);
-    const messages = await this.db.messages.getMessagesByKeys(pageCandidates);
+    const messages = await this.db.messages.getMessagesByKeys(pageCandidates, query.ownerUserId);
     const scoreByKey = new Map(pageCandidates.map((candidate) => [candidateKey(candidate), candidate]));
     const pageRows = messages.map((row) => {
       const score = scoreByKey.get(candidateKey({

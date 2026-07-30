@@ -53,6 +53,7 @@ export async function deliverPushJob(
   log?: Logger,
 ): Promise<void> {
   const base = {
+    ownerUserId: job.ownerUserId,
     platform: adapter.platform,
     channelConfigId: job.channelConfigId,
     chatId: job.targetChat,

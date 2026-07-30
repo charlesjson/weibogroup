@@ -3,6 +3,8 @@ import { userProfiles } from './schema.js';
 
 export interface StoredAccount {
   accountId: string;
+  /** Application user that owns the account. Omit only for legacy/background fixtures. */
+  ownerUserId?: string;
   configId?: string;
   label?: string;
   profileDir: string;
@@ -33,6 +35,7 @@ export type OnboardingStatus =
 
 export interface OnboardingSession {
   id: number;
+  ownerUserId: string;
   label: string;
   mode: OnboardingMode;
   status: OnboardingStatus;
@@ -128,6 +131,8 @@ export interface StoredAsset {
 }
 
 export interface MessageQuery {
+  /** Restrict request-facing reads to accounts owned by this application user. */
+  ownerUserId?: string;
   accountId?: string;
   groupId?: string;
   search?: string;
@@ -171,6 +176,7 @@ export interface MessagePage {
 }
 
 export interface MessageContextQuery {
+  ownerUserId?: string;
   accountId: string;
   groupId: string;
   messageId: string;
@@ -179,6 +185,7 @@ export interface MessageContextQuery {
 }
 
 export interface MessageWindowQuery {
+  ownerUserId?: string;
   accountId: string;
   groupId: string;
   limit: number;

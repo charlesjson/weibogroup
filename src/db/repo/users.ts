@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { groupMembers, userProfiles } from '../schema.js';
+import { accounts, groupMembers, userProfiles } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { USER_PROFILE_FIELDS, type StoredUserProfile } from '../types.js';
@@ -8,17 +8,19 @@ import { USER_PROFILE_FIELDS, type StoredUserProfile } from '../types.js';
 export class UsersRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
-  private membershipScope(accountId?: string, groupId?: string) {
-    if (!accountId) return undefined;
+  private membershipScope(accountId?: string, groupId?: string, ownerUserId?: string) {
+    if (!accountId && !ownerUserId) return undefined;
     return this.db
       .select({
         uid: groupMembers.uid,
         lastSeenAt: sql<number>`max(${groupMembers.lastSeenAt})`.as('last_seen_at'),
       })
       .from(groupMembers)
+      .innerJoin(accounts, eq(accounts.accountId, groupMembers.accountId))
       .where(and(
-        eq(groupMembers.accountId, accountId),
+        accountId ? eq(groupMembers.accountId, accountId) : undefined,
         groupId ? eq(groupMembers.groupId, groupId) : undefined,
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
       ))
       .groupBy(groupMembers.uid)
       .as('member_scope');
@@ -84,22 +86,30 @@ export class UsersRepo {
       .execute();
   }
 
-  async getUserProfile(uid: string): Promise<Record<string, unknown> | undefined> {
+  async getUserProfile(uid: string, ownerUserId?: string): Promise<Record<string, unknown> | undefined> {
+    const scope = this.membershipScope(undefined, undefined, ownerUserId);
     const rows = await this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
-      .where(eq(userProfiles.uid, uid))
+      .where(and(
+        eq(userProfiles.uid, uid),
+        scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
+      ))
       .limit(1);
     return rows[0];
   }
 
   /** Read a bounded set of profiles in the caller's UID order. */
-  async getUserProfilesByUids(uids: string[]): Promise<Array<Record<string, unknown>>> {
+  async getUserProfilesByUids(uids: string[], ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
     if (uids.length === 0) return [];
+    const scope = this.membershipScope(undefined, undefined, ownerUserId);
     const rows = await this.db
       .select({ ...USER_PROFILE_FIELDS, updatedAt: userProfiles.updatedAt })
       .from(userProfiles)
-      .where(inArray(userProfiles.uid, uids));
+      .where(and(
+        inArray(userProfiles.uid, uids),
+        scope ? inArray(userProfiles.uid, this.db.select({ uid: scope.uid }).from(scope)) : undefined,
+      ));
     const byUid = new Map(rows.map((row) => [row.uid, row]));
     return uids.flatMap((uid) => {
       const row = byUid.get(uid);
@@ -107,9 +117,9 @@ export class UsersRepo {
     });
   }
 
-  async countUserProfiles(options: { groupId?: string; accountId?: string } = {}): Promise<number> {
-    const { groupId, accountId } = options;
-    const scope = this.membershipScope(accountId, groupId);
+  async countUserProfiles(options: { groupId?: string; accountId?: string; ownerUserId?: string } = {}): Promise<number> {
+    const { groupId, accountId, ownerUserId } = options;
+    const scope = this.membershipScope(accountId, groupId, ownerUserId);
     if (scope) {
       const rows = await this.db
         .select({ cnt: sql<number>`count(*)` })
@@ -122,9 +132,15 @@ export class UsersRepo {
     return Number(rows[0]?.cnt ?? 0);
   }
 
-  async listUserProfiles(options: { groupId?: string; accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<Record<string, unknown>>> {
-    const { groupId, accountId, limit = 200, offset = 0 } = options;
-    const scope = this.membershipScope(accountId, groupId);
+  async listUserProfiles(options: {
+    groupId?: string;
+    accountId?: string;
+    ownerUserId?: string;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<Array<Record<string, unknown>>> {
+    const { groupId, accountId, ownerUserId, limit = 200, offset = 0 } = options;
+    const scope = this.membershipScope(accountId, groupId, ownerUserId);
     if (scope) {
       return this.db
         .select(USER_PROFILE_FIELDS)

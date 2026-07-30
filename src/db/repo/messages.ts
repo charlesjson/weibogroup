@@ -49,6 +49,7 @@ function normalizeExportRowLimit(limit: number | undefined): number {
 }
 
 export interface ExportMessagesOptions {
+  ownerUserId?: string;
   accountId: string;
   groupId: string;
   from?: number;
@@ -148,6 +149,14 @@ const incomingUserRawIsMeaningfullyDifferent: SQL = sql`
 
 export class MessagesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
+
+  private ownedAccountCondition(accountId: typeof messages.accountId, ownerUserId?: string): SQL | undefined {
+    if (!ownerUserId) return undefined;
+    return inArray(
+      accountId,
+      this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId)),
+    );
+  }
 
   async upsertUser(user: StoredUser): Promise<void> {
     await this.db
@@ -352,13 +361,22 @@ export class MessagesRepo {
       .execute();
   }
 
-  async listBrokenFidAssets(filters: { accountId?: string; groupId?: string } = {}): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
+  async listBrokenFidAssets(filters: {
+    accountId?: string;
+    groupId?: string;
+    ownerUserId?: string;
+  } = {}): Promise<Array<{ accountId: string; groupId: string; messageId: string; assetKey: string }>> {
     const conditions: SQL<unknown>[] = [
       eq(messageAssets.assetType, 'fid'),
       or(isNull(messageAssets.url), eq(messageAssets.url, ''))!,
     ];
     if (filters.accountId) conditions.push(eq(messageAssets.accountId, filters.accountId));
     if (filters.groupId) conditions.push(eq(messageAssets.groupId, filters.groupId));
+    if (filters.ownerUserId) conditions.push(inArray(
+      messageAssets.accountId,
+      this.db.select({ accountId: accounts.accountId }).from(accounts)
+        .where(eq(accounts.ownerUserId, filters.ownerUserId)),
+    ));
     return this.db
       .select({
         accountId: messageAssets.accountId,
@@ -415,7 +433,10 @@ export class MessagesRepo {
   // ── Message queries ───────────────────────────────────────────────────────
 
   private buildMessageConditions(query: Omit<MessageQuery, 'limit'>): Array<SQL<unknown> | undefined> {
-    const conditions: (SQL<unknown> | undefined)[] = [eq(messages.isDeleted, 0)];
+    const conditions: (SQL<unknown> | undefined)[] = [
+      eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, query.ownerUserId),
+    ];
     if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
     if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
     if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
@@ -609,7 +630,7 @@ export class MessagesRepo {
   }
 
   /** Read a bounded set of messages in the caller's order without N+1 queries. */
-  async getMessagesByKeys(keys: MessageResourceKey[]): Promise<Array<Record<string, unknown>>> {
+  async getMessagesByKeys(keys: MessageResourceKey[], ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
     if (keys.length === 0) return [];
     const tuples = sql.join(
       keys.map((key) => sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`),
@@ -619,6 +640,7 @@ export class MessagesRepo {
       this.db,
       and(
         eq(messages.isDeleted, 0),
+        this.ownedAccountCondition(messages.accountId, ownerUserId),
         sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) IN (${tuples})`,
       )!,
       true,
@@ -633,7 +655,7 @@ export class MessagesRepo {
   }
 
   /** Read a bounded set of assets in one query, preserving the caller's order. */
-  async getAssetsByKeys(keys: AssetResourceKey[]): Promise<Array<Record<string, unknown>>> {
+  async getAssetsByKeys(keys: AssetResourceKey[], ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
     if (keys.length === 0) return [];
     const tuples = sql.join(
       keys.map((key) => sql`(
@@ -652,10 +674,17 @@ export class MessagesRepo {
         title: messageAssets.title,
       })
       .from(messageAssets)
-      .where(sql`(
-        ${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId},
-        ${messageAssets.assetType}, ${messageAssets.assetKey}
-      ) IN (${tuples})`)
+      .where(and(
+        sql`(
+          ${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId},
+          ${messageAssets.assetType}, ${messageAssets.assetKey}
+        ) IN (${tuples})`,
+        ownerUserId ? inArray(
+          messageAssets.accountId,
+          this.db.select({ accountId: accounts.accountId }).from(accounts)
+            .where(eq(accounts.ownerUserId, ownerUserId)),
+        ) : undefined,
+      ))
       .execute();
     const byKey = new Map(rows.map((row) => [
       `${row.accountId}\0${row.groupId}\0${row.messageId}\0${row.assetType}\0${row.assetKey}`,
@@ -683,6 +712,7 @@ export class MessagesRepo {
         eq(messages.groupId, query.groupId),
         eq(messages.messageId, query.messageId),
         eq(messages.isDeleted, 0),
+        this.ownedAccountCondition(messages.accountId, query.ownerUserId),
       ))
       .limit(1);
     const target = rows[0];
@@ -690,7 +720,12 @@ export class MessagesRepo {
 
     const t = target.messageTime ?? 0;
     const mid = query.messageId;
-    const base = and(eq(messages.accountId, query.accountId), eq(messages.groupId, query.groupId), eq(messages.isDeleted, 0))!;
+    const base = and(
+      eq(messages.accountId, query.accountId),
+      eq(messages.groupId, query.groupId),
+      eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, query.ownerUserId),
+    )!;
 
     const older = (await queryMessages(
       this.db,
@@ -725,6 +760,7 @@ export class MessagesRepo {
       eq(messages.accountId, query.accountId),
       eq(messages.groupId, query.groupId),
       eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, query.ownerUserId),
       ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
     )!;
 
@@ -733,6 +769,7 @@ export class MessagesRepo {
       eq(messages.groupId, query.groupId),
       eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
       eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, query.ownerUserId),
       ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
     );
 
@@ -775,7 +812,13 @@ export class MessagesRepo {
     return hydrateMessageRows(this.db, (await queryMessages(this.db, base, true, limit)).reverse());
   }
 
-  async findFirstMessageInRange(accountId: string, groupId: string, fromTs: number, toTs: number): Promise<string | undefined> {
+  async findFirstMessageInRange(
+    accountId: string,
+    groupId: string,
+    fromTs: number,
+    toTs: number,
+    ownerUserId?: string,
+  ): Promise<string | undefined> {
     const rows = await this.db
       .select({ messageId: messages.messageId })
       .from(messages)
@@ -783,6 +826,7 @@ export class MessagesRepo {
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
         eq(messages.isDeleted, 0),
+        this.ownedAccountCondition(messages.accountId, ownerUserId),
         gte(messages.messageTime, fromTs),
         lte(messages.messageTime, toTs),
       ))
@@ -794,6 +838,7 @@ export class MessagesRepo {
   private async selectExportMessages(opts: SampleMessagesOptions, limit: number): Promise<ExportMessageRow[]> {
     const conditions: (SQL<unknown> | undefined)[] = [
       eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, opts.ownerUserId),
     ];
     if (opts.accountId) conditions.push(eq(messages.accountId, opts.accountId));
     if (opts.groupId) conditions.push(eq(messages.groupId, opts.groupId));
@@ -861,10 +906,16 @@ export class MessagesRepo {
     };
   }
 
-  async deleteMessages(accountId: string, groupId?: string): Promise<number> {
+  async deleteMessages(accountId: string, groupId?: string, ownerUserId?: string): Promise<number> {
     const messageWhere = groupId
-      ? and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0))
-      : and(eq(messages.accountId, accountId), eq(messages.isDeleted, 0));
+      ? and(
+        eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.isDeleted, 0),
+        this.ownedAccountCondition(messages.accountId, ownerUserId),
+      )
+      : and(
+        eq(messages.accountId, accountId), eq(messages.isDeleted, 0),
+        this.ownedAccountCondition(messages.accountId, ownerUserId),
+      );
     const result = await this.db
       .update(messages)
       .set({ isDeleted: 1, deletedAt: sql<number>`coalesce(${messages.deletedAt}, ${nowEpochSql})`, updatedAt: nowEpochSql })
@@ -873,8 +924,10 @@ export class MessagesRepo {
     return Number(result.rowCount ?? 0);
   }
 
-  private trashConditions(target: MessageTrashTarget): SQL[] {
+  private trashConditions(target: MessageTrashTarget, ownerUserId?: string): SQL[] {
     const conditions: SQL[] = [eq(messages.isDeleted, 1)];
+    const ownerCondition = this.ownedAccountCondition(messages.accountId, ownerUserId);
+    if (ownerCondition) conditions.push(ownerCondition);
     if (target.keys && target.keys.length > 0) {
       const tuples = sql.join(
         target.keys.map((key) => sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`),
@@ -893,10 +946,13 @@ export class MessagesRepo {
     groupId?: string;
     limit?: number;
     offset?: number;
+    ownerUserId?: string;
   } = {}): Promise<MessageTrashPage> {
     const limit = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
     const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const conditions = this.trashConditions({ accountId: options.accountId, groupId: options.groupId });
+    const conditions = this.trashConditions(
+      { accountId: options.accountId, groupId: options.groupId }, options.ownerUserId,
+    );
     const trashOrder: SQL[] = [
       sql`${messages.deletedAt} DESC NULLS LAST`,
       desc(messageTimeOrderExpr),
@@ -919,17 +975,20 @@ export class MessagesRepo {
     return { messages: await hydrateMessageRows(this.db, rows), total: Number(countRows[0]?.count ?? 0) };
   }
 
-  async restoreDeletedMessages(target: MessageTrashTarget): Promise<number> {
+  async restoreDeletedMessages(target: MessageTrashTarget, ownerUserId?: string): Promise<number> {
     const result = await this.db
       .update(messages)
       .set({ isDeleted: 0, deletedAt: null, updatedAt: nowEpochSql })
-      .where(and(...this.trashConditions(target)))
+      .where(and(...this.trashConditions(target, ownerUserId)))
       .execute();
     return Number(result.rowCount ?? 0);
   }
 
-  async purgeDeletedMessages(target: MessageTrashTarget): Promise<{ messages: number; assets: number }> {
-    const conditions = this.trashConditions(target);
+  async purgeDeletedMessages(
+    target: MessageTrashTarget,
+    ownerUserId?: string,
+  ): Promise<{ messages: number; assets: number }> {
+    const conditions = this.trashConditions(target, ownerUserId);
     return this.db.transaction(async (tx) => {
       const targetRows = await tx
         .select({ accountId: messages.accountId, groupId: messages.groupId, messageId: messages.messageId })
@@ -997,12 +1056,27 @@ export class MessagesRepo {
 
   // ── Stats ─────────────────────────────────────────────────────────────────
 
-  async getAdminStats(): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
+  async getAdminStats(ownerUserId?: string): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
     const cnt = sql<number>`count(*)::int`;
-    const trackedGroups = await this.db.select({ cnt }).from(groups).where(eq(groups.tracked, 1)).limit(1);
-    const totalMessages = await this.db.select({ cnt }).from(messages).where(eq(messages.isDeleted, 0)).limit(1);
-    const scrapedUsers = await this.db.select({ cnt }).from(userProfiles).limit(1);
-    const totalMembers = await this.db.select({ cnt }).from(groupMembers).limit(1);
+    const ownedAccounts = ownerUserId
+      ? this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId))
+      : undefined;
+    const trackedGroups = await this.db.select({ cnt }).from(groups).where(and(
+      eq(groups.tracked, 1), ownedAccounts ? inArray(groups.accountId, ownedAccounts) : undefined,
+    )).limit(1);
+    const totalMessages = await this.db.select({ cnt }).from(messages).where(and(
+      eq(messages.isDeleted, 0), ownedAccounts ? inArray(messages.accountId, ownedAccounts) : undefined,
+    )).limit(1);
+    const visibleProfiles = this.db.selectDistinct({ uid: groupMembers.uid }).from(groupMembers)
+      .where(ownedAccounts ? inArray(groupMembers.accountId, ownedAccounts) : undefined)
+      .as('visible_profiles');
+    const scrapedUsers = ownerUserId
+      ? await this.db.select({ cnt }).from(visibleProfiles)
+        .innerJoin(userProfiles, eq(userProfiles.uid, visibleProfiles.uid)).limit(1)
+      : await this.db.select({ cnt }).from(userProfiles).limit(1);
+    const totalMembers = await this.db.select({ cnt }).from(groupMembers).where(
+      ownedAccounts ? inArray(groupMembers.accountId, ownedAccounts) : undefined,
+    ).limit(1);
     return {
       trackedGroups: Number(trackedGroups[0]?.cnt ?? 0),
       totalMessages: Number(totalMessages[0]?.cnt ?? 0),
@@ -1015,13 +1089,21 @@ export class MessagesRepo {
     period: TimeBucketPeriod,
     accountId?: string,
     groupId?: string,
-    opts: { senderUid?: string; search?: string; fromTs?: number; toTs?: number; timezone?: string } = {},
+    opts: {
+      senderUid?: string;
+      search?: string;
+      fromTs?: number;
+      toTs?: number;
+      timezone?: string;
+      ownerUserId?: string;
+    } = {},
   ): Promise<Array<{ label: string; count: number }>> {
     const timezone = opts.timezone ?? 'UTC';
     const bucket = messageTimeBucket(period, timezone);
     const cnt = sql<number>`count(*)::int`;
     const conditions = this.buildMessageConditions({
       accountId, groupId, senderUid: opts.senderUid, search: opts.search, fromTs: opts.fromTs, toTs: opts.toTs,
+      ownerUserId: opts.ownerUserId,
     });
     const rows = await this.db
       .select({ label: bucket, count: cnt })
@@ -1041,13 +1123,14 @@ export class MessagesRepo {
   async getUserMessageStats(
     accountId: string,
     groupId?: string,
-    page: { limit?: number; offset?: number } = {},
+    page: { limit?: number; offset?: number; ownerUserId?: string } = {},
   ): Promise<Array<{
     uid: string | null; screenName: string | null; msgCount: number; lastMessageTime: number | null;
   }>> {
     const base = and(
       eq(messages.isDeleted, 0),
       eq(messages.accountId, accountId),
+      this.ownedAccountCondition(messages.accountId, page.ownerUserId),
       ...(groupId ? [eq(messages.groupId, groupId)] : []),
     );
     return this.db

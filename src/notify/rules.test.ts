@@ -5,6 +5,7 @@ import type { RuleWithTarget } from '../db/repo/rules.js';
 
 const baseRule: RuleWithTarget = {
   id: 1,
+  ownerUserId: 'legacy-owner',
   platform: 'telegram',
   channelConfigId: 2,
   targetId: 3,
