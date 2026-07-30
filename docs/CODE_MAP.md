@@ -279,18 +279,51 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/viewer/api-token-auth.ts` | 对 `/api/v1/*` 无条件执行 Bearer API Token 校验，建立 Token owner principal，执行 read/write scope 判断和每请求审计。 |
 | `src/viewer/auth-boundaries.test.ts` | 外部 AI Token、注册用户 Session、UI/admin/WS、旧 namespace 移除及 OpenAPI 隔离的跨边界契约测试。 |
 | `src/viewer/tenant-isolation.test.ts` | 两用户集成回归：Token、账户/消息/用户、history/onboarding、通知数字 ID、rule sourceAccounts、matcher 与 WebSocket IDOR 隔离。 |
-| `src/viewer/openapi.ts` | AI 专用 OpenAPI：只显示有 tag 且未 hide 的 v1 route，补 security、错误响应、参数/响应示例。 |
+| `src/viewer/openapi.ts` | AI 专用 OpenAPI 适配器：只保留全局 Bearer security、通用错误响应和 Swagger 元数据；operation/path/request/response/示例从 Contract 层读取。 |
 | `src/viewer/ws/realtime.ts` | Redis subscriber + DB polling reconcile，管理带 owner/session hash 的 WS clients；每次私有事件投递前批量复验 Session，关闭已退出/过期连接，并只投递给账户 owner。 |
 
-### 9.2 Route 模块 `src/viewer/routes/`
+### 9.2 HTTP Contract 层 `src/viewer/contracts/`
+
+以后修改 API 时先找这里，再看同名 route。Contract 是 HTTP 声明的唯一入口，集中维护：
+
+- method/path；
+- params/query/body JSON Schema；
+- response JSON Schema；
+- Fastify/OpenAPI metadata；
+- AI operationId 和参数/成功响应示例；
+- 对应的 request wire type。
+
+领域组合规则仍留在领域层，例如通知规则的 normalize/校验由 `src/notify/rule-intake.ts` 负责；FK、unique、check、cascade 仍由 `src/db/schema.ts` 和迁移负责。不要把领域/数据库不变量复制到 HTTP Schema。
+
+| 文件 | 作用 |
+|---|---|
+| `common.ts` | Contract 基础类型、factory 和 `registerContractRoute()`；运行时 method/path/schema 全部从 Contract 注册。另含错误/空对象/nullable/整数 ID 等公共 Schema，用户名和密码长度直接引用 `src/auth/password.ts` 的领域常量。 |
+| `index.ts` | 所有 Viewer Contract 和实际 external/browser 注册路径的 registry，用于唯一性与架构测试。 |
+| `auth.ts` | 注册、登录、当前用户、退出和自助改密 Contract。 |
+| `application-users.ts` | admin 管理注册用户和安全审计 Contract。 |
+| `api-tokens.ts` | AI API Token 生命周期和审计 Contract。 |
+| `accounts.ts` | 管理账户、归档/恢复/永久删除和群设置 Contract。 |
+| `admin.ts` | 管理统计、导出、历史任务列表和消息回收站 Contract。 |
+| `history.ts` | Viewer 历史页任务及 admin backfill/pause/resume/retry/profile-sync Contract。 |
+| `onboarding.ts` | QR/SMS onboarding 状态机的 HTTP Contract。 |
+| `semantic-search.ts` | 语义索引状态/run/reindex Contract。 |
+| `notify.ts` | channel、target、grant/auth-code、rule、统计、push job 和 activity log Contract；通知领域解析不放在这里。 |
+| `assets.ts` | UI 媒体代理 Contract。 |
+| `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
+| `v1/resources.ts` | AI v1 公开资源、复合 key、分页 envelope 的严格 response JSON Schema。 |
+| `v1/routes.ts` | 17 个 AI 操作和 browser-only 发送消息的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
+| `contracts.test.ts` | 架构护栏：method/path 和 operationId 唯一、AI 请求严格、成功 Schema/示例完整、密码常量单一来源，以及 route adapter 不再内联 path/Schema。 |
+
+### 9.3 Route Adapter `src/viewer/routes/`
+
+Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上下文、领域调用、错误映射和 response 组装。不得直接调用 `app.get/post/...`，也不得新增 URL 字面量、request wire type、顶层 `*Schema` 或 `schema` option；新增/修改接口先改同名 Contract。
 
 | 文件 | 作用 |
 |---|---|
 | `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、统一用户 Session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
 | `auth.ts` | `/api/auth/status|register|login|me|logout|change-password`；首注册原子激活 admin，注册/登录限速，登录使用 dummy hash 降低用户名时序差异，并在签发 Session 前事务性复核 password hash。 |
 | `application-users.ts` | admin-only 注册用户管理：列表/创建、用户名/角色/状态修改、密码重置、全 Session 撤销和安全审计；事务内复核 active admin，禁止自我变更和零管理员状态。 |
-| `v1.ts` | 以 `external`/`browser` 边界模式注册查询 REST：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；`/api/v1` 仅含 17 个 AI 只读操作，`/api/ui` 额外挂载 Viewer 消息发送。 |
-| `v1-schemas.ts` | v1/OpenAPI 共享的严格 JSON response/key/error schema。 |
+| `v1.ts` | 以 `external`/`browser` 边界模式注册查询 handler：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；声明来自 `contracts/v1/routes.ts`。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
 | `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序；创建与 onboarding 共用 UID lease，删除使用 owner row lock + 可恢复 Profile tombstone。 |
 | `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除。 |
@@ -306,7 +339,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
 
-### 9.3 Viewer 服务辅助
+### 9.4 Viewer 服务辅助
 
 | 文件 | 作用 |
 |---|---|
@@ -598,14 +631,15 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 ## 17. REST/API 修改时的固定检查路径
 
-1. route：`src/viewer/routes/v1.ts`。
-2. response schema：`src/viewer/routes/v1-schemas.ts`。
-3. auth/audit：`src/viewer/api-token-auth.ts`。
-4. OpenAPI enrichment：`src/viewer/openapi.ts`。
+1. HTTP 声明：`src/viewer/contracts/` 下的同名领域文件；AI API 看 `v1/routes.ts` 和 `v1/resources.ts`。
+2. route handler：`src/viewer/routes/` 下的同名 adapter；这里不再定义 URL/Schema。
+3. auth/audit：`src/viewer/user-auth.ts`、`src/viewer/api-token-auth.ts`。
+4. OpenAPI 全局适配：`src/viewer/openapi.ts`；operation 示例留在对应 Contract。
 5. MCP 编译/执行：`src/mcp/openapi-tools.ts`、`src/mcp/http-tools.ts`。
-6. 数据查询：相关 `src/db/repo/*.ts`。
-7. 契约测试：`src/viewer/routes/api.test.ts` 和 `src/mcp/*.test.ts`。
-8. 用户文档：`README.md`，审查记录见 `docs/REST_API_AUDIT.md`。
+6. 领域输入规则：例如 `src/notify/rule-intake.ts`；不要复制到 Contract。
+7. 数据查询/完整性：相关 `src/db/repo/*.ts`、`src/db/schema.ts` 和迁移。
+8. 契约测试：`src/viewer/contracts/contracts.test.ts`、`src/viewer/routes/api.test.ts` 和 `src/mcp/*.test.ts`。
+9. 用户文档：`README.md`，审查记录见 `docs/REST_API_AUDIT.md`。
 
 新增 AI 可见 operation 时必须同时满足：稳定且唯一的 `operationId`、严格 `additionalProperties: false`、明确 limit/default、结构化错误、只读语义或明确隐藏、响应对象可被 MCP structured output 表达、同一分页 cursor 不允许跨 filter 使用。
 

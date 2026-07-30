@@ -1,33 +1,21 @@
 import type { FastifyInstance } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import type { ViewerContext } from '../context.js';
 import type { OnboardingSession } from '../../db/types.js';
 import { parseVerificationAction } from '../../services/verification-action.js';
 import { requirePrincipal } from '../user-auth.js';
-
-const PG_INTEGER_MAX = 2_147_483_647;
-
-interface StartOnboardingBody {
-  mode: 'qr' | 'sms';
-  label?: string;
-  phone?: string;
-}
-
-interface OnboardingIdParams {
-  id: number;
-}
-
-interface OnboardingCodeBody {
-  code: string;
-}
-
-const onboardingIdParamsSchema = {
-  type: 'object' as const,
-  additionalProperties: false,
-  required: ['id'],
-  properties: {
-    id: { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX },
-  },
-};
+import {
+  cancelOnboardingContract,
+  getOnboardingContract,
+  resendOnboardingCodeContract,
+  startOnboardingContract,
+  submitOnboardingCodeContract,
+  submitOnboardingVerificationContract,
+  type OnboardingCodeBody,
+  type OnboardingIdParams,
+  type OnboardingVerificationBody,
+  type StartOnboardingBody,
+} from '../contracts/onboarding.js';
 
 /** Shape returned to the Add Account modal — includes the QR image while pending. */
 function toDto(s: OnboardingSession): Record<string, unknown> {
@@ -52,18 +40,7 @@ function toDto(s: OnboardingSession): Record<string, unknown> {
 
 export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerContext): void {
   // Start a browser-login onboarding session; the collector drives the browser.
-  app.post<{ Body: StartOnboardingBody }>('/api/admin/onboarding', {
-    schema: {
-      body: {
-        type: 'object', required: ['mode'],
-        properties: {
-          mode: { type: 'string', enum: ['qr', 'sms'] },
-          label: { type: 'string' },
-          phone: { type: 'string', pattern: '^\\d{6,20}$' },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: StartOnboardingBody }>(app, startOnboardingContract, {}, async (request, reply) => {
     const { mode, label, phone } = request.body;
     if (mode === 'sms' && !phone) {
       reply.code(400);
@@ -76,9 +53,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   });
 
   // Poll session status (QR image, awaiting_code, success, …).
-  app.get<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id', {
-    schema: { params: onboardingIdParamsSchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: OnboardingIdParams }>(app, getOnboardingContract, {}, async (request, reply) => {
     const { id } = request.params;
     const session = await context.db.onboarding.getSession(id, requirePrincipal(request).userId);
     if (!session) { reply.code(404); return { error: 'session not found' }; }
@@ -86,12 +61,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   });
 
   // Relay an SMS verification code into a session awaiting one.
-  app.post<{ Params: OnboardingIdParams; Body: OnboardingCodeBody }>('/api/admin/onboarding/:id/code', {
-    schema: {
-      params: onboardingIdParamsSchema,
-      body: { type: 'object', required: ['code'], properties: { code: { type: 'string', pattern: '^\\d{4,8}$' } } },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingCodeBody }>(app, submitOnboardingCodeContract, {}, async (request, reply) => {
     const { id } = request.params;
     const { code } = request.body;
     const ownerUserId = requirePrincipal(request).userId;
@@ -102,11 +72,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   });
 
   // Ask the collector-owned browser to click Weibo's SMS-code button again.
-  app.post<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id/resend-code', {
-    schema: {
-      params: onboardingIdParamsSchema,
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: OnboardingIdParams }>(app, resendOnboardingCodeContract, {}, async (request, reply) => {
     const { id } = request.params;
     const session = await context.db.onboarding.requestSmsResend(
       id, requirePrincipal(request).userId,
@@ -120,12 +86,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
 
   // Relay an operator click/drag back to the collector-owned browser when Weibo
   // shows an image-pick, puzzle or other CAPTCHA-like manual verification.
-  app.post<{ Params: OnboardingIdParams; Body: unknown }>('/api/admin/onboarding/:id/verification-action', {
-    schema: {
-      params: onboardingIdParamsSchema,
-      body: { type: 'object', required: ['type'], additionalProperties: true },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: OnboardingIdParams; Body: OnboardingVerificationBody }>(app, submitOnboardingVerificationContract, {}, async (request, reply) => {
     const { id } = request.params;
     const action = parseVerificationAction(request.body);
     if (!action) { reply.code(400); return { error: 'invalid verification action' }; }
@@ -141,9 +102,7 @@ export function registerOnboardingRoutes(app: FastifyInstance, context: ViewerCo
   });
 
   // Cancel an in-flight onboarding session.
-  app.post<{ Params: OnboardingIdParams }>('/api/admin/onboarding/:id/cancel', {
-    schema: { params: onboardingIdParamsSchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: OnboardingIdParams }>(app, cancelOnboardingContract, {}, async (request, reply) => {
     const { id } = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     if (!await context.db.onboarding.getSession(id, ownerUserId)) {

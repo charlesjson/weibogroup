@@ -1,12 +1,18 @@
 import type { FastifyInstance } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import type { ViewerContext } from '../context.js';
 import { buildAccountWorkerHealth, HEARTBEAT_STALE_SECONDS } from '../services/crawler-health.js';
 import { requirePrincipal } from '../user-auth.js';
+import {
+  crawlerStatusContract,
+  liveHealthContract,
+  readyHealthContract,
+} from '../contracts/crawler-status.js';
 
 export function registerCrawlerStatusRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get('/health/live', async () => ({ ok: true }));
+  registerContractRoute(app, liveHealthContract, {}, async () => ({ ok: true }));
 
-  app.get('/health/ready', async (_request, reply) => {
+  registerContractRoute(app, readyHealthContract, {}, async (_request, reply) => {
     try {
       await context.db.ping();
       return { ok: true };
@@ -15,7 +21,7 @@ export function registerCrawlerStatusRoutes(app: FastifyInstance, context: Viewe
     }
   });
 
-  app.get('/api/admin/crawler/status', async (request) => {
+  registerContractRoute(app, crawlerStatusContract, {}, async (request) => {
     const now = await context.db.groups.currentEpoch();
     const ownerUserId = requirePrincipal(request).userId;
     const [accounts, leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([

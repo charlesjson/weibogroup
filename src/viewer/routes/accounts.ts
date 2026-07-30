@@ -1,9 +1,27 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import { dirname, resolve } from 'node:path';
 import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
-import { apiErrorSchema, managedAccountSchema } from './v1-schemas.js';
+import {
+  archiveManagedAccountContract,
+  createManagedAccountContract,
+  deleteManagedAccountContract,
+  listManagedAccountsContract,
+  restoreManagedAccountContract,
+  updateGroupOrderContract,
+  updateGroupTrackingContract,
+  updateManagedAccountContract,
+  type AccountGroupParams,
+  type AccountListQuery,
+  type AccountParams,
+  type CreateAccountBody,
+  type DeleteAccountQuery,
+  type GroupOrderBody,
+  type GroupTrackingBody,
+  type UpdateAccountBody,
+} from '../contracts/accounts.js';
 import {
   discardStagedAccountProfiles,
   discardStagedProfileDirectory,
@@ -14,27 +32,6 @@ import {
 } from '../../services/account-profile.js';
 import { requirePrincipal } from '../user-auth.js';
 import { summarizeError } from '../../utils/error-summary.js';
-
-const accountIdParam = { type: 'string' as const };
-const groupIdParam = { type: 'string' as const };
-
-interface AccountParams {
-  accountId: string;
-}
-
-interface UpdateAccountBody {
-  label?: string;
-  profileDir?: string;
-  enabled?: boolean;
-}
-
-interface GroupOrderBody {
-  groupIds: string[];
-}
-
-interface DeleteAccountQuery {
-  deleteProfile?: '0' | '1';
-}
 
 const ACCOUNT_MUTATION_LEASE_TTL_SECONDS = 300;
 
@@ -68,21 +65,7 @@ function isProfilePathConflict(error: unknown): boolean {
 }
 
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get<{ Querystring: { state?: 'active' | 'archived' | 'all' } }>('/api/admin/accounts', {
-    schema: {
-      hide: true,
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: { state: { type: 'string', enum: ['active', 'archived', 'all'], default: 'all' } },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['accounts'],
-          properties: { accounts: { type: 'array', items: managedAccountSchema } },
-        },
-      },
-    },
-  }, async (request) => ({
+  registerContractRoute<{ Querystring: AccountListQuery }>(app, listManagedAccountsContract, {}, async (request) => ({
     accounts: (await context.db.accounts.listAccounts({
       state: request.query.state ?? 'all',
       ownerUserId: requirePrincipal(request).userId,
@@ -92,19 +75,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     })),
   }));
 
-  app.post<{ Body: { accountId: string; profileDir: string; label?: string; enabled?: boolean } }>('/api/admin/accounts', {
-    schema: {
-      body: {
-        type: 'object', required: ['accountId', 'profileDir'],
-        properties: {
-          accountId: { type: 'string', minLength: 1 },
-          profileDir: { type: 'string', minLength: 1 },
-          label: { type: 'string' },
-          enabled: { type: 'boolean' },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: CreateAccountBody }>(app, createManagedAccountContract, {}, async (request, reply) => {
     const { accountId, profileDir, label, enabled } = request.body;
     const ownerUserId = requirePrincipal(request).userId;
     const existing = await context.db.accounts.getAccount(accountId);
@@ -186,22 +157,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     }
   });
 
-  app.patch<{ Params: AccountParams; Body: UpdateAccountBody }>('/api/admin/accounts/:accountId', {
-    schema: {
-      params: {
-        type: 'object', required: ['accountId'],
-        properties: { accountId: accountIdParam },
-      },
-      body: {
-        type: 'object',
-        properties: {
-          label: { type: 'string' },
-          profileDir: { type: 'string', minLength: 1 },
-          enabled: { type: 'boolean' },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountParams; Body: UpdateAccountBody }>(app, updateManagedAccountContract, {}, async (request, reply) => {
     const { accountId } = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     const existing = await context.db.accounts.getAccount(accountId, ownerUserId);
@@ -233,19 +189,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true, account: await context.db.accounts.getAccount(accountId, ownerUserId) };
   });
 
-  app.post<{ Params: AccountParams }>('/api/admin/accounts/:accountId/archive', {
-    schema: {
-      hide: true,
-      params: {
-        type: 'object', additionalProperties: false, required: ['accountId'],
-        properties: { accountId: accountIdParam },
-      },
-      response: {
-        200: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
-        404: apiErrorSchema,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountParams }>(app, archiveManagedAccountContract, {}, async (request, reply) => {
     const account = await context.db.accounts.archiveAccount(
       request.params.accountId, requirePrincipal(request).userId,
     );
@@ -254,19 +198,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true };
   });
 
-  app.post<{ Params: AccountParams }>('/api/admin/accounts/:accountId/restore', {
-    schema: {
-      hide: true,
-      params: {
-        type: 'object', additionalProperties: false, required: ['accountId'],
-        properties: { accountId: accountIdParam },
-      },
-      response: {
-        200: { type: 'object', additionalProperties: false, required: ['ok'], properties: { ok: { type: 'boolean' } } },
-        404: apiErrorSchema,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountParams }>(app, restoreManagedAccountContract, {}, async (request, reply) => {
     const account = await context.db.accounts.restoreAccount(
       request.params.accountId, requirePrincipal(request).userId,
     );
@@ -275,35 +207,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true };
   });
 
-  app.delete<{ Params: AccountParams; Querystring: DeleteAccountQuery }>('/api/admin/accounts/:accountId', {
-    schema: {
-      hide: true,
-      params: {
-        type: 'object', additionalProperties: false, required: ['accountId'],
-        properties: { accountId: accountIdParam },
-      },
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          deleteProfile: {
-            type: 'string', enum: ['0', '1'], default: '1',
-            description: 'Set to 0 only when a legacy profile path is intentionally managed outside profilesRootDir.',
-          },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['ok', 'profileRemoved', 'result'],
-          properties: {
-            ok: { type: 'boolean' }, profileRemoved: { type: 'boolean' },
-            result: { type: 'object', additionalProperties: true },
-          },
-        },
-        404: apiErrorSchema,
-        409: apiErrorSchema,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountParams; Querystring: DeleteAccountQuery }>(app, deleteManagedAccountContract, {}, async (request, reply) => {
     const { accountId } = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     const account = await context.db.accounts.getAccount(accountId, ownerUserId);
@@ -371,18 +275,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     }
   });
 
-  app.patch<{
-    Params: { accountId: string; groupId: string };
-    Body: { tracked: boolean };
-  }>('/api/admin/accounts/:accountId/groups/:groupId', {
-    schema: {
-      params: {
-        type: 'object', required: ['accountId', 'groupId'],
-        properties: { accountId: accountIdParam, groupId: groupIdParam },
-      },
-      body: { type: 'object', required: ['tracked'], properties: { tracked: { type: 'boolean' } } },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountGroupParams; Body: GroupTrackingBody }>(app, updateGroupTrackingContract, {}, async (request, reply) => {
     const { accountId, groupId } = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     await context.db.groups.setGroupTracked(
@@ -394,21 +287,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
     return { ok: true };
   });
 
-  app.patch<{ Params: AccountParams; Body: GroupOrderBody }>('/api/admin/accounts/:accountId/groups/order', {
-    schema: {
-      params: {
-        type: 'object', required: ['accountId'],
-        properties: { accountId: accountIdParam },
-      },
-      body: {
-        type: 'object',
-        required: ['groupIds'],
-        properties: {
-          groupIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: AccountParams; Body: GroupOrderBody }>(app, updateGroupOrderContract, {}, async (request, reply) => {
     const { accountId } = request.params;
     const { groupIds } = request.body;
     const ownerUserId = requirePrincipal(request).userId;

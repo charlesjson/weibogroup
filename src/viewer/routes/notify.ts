@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import type { TargetPatch } from '../../db/repo/targets.js';
 import { RuleSourceAccountScopeError, RuleTargetScopeError } from '../../db/repo/rules.js';
-import { PERMISSION_LEVELS, isPermissionLevel, type GrantPatch } from '../../db/repo/whitelist.js';
+import { isPermissionLevel, type GrantPatch } from '../../db/repo/whitelist.js';
 import { issueAuthCode, maskAuthCode } from '../../notify/auth.js';
 import { buildOverview, successRate } from '../../notify/stats.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
@@ -19,123 +20,63 @@ import { DiscordProvider } from '../../services/discord/provider.js';
 import { resolveDiscordTargets } from '../../services/discord/targets.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
-
-const idParam = { type: 'string' as const, pattern: '^\\d+$' as const };
-
-// Body schema for rule writes: ajv rejects malformed payloads with a 400 and
-// coerces numerics before the handler runs, instead of hand-cast `Number()`
-// noise producing NaN inserts. keywords/source* stay unschema'd because they
-// accept both arrays and comma/newline-separated strings (normalizeStringArray).
-const ruleBodyProperties = {
-  platform: { type: 'string', enum: ['telegram', 'discord'] },
-  channelConfigId: { type: 'number' },
-  channelId: { type: 'number' },
-  targetId: { type: 'number' },
-  name: { type: 'string' },
-  matchType: { type: 'string', enum: ['contains', 'exact', 'regex'] },
-  template: { type: 'string' },
-  pushStrategy: { type: 'object' },
-  enabled: { type: 'boolean' },
-} as const;
-
-const createRuleBodySchema = { type: 'object', required: ['targetId'], properties: ruleBodyProperties } as const;
-const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
-
-type NotifyPlatform = 'telegram' | 'discord';
-type BooleanQueryValue = '1' | '0' | 'true' | 'false';
-type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
-
-const PG_INTEGER_MAX = 2_147_483_647;
-const nonBlankQueryString = {
-  type: 'string' as const, minLength: 1, maxLength: 500, pattern: '\\S',
-};
-const platformQueryProperty = { type: 'string' as const, enum: ['telegram', 'discord'] };
-const channelIdQueryProperty = { type: 'integer' as const, minimum: 1, maximum: PG_INTEGER_MAX };
-const booleanQueryProperty = { type: 'string' as const, enum: ['1', '0', 'true', 'false'] };
-const emptyQuerySchema = { type: 'object' as const, additionalProperties: false };
-
-interface ChannelBody {
-  platform?: NotifyPlatform;
-  label?: string;
-  botToken?: string;
-  applicationId?: string;
-  enabled?: boolean;
-  proxyType?: string;
-  proxyHost?: string;
-  proxyPort?: number;
-  proxyUsername?: string;
-  proxyPassword?: string;
-  apiBase?: string;
-  apiRoot?: string;
-  defaultTarget?: string;
-  remarks?: string;
-}
-
-interface ChannelParams {
-  platform: NotifyPlatform;
-  id: string;
-}
-
-interface ChannelListQuery {
-  platform?: NotifyPlatform;
-}
-
-interface TargetListQuery extends ChannelListQuery {
-  channelId?: number;
-  enabled?: BooleanQueryValue;
-  q?: string;
-}
-
-interface WhitelistListQuery extends ChannelListQuery {
-  channelId?: number;
-  chatId?: string;
-  level?: PermissionLevel;
-  enabled?: BooleanQueryValue;
-}
-
-interface RuleListQuery extends TargetListQuery {
-  targetId?: number;
-  limit?: number;
-}
-
-interface RuleHitsQuery {
-  limit?: number;
-}
-
-interface PushJobListQuery extends ChannelListQuery {
-  channelId?: number;
-  status?: 'queued' | 'sending' | 'sent' | 'failed' | 'dead' | 'cancelled';
-  limit?: number;
-}
-
-interface ActivityLogListQuery extends ChannelListQuery {
-  channelId?: number;
-  kind?: string;
-  chatId?: string;
-  from?: number;
-  to?: number;
-  limit?: number;
-}
-
-interface NotifyStatsQuery {
-  from?: number;
-  to?: number;
-  platform?: NotifyPlatform;
-  channelId?: number;
-  chatId?: string;
-}
-
-const notifyStatsQuerySchema = {
-  type: 'object',
-  additionalProperties: false,
-  properties: {
-    from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
-    to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
-    platform: platformQueryProperty,
-    channelId: channelIdQueryProperty,
-    chatId: nonBlankQueryString,
-  },
-} as const;
+import {
+  batchRulesContract,
+  createAuthCodeContract,
+  createChannelContract,
+  createRuleContract,
+  createTargetContract,
+  createWhitelistGrantContract,
+  deleteAuthCodeContract,
+  deleteChannelContract,
+  deleteRuleContract,
+  deleteTargetContract,
+  deleteWhitelistGrantContract,
+  getNotifyOverviewContract,
+  getNotifyStatsByChatContract,
+  getNotifyStatsByKeywordContract,
+  getNotifyStatsByRuleContract,
+  getWhitelistOverviewContract,
+  importRulesContract,
+  listActivityLogsContract,
+  listAuthCodesContract,
+  listChannelsContract,
+  listPushJobsContract,
+  listRuleHitsContract,
+  listRulesContract,
+  listTargetsContract,
+  listWhitelistContract,
+  parseTargetsContract,
+  testChannelContract,
+  updateChannelContract,
+  updateRuleContract,
+  updateTargetContract,
+  updateWhitelistGrantContract,
+  type ActivityLogListQuery,
+  type AuthCodeBody,
+  type BooleanQueryValue,
+  type ChannelBody,
+  type ChannelListQuery,
+  type ChannelParams,
+  type ChannelPatchBody,
+  type ChannelTestParams,
+  type GrantBody,
+  type GrantPatchBody,
+  type NotifyStatsQuery,
+  type NumericIdParams,
+  type PushJobListQuery,
+  type RuleBatchBody,
+  type RuleHitsQuery,
+  type RuleImportBody,
+  type RuleImportRowInput,
+  type RuleListQuery,
+  type RuleWriteBody,
+  type TargetBody,
+  type TargetListQuery,
+  type TargetParseBody,
+  type TargetPatchBody,
+  type WhitelistListQuery,
+} from '../contracts/notify.js';
 
 function notifyStatsFilters(query: NotifyStatsQuery, ownerUserId?: string) {
   return {
@@ -152,114 +93,9 @@ function invalidNotifyStatsRange(query: NotifyStatsQuery): boolean {
   return query.from !== undefined && query.to !== undefined && query.from > query.to;
 }
 
-const channelBodyProperties = {
-  platform: { type: 'string', enum: ['telegram', 'discord'] },
-  label: { type: 'string' },
-  botToken: { type: 'string' },
-  applicationId: { type: 'string' },
-  enabled: { type: 'boolean' },
-  proxyType: { type: 'string' },
-  proxyHost: { type: 'string' },
-  proxyPort: { type: 'integer', minimum: 1, maximum: 65535 },
-  proxyUsername: { type: 'string' },
-  proxyPassword: { type: 'string' },
-  apiBase: { type: 'string' },
-  apiRoot: { type: 'string' },
-  defaultTarget: { type: 'string' },
-  remarks: { type: 'string' },
-} as const;
-const { platform: _channelPlatformSchema, ...channelPatchProperties } = channelBodyProperties;
-
-interface TargetBody {
-  platform?: NotifyPlatform;
-  channelConfigId?: number;
-  channelId?: number;
-  chatId?: string;
-  chatType?: string;
-  displayName?: string;
-  username?: string;
-  source?: string;
-  enabled?: boolean;
-}
-
-type TargetPatchBody = Pick<TargetBody, 'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'>;
-
-const targetBodyProperties = {
-  platform: { type: 'string', enum: ['telegram', 'discord'] },
-  channelConfigId: { type: 'integer', minimum: 1 },
-  channelId: { type: 'integer', minimum: 1 },
-  chatId: { type: 'string' },
-  chatType: { type: 'string' },
-  displayName: { type: 'string' },
-  username: { type: 'string' },
-  source: { type: 'string' },
-  enabled: { type: 'boolean' },
-} as const;
-const {
-  platform: _targetPlatformSchema,
-  channelConfigId: _targetChannelConfigSchema,
-  channelId: _targetChannelSchema,
-  ...targetPatchProperties
-} = targetBodyProperties;
-
-interface GrantBody {
-  platform?: NotifyPlatform;
-  channelConfigId?: number;
-  channelId?: number;
-  chatId?: string;
-  chatType?: string;
-  displayName?: string;
-  userId?: string;
-  userName?: string;
-  level?: string;
-  enabled?: boolean;
-}
-
-type GrantPatchBody = Pick<GrantBody, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>;
-
-const grantBodyProperties = {
-  platform: { type: 'string', enum: ['telegram', 'discord'] },
-  channelConfigId: { type: 'integer', minimum: 1 },
-  channelId: { type: 'integer', minimum: 1 },
-  chatId: { type: 'string' },
-  chatType: { type: 'string' },
-  displayName: { type: 'string' },
-  userId: { type: 'string' },
-  userName: { type: 'string' },
-  level: { type: 'string', enum: PERMISSION_LEVELS },
-  enabled: { type: 'boolean' },
-} as const;
-const {
-  platform: _grantPlatformSchema,
-  channelConfigId: _grantChannelConfigSchema,
-  channelId: _grantChannelSchema,
-  chatId: _grantChatSchema,
-  userId: _grantUserSchema,
-  ...grantPatchProperties
-} = grantBodyProperties;
-
 function boolQuery(value: BooleanQueryValue | undefined): boolean | undefined {
   if (value === undefined) return undefined;
   return value === '1' || value === 'true';
-}
-
-interface RuleImportRowInput {
-  platform?: unknown;
-  channelConfigId?: unknown;
-  channelId?: unknown;
-  targetId?: unknown;
-  chatId?: unknown;
-  name?: unknown;
-  keywords?: unknown;
-  matchType?: unknown;
-  sourceAccounts?: unknown;
-  sourceGroups?: unknown;
-  sourceSenderUids?: unknown;
-  sourceSenderNames?: unknown;
-  ingestSources?: unknown;
-  template?: unknown;
-  pushStrategy?: unknown;
-  enabled?: unknown;
 }
 
 interface RuleImportValidation {
@@ -387,14 +223,7 @@ async function runRuleWrite<T>(
 }
 
 export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get<{ Querystring: ChannelListQuery }>('/api/admin/channels', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: { platform: platformQueryProperty },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: ChannelListQuery }>(app, listChannelsContract, {}, async (request, reply) => {
     const platform = request.query.platform ?? 'telegram';
     const ownerUserId = requirePrincipal(request).userId;
     if (platform === 'discord') {
@@ -441,9 +270,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     };
   });
 
-  app.post<{ Body: ChannelBody }>('/api/admin/channels', {
-    schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: ChannelBody }>(app, createChannelContract, {}, async (request, reply) => {
     const body = request.body;
     const ownerUserId = requirePrincipal(request).userId;
     const platform = body.platform ?? 'telegram';
@@ -487,12 +314,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, id: result.id };
   });
 
-  app.patch<{ Params: ChannelParams; Body: Omit<ChannelBody, 'platform'> }>('/api/admin/channels/:platform/:id', {
-    schema: {
-      params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string', enum: ['telegram', 'discord'] }, id: idParam } },
-      body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: ChannelParams; Body: ChannelPatchBody }>(app, updateChannelContract, {}, async (request, reply) => {
     const params = request.params;
     const body = request.body;
     const id = Number.parseInt(params.id, 10);
@@ -541,8 +363,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.delete('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string', enum: ['telegram', 'discord'] }, id: idParam } } } }, async (request, reply) => {
-    const params = request.params as Record<string, string>;
+  registerContractRoute<{ Params: ChannelParams }>(app, deleteChannelContract, {}, async (request, reply) => {
+    const params = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     const deleted = params.platform === 'telegram'
       ? await context.db.telegram.deleteTelegramBot(Number(params.id), ownerUserId)
@@ -551,8 +373,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.post('/api/admin/channels/:platform/:id/test', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request, reply) => {
-    const params = request.params as Record<string, string>;
+  registerContractRoute<{ Params: ChannelTestParams }>(app, testChannelContract, {}, async (request, reply) => {
+    const params = request.params;
     const ownerUserId = requirePrincipal(request).userId;
     if (params.platform === 'discord') {
       const config = await context.db.discord.getDiscordConfigById(Number(params.id), ownerUserId);
@@ -580,19 +402,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: false, reason: result.reason, error: result.error };
   });
 
-  app.get<{ Querystring: TargetListQuery }>('/api/admin/targets', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          platform: platformQueryProperty,
-          channelId: channelIdQueryProperty,
-          enabled: booleanQueryProperty,
-          q: nonBlankQueryString,
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: TargetListQuery }>(app, listTargetsContract, {}, async (request, reply) => {
     const query = request.query;
     return { targets: await context.db.targets.listTargets({
       ownerUserId: requirePrincipal(request).userId,
@@ -603,15 +413,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }) };
   });
 
-  app.post<{ Body: TargetBody }>('/api/admin/targets', {
-    schema: {
-      body: {
-        type: 'object', additionalProperties: false, required: ['chatId'],
-        anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
-        properties: targetBodyProperties,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: TargetBody }>(app, createTargetContract, {}, async (request, reply) => {
     const body = request.body;
     const channelConfigId = body.channelConfigId ?? body.channelId!;
     const platform = body.platform ?? 'telegram';
@@ -634,12 +436,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, id: result.id };
   });
 
-  app.patch<{ Params: { id: string }; Body: TargetPatchBody }>('/api/admin/targets/:id', {
-    schema: {
-      params: { type: 'object', required: ['id'], properties: { id: idParam } },
-      body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams; Body: TargetPatchBody }>(app, updateTargetContract, {}, async (request, reply) => {
     const body = request.body;
     const patch: TargetPatch = {
       chatId: body.chatId,
@@ -656,35 +453,22 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.delete('/api/admin/targets/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams }>(app, deleteTargetContract, {}, async (request, reply) => {
     const deleted = await context.db.targets.deleteTarget(
-      Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
+      Number(request.params.id), requirePrincipal(request).userId,
     );
     if (!deleted) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
     return { ok: true };
   });
 
-  app.post('/api/admin/targets/parse', async (request) => {
-    const body = request.body as Record<string, unknown>;
+  registerContractRoute<{ Body: TargetParseBody }>(app, parseTargetsContract, {}, async (request) => {
+    const body = request.body;
     if (String(body.platform || 'telegram') === 'discord') return resolveDiscordTargets(splitList(body.lines));
-    const lines = splitList((request.body as Record<string, unknown>).lines);
+    const lines = splitList(body.lines);
     return resolveTargets(lines);
   });
 
-  app.get<{ Querystring: WhitelistListQuery }>('/api/admin/whitelist', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          platform: platformQueryProperty,
-          channelId: channelIdQueryProperty,
-          chatId: nonBlankQueryString,
-          level: { type: 'string', enum: PERMISSION_LEVELS },
-          enabled: booleanQueryProperty,
-        },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Querystring: WhitelistListQuery }>(app, listWhitelistContract, {}, async (request) => {
     const query = request.query;
     return { grants: await context.db.whitelist.listGrants({
       ownerUserId: requirePrincipal(request).userId,
@@ -696,15 +480,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }) };
   });
 
-  app.post<{ Body: GrantBody }>('/api/admin/whitelist', {
-    schema: {
-      body: {
-        type: 'object', additionalProperties: false, required: ['chatId'],
-        anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
-        properties: grantBodyProperties,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: GrantBody }>(app, createWhitelistGrantContract, {}, async (request, reply) => {
     const body = request.body;
     if (body.level !== undefined && !isPermissionLevel(body.level)) {
       return reply.code(400).send({ ok: false, error: '无效的权限级别' });
@@ -732,12 +508,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, id: result.id };
   });
 
-  app.patch<{ Params: { id: string }; Body: GrantPatchBody }>('/api/admin/whitelist/:id', {
-    schema: {
-      params: { type: 'object', required: ['id'], properties: { id: idParam } },
-      body: { type: 'object', additionalProperties: false, properties: grantPatchProperties },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams; Body: GrantPatchBody }>(app, updateWhitelistGrantContract, {}, async (request, reply) => {
     const body = request.body;
     if (body.level !== undefined && !isPermissionLevel(body.level)) {
       return reply.code(400).send({ ok: false, error: '无效的权限级别' });
@@ -756,22 +527,17 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.delete('/api/admin/whitelist/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams }>(app, deleteWhitelistGrantContract, {}, async (request, reply) => {
     const deleted = await context.db.whitelist.deleteGrant(
-      Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
+      Number(request.params.id), requirePrincipal(request).userId,
     );
     if (!deleted) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
     return { ok: true };
   });
 
-  app.get('/api/admin/whitelist/:id/overview', {
-    schema: {
-      params: { type: 'object', required: ['id'], properties: { id: idParam } },
-      querystring: emptyQuerySchema,
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams }>(app, getWhitelistOverviewContract, {}, async (request, reply) => {
     const ownerUserId = requirePrincipal(request).userId;
-    const grant = await context.db.whitelist.getGrant(Number((request.params as Record<string, string>).id), ownerUserId);
+    const grant = await context.db.whitelist.getGrant(Number(request.params.id), ownerUserId);
     if (!grant) return reply.code(404).send({ error: '白名单不存在' });
     const rules = await context.db.rules.listRulesForChat({ ownerUserId, platform: grant.platform, channelConfigId: grant.channelConfigId, chatId: grant.chatId });
     const pushes = await context.db.rules.listRecentPushJobs({ ownerUserId, platform: grant.platform, channelConfigId: grant.channelConfigId, limit: 20 });
@@ -779,15 +545,13 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { grant, rules, pushes: pushes.filter((job) => job.targetChat === grant.chatId), logs };
   });
 
-  app.get('/api/admin/auth-codes', {
-    schema: { querystring: emptyQuerySchema },
-  }, async (request) => {
+  registerContractRoute(app, listAuthCodesContract, {}, async (request) => {
     const codes = await context.db.whitelist.listAuthCodes(50, requirePrincipal(request).userId);
     return { codes: codes.map((code) => ({ ...code, code: maskAuthCode(code.code) })) };
   });
 
-  app.post('/api/admin/auth-codes', async (request, reply) => {
-    const body = request.body as Record<string, unknown>;
+  registerContractRoute<{ Body: AuthCodeBody }>(app, createAuthCodeContract, {}, async (request, reply) => {
+    const body = request.body;
     if (body.level !== undefined && !isPermissionLevel(body.level)) {
       return reply.code(400).send({ ok: false, error: '无效的权限级别' });
     }
@@ -804,29 +568,15 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, ...result };
   });
 
-  app.delete('/api/admin/auth-codes/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams }>(app, deleteAuthCodeContract, {}, async (request, reply) => {
     const revoked = await context.db.whitelist.revokeAuthCode(
-      Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
+      Number(request.params.id), requirePrincipal(request).userId,
     );
     if (!revoked) return reply.code(404).send({ code: 'AUTH_CODE_NOT_FOUND', error: '授权码不存在' });
     return { ok: true };
   });
 
-  app.get<{ Querystring: RuleListQuery }>('/api/admin/rules', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          platform: platformQueryProperty,
-          channelId: channelIdQueryProperty,
-          targetId: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
-          enabled: booleanQueryProperty,
-          q: nonBlankQueryString,
-          limit: { type: 'integer', minimum: 1, maximum: 5000, default: 200 },
-        },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Querystring: RuleListQuery }>(app, listRulesContract, {}, async (request) => {
     const query = request.query;
     return { rules: await context.db.rules.listRules({
       ownerUserId: requirePrincipal(request).userId,
@@ -839,8 +589,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }) };
   });
 
-  app.post('/api/admin/rules', { schema: { body: createRuleBodySchema } }, async (request, reply) => {
-    const body = request.body as Record<string, unknown>;
+  registerContractRoute<{ Body: RuleWriteBody }>(app, createRuleContract, {}, async (request, reply) => {
+    const body = request.body;
     const parsed = parseRuleDraft(body);
     if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
     const ownerUserId = requirePrincipal(request).userId;
@@ -856,12 +606,12 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, id: write.value.id };
   });
 
-  app.patch('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } }, body: updateRuleBodySchema } }, async (request, reply) => {
-    const body = request.body as Record<string, unknown>;
+  registerContractRoute<{ Params: NumericIdParams; Body: RuleWriteBody }>(app, updateRuleContract, {}, async (request, reply) => {
+    const body = request.body;
     const parsed = parseRulePatch(body);
     if (!parsed.ok) return reply.code(400).send({ ok: false, error: parsed.error });
     const write = await runRuleWrite(reply, () => context.db.rules.updateRule(
-      Number((request.params as Record<string, string>).id),
+      Number(request.params.id),
       {
         targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
         ...parsed.value,
@@ -873,16 +623,16 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.delete('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+  registerContractRoute<{ Params: NumericIdParams }>(app, deleteRuleContract, {}, async (request, reply) => {
     const deleted = await context.db.rules.deleteRule(
-      Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
+      Number(request.params.id), requirePrincipal(request).userId,
     );
     if (!deleted) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
     return { ok: true };
   });
 
-  app.post('/api/admin/rules/batch', async (request) => {
-    const body = request.body as { action?: string; ids?: number[] };
+  registerContractRoute<{ Body: RuleBatchBody }>(app, batchRulesContract, {}, async (request) => {
+    const body = request.body;
     const ownerUserId = requirePrincipal(request).userId;
     for (const id of body.ids || []) {
       if (body.action === 'delete') await context.db.rules.deleteRule(Number(id), ownerUserId);
@@ -892,8 +642,8 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true };
   });
 
-  app.post('/api/admin/rules/import', async (request, reply) => {
-    const body = request.body as { rows?: RuleImportRowInput[]; apply?: boolean };
+  registerContractRoute<{ Body: RuleImportBody }>(app, importRulesContract, {}, async (request, reply) => {
+    const body = request.body;
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const ownerUserId = requirePrincipal(request).userId;
     const results = await validateImportRows(context, rows, ownerUserId);
@@ -926,15 +676,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }
     return { ok: true, applied: Boolean(body.apply), results };
   });
-  app.get<{ Params: { id: string }; Querystring: RuleHitsQuery }>('/api/admin/rules/:id/hits', {
-    schema: {
-      params: { type: 'object', required: ['id'], properties: { id: idParam } },
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Params: NumericIdParams; Querystring: RuleHitsQuery }>(app, listRuleHitsContract, {}, async (request) => {
     const ruleId = Number.parseInt(request.params.id, 10);
     const limit = request.query.limit ?? 20;
     return {
@@ -943,9 +685,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     };
   });
 
-  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/overview', {
-    schema: { querystring: notifyStatsQuerySchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyOverviewContract, {}, async (request, reply) => {
     if (invalidNotifyStatsRange(request.query)) {
       return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
     }
@@ -959,9 +699,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ...buildOverview({ chats, rules, keywords }), failures };
   });
 
-  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-chat', {
-    schema: { querystring: notifyStatsQuerySchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByChatContract, {}, async (request, reply) => {
     if (invalidNotifyStatsRange(request.query)) {
       return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
     }
@@ -971,9 +709,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-rule', {
-    schema: { querystring: notifyStatsQuerySchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByRuleContract, {}, async (request, reply) => {
     if (invalidNotifyStatsRange(request.query)) {
       return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
     }
@@ -983,9 +719,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get<{ Querystring: NotifyStatsQuery }>('/api/admin/stats/by-keyword', {
-    schema: { querystring: notifyStatsQuerySchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: NotifyStatsQuery }>(app, getNotifyStatsByKeywordContract, {}, async (request, reply) => {
     if (invalidNotifyStatsRange(request.query)) {
       return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });
     }
@@ -995,19 +729,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { buckets: rows.map((row) => ({ ...row, successRate: successRate(row) })) };
   });
 
-  app.get<{ Querystring: PushJobListQuery }>('/api/admin/push-jobs', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          platform: platformQueryProperty,
-          channelId: channelIdQueryProperty,
-          status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'dead', 'cancelled'] },
-          limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
-        },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Querystring: PushJobListQuery }>(app, listPushJobsContract, {}, async (request) => {
     const query = request.query;
     return { jobs: await context.db.rules.listRecentPushJobs({
       ownerUserId: requirePrincipal(request).userId,
@@ -1018,22 +740,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     }) };
   });
 
-  app.get<{ Querystring: ActivityLogListQuery }>('/api/admin/activity-logs', {
-    schema: {
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          platform: platformQueryProperty,
-          channelId: channelIdQueryProperty,
-          kind: nonBlankQueryString,
-          chatId: nonBlankQueryString,
-          from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
-          to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
-          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: ActivityLogListQuery }>(app, listActivityLogsContract, {}, async (request, reply) => {
     const query = request.query;
     if (query.from !== undefined && query.to !== undefined && query.from > query.to) {
       return reply.code(400).send({ code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' });

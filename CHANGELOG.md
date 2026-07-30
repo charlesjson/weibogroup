@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Domain-oriented HTTP Contract layer.** Viewer API methods, paths, request
+  types, request/response JSON Schema and AI examples now live under
+  `src/viewer/contracts/`; architecture tests prevent route adapters from
+  reintroducing inline paths or Schema declarations.
 - **Account security controls and audit.** Signed-in users can change their own
   password while preserving the current browser Session and revoking all other
   Sessions. Administrators can inspect recent login, registration, logout,
@@ -22,6 +26,11 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- **OpenAPI is now a thin global adapter.** The 17 AI operationIds, parameter
+  examples and success/error examples are colocated with their route contracts;
+  `openapi.ts` only applies global Bearer security, common errors and document
+  metadata. Password/username limits reference the authentication domain
+  constants instead of repeating numeric literals in routes.
 - **AI account discovery no longer returns runtime filesystem details.** The
   public `/api/v1` and hidden Viewer account DTO omit `profileDir` and
   `configId`; only the owner-scoped management DTO retains those fields.

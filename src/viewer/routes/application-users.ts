@@ -1,34 +1,27 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import {
   hashPassword, isValidPassword, isValidUsername, normalizeUsername,
 } from '../../auth/password.js';
 import {
+  createApplicationUserContract,
+  listApplicationUsersContract,
+  listSecurityAuditContract,
+  resetApplicationUserPasswordContract,
+  revokeApplicationUserSessionsContract,
+  updateApplicationUserContract,
+  type CreateUserBody,
+  type ResetPasswordBody,
+  type SecurityAuditQuery,
+  type UpdateUserBody,
+  type UserParams,
+} from '../contracts/application-users.js';
+import {
   AdministratorRequiredError, LastAdministratorError, ManagedUserNotFoundError,
   SelfUserManagementError, UsernameTakenError,
-  type AppUserRole,
 } from '../../db/repo/auth.js';
 import type { ViewerContext } from '../context.js';
 import { isAdministrator, requirePrincipal } from '../user-auth.js';
-
-interface UserParams {
-  userId: string;
-}
-
-interface CreateUserBody {
-  username: string;
-  password: string;
-  role?: AppUserRole;
-}
-
-interface UpdateUserBody {
-  username?: string;
-  role?: AppUserRole;
-  status?: 'active' | 'disabled';
-}
-
-interface ResetPasswordBody {
-  password: string;
-}
 
 function requireAdministrator(request: FastifyRequest, reply: FastifyReply): boolean {
   if (isAdministrator(request)) return true;
@@ -65,39 +58,19 @@ function managementError(error: unknown, reply: FastifyReply): unknown {
 }
 
 export function registerApplicationUserRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get('/api/admin/application-users', { schema: { hide: true } }, async (request, reply) => {
+  registerContractRoute(app, listApplicationUsersContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
     return {
       users: await context.db.auth.listManagedUsers(Math.floor(Date.now() / 1000)),
     };
   });
 
-  app.get<{ Querystring: { limit?: number } }>('/api/admin/security-audit', {
-    schema: {
-      hide: true,
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: { limit: { type: 'integer', minimum: 1, maximum: 500, default: 200 } },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: SecurityAuditQuery }>(app, listSecurityAuditContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
     return { events: await context.db.auth.listSecurityEvents(request.query.limit ?? 200) };
   });
 
-  app.post<{ Body: CreateUserBody }>('/api/admin/application-users', {
-    schema: {
-      hide: true,
-      body: {
-        type: 'object', additionalProperties: false, required: ['username', 'password'],
-        properties: {
-          username: { type: 'string', minLength: 3, maxLength: 32 },
-          password: { type: 'string', minLength: 12, maxLength: 256 },
-          role: { type: 'string', enum: ['admin', 'user'], default: 'user' },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: CreateUserBody }>(app, createApplicationUserContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
     const username = normalizeUsername(request.body.username);
     if (!isValidUsername(username)) {
@@ -128,23 +101,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     }
   });
 
-  app.patch<{ Params: UserParams; Body: UpdateUserBody }>('/api/admin/application-users/:userId', {
-    schema: {
-      hide: true,
-      params: {
-        type: 'object', additionalProperties: false, required: ['userId'],
-        properties: { userId: { type: 'string', minLength: 1 } },
-      },
-      body: {
-        type: 'object', additionalProperties: false, minProperties: 1,
-        properties: {
-          username: { type: 'string', minLength: 3, maxLength: 32 },
-          role: { type: 'string', enum: ['admin', 'user'] },
-          status: { type: 'string', enum: ['active', 'disabled'] },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: UserParams; Body: UpdateUserBody }>(app, updateApplicationUserContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
     const username = request.body.username === undefined
       ? undefined
@@ -173,21 +130,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     }
   });
 
-  app.post<{ Params: UserParams; Body: ResetPasswordBody }>(
-    '/api/admin/application-users/:userId/reset-password',
-    {
-      schema: {
-        hide: true,
-        params: {
-          type: 'object', additionalProperties: false, required: ['userId'],
-          properties: { userId: { type: 'string', minLength: 1 } },
-        },
-        body: {
-          type: 'object', additionalProperties: false, required: ['password'],
-          properties: { password: { type: 'string', minLength: 12, maxLength: 256 } },
-        },
-      },
-    },
+  registerContractRoute<{ Params: UserParams; Body: ResetPasswordBody }>(app, resetApplicationUserPasswordContract, {},
     async (request, reply) => {
       if (!requireAdministrator(request, reply)) return reply;
       if (!isValidPassword(request.body.password)) {
@@ -214,15 +157,7 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     },
   );
 
-  app.post<{ Params: UserParams }>('/api/admin/application-users/:userId/revoke-sessions', {
-    schema: {
-      hide: true,
-      params: {
-        type: 'object', additionalProperties: false, required: ['userId'],
-        properties: { userId: { type: 'string', minLength: 1 } },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: UserParams }>(app, revokeApplicationUserSessionsContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
     try {
       await context.db.auth.revokeManagedUserSessions(

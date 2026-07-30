@@ -1,0 +1,743 @@
+import type { MessageSearchMode } from '../../../db/types.js';
+import type { AssetResourceKey, MessageResourceKey } from '../../../db/repo/messages.js';
+import { MAX_MESSAGE_CONTENT_LENGTH } from '../../../types.js';
+import {
+  apiErrorSchema,
+  defineAiRouteContract,
+  defineRouteContract,
+  emptyObjectSchema,
+  openObjectSchema,
+  PG_INTEGER_MAX,
+  type RouteContract,
+} from '../common.js';
+import {
+  accountSchema,
+  assetResourceKeySchema,
+  assetSchema,
+  arrayEnvelopeSchema,
+  groupSchema,
+  messagePageSchema,
+  messageResourceKeySchema,
+  messageSchema,
+  timeBucketSchema,
+  userMessageStatSchema,
+  userProfileSchema,
+  wordEntrySchema,
+} from './resources.js';
+
+export type Period = 'daily' | 'weekly' | 'monthly';
+export type QueryRouteBoundary = 'external' | 'browser';
+
+export const QUERY_ROUTE_PREFIXES = {
+  external: '/api/v1',
+  browser: '/api/ui',
+} as const;
+
+export function resolveQueryRouteContract<const T extends RouteContract>(
+  boundary: QueryRouteBoundary,
+  contract: T,
+): Omit<T, 'path'> & { readonly path: string } {
+  return { ...contract, path: `${QUERY_ROUTE_PREFIXES[boundary]}${contract.path}` };
+}
+
+export interface MessageListQuery {
+  accountId?: string;
+  groupId?: string;
+  senderUid?: string;
+  q?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: string;
+  order?: 'asc' | 'desc';
+  sort?: 'time' | 'relevance';
+  searchMode?: MessageSearchMode;
+  raw?: '0' | '1';
+}
+
+export interface AccountGroupParams { accountId: string; groupId: string }
+export interface UserParams { uid: string }
+export interface SendGroupMessageBody { content: string }
+export interface PaginationQuery { limit?: number; offset?: number }
+export interface CursorPaginationQuery { limit?: number; cursor?: string }
+export interface GroupListRequestQuery extends CursorPaginationQuery { accountId?: string }
+export interface UserListQuery extends PaginationQuery { accountId?: string; groupId?: string }
+export interface MessageContextQuery extends AccountGroupParams {
+  messageId: string; before?: number; after?: number; raw?: '0' | '1';
+}
+export interface MessageWindowQuery extends AccountGroupParams {
+  limit?: number; beforeMessageId?: string; afterMessageId?: string; senderUid?: string;
+}
+export interface MessageJumpQuery extends AccountGroupParams { from: string; to: string }
+export interface MessageTimelineQuery {
+  period?: Period; accountId?: string; groupId?: string; senderUid?: string;
+  q?: string; from?: string; to?: string;
+}
+export interface UserMessageStatsQuery extends PaginationQuery { accountId: string; groupId?: string }
+export interface KeywordStatsQuery { keyword: string; period?: Period; accountId?: string; groupId?: string }
+export interface WordCloudRequestQuery extends AccountGroupParams {
+  senderUid?: string; from?: string; to?: string; limit?: number;
+}
+export interface MessageBatchBody { keys: MessageResourceKey[]; raw?: boolean }
+export interface UserBatchBody { uids: string[] }
+export interface AssetBatchBody { keys: AssetResourceKey[] }
+
+export const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
+export const SAFE_IDENTIFIER_PATTERN = '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
+
+export const nonBlankIdentifierSchema = {
+  type: 'string', minLength: 1, maxLength: 512, pattern: SAFE_IDENTIFIER_PATTERN,
+} as const;
+export const accountIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Account identifier returned by listAccounts.',
+} as const;
+export const groupIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Account-scoped group identifier returned by listGroups; always pair it with accountId.',
+} as const;
+export const userIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Weibo user identifier returned in message senderUid or a user/member response.',
+} as const;
+export const messageIdSchema = {
+  ...nonBlankIdentifierSchema,
+  description: 'Message identifier returned by searchMessages or another message operation.',
+} as const;
+export const fromDaySchema = {
+  type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$',
+  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD).',
+} as const;
+export const toDaySchema = {
+  ...fromDaySchema,
+  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD); must not precede from.',
+} as const;
+export const periodSchema = {
+  type: 'string', enum: ['daily', 'weekly', 'monthly'], default: 'daily',
+  description: 'Calendar bucket size in the configured application timezone.',
+} as const;
+export const offsetSchema = {
+  type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX, default: 0,
+  description: 'Zero-based result offset; advance by the number of returned rows.',
+} as const;
+
+export const messageQueryProperties = {
+  accountId: accountIdSchema,
+  groupId: groupIdSchema,
+  senderUid: userIdSchema,
+  q: {
+    type: 'string', minLength: 1, maxLength: 500,
+    pattern: NO_CONTROL_CHARACTERS_PATTERN,
+    description: 'Non-blank full-text search over content and sender; supports from:<sender>',
+  },
+  from: fromDaySchema,
+  to: toDaySchema,
+  limit: { type: 'integer', minimum: 1, maximum: 1000, default: 100, description: 'Maximum messages in this page.' },
+  cursor: {
+    type: 'string', minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$',
+    description: 'Opaque nextCursor from the preceding searchMessages response; reuse it with identical filters and order.',
+  },
+  order: { type: 'string', enum: ['asc', 'desc'], default: 'desc', description: 'Message order; desc returns newest first.' },
+  sort: {
+    type: 'string', enum: ['time', 'relevance'], default: 'time',
+    description: 'time preserves chronological order; relevance requires q and ranks matches using searchMode.',
+  },
+  searchMode: {
+    type: 'string', enum: ['lexical', 'semantic', 'hybrid'], default: 'lexical',
+    description: 'Relevance engine. semantic/hybrid require q with sort=relevance; first-page provider/index failures return an explicit lexical fallback.',
+  },
+  raw: {
+    type: 'string', enum: ['0', '1'], default: '0',
+    description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.',
+  },
+} as const;
+
+const DEFAULT_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
+  version: 1,
+  position: {
+    messageTime: 1_751_846_400,
+    messageId: '5000123456789012',
+    accountId: 'account-id',
+    groupId: 'group-id',
+  },
+  filterKey: JSON.stringify([null, null, null, null, null, null, 'desc']),
+}), 'utf8').toString('base64url');
+
+const exampleValues = {
+  accountId: 'account-id', groupId: 'group-id', uid: '1234567890', senderUid: '1234567890',
+  messageId: '5000123456789012', beforeMessageId: '5000123456789012',
+  afterMessageId: '5000123456789013', q: 'incident report', keyword: '故障',
+  from: '2026-07-01', to: '2026-07-07', limit: 100, offset: 0,
+  cursor: DEFAULT_CURSOR_EXAMPLE, order: 'desc', sort: 'time', searchMode: 'lexical',
+  raw: '0', period: 'daily', before: 30, after: 30,
+} as const;
+
+type ExampleName = keyof typeof exampleValues;
+function parameterExamples(...names: ExampleName[]): Record<string, string | number> {
+  return Object.fromEntries(names.map((name) => [name, exampleValues[name]]));
+}
+
+const accountExample = {
+  accountId: 'account-id', label: 'Research account', uid: '1234567890', screenName: 'Example account',
+  avatarUrl: null, enabled: true, archivedAt: null, groupCount: 1, messageCount: 42,
+};
+const groupExample = {
+  accountId: 'account-id', groupId: 'group-id', name: 'Example group', tracked: true,
+  displayOrder: 0, messageCount: 42, firstMessageTime: 1_751_328_000,
+  lastMessageTime: 1_751_846_400, newestMid: '5000123456789012',
+  oldestMid: '5000123456789000', lastPollAt: 1_751_846_400, gapFilledAt: 1_751_846_400,
+  active: true, openGapCount: 0, hasOpenGap: false,
+};
+const userExample = {
+  uid: '1234567890', screenName: 'Example user', gender: null, birthday: null,
+  location: null, education: null, workExperience: null, sunshineCredit: null,
+  registeredAt: null, statusesCount: null, friendsCount: null, followersCount: null,
+  description: null, profileUrl: null, avatarUrl: null, avatarHdUrl: null,
+  weiboLevel: null, memberLevel: null, verified: 0, verifiedType: null,
+  verifiedReason: null, scrapedAt: 1_751_846_400, updatedAt: 1_751_846_400,
+};
+const messageExample = {
+  accountId: 'account-id', groupId: 'group-id', groupName: 'Example group',
+  messageId: '5000123456789012', messageTime: 1_751_846_400,
+  senderUid: '1234567890', senderName: 'Example user', senderAvatarUrl: null,
+  senderProfileUrl: null, content: 'Example archived message', messageType: 1,
+  subType: null, mediaType: null, recallStatus: null, isRecalled: false,
+  isSystem: false, messageKind: 'user', assets: [],
+};
+const searchMessageExample = {
+  ...messageExample,
+  search: {
+    score: 3.82, mode: 'lexical', lexicalScore: 3.82, semanticScore: null,
+    snippet: 'Example archived message',
+    highlights: [{ field: 'content', start: 0, end: 7, matchedText: 'Example' }],
+  },
+};
+
+export const listAccountsContract = defineAiRouteContract('listAccounts', {
+  method: 'GET', path: '/accounts',
+  schema: {
+    tags: ['accounts'], summary: 'List monitored accounts',
+    description: 'Returns a stable keyset page of account identifiers and aggregate group/message counts. Reuse nextCursor unchanged.',
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'Maximum accounts in this page.' },
+        cursor: messageQueryProperties.cursor,
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['accounts', 'nextCursor'],
+        properties: {
+          accounts: { type: 'array', items: accountSchema },
+          nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        },
+      },
+      400: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('limit', 'cursor'),
+    success: { accounts: [accountExample], nextCursor: null },
+  },
+});
+
+export const listGroupsContract = defineAiRouteContract('listGroups', {
+  method: 'GET', path: '/groups',
+  schema: {
+    tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
+    description: 'Returns a stable keyset page. Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' },
+        limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200, description: 'Maximum groups in this page.' },
+        cursor: messageQueryProperties.cursor,
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['groups', 'nextCursor'],
+        properties: {
+          groups: { type: 'array', items: groupSchema },
+          nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        },
+      },
+      400: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'limit', 'cursor'),
+    success: { groups: [groupExample], nextCursor: null },
+  },
+});
+
+export const listGroupMembersContract = defineAiRouteContract('listGroupMembers', {
+  method: 'GET', path: '/accounts/:accountId/groups/:groupId/members',
+  schema: {
+    tags: ['users'], summary: 'List a group\'s members',
+    description: 'Returns one offset-based page plus the total number of stored profiles for this account/group pair.',
+    params: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: { accountId: accountIdSchema, groupId: groupIdSchema },
+    },
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum member profiles in this page.' },
+        offset: offsetSchema,
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['members', 'total'],
+        properties: { members: { type: 'array', items: userProfileSchema }, total: { type: 'integer' } },
+      },
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    success: { members: [userExample], total: 1 },
+  },
+});
+
+export const listUsersContract = defineAiRouteContract('listUsers', {
+  method: 'GET', path: '/users',
+  schema: {
+    tags: ['users'], summary: 'List scraped user profiles',
+    description: 'groupId is scoped by accountId; provide both when filtering to one group.',
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        accountId: { ...accountIdSchema, description: 'Optional account membership scope; required when groupId is present.' },
+        groupId: groupIdSchema,
+        limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum user profiles in this page.' },
+        offset: offsetSchema,
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['users', 'total'],
+        properties: { users: { type: 'array', items: userProfileSchema }, total: { type: 'integer' } },
+      },
+      400: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    success: { users: [userExample], total: 1 },
+  },
+});
+
+export const getUsersBatchContract = defineAiRouteContract('getUsersBatch', {
+  method: 'POST', path: '/users/batch',
+  schema: {
+    tags: ['users'], summary: 'Fetch multiple scraped user profiles in one request',
+    description: 'Returns profiles in the requested UID order and explicitly reports UIDs without a scraped profile.',
+    body: {
+      type: 'object', additionalProperties: false, required: ['uids'],
+      properties: {
+        uids: {
+          type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+          items: userIdSchema,
+          description: 'Up to 200 unique UIDs obtained from member or message responses.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['users', 'missingUids'],
+        properties: {
+          users: { type: 'array', items: userProfileSchema },
+          missingUids: { type: 'array', items: { type: 'string' } },
+        },
+      },
+    },
+  },
+  examples: { success: { users: [userExample], missingUids: [] } },
+});
+
+export const getUserProfileContract = defineAiRouteContract('getUserProfile', {
+  method: 'GET', path: '/users/:uid',
+  schema: {
+    tags: ['users'], summary: 'Get one scraped user profile',
+    description: 'Looks up one globally unique Weibo uid and returns 404 when no profile has been scraped.',
+    params: {
+      type: 'object', additionalProperties: false, required: ['uid'],
+      properties: { uid: userIdSchema },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['user'],
+        properties: { user: userProfileSchema },
+      },
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('uid'),
+    success: { user: userExample },
+    errors: {
+      404: {
+        description: 'No scraped profile exists for the requested uid.',
+        example: { code: 'USER_NOT_FOUND', error: 'User not found' },
+      },
+    },
+  },
+});
+
+export const searchMessagesContract = defineAiRouteContract('searchMessages', {
+  method: 'GET', path: '/messages',
+  schema: {
+    tags: ['messages'], summary: 'List/search messages with cursor pagination',
+    description: 'Reuse the same filters, searchMode and order with nextCursor. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search was applied or fell back to lexical ranking.',
+    querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
+    response: { 200: messagePageSchema, 400: apiErrorSchema, 503: apiErrorSchema },
+  },
+  examples: {
+    parameters: parameterExamples(
+      'accountId', 'groupId', 'senderUid', 'q', 'from', 'to', 'limit',
+      'cursor', 'order', 'sort', 'searchMode', 'raw',
+    ),
+    success: {
+      messages: [searchMessageExample], nextCursor: null,
+      search: {
+        requestedMode: 'lexical', appliedMode: 'lexical', semanticApplied: false,
+        fallbackReason: null, embeddingModel: null, candidateLimit: null, semanticCandidateCount: 0,
+      },
+    },
+    errors: {
+      503: {
+        description: 'A semantic/hybrid cursor cannot be continued while the embedding provider is unavailable.',
+        example: {
+          code: 'SEMANTIC_SEARCH_UNAVAILABLE',
+          error: 'Semantic search is temporarily unavailable; retry this cursor later',
+        },
+      },
+    },
+  },
+});
+
+export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch', {
+  method: 'POST', path: '/messages/batch',
+  schema: {
+    tags: ['messages'], summary: 'Fetch multiple messages in one request',
+    description: 'Returns non-deleted messages in the requested key order and explicitly reports keys that were not found.',
+    body: {
+      type: 'object', additionalProperties: false, required: ['keys'],
+      properties: {
+        keys: {
+          type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+          items: messageResourceKeySchema,
+          description: 'Up to 200 unique account/group/message composite keys.',
+        },
+        raw: { type: 'boolean', default: false, description: 'Include rawJson payloads when true.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['messages', 'missing'],
+        properties: {
+          messages: { type: 'array', items: messageSchema },
+          missing: { type: 'array', items: messageResourceKeySchema },
+        },
+      },
+    },
+  },
+  examples: { success: { messages: [messageExample], missing: [] } },
+});
+
+export const getAssetsBatchContract = defineAiRouteContract('getAssetsBatch', {
+  method: 'POST', path: '/assets/batch',
+  schema: {
+    tags: ['messages'], summary: 'Fetch multiple attachment metadata records in one request',
+    description: 'Returns attachment metadata in request order. Asset keys are message-scoped and must include assetType.',
+    body: {
+      type: 'object', additionalProperties: false, required: ['keys'],
+      properties: {
+        keys: {
+          type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+          items: assetResourceKeySchema,
+          description: 'Up to 200 unique attachment composite keys returned by message operations.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['assets', 'missing'],
+        properties: {
+          assets: { type: 'array', items: assetSchema },
+          missing: { type: 'array', items: assetResourceKeySchema },
+        },
+      },
+    },
+  },
+  examples: { success: { assets: [], missing: [] } },
+});
+
+export const getMessageContextContract = defineAiRouteContract('getMessageContext', {
+  method: 'GET', path: '/messages/context',
+  schema: {
+    tags: ['messages'], summary: 'Fetch messages around a target message',
+    description: 'Returns the target plus bounded older/newer context in chronological order; use this to verify citations.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'messageId'],
+      properties: {
+        accountId: accountIdSchema, groupId: groupIdSchema, messageId: messageIdSchema,
+        before: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages before the target.' },
+        after: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages after the target.' },
+        raw: { type: 'string', enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload.' },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['messages', 'targetMessageId'],
+        properties: { messages: { type: 'array', items: messageSchema }, targetMessageId: { type: 'string' } },
+      },
+      404: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'messageId', 'before', 'after', 'raw'),
+    success: { messages: [messageExample], targetMessageId: messageExample.messageId },
+    errors: {
+      404: {
+        description: 'The target message does not exist in the requested account/group scope.',
+        example: { code: 'MESSAGE_NOT_FOUND', error: 'Target message was not found' },
+      },
+    },
+  },
+});
+
+export const getMessageWindowContract = defineAiRouteContract('getMessageWindow', {
+  method: 'GET', path: '/messages/window',
+  schema: {
+    tags: ['messages'], summary: 'Fetch a message window around a cursor',
+    description: 'beforeMessageId and afterMessageId are mutually exclusive.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: {
+        accountId: accountIdSchema, groupId: groupIdSchema,
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 80, description: 'Maximum messages in this window.' },
+        beforeMessageId: { ...messageIdSchema, description: 'Return messages older than this ID; mutually exclusive with afterMessageId.' },
+        afterMessageId: { ...messageIdSchema, description: 'Return messages newer than this ID; mutually exclusive with beforeMessageId.' },
+        senderUid: { ...userIdSchema, description: 'Optional sender scope applied to both the cursor lookup and returned messages.' },
+      },
+    },
+    response: { 200: arrayEnvelopeSchema('messages', messageSchema), 400: apiErrorSchema },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'limit', 'beforeMessageId', 'afterMessageId', 'senderUid'),
+    success: { messages: [messageExample] },
+  },
+});
+
+export const findFirstMessageInRangeContract = defineAiRouteContract('findFirstMessageInRange', {
+  method: 'GET', path: '/messages/jump',
+  schema: {
+    tags: ['messages'], summary: 'Find the first message in a date range',
+    description: 'Returns the chronologically earliest matching message ID, or null when the account/group has no message in the range.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'from', 'to'],
+      properties: { accountId: accountIdSchema, groupId: groupIdSchema, from: fromDaySchema, to: toDaySchema },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['messageId'],
+        properties: { messageId: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
+      },
+      400: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'from', 'to'),
+    success: { messageId: messageExample.messageId },
+  },
+});
+
+export const getMessageTimelineContract = defineAiRouteContract('getMessageTimeline', {
+  method: 'GET', path: '/messages/timeline',
+  schema: {
+    tags: ['messages', 'analytics'], summary: 'Message volume timeline with the same filters as message search',
+    description: 'Counts matching non-deleted messages in chronological calendar buckets using the configured application timezone.',
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        period: periodSchema,
+        accountId: accountIdSchema, groupId: groupIdSchema, senderUid: userIdSchema,
+        q: {
+          type: 'string', minLength: 1, maxLength: 500,
+          pattern: NO_CONTROL_CHARACTERS_PATTERN,
+          description: 'Non-blank full-text search over content and sender',
+        },
+        from: fromDaySchema, to: toDaySchema,
+      },
+    },
+    response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: apiErrorSchema },
+  },
+  examples: {
+    parameters: parameterExamples('period', 'accountId', 'groupId', 'senderUid', 'q', 'from', 'to'),
+    success: { buckets: [{ label: '2026-07-01', count: 42 }] },
+  },
+});
+
+export const sendGroupMessageContract = defineRouteContract({
+  method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages',
+  schema: {
+    hide: true,
+    operationId: 'sendGroupMessage',
+    tags: ['messages'], summary: 'Send a text message to a group',
+    params: {
+      type: 'object', required: ['accountId', 'groupId'],
+      properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+    },
+    body: {
+      type: 'object', required: ['content'],
+      properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } },
+    },
+    response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } } },
+  },
+});
+
+export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
+  method: 'GET', path: '/analytics/stats',
+  schema: {
+    tags: ['analytics'], summary: 'Aggregate platform stats',
+    description: 'Returns archive totals across the authenticated Token owner\'s monitored accounts; this operation accepts no filters.',
+    querystring: emptyObjectSchema,
+    response: {
+      200: {
+        type: 'object', additionalProperties: false,
+        required: ['trackedGroups', 'totalMessages', 'scrapedUsers', 'totalMembers'],
+        properties: {
+          trackedGroups: { type: 'integer' }, totalMessages: { type: 'integer' },
+          scrapedUsers: { type: 'integer' }, totalMembers: { type: 'integer' },
+        },
+      },
+    },
+  },
+  examples: { success: { trackedGroups: 1, totalMessages: 42, scrapedUsers: 10, totalMembers: 12 } },
+});
+
+export const listUserMessageStatsContract = defineAiRouteContract('listUserMessageStats', {
+  method: 'GET', path: '/analytics/user-messages',
+  schema: {
+    tags: ['analytics'], summary: 'Per-user message counts',
+    description: 'Returns one deterministic page ordered by message count descending.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId'],
+      properties: {
+        accountId: accountIdSchema,
+        groupId: groupIdSchema,
+        limit: {
+          type: 'integer', minimum: 1, maximum: 500, default: 100,
+          description: 'Maximum user-count rows in this page.',
+        },
+        offset: offsetSchema,
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['users', 'nextOffset'],
+        properties: {
+          users: { type: 'array', items: userMessageStatSchema },
+          nextOffset: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+        },
+      },
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    success: {
+      users: [{ uid: '1234567890', screenName: 'Example user', msgCount: 42, lastMessageTime: 1_751_846_400 }],
+      nextOffset: null,
+    },
+  },
+});
+
+export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', {
+  method: 'GET', path: '/analytics/keyword-stats',
+  schema: {
+    tags: ['keywords'], summary: 'Keyword hit counts over time',
+    description: 'Counts literal, case-sensitive keyword matches in chronological calendar buckets.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['keyword'],
+      properties: {
+        keyword: {
+          type: 'string', minLength: 1, maxLength: 500,
+          pattern: NO_CONTROL_CHARACTERS_PATTERN,
+          description: 'Non-blank literal keyword to count; this is not a regular expression.',
+        },
+        period: periodSchema,
+        accountId: accountIdSchema,
+        groupId: groupIdSchema,
+      },
+    },
+    response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: apiErrorSchema },
+  },
+  examples: {
+    parameters: parameterExamples('keyword', 'period', 'accountId', 'groupId'),
+    success: { buckets: [{ label: '2026-07-01', count: 3 }] },
+  },
+});
+
+export const getWordCloudContract = defineAiRouteContract('getWordCloud', {
+  method: 'GET', path: '/analytics/wordcloud',
+  schema: {
+    tags: ['analytics'], summary: 'Top words in a group',
+    description: 'Returns frequency results plus explicit sample-size and truncation metadata.',
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: {
+        accountId: accountIdSchema,
+        groupId: groupIdSchema,
+        senderUid: userIdSchema,
+        from: fromDaySchema,
+        to: toDaySchema,
+        limit: {
+          type: 'integer', minimum: 1, maximum: 200, default: 100,
+          description: 'Maximum number of distinct words returned after frequency ranking.',
+        },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false,
+        required: ['words', 'sampleSize', 'sampleLimit', 'truncated'],
+        properties: {
+          words: { type: 'array', items: wordEntrySchema },
+          sampleSize: { type: 'integer' }, sampleLimit: { type: 'integer' }, truncated: { type: 'boolean' },
+        },
+      },
+      400: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: parameterExamples('accountId', 'groupId', 'senderUid', 'from', 'to', 'limit'),
+    success: {
+      words: [{ text: '故障', count: 3 }], sampleSize: 42, sampleLimit: 20_000, truncated: false,
+    },
+  },
+});
+
+export const aiV1Contracts = [
+  listAccountsContract,
+  listGroupsContract,
+  listGroupMembersContract,
+  listUsersContract,
+  getUserProfileContract,
+  getUsersBatchContract,
+  searchMessagesContract,
+  getMessagesBatchContract,
+  getAssetsBatchContract,
+  getMessageContextContract,
+  getMessageWindowContract,
+  findFirstMessageInRangeContract,
+  getMessageTimelineContract,
+  getPlatformStatsContract,
+  listUserMessageStatsContract,
+  getKeywordStatsContract,
+  getWordCloudContract,
+] as const;
+
+export const v1Contracts = [...aiV1Contracts, sendGroupMessageContract] as const;

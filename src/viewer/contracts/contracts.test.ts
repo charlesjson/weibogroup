@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { describe, test } from 'node:test';
+import type { FastifySchema } from 'fastify';
+import {
+  MAX_PASSWORD_LENGTH,
+  MAX_USERNAME_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  MIN_USERNAME_LENGTH,
+} from '../../auth/password.js';
+import { passwordSchema, usernameSchema } from './common.js';
+import { aiV1Contracts, viewerRouteRegistrations } from './index.js';
+
+function schemaObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : undefined;
+}
+
+describe('viewer HTTP contracts', () => {
+  test('registered method/path pairs and AI operationIds are unique', () => {
+    const routeKeys = viewerRouteRegistrations.map((contract) => `${contract.method} ${contract.path}`);
+    assert.equal(new Set(routeKeys).size, routeKeys.length);
+
+    const operationIds = aiV1Contracts.map((contract) => contract.operationId);
+    assert.equal(operationIds.length, 17);
+    assert.equal(new Set(operationIds).size, operationIds.length);
+  });
+
+  test('AI contracts own strict request schemas, success schemas, and examples', () => {
+    for (const contract of aiV1Contracts) {
+      const contractSchema: FastifySchema = contract.schema;
+      assert.equal(contractSchema.operationId, contract.operationId, contract.operationId);
+      for (const requestPart of ['params', 'querystring', 'body'] as const) {
+        const requestSchema = schemaObject(contractSchema[requestPart]);
+        if (requestSchema?.type === 'object') {
+          assert.equal(
+            requestSchema.additionalProperties,
+            false,
+            `${contract.operationId}.${requestPart} must reject unknown fields`,
+          );
+        }
+      }
+      const responses = schemaObject(contractSchema.response);
+      assert.ok(responses?.['200'], `${contract.operationId} must declare a 200 response`);
+      assert.notEqual(contract.examples.success, undefined, `${contract.operationId} must declare a success example`);
+    }
+  });
+
+  test('authentication schemas reference the password domain limits', () => {
+    assert.equal(passwordSchema.minLength, MIN_PASSWORD_LENGTH);
+    assert.equal(passwordSchema.maxLength, MAX_PASSWORD_LENGTH);
+    assert.equal(usernameSchema.minLength, MIN_USERNAME_LENGTH);
+    assert.equal(usernameSchema.maxLength, MAX_USERNAME_LENGTH);
+  });
+
+  test('production route adapters do not redeclare paths or inline schemas', async () => {
+    const routeDir = join(process.cwd(), 'src', 'viewer', 'routes');
+    const files = (await readdir(routeDir)).filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'));
+    for (const file of files) {
+      const source = await readFile(join(routeDir, file), 'utf8');
+      assert.doesNotMatch(source, /\bschema\s*:/, `${file} contains a route schema option`);
+      assert.doesNotMatch(
+        source,
+        /app\.(?:get|post|put|patch|delete)\b/,
+        `${file} bypasses contract-owned HTTP method registration`,
+      );
+      assert.doesNotMatch(
+        source,
+        /app\.(?:get|post|put|patch|delete)(?:<[^;]*?>)?\(\s*['"]\//s,
+        `${file} contains a literal registered route path`,
+      );
+      assert.doesNotMatch(
+        source,
+        /^(?:export\s+)?const\s+\w*(?:Schema|schema)\s*=/m,
+        `${file} declares a schema outside the contract layer`,
+      );
+      assert.doesNotMatch(
+        source,
+        /^(?:interface|type)\s+\w*(?:Body|Params|Query)\b/m,
+        `${file} declares a request wire type outside the contract layer`,
+      );
+      assert.doesNotMatch(
+        source,
+        /(?:Body|Params|Querystring):\s*(?:unknown|Record<|\{)/,
+        `${file} contains an inline request wire type`,
+      );
+      assert.doesNotMatch(
+        source,
+        /request\.(?:body|params|query)\s+as\b/,
+        `${file} casts a request instead of importing its wire type`,
+      );
+    }
+  });
+});

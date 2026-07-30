@@ -1,12 +1,11 @@
 import type { FastifyInstance } from 'fastify';
-import { MAX_MESSAGE_CONTENT_LENGTH, type RealtimeEvent } from '../../types.js';
+import type { RealtimeEvent } from '../../types.js';
 import { rootLogger } from '../../logger.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { requirePrincipal } from '../user-auth.js';
 import type { MessagePageCursor, MessagePageQuery, MessageSearchMode } from '../../db/types.js';
 import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
-import type { AssetResourceKey, MessageResourceKey } from '../../db/repo/messages.js';
 import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseDayRange, withActiveFlag,
@@ -19,209 +18,50 @@ import {
   SemanticSearchUnavailableError,
   type SearchMessagesResult,
 } from '../../semantic-search/service.js';
+import { PG_INTEGER_MAX, PG_INTEGER_MIN, registerContractRoute } from '../contracts/common.js';
 import {
-  accountSchema,
-  apiErrorSchema,
-  assetResourceKeySchema,
-  assetSchema,
-  arrayEnvelopeSchema,
-  groupSchema,
-  messagePageSchema,
-  messageResourceKeySchema,
-  messageSchema,
-  openObjectSchema,
-  timeBucketSchema,
-  userMessageStatSchema,
-  userProfileSchema,
-  wordEntrySchema,
-} from './v1-schemas.js';
+  findFirstMessageInRangeContract,
+  getAssetsBatchContract,
+  getKeywordStatsContract,
+  getMessageContextContract,
+  getMessagesBatchContract,
+  getMessageTimelineContract,
+  getMessageWindowContract,
+  getPlatformStatsContract,
+  getUserProfileContract,
+  getUsersBatchContract,
+  getWordCloudContract,
+  listAccountsContract,
+  listGroupMembersContract,
+  listGroupsContract,
+  listUserMessageStatsContract,
+  listUsersContract,
+  searchMessagesContract,
+  sendGroupMessageContract,
+  resolveQueryRouteContract,
+  type AccountGroupParams,
+  type AssetBatchBody,
+  type CursorPaginationQuery,
+  type GroupListRequestQuery,
+  type KeywordStatsQuery,
+  type MessageBatchBody,
+  type MessageContextQuery,
+  type MessageJumpQuery,
+  type MessageListQuery,
+  type MessageTimelineQuery,
+  type MessageWindowQuery,
+  type PaginationQuery,
+  type Period,
+  type QueryRouteBoundary,
+  type SendGroupMessageBody,
+  type UserBatchBody,
+  type UserListQuery,
+  type UserMessageStatsQuery,
+  type UserParams,
+  type WordCloudRequestQuery,
+} from '../contracts/v1/routes.js';
 
-const errorObject = apiErrorSchema;
-const openObject = openObjectSchema;
 const apiError = (code: string, error: string) => ({ code, error });
-const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
-const SAFE_IDENTIFIER_PATTERN = '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
-const nonBlankIdentifierSchema = {
-  type: 'string' as const, minLength: 1, maxLength: 512, pattern: SAFE_IDENTIFIER_PATTERN,
-};
-const accountIdSchema = {
-  ...nonBlankIdentifierSchema,
-  description: 'Account identifier returned by listAccounts.',
-};
-const groupIdSchema = {
-  ...nonBlankIdentifierSchema,
-  description: 'Account-scoped group identifier returned by listGroups; always pair it with accountId.',
-};
-const userIdSchema = {
-  ...nonBlankIdentifierSchema,
-  description: 'Weibo user identifier returned in message senderUid or a user/member response.',
-};
-const messageIdSchema = {
-  ...nonBlankIdentifierSchema,
-  description: 'Message identifier returned by searchMessages or another message operation.',
-};
-const fromDaySchema = {
-  type: 'string' as const,
-  pattern: '^\\d{4}-\\d{2}-\\d{2}$',
-  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD).',
-};
-const toDaySchema = {
-  ...fromDaySchema,
-  description: 'Inclusive valid calendar day in the configured application timezone (YYYY-MM-DD); must not precede from.',
-};
-const periodSchema = {
-  type: 'string' as const,
-  enum: ['daily', 'weekly', 'monthly'],
-  default: 'daily',
-  description: 'Calendar bucket size in the configured application timezone.',
-};
-const PG_INTEGER_MIN = -2_147_483_648;
-const PG_INTEGER_MAX = 2_147_483_647;
-const offsetSchema = {
-  type: 'integer' as const,
-  minimum: 0,
-  maximum: PG_INTEGER_MAX,
-  default: 0,
-  description: 'Zero-based result offset; advance by the number of returned rows.',
-};
-
-const messageQueryProperties = {
-  accountId: accountIdSchema,
-  groupId: groupIdSchema,
-  senderUid: userIdSchema,
-  q: {
-    type: 'string' as const, minLength: 1, maxLength: 500,
-    pattern: NO_CONTROL_CHARACTERS_PATTERN,
-    description: 'Non-blank full-text search over content and sender; supports from:<sender>',
-  },
-  from: fromDaySchema,
-  to: toDaySchema,
-  limit: { type: 'integer' as const, minimum: 1, maximum: 1000, default: 100, description: 'Maximum messages in this page.' },
-  cursor: {
-    type: 'string' as const, minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$',
-    description: 'Opaque nextCursor from the preceding searchMessages response; reuse it with identical filters and order.',
-  },
-  order: { type: 'string' as const, enum: ['asc', 'desc'], default: 'desc', description: 'Message order; desc returns newest first.' },
-  sort: {
-    type: 'string' as const,
-    enum: ['time', 'relevance'],
-    default: 'time',
-    description: 'time preserves chronological order; relevance requires q and ranks matches using searchMode.',
-  },
-  searchMode: {
-    type: 'string' as const,
-    enum: ['lexical', 'semantic', 'hybrid'],
-    default: 'lexical',
-    description: 'Relevance engine. semantic/hybrid require q with sort=relevance; first-page provider/index failures return an explicit lexical fallback.',
-  },
-  raw: { type: 'string' as const, enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.' },
-};
-
-type Period = 'daily' | 'weekly' | 'monthly';
-
-interface MessageListQuery {
-  accountId?: string;
-  groupId?: string;
-  senderUid?: string;
-  q?: string;
-  from?: string;
-  to?: string;
-  limit?: number;
-  cursor?: string;
-  order?: 'asc' | 'desc';
-  sort?: 'time' | 'relevance';
-  searchMode?: MessageSearchMode;
-  raw?: '0' | '1';
-}
-
-interface AccountGroupParams {
-  accountId: string;
-  groupId: string;
-}
-
-interface SendGroupMessageBody {
-  content: string;
-}
-
-interface PaginationQuery {
-  limit?: number;
-  offset?: number;
-}
-
-interface CursorPaginationQuery {
-  limit?: number;
-  cursor?: string;
-}
-
-interface GroupListRequestQuery extends CursorPaginationQuery {
-  accountId?: string;
-}
-
-interface UserListQuery extends PaginationQuery {
-  accountId?: string;
-  groupId?: string;
-}
-
-interface MessageContextQuery extends AccountGroupParams {
-  messageId: string;
-  before?: number;
-  after?: number;
-  raw?: '0' | '1';
-}
-
-interface MessageWindowQuery extends AccountGroupParams {
-  limit?: number;
-  beforeMessageId?: string;
-  afterMessageId?: string;
-  senderUid?: string;
-}
-
-interface MessageJumpQuery extends AccountGroupParams {
-  from: string;
-  to: string;
-}
-
-interface MessageTimelineQuery {
-  period?: Period;
-  accountId?: string;
-  groupId?: string;
-  senderUid?: string;
-  q?: string;
-  from?: string;
-  to?: string;
-}
-
-interface UserMessageStatsQuery extends PaginationQuery {
-  accountId: string;
-  groupId?: string;
-}
-
-interface KeywordStatsQuery {
-  keyword: string;
-  period?: Period;
-  accountId?: string;
-  groupId?: string;
-}
-
-interface WordCloudRequestQuery extends AccountGroupParams {
-  senderUid?: string;
-  from?: string;
-  to?: string;
-  limit?: number;
-}
-
-interface MessageBatchBody {
-  keys: MessageResourceKey[];
-  raw?: boolean;
-}
-
-interface UserBatchBody {
-  uids: string[];
-}
-
-interface AssetBatchBody {
-  keys: AssetResourceKey[];
-}
 
 function parsePeriod(value: string | undefined): Period {
   return value === 'weekly' || value === 'monthly' ? value : 'daily';
@@ -456,38 +296,11 @@ export function registerQueryRoutes(
   app: FastifyInstance,
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
-  boundary: 'external' | 'browser',
+  boundary: QueryRouteBoundary,
 ): void {
   const db = context.db;
-  const prefix = boundary === 'external' ? '/api/v1' : '/api/ui';
-  const route = (path: string): string => `${prefix}${path}`;
-
   // ── Accounts & groups ──────────────────────────────────────────────────────
-  app.get<{ Querystring: CursorPaginationQuery }>(route('/accounts'), {
-    schema: {
-      operationId: 'listAccounts',
-      tags: ['accounts'],
-      summary: 'List monitored accounts',
-      description: 'Returns a stable keyset page of account identifiers and aggregate group/message counts. Reuse nextCursor unchanged.',
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'Maximum accounts in this page.' },
-          cursor: messageQueryProperties.cursor,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['accounts', 'nextCursor'],
-          properties: {
-            accounts: { type: 'array', items: accountSchema },
-            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-          },
-        },
-        400: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: CursorPaginationQuery }>(app, resolveQueryRouteContract(boundary, listAccountsContract), {}, async (request, reply) => {
     let cursor: AccountListCursor | undefined;
     try {
       cursor = decodeAccountCursor(request.query.cursor);
@@ -508,31 +321,7 @@ export function registerQueryRoutes(
     };
   });
 
-  app.get<{ Querystring: GroupListRequestQuery }>(route('/groups'), {
-    schema: {
-      operationId: 'listGroups',
-      tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
-      description: 'Returns a stable keyset page. Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' },
-          limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200, description: 'Maximum groups in this page.' },
-          cursor: messageQueryProperties.cursor,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['groups', 'nextCursor'],
-          properties: {
-            groups: { type: 'array', items: groupSchema },
-            nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-          },
-        },
-        400: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: GroupListRequestQuery }>(app, resolveQueryRouteContract(boundary, listGroupsContract), {}, async (request, reply) => {
     const { accountId, limit = 200 } = request.query;
     let cursor: GroupListCursor | undefined;
     try {
@@ -549,30 +338,7 @@ export function registerQueryRoutes(
     };
   });
 
-  app.get<{ Params: AccountGroupParams; Querystring: PaginationQuery }>(route('/accounts/:accountId/groups/:groupId/members'), {
-    schema: {
-      operationId: 'listGroupMembers',
-      tags: ['users'], summary: 'List a group\'s members',
-      description: 'Returns one offset-based page plus the total number of stored profiles for this account/group pair.',
-      params: {
-        type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
-        properties: { accountId: accountIdSchema, groupId: groupIdSchema },
-      },
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum member profiles in this page.' },
-          offset: offsetSchema,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['members', 'total'],
-          properties: { members: { type: 'array', items: userProfileSchema }, total: { type: 'integer' } },
-        },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Params: AccountGroupParams; Querystring: PaginationQuery }>(app, resolveQueryRouteContract(boundary, listGroupMembersContract), {}, async (request) => {
     const { accountId, groupId } = request.params;
     const { limit = 200, offset = 0 } = request.query;
     const ownerUserId = requirePrincipal(request).userId;
@@ -584,29 +350,7 @@ export function registerQueryRoutes(
     return { members, total };
   });
 
-  app.get<{ Querystring: UserListQuery }>(route('/users'), {
-    schema: {
-      operationId: 'listUsers',
-      tags: ['users'], summary: 'List scraped user profiles',
-      description: 'groupId is scoped by accountId; provide both when filtering to one group.',
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          accountId: { ...accountIdSchema, description: 'Optional account membership scope; required when groupId is present.' },
-          groupId: groupIdSchema,
-          limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum user profiles in this page.' },
-          offset: offsetSchema,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['users', 'total'],
-          properties: { users: { type: 'array', items: userProfileSchema }, total: { type: 'integer' } },
-        },
-        400: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: UserListQuery }>(app, resolveQueryRouteContract(boundary, listUsersContract), {}, async (request, reply) => {
     const { accountId, groupId, limit = 200, offset = 0 } = request.query;
     if (groupId && !accountId) {
       reply.code(400);
@@ -620,33 +364,9 @@ export function registerQueryRoutes(
     return { users, total };
   });
 
-  app.post<{ Body: UserBatchBody }>(route('/users/batch'), {
+  registerContractRoute<{ Body: UserBatchBody }>(app, resolveQueryRouteContract(boundary, getUsersBatchContract), {
     config: { apiTokenScope: 'api:read' },
-    schema: {
-      operationId: 'getUsersBatch',
-      tags: ['users'], summary: 'Fetch multiple scraped user profiles in one request',
-      description: 'Returns profiles in the requested UID order and explicitly reports UIDs without a scraped profile.',
-      body: {
-        type: 'object', additionalProperties: false, required: ['uids'],
-        properties: {
-          uids: {
-            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
-            items: userIdSchema,
-            description: 'Up to 200 unique UIDs obtained from member or message responses.',
-          },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['users', 'missingUids'],
-          properties: {
-            users: { type: 'array', items: userProfileSchema },
-            missingUids: { type: 'array', items: { type: 'string' } },
-          },
-        },
-      },
-    },
-  }, async (request) => {
+}, async (request) => {
     const users = await db.users.getUserProfilesByUids(
       request.body.uids, requirePrincipal(request).userId,
     );
@@ -654,24 +374,7 @@ export function registerQueryRoutes(
     return { users, missingUids: request.body.uids.filter((uid) => !found.has(uid)) };
   });
 
-  app.get<{ Params: { uid: string } }>(route('/users/:uid'), {
-    schema: {
-      operationId: 'getUserProfile',
-      tags: ['users'], summary: 'Get one scraped user profile',
-      description: 'Looks up one globally unique Weibo uid and returns 404 when no profile has been scraped.',
-      params: {
-        type: 'object', additionalProperties: false, required: ['uid'],
-        properties: { uid: userIdSchema },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['user'],
-          properties: { user: userProfileSchema },
-        },
-        404: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Params: UserParams }>(app, resolveQueryRouteContract(boundary, getUserProfileContract), {}, async (request, reply) => {
     const { uid } = request.params;
     const profile = await db.users.getUserProfile(uid, requirePrincipal(request).userId);
     if (!profile) {
@@ -682,15 +385,7 @@ export function registerQueryRoutes(
   });
 
   // ── Messages ───────────────────────────────────────────────────────────────
-  app.get<{ Querystring: MessageListQuery }>(route('/messages'), {
-    schema: {
-      operationId: 'searchMessages',
-      tags: ['messages'], summary: 'List/search messages with cursor pagination',
-      description: 'Reuse the same filters, searchMode and order with nextCursor. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search was applied or fell back to lexical ranking.',
-      querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
-      response: { 200: messagePageSchema, 400: errorObject, 503: errorObject },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: MessageListQuery }>(app, resolveQueryRouteContract(boundary, searchMessagesContract), {}, async (request, reply) => {
     const query = request.query;
     if (query.q !== undefined && !query.q.trim()) {
       reply.code(400);
@@ -757,34 +452,9 @@ export function registerQueryRoutes(
     };
   });
 
-  app.post<{ Body: MessageBatchBody }>(route('/messages/batch'), {
+  registerContractRoute<{ Body: MessageBatchBody }>(app, resolveQueryRouteContract(boundary, getMessagesBatchContract), {
     config: { apiTokenScope: 'api:read' },
-    schema: {
-      operationId: 'getMessagesBatch',
-      tags: ['messages'], summary: 'Fetch multiple messages in one request',
-      description: 'Returns non-deleted messages in the requested key order and explicitly reports keys that were not found.',
-      body: {
-        type: 'object', additionalProperties: false, required: ['keys'],
-        properties: {
-          keys: {
-            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
-            items: messageResourceKeySchema,
-            description: 'Up to 200 unique account/group/message composite keys.',
-          },
-          raw: { type: 'boolean', default: false, description: 'Include rawJson payloads when true.' },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['messages', 'missing'],
-          properties: {
-            messages: { type: 'array', items: messageSchema },
-            missing: { type: 'array', items: messageResourceKeySchema },
-          },
-        },
-      },
-    },
-  }, async (request) => {
+}, async (request) => {
     const messages = await db.messages.getMessagesByKeys(
       request.body.keys, requirePrincipal(request).userId,
     );
@@ -797,33 +467,9 @@ export function registerQueryRoutes(
     };
   });
 
-  app.post<{ Body: AssetBatchBody }>(route('/assets/batch'), {
+  registerContractRoute<{ Body: AssetBatchBody }>(app, resolveQueryRouteContract(boundary, getAssetsBatchContract), {
     config: { apiTokenScope: 'api:read' },
-    schema: {
-      operationId: 'getAssetsBatch',
-      tags: ['messages'], summary: 'Fetch multiple attachment metadata records in one request',
-      description: 'Returns attachment metadata in request order. Asset keys are message-scoped and must include assetType.',
-      body: {
-        type: 'object', additionalProperties: false, required: ['keys'],
-        properties: {
-          keys: {
-            type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
-            items: assetResourceKeySchema,
-            description: 'Up to 200 unique attachment composite keys returned by message operations.',
-          },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['assets', 'missing'],
-          properties: {
-            assets: { type: 'array', items: assetSchema },
-            missing: { type: 'array', items: assetResourceKeySchema },
-          },
-        },
-      },
-    },
-  }, async (request) => {
+}, async (request) => {
     const assets = await db.messages.getAssetsByKeys(
       request.body.keys, requirePrincipal(request).userId,
     );
@@ -839,30 +485,7 @@ export function registerQueryRoutes(
     };
   });
 
-  app.get<{ Querystring: MessageContextQuery }>(route('/messages/context'), {
-    schema: {
-      operationId: 'getMessageContext',
-      tags: ['messages'], summary: 'Fetch messages around a target message',
-      description: 'Returns the target plus bounded older/newer context in chronological order; use this to verify citations.',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'messageId'],
-        properties: {
-          accountId: accountIdSchema, groupId: groupIdSchema,
-          messageId: messageIdSchema,
-          before: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages before the target.' },
-          after: { type: 'integer', minimum: 0, maximum: 200, default: 30, description: 'Maximum number of messages after the target.' },
-          raw: { type: 'string', enum: ['0', '1'], default: '0', description: 'Set to 1 to include each message rawJson payload.' },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['messages', 'targetMessageId'],
-          properties: { messages: { type: 'array', items: messageSchema }, targetMessageId: { type: 'string' } },
-        },
-        404: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: MessageContextQuery }>(app, resolveQueryRouteContract(boundary, getMessageContextContract), {}, async (request, reply) => {
     const { accountId, groupId, messageId, before = 30, after = 30, raw } = request.query;
     const messages = await db.messages.messageContext({
       accountId, groupId, messageId, before, after,
@@ -878,24 +501,7 @@ export function registerQueryRoutes(
     };
   });
 
-  app.get<{ Querystring: MessageWindowQuery }>(route('/messages/window'), {
-    schema: {
-      operationId: 'getMessageWindow',
-      tags: ['messages'], summary: 'Fetch a message window around a cursor',
-      description: 'beforeMessageId and afterMessageId are mutually exclusive.',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
-        properties: {
-          accountId: accountIdSchema, groupId: groupIdSchema,
-          limit: { type: 'integer', minimum: 1, maximum: 200, default: 80, description: 'Maximum messages in this window.' },
-          beforeMessageId: { ...messageIdSchema, description: 'Return messages older than this ID; mutually exclusive with afterMessageId.' },
-          afterMessageId: { ...messageIdSchema, description: 'Return messages newer than this ID; mutually exclusive with beforeMessageId.' },
-          senderUid: { ...userIdSchema, description: 'Optional sender scope applied to both the cursor lookup and returned messages.' },
-        },
-      },
-      response: { 200: arrayEnvelopeSchema('messages', messageSchema), 400: errorObject },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: MessageWindowQuery }>(app, resolveQueryRouteContract(boundary, getMessageWindowContract), {}, async (request, reply) => {
     const {
       accountId, groupId, limit = 80, beforeMessageId, afterMessageId, senderUid,
     } = request.query;
@@ -911,28 +517,7 @@ export function registerQueryRoutes(
     };
   });
 
-  app.get<{ Querystring: MessageJumpQuery }>(route('/messages/jump'), {
-    schema: {
-      operationId: 'findFirstMessageInRange',
-      tags: ['messages'], summary: 'Find the first message in a date range',
-      description: 'Returns the chronologically earliest matching message ID, or null when the account/group has no message in the range.',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'from', 'to'],
-        properties: {
-          accountId: accountIdSchema, groupId: groupIdSchema,
-          from: fromDaySchema,
-          to: toDaySchema,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['messageId'],
-          properties: { messageId: { anyOf: [{ type: 'string' }, { type: 'null' }] } },
-        },
-        400: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: MessageJumpQuery }>(app, resolveQueryRouteContract(boundary, findFirstMessageInRangeContract), {}, async (request, reply) => {
     const { accountId, groupId, from: fromDay, to: toDay } = request.query;
     const range = parseDayRange(fromDay, toDay, context.config.timezone);
     if (!range.ok) {
@@ -945,28 +530,7 @@ export function registerQueryRoutes(
     return { messageId: messageId ?? null };
   });
 
-  app.get<{ Querystring: MessageTimelineQuery }>(route('/messages/timeline'), {
-    schema: {
-      operationId: 'getMessageTimeline',
-      tags: ['messages', 'analytics'], summary: 'Message volume timeline with the same filters as message search',
-      description: 'Counts matching non-deleted messages in chronological calendar buckets using the configured application timezone.',
-      querystring: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          period: periodSchema,
-          accountId: accountIdSchema, groupId: groupIdSchema, senderUid: userIdSchema,
-          q: {
-            type: 'string', minLength: 1, maxLength: 500,
-            pattern: NO_CONTROL_CHARACTERS_PATTERN,
-            description: 'Non-blank full-text search over content and sender',
-          },
-          from: fromDaySchema,
-          to: toDaySchema,
-        },
-      },
-      response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: errorObject },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: MessageTimelineQuery }>(app, resolveQueryRouteContract(boundary, getMessageTimelineContract), {}, async (request, reply) => {
     const { period, accountId, groupId, senderUid, q, from, to } = request.query;
     if (q !== undefined && !q.trim()) {
       reply.code(400);
@@ -996,19 +560,7 @@ export function registerQueryRoutes(
   });
 
   if (boundary === 'browser') {
-    app.post<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(route('/accounts/:accountId/groups/:groupId/messages'), {
-      schema: {
-        hide: true,
-        operationId: 'sendGroupMessage',
-        tags: ['messages'], summary: 'Send a text message to a group',
-        params: {
-          type: 'object', required: ['accountId', 'groupId'],
-          properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
-        },
-        body: { type: 'object', required: ['content'], properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } } },
-        response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObject } } },
-      },
-    }, async (request, reply) => {
+    registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(app, resolveQueryRouteContract(boundary, sendGroupMessageContract), {}, async (request, reply) => {
       const { accountId, groupId } = request.params;
       const { content } = request.body;
       if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
@@ -1022,53 +574,9 @@ export function registerQueryRoutes(
   }
 
   // ── Analytics ──────────────────────────────────────────────────────────────
-  app.get(route('/analytics/stats'), {
-    schema: {
-      operationId: 'getPlatformStats',
-      tags: ['analytics'], summary: 'Aggregate platform stats',
-      description: 'Returns archive totals across the authenticated Token owner\'s monitored accounts; this operation accepts no filters.',
-      querystring: { type: 'object', additionalProperties: false, properties: {} },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false,
-          required: ['trackedGroups', 'totalMessages', 'scrapedUsers', 'totalMembers'],
-          properties: {
-            trackedGroups: { type: 'integer' }, totalMessages: { type: 'integer' },
-            scrapedUsers: { type: 'integer' }, totalMembers: { type: 'integer' },
-          },
-        },
-      },
-    },
-  }, async (request) => db.messages.getAdminStats(requirePrincipal(request).userId));
+  registerContractRoute(app, resolveQueryRouteContract(boundary, getPlatformStatsContract), {}, async (request) => db.messages.getAdminStats(requirePrincipal(request).userId));
 
-  app.get<{ Querystring: UserMessageStatsQuery }>(route('/analytics/user-messages'), {
-    schema: {
-      operationId: 'listUserMessageStats',
-      tags: ['analytics'], summary: 'Per-user message counts',
-      description: 'Returns one deterministic page ordered by message count descending.',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['accountId'],
-        properties: {
-          accountId: accountIdSchema,
-          groupId: groupIdSchema,
-          limit: {
-            type: 'integer', minimum: 1, maximum: 500, default: 100,
-            description: 'Maximum user-count rows in this page.',
-          },
-          offset: offsetSchema,
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false, required: ['users', 'nextOffset'],
-          properties: {
-            users: { type: 'array', items: userMessageStatSchema },
-            nextOffset: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
-          },
-        },
-      },
-    },
-  }, async (request) => {
+  registerContractRoute<{ Querystring: UserMessageStatsQuery }>(app, resolveQueryRouteContract(boundary, listUserMessageStatsContract), {}, async (request) => {
     const { accountId, groupId, limit: pageSize = 100, offset: pageOffset = 0 } = request.query;
     const rows = await db.messages.getUserMessageStats(accountId, groupId, {
       limit: pageSize + 1,
@@ -1079,27 +587,7 @@ export function registerQueryRoutes(
     return { users, nextOffset: rows.length > pageSize ? pageOffset + users.length : null };
   });
 
-  app.get<{ Querystring: KeywordStatsQuery }>(route('/analytics/keyword-stats'), {
-    schema: {
-      operationId: 'getKeywordStats',
-      tags: ['keywords'], summary: 'Keyword hit counts over time',
-      description: 'Counts literal, case-sensitive keyword matches in chronological calendar buckets.',
-      querystring: {
-        type: 'object', additionalProperties: false, required: ['keyword'],
-        properties: {
-          keyword: {
-            type: 'string', minLength: 1, maxLength: 500,
-            pattern: NO_CONTROL_CHARACTERS_PATTERN,
-            description: 'Non-blank literal keyword to count; this is not a regular expression.',
-          },
-          period: periodSchema,
-          accountId: accountIdSchema,
-          groupId: groupIdSchema,
-        },
-      },
-      response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: errorObject },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Querystring: KeywordStatsQuery }>(app, resolveQueryRouteContract(boundary, getKeywordStatsContract), {}, async (request, reply) => {
     const { keyword, period, accountId, groupId } = request.query;
     const scopeError = accountGroupScopeError(accountId, groupId);
     if (scopeError) {
@@ -1118,42 +606,11 @@ export function registerQueryRoutes(
     ) };
   });
 
-  app.get<{ Querystring: WordCloudRequestQuery }>(route('/analytics/wordcloud'), {
+  registerContractRoute<{ Querystring: WordCloudRequestQuery }>(app, resolveQueryRouteContract(boundary, getWordCloudContract), {
     // Let the handler turn required-field validation into the stable API error
     // envelope instead of Fastify's framework-specific validation response.
     attachValidation: true,
-    schema: {
-      operationId: 'getWordCloud',
-      tags: ['analytics'], summary: 'Top words in a group',
-      description: 'Returns frequency results plus explicit sample-size and truncation metadata.',
-      querystring: {
-        type: 'object', additionalProperties: false,
-        required: ['accountId', 'groupId'],
-        properties: {
-          accountId: accountIdSchema,
-          groupId: groupIdSchema,
-          senderUid: userIdSchema,
-          from: fromDaySchema,
-          to: toDaySchema,
-          limit: {
-            type: 'integer', minimum: 1, maximum: 200, default: 100,
-            description: 'Maximum number of distinct words returned after frequency ranking.',
-          },
-        },
-      },
-      response: {
-        200: {
-          type: 'object', additionalProperties: false,
-          required: ['words', 'sampleSize', 'sampleLimit', 'truncated'],
-          properties: {
-            words: { type: 'array', items: wordEntrySchema },
-            sampleSize: { type: 'integer' }, sampleLimit: { type: 'integer' }, truncated: { type: 'boolean' },
-          },
-        },
-        400: errorObject,
-      },
-    },
-  }, async (request, reply) => {
+}, async (request, reply) => {
     const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
     const scopeError = accountGroupScopeError(accountId, groupId);
     if (scopeError) {

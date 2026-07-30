@@ -1,8 +1,20 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { registerContractRoute } from '../contracts/common.js';
 import type { ViewerContext } from '../context.js';
 import {
   hashPassword, isValidPassword, isValidUsername, normalizeUsername, verifyPassword,
 } from '../../auth/password.js';
+import {
+  authStatusContract,
+  changePasswordContract,
+  currentUserContract,
+  loginContract,
+  logoutContract,
+  registerContract,
+  type ChangePasswordBody,
+  type LoginBody,
+  type RegisterBody,
+} from '../contracts/auth.js';
 import {
   generateSessionToken,
   hashSessionToken,
@@ -17,21 +29,6 @@ import {
 } from '../../db/repo/auth.js';
 import { requirePrincipal } from '../user-auth.js';
 
-interface RegisterBody {
-  username: string;
-  password: string;
-}
-
-interface LoginBody {
-  username: string;
-  password: string;
-}
-
-interface ChangePasswordBody {
-  currentPassword: string;
-  newPassword: string;
-}
-
 const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$d2VpYm9ncm91cC1kdW1teQ$naW9Hv9bnEvF_MhABNRdqQVSFtV2uquKCsj2qW-kL1DzuGWgw5lN9spH2FQxZxZdMbww73KW6S8_NhmDm_emGw';
 const LOGIN_WINDOW_SECONDS = 15 * 60;
 const LOGIN_USER_LIMIT = 10;
@@ -39,16 +36,6 @@ const LOGIN_IP_LIMIT = 100;
 const CHANGE_PASSWORD_LIMIT = 5;
 const REGISTER_WINDOW_SECONDS = 60 * 60;
 const REGISTER_IP_LIMIT = 20;
-
-const credentialsSchema = {
-  type: 'object' as const,
-  additionalProperties: false,
-  required: ['username', 'password'],
-  properties: {
-    username: { type: 'string' as const, minLength: 3, maxLength: 32 },
-    password: { type: 'string' as const, minLength: 12, maxLength: 256 },
-  },
-};
 
 function publicUser(user: AppUserRecord): Pick<AppUserRecord, 'id' | 'username' | 'role'> {
   return { id: user.id, username: user.username, role: user.role };
@@ -116,7 +103,7 @@ async function establishLoginSession(
 }
 
 export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext): void {
-  app.get('/api/auth/status', { schema: { hide: true } }, async () => {
+  registerContractRoute(app, authStatusContract, {}, async () => {
     const status = await context.db.auth.registrationStatus();
     return {
       setupRequired: status.setupRequired,
@@ -124,9 +111,7 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     };
   });
 
-  app.post<{ Body: RegisterBody }>('/api/auth/register', {
-    schema: { hide: true, body: credentialsSchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: RegisterBody }>(app, registerContract, {}, async (request, reply) => {
     const username = normalizeUsername(request.body.username);
     if (!isValidUsername(username)) {
       return reply.code(400).send({ code: 'INVALID_USERNAME', error: 'Username format is invalid' });
@@ -171,9 +156,7 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     }
   });
 
-  app.post<{ Body: LoginBody }>('/api/auth/login', {
-    schema: { hide: true, body: credentialsSchema },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: LoginBody }>(app, loginContract, {}, async (request, reply) => {
     const username = normalizeUsername(request.body.username);
     if (!await consumeLimit(
       request, reply, context, `login:ip:${request.ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS,
@@ -215,12 +198,12 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     return { user: publicUser(currentUser) };
   });
 
-  app.get('/api/auth/me', { schema: { hide: true } }, async (request) => {
+  registerContractRoute(app, currentUserContract, {}, async (request) => {
     const principal = requirePrincipal(request);
     return { user: { id: principal.userId, username: principal.username, role: principal.role } };
   });
 
-  app.post('/api/auth/logout', { schema: { hide: true } }, async (request, reply) => {
+  registerContractRoute(app, logoutContract, {}, async (request, reply) => {
     const principal = requirePrincipal(request);
     const token = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
     if (token) await context.db.auth.revokeSession(hashSessionToken(token));
@@ -234,18 +217,7 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     return { ok: true };
   });
 
-  app.post<{ Body: ChangePasswordBody }>('/api/auth/change-password', {
-    schema: {
-      hide: true,
-      body: {
-        type: 'object', additionalProperties: false, required: ['currentPassword', 'newPassword'],
-        properties: {
-          currentPassword: { type: 'string', minLength: 1, maxLength: 256 },
-          newPassword: { type: 'string', minLength: 12, maxLength: 256 },
-        },
-      },
-    },
-  }, async (request, reply) => {
+  registerContractRoute<{ Body: ChangePasswordBody }>(app, changePasswordContract, {}, async (request, reply) => {
     const principal = requirePrincipal(request);
     const rateLimitKey = `password-change:session:${principal.sessionTokenHash}`;
     if (!await consumeLimit(

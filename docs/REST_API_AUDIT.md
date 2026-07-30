@@ -18,7 +18,10 @@
 | 健康与文档 | `/health/*`、`/api/docs*` | liveness/readiness 和文档按用途开放；详细 crawler 状态在 admin | 否 |
 | Viewer 实时与媒体 | `/ws`、`/api/ui/assets/proxy` | 同一用户 Session；事件/账户按 owner，媒体另有 URL/host/大小限制 | 否 |
 
-AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `/api/v1/*` operation（`src/mcp/openapi-tools.ts:411-436`）。因此隐藏的发送消息、onboarding 和导出 route 不会意外变成模型工具。
+AI 操作声明、Schema 与示例来自 `src/viewer/contracts/v1/routes.ts` 和
+`resources.ts`，`src/viewer/openapi.ts` 只施加全局安全/错误/document metadata；
+MCP 只读取生成文档中的 `/api/v1/*` operation。因此隐藏的发送消息、
+onboarding 和导出 route 不会意外变成模型工具。
 
 内网环境中，首个 `POST /api/auth/register` 只提交用户名/密码，由数据库行锁原子地激活首个 `admin` 并接管迁移前数据；`ADMIN_TOKEN`/`adminToken` 已从路由、配置和 Compose 删除。后续内网自助注册默认开启，可通过 `registrationEnabled=false` 关闭。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
 
@@ -75,6 +78,9 @@ listAccounts
 - 每个 AI operation 有稳定且唯一的 `operationId`，直接作为 MCP tool name。
 - 所有可见操作有 summary、description、tag、参数说明和非真实示例。
 - query/path/body 均使用严格 JSON Schema，`additionalProperties: false`；未知字段不会被静默忽略并扩大查询。
+- `src/viewer/contracts/contracts.test.ts` 固定检查 17 个 operation、method/path
+  和 operationId 唯一、成功 Schema/示例完整，并禁止 route adapter 重新内联
+  URL 或 Schema。
 - MCP 在本地再次用相同 schema 验证参数（`src/mcp/openapi-tools.ts:336-408`），不是把任意模型输入直接拼到 URL。
 - 路径 placeholder、`$ref`、参数覆盖、扁平字段碰撞和危险 dot segment 都在 catalog 构建或执行前拒绝。
 
@@ -95,7 +101,8 @@ listAccounts
 
 ### 3.4 错误和执行边界可靠
 
-- AI route 自动补齐 400/401/403/500 schema 和示例（`src/viewer/openapi.ts:201-215`）。
+- AI route 由 OpenAPI 全局适配器自动补齐 400/401/403/500 Schema 和示例；
+  operation-specific 404/成功示例与对应 Contract 放在一起。
 - 未处理的服务端错误统一为 `INTERNAL_ERROR`，不把 SQL、连接串或 stack 返回给客户端。
 - MCP 只保留合法机器错误码，丢弃代理 HTML/上游详情（`src/mcp/http-tools.ts:136-150`）。
 - MCP 对完整响应流维持 deadline，并按声明和实际字节数限制响应（`src/mcp/bounded-fetch.ts:37-120`）。

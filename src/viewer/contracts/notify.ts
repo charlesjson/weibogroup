@@ -1,0 +1,426 @@
+import { PERMISSION_LEVELS } from '../../db/repo/whitelist.js';
+import { defineRouteContract, PG_INTEGER_MAX } from './common.js';
+
+export const NOTIFY_PLATFORMS = ['telegram', 'discord'] as const;
+export type NotifyPlatform = (typeof NOTIFY_PLATFORMS)[number];
+export type BooleanQueryValue = '1' | '0' | 'true' | 'false';
+export type PermissionLevel = (typeof PERMISSION_LEVELS)[number];
+
+export interface ChannelBody {
+  platform?: NotifyPlatform;
+  label?: string;
+  botToken?: string;
+  applicationId?: string;
+  enabled?: boolean;
+  proxyType?: string;
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+  apiBase?: string;
+  apiRoot?: string;
+  defaultTarget?: string;
+  remarks?: string;
+}
+export interface ChannelParams { platform: NotifyPlatform; id: string }
+export interface ChannelTestParams { platform: string; id: string }
+export type ChannelPatchBody = Omit<ChannelBody, 'platform'>;
+export interface NumericIdParams { id: string }
+export interface ChannelListQuery { platform?: NotifyPlatform }
+export interface TargetListQuery extends ChannelListQuery {
+  channelId?: number; enabled?: BooleanQueryValue; q?: string;
+}
+export interface WhitelistListQuery extends ChannelListQuery {
+  channelId?: number; chatId?: string; level?: PermissionLevel; enabled?: BooleanQueryValue;
+}
+export interface RuleListQuery extends TargetListQuery { targetId?: number; limit?: number }
+export interface RuleHitsQuery { limit?: number }
+export interface PushJobListQuery extends ChannelListQuery {
+  channelId?: number;
+  status?: 'queued' | 'sending' | 'sent' | 'failed' | 'dead' | 'cancelled';
+  limit?: number;
+}
+export interface ActivityLogListQuery extends ChannelListQuery {
+  channelId?: number; kind?: string; chatId?: string; from?: number; to?: number; limit?: number;
+}
+export interface NotifyStatsQuery {
+  from?: number; to?: number; platform?: NotifyPlatform; channelId?: number; chatId?: string;
+}
+export interface TargetBody {
+  platform?: NotifyPlatform;
+  channelConfigId?: number;
+  channelId?: number;
+  chatId?: string;
+  chatType?: string;
+  displayName?: string;
+  username?: string;
+  source?: string;
+  enabled?: boolean;
+}
+export type TargetPatchBody = Pick<TargetBody, 'chatId' | 'chatType' | 'displayName' | 'username' | 'source' | 'enabled'>;
+export interface GrantBody {
+  platform?: NotifyPlatform;
+  channelConfigId?: number;
+  channelId?: number;
+  chatId?: string;
+  chatType?: string;
+  displayName?: string;
+  userId?: string;
+  userName?: string;
+  level?: string;
+  enabled?: boolean;
+}
+export type GrantPatchBody = Pick<GrantBody, 'level' | 'enabled' | 'chatType' | 'displayName' | 'userName'>;
+export interface TargetParseBody extends Record<string, unknown> {
+  platform?: unknown;
+  lines?: unknown;
+}
+export interface AuthCodeBody {
+  level?: unknown;
+  note?: unknown;
+  maxUses?: unknown;
+  expiresAt?: unknown;
+}
+export type RuleWriteBody = Record<string, unknown>;
+export interface RuleBatchBody {
+  action?: string;
+  ids?: number[];
+}
+export interface RuleImportRowInput {
+  platform?: unknown;
+  channelConfigId?: unknown;
+  channelId?: unknown;
+  targetId?: unknown;
+  chatId?: unknown;
+  name?: unknown;
+  keywords?: unknown;
+  matchType?: unknown;
+  sourceAccounts?: unknown;
+  sourceGroups?: unknown;
+  sourceSenderUids?: unknown;
+  sourceSenderNames?: unknown;
+  ingestSources?: unknown;
+  template?: unknown;
+  pushStrategy?: unknown;
+  enabled?: unknown;
+}
+export interface RuleImportBody {
+  rows?: RuleImportRowInput[];
+  apply?: boolean;
+}
+
+const idSchema = { type: 'string', pattern: '^\\d+$' } as const;
+const idParamsSchema = {
+  type: 'object', required: ['id'], properties: { id: idSchema },
+} as const;
+const channelParamsSchema = {
+  type: 'object', required: ['platform', 'id'],
+  properties: { platform: { type: 'string', enum: NOTIFY_PLATFORMS }, id: idSchema },
+} as const;
+const nonBlankQueryString = {
+  type: 'string', minLength: 1, maxLength: 500, pattern: '\\S',
+} as const;
+const platformQueryProperty = { type: 'string', enum: NOTIFY_PLATFORMS } as const;
+const channelIdQueryProperty = { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX } as const;
+const booleanQueryProperty = { type: 'string', enum: ['1', '0', 'true', 'false'] } as const;
+const emptyQuerySchema = { type: 'object', additionalProperties: false } as const;
+
+export const notifyStatsQuerySchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+    to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+    platform: platformQueryProperty,
+    channelId: channelIdQueryProperty,
+    chatId: nonBlankQueryString,
+  },
+} as const;
+
+const channelBodyProperties = {
+  platform: { type: 'string', enum: NOTIFY_PLATFORMS },
+  label: { type: 'string' },
+  botToken: { type: 'string' },
+  applicationId: { type: 'string' },
+  enabled: { type: 'boolean' },
+  proxyType: { type: 'string' },
+  proxyHost: { type: 'string' },
+  proxyPort: { type: 'integer', minimum: 1, maximum: 65535 },
+  proxyUsername: { type: 'string' },
+  proxyPassword: { type: 'string' },
+  apiBase: { type: 'string' },
+  apiRoot: { type: 'string' },
+  defaultTarget: { type: 'string' },
+  remarks: { type: 'string' },
+} as const;
+const { platform: _channelPlatformSchema, ...channelPatchProperties } = channelBodyProperties;
+
+const targetBodyProperties = {
+  platform: { type: 'string', enum: NOTIFY_PLATFORMS },
+  channelConfigId: { type: 'integer', minimum: 1 },
+  channelId: { type: 'integer', minimum: 1 },
+  chatId: { type: 'string' },
+  chatType: { type: 'string' },
+  displayName: { type: 'string' },
+  username: { type: 'string' },
+  source: { type: 'string' },
+  enabled: { type: 'boolean' },
+} as const;
+const {
+  platform: _targetPlatformSchema,
+  channelConfigId: _targetChannelConfigSchema,
+  channelId: _targetChannelSchema,
+  ...targetPatchProperties
+} = targetBodyProperties;
+
+const grantBodyProperties = {
+  platform: { type: 'string', enum: NOTIFY_PLATFORMS },
+  channelConfigId: { type: 'integer', minimum: 1 },
+  channelId: { type: 'integer', minimum: 1 },
+  chatId: { type: 'string' },
+  chatType: { type: 'string' },
+  displayName: { type: 'string' },
+  userId: { type: 'string' },
+  userName: { type: 'string' },
+  level: { type: 'string', enum: PERMISSION_LEVELS },
+  enabled: { type: 'boolean' },
+} as const;
+const {
+  platform: _grantPlatformSchema,
+  channelConfigId: _grantChannelConfigSchema,
+  channelId: _grantChannelSchema,
+  chatId: _grantChatSchema,
+  userId: _grantUserSchema,
+  ...grantPatchProperties
+} = grantBodyProperties;
+
+// AJV owns transport-level coercion and primitive validation. Flexible rule
+// arrays/strings are deliberately parsed by notify/rule-intake.ts instead.
+const ruleBodyProperties = {
+  platform: { type: 'string', enum: NOTIFY_PLATFORMS },
+  channelConfigId: { type: 'number' },
+  channelId: { type: 'number' },
+  targetId: { type: 'number' },
+  name: { type: 'string' },
+  matchType: { type: 'string', enum: ['contains', 'exact', 'regex'] },
+  template: { type: 'string' },
+  pushStrategy: { type: 'object' },
+  enabled: { type: 'boolean' },
+} as const;
+const createRuleBodySchema = { type: 'object', required: ['targetId'], properties: ruleBodyProperties } as const;
+const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
+
+export const listChannelsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/channels',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false, properties: { platform: platformQueryProperty },
+    },
+  },
+});
+export const createChannelContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/channels',
+  schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
+});
+export const updateChannelContract = defineRouteContract({
+  method: 'PATCH', path: '/api/admin/channels/:platform/:id',
+  schema: {
+    params: channelParamsSchema,
+    body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
+  },
+});
+export const deleteChannelContract = defineRouteContract({
+  method: 'DELETE', path: '/api/admin/channels/:platform/:id', schema: { params: channelParamsSchema },
+});
+export const testChannelContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/channels/:platform/:id/test',
+  schema: {
+    params: {
+      type: 'object', required: ['platform', 'id'],
+      properties: { platform: { type: 'string' }, id: idSchema },
+    },
+  },
+});
+
+export const listTargetsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/targets',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        platform: platformQueryProperty,
+        channelId: channelIdQueryProperty,
+        enabled: booleanQueryProperty,
+        q: nonBlankQueryString,
+      },
+    },
+  },
+});
+export const createTargetContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/targets',
+  schema: {
+    body: {
+      type: 'object', additionalProperties: false, required: ['chatId'],
+      anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
+      properties: targetBodyProperties,
+    },
+  },
+});
+export const updateTargetContract = defineRouteContract({
+  method: 'PATCH', path: '/api/admin/targets/:id',
+  schema: {
+    params: idParamsSchema,
+    body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
+  },
+});
+export const deleteTargetContract = defineRouteContract({
+  method: 'DELETE', path: '/api/admin/targets/:id', schema: { params: idParamsSchema },
+});
+export const parseTargetsContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/targets/parse', schema: { body: {} },
+});
+
+export const listWhitelistContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/whitelist',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        platform: platformQueryProperty,
+        channelId: channelIdQueryProperty,
+        chatId: nonBlankQueryString,
+        level: { type: 'string', enum: PERMISSION_LEVELS },
+        enabled: booleanQueryProperty,
+      },
+    },
+  },
+});
+export const createWhitelistGrantContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/whitelist',
+  schema: {
+    body: {
+      type: 'object', additionalProperties: false, required: ['chatId'],
+      anyOf: [{ required: ['channelConfigId'] }, { required: ['channelId'] }],
+      properties: grantBodyProperties,
+    },
+  },
+});
+export const updateWhitelistGrantContract = defineRouteContract({
+  method: 'PATCH', path: '/api/admin/whitelist/:id',
+  schema: {
+    params: idParamsSchema,
+    body: { type: 'object', additionalProperties: false, properties: grantPatchProperties },
+  },
+});
+export const deleteWhitelistGrantContract = defineRouteContract({
+  method: 'DELETE', path: '/api/admin/whitelist/:id', schema: { params: idParamsSchema },
+});
+export const getWhitelistOverviewContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/whitelist/:id/overview',
+  schema: { params: idParamsSchema, querystring: emptyQuerySchema },
+});
+
+export const listAuthCodesContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/auth-codes', schema: { querystring: emptyQuerySchema },
+});
+export const createAuthCodeContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/auth-codes', schema: { body: {} },
+});
+export const deleteAuthCodeContract = defineRouteContract({
+  method: 'DELETE', path: '/api/admin/auth-codes/:id', schema: { params: idParamsSchema },
+});
+
+export const listRulesContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/rules',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        platform: platformQueryProperty,
+        channelId: channelIdQueryProperty,
+        targetId: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
+        enabled: booleanQueryProperty,
+        q: nonBlankQueryString,
+        limit: { type: 'integer', minimum: 1, maximum: 5000, default: 200 },
+      },
+    },
+  },
+});
+export const createRuleContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/rules', schema: { body: createRuleBodySchema },
+});
+export const updateRuleContract = defineRouteContract({
+  method: 'PATCH', path: '/api/admin/rules/:id',
+  schema: { params: idParamsSchema, body: updateRuleBodySchema },
+});
+export const deleteRuleContract = defineRouteContract({
+  method: 'DELETE', path: '/api/admin/rules/:id', schema: { params: idParamsSchema },
+});
+export const batchRulesContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/rules/batch', schema: { body: {} },
+});
+export const importRulesContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/rules/import', schema: { body: {} },
+});
+export const listRuleHitsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/rules/:id/hits',
+  schema: {
+    params: idParamsSchema,
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 100, default: 20 } },
+    },
+  },
+});
+
+function notifyStatsContract(path: string) {
+  return defineRouteContract({ method: 'GET', path, schema: { querystring: notifyStatsQuerySchema } });
+}
+export const getNotifyOverviewContract = notifyStatsContract('/api/admin/stats/overview');
+export const getNotifyStatsByChatContract = notifyStatsContract('/api/admin/stats/by-chat');
+export const getNotifyStatsByRuleContract = notifyStatsContract('/api/admin/stats/by-rule');
+export const getNotifyStatsByKeywordContract = notifyStatsContract('/api/admin/stats/by-keyword');
+
+export const listPushJobsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/push-jobs',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        platform: platformQueryProperty,
+        channelId: channelIdQueryProperty,
+        status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'dead', 'cancelled'] },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
+      },
+    },
+  },
+});
+export const listActivityLogsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/activity-logs',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        platform: platformQueryProperty,
+        channelId: channelIdQueryProperty,
+        kind: nonBlankQueryString,
+        chatId: nonBlankQueryString,
+        from: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+        to: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX },
+        limit: { type: 'integer', minimum: 1, maximum: 500, default: 100 },
+      },
+    },
+  },
+});
+
+export const notifyContracts = [
+  listChannelsContract, createChannelContract, updateChannelContract, deleteChannelContract, testChannelContract,
+  listTargetsContract, createTargetContract, updateTargetContract, deleteTargetContract, parseTargetsContract,
+  listWhitelistContract, createWhitelistGrantContract, updateWhitelistGrantContract,
+  deleteWhitelistGrantContract, getWhitelistOverviewContract,
+  listAuthCodesContract, createAuthCodeContract, deleteAuthCodeContract,
+  listRulesContract, createRuleContract, updateRuleContract, deleteRuleContract,
+  batchRulesContract, importRulesContract, listRuleHitsContract,
+  getNotifyOverviewContract, getNotifyStatsByChatContract, getNotifyStatsByRuleContract,
+  getNotifyStatsByKeywordContract, listPushJobsContract, listActivityLogsContract,
+] as const;

@@ -1,3 +1,93 @@
+# Centralize Viewer REST contracts
+
+**Date:** 2026-07-31 · **Branch:** `dev`
+
+## Goal
+
+Make every Viewer REST method/path, request/response JSON Schema, request wire
+type and AI OpenAPI example discoverable from one domain-oriented Contract
+layer, while leaving route files as thin HTTP adapters and preserving all
+existing API behavior.
+
+## Background
+
+- AI response resources were partly centralized in the former
+  `src/viewer/routes/v1-schemas.ts:1-292`, but request schemas and request types
+  were embedded throughout `src/viewer/routes/v1.ts:38-223` and other routes.
+- The former `src/viewer/openapi.ts:8-159` separately maintained
+  operationId-to-example maps, so one API change required edits in unrelated
+  files.
+- Password lengths from `src/auth/password.ts:8-25` were repeated as numeric
+  literals in auth and administrator-user routes.
+- The former `src/viewer/routes/notify.ts:23-239` mixed transport declarations
+  with notification rule intake and orchestration, obscuring the intended
+  domain boundary.
+
+## Plan
+
+1. [x] Add `src/viewer/contracts/common.ts` and domain-specific Contract files.
+2. [x] Move request types, method/path and request/response Schema out of every
+   production route module; move v1 resources to `contracts/v1/resources.ts`.
+3. [x] Define the 17 AI operations in `contracts/v1/routes.ts`, colocating
+   operationId, OpenAPI parameter examples and success/error examples.
+4. [x] Reduce `src/viewer/openapi.ts` to global security/error/document
+   adaptation driven by the Contract registry.
+5. [x] Add architecture tests for uniqueness, strict AI inputs, examples,
+   password constants and thin route adapters; update `docs/CODE_MAP.md`.
+6. [x] Run full verification, independent Standards/Spec review, repair findings
+   and commit only the task-owned files.
+
+## Design decisions
+
+- Contract files are split by domain rather than collected into one large
+  `contracts.ts`.
+- HTTP shape/format/length constraints belong to Contract; notification rule
+  combination rules stay in `src/notify/rule-intake.ts`; relational integrity
+  stays in `src/db/schema.ts` and migrations.
+- v1 Contract paths are relative because the same handlers are registered under
+  `/api/v1` and hidden `/api/ui`; the registry expands both actual boundaries.
+- AI operationId is supplied once to `defineAiRouteContract()`, which injects it
+  into Fastify Schema and exposes it to OpenAPI/MCP tooling.
+- Authentication username input Schema accepts uppercase because the domain
+  normalizes before validation; normalized username and password limits remain
+  exported domain constants.
+
+## Guardrails
+
+- Preserve exactly 17 AI-visible read operations, their URL/operationId,
+  defaults, response envelopes, security boundary and MCP output.
+- Do not introduce a new Schema library or duplicate notification/database
+  invariants into the HTTP layer.
+- Do not stage the user's `.dockerignore`, `docker-compose.yml`, reports,
+  backups, scratchpad or `verify-range-*.json` files.
+
+## Verification
+
+- [x] Repeated `npm run typecheck` during migration.
+- [x] Focused auth/application-user tests.
+- [x] Focused REST/OpenAPI/MCP tests.
+- [x] Contract architecture tests.
+- [x] `npm test` — 618 passed.
+- [x] `npm run test:frontend` — 60 passed.
+- [x] `npm run typecheck` and `npm run build`.
+- [x] `npm run db:check` and `npm run db:generate` — metadata current,
+  no schema changes.
+- [x] `git diff --check` and Standards/Spec review.
+
+## Review result
+
+- Standards review initially found duplicated runtime HTTP methods/prefixes,
+  request types outside Contract, implicit wide notification bodies and a
+  repeated notification-platform enum. These were repaired with
+  `registerContractRoute()`, `resolveQueryRouteContract()`, Contract-owned wire
+  types/body Schema and `NOTIFY_PLATFORMS`.
+- Spec review initially found the same method drift risk plus the
+  search-specific 503 example in the global OpenAPI adapter. The operation now
+  owns its 503 metadata, and the final Standards and Spec reviews report no
+  remaining findings.
+
+---
+
 # Registered-user integrity and security hardening
 
 **Date:** 2026-07-31 · **Branch:** `dev`

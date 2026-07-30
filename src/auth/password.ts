@@ -7,13 +7,18 @@ const MAX_MEMORY = 64 * 1024 * 1024;
 
 export const MIN_PASSWORD_LENGTH = 12;
 export const MAX_PASSWORD_LENGTH = 256;
+export const MIN_USERNAME_LENGTH = 3;
+export const MAX_USERNAME_LENGTH = 32;
+export const USERNAME_PATTERN = '^[a-z0-9][a-z0-9_.-]{2,31}$';
+
+const USERNAME_REGEX = new RegExp(USERNAME_PATTERN);
 
 export function normalizeUsername(value: string): string {
   return value.trim().toLowerCase();
 }
 
 export function isValidUsername(value: string): boolean {
-  return /^[a-z0-9][a-z0-9_.-]{2,31}$/.test(normalizeUsername(value));
+  return USERNAME_REGEX.test(normalizeUsername(value));
 }
 
 export function isValidPassword(value: string): boolean {

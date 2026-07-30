@@ -1,17 +1,8 @@
-const nullableString = { anyOf: [{ type: 'string' }, { type: 'null' }] } as const;
-const nullableInteger = { anyOf: [{ type: 'integer' }, { type: 'null' }] } as const;
-
-export const openObjectSchema = { type: 'object', additionalProperties: true } as const;
-
-export const apiErrorSchema = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['code', 'error'],
-  properties: {
-    code: { type: 'string', description: 'Stable machine-readable error code' },
-    error: { type: 'string', description: 'Human-readable error message' },
-  },
-} as const;
+import {
+  nullableIntegerSchema as nullableInteger,
+  nullableStringSchema as nullableString,
+  openObjectSchema,
+} from '../common.js';
 
 export const assetSchema = {
   type: 'object',

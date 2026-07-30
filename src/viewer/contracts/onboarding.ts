@@ -1,0 +1,82 @@
+import { defineRouteContract, integerIdParamsSchema } from './common.js';
+
+export interface StartOnboardingBody {
+  mode: 'qr' | 'sms';
+  label?: string;
+  phone?: string;
+}
+
+export interface OnboardingIdParams {
+  id: number;
+}
+
+export interface OnboardingCodeBody {
+  code: string;
+}
+
+export type OnboardingVerificationBody = Record<string, unknown> & { type: unknown };
+
+export const startOnboardingContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/onboarding',
+  schema: {
+    body: {
+      type: 'object',
+      required: ['mode'],
+      properties: {
+        mode: { type: 'string', enum: ['qr', 'sms'] },
+        label: { type: 'string' },
+        phone: { type: 'string', pattern: '^\\d{6,20}$' },
+      },
+    },
+  },
+});
+
+export const getOnboardingContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/admin/onboarding/:id',
+  schema: { params: integerIdParamsSchema },
+});
+
+export const submitOnboardingCodeContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/onboarding/:id/code',
+  schema: {
+    params: integerIdParamsSchema,
+    body: {
+      type: 'object',
+      required: ['code'],
+      properties: { code: { type: 'string', pattern: '^\\d{4,8}$' } },
+    },
+  },
+});
+
+export const resendOnboardingCodeContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/onboarding/:id/resend-code',
+  schema: { params: integerIdParamsSchema },
+});
+
+export const submitOnboardingVerificationContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/onboarding/:id/verification-action',
+  schema: {
+    params: integerIdParamsSchema,
+    body: { type: 'object', required: ['type'], additionalProperties: true },
+  },
+});
+
+export const cancelOnboardingContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/onboarding/:id/cancel',
+  schema: { params: integerIdParamsSchema },
+});
+
+export const onboardingContracts = [
+  startOnboardingContract,
+  getOnboardingContract,
+  submitOnboardingCodeContract,
+  resendOnboardingCodeContract,
+  submitOnboardingVerificationContract,
+  cancelOnboardingContract,
+] as const;
