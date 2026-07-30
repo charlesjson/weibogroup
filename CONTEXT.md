@@ -7,8 +7,11 @@ and password. An Application User owns private application resources and may
 have several concurrent browser sessions.
 
 The first registered Application User has the `admin` role. Later registrations
-have the `user` role. Both roles manage only their own resources; `admin` is
-reserved for deployment-wide maintenance operations.
+have the `user` role. Both roles manage only their own resources. The `admin`
+role additionally grants lifecycle authority over other Application Users:
+create, rename, role/status changes, password reset and Browser Session
+revocation. That authority does not make the administrator an owner of another
+user's Weibo or notification resources.
 
 ## Browser Session
 
@@ -52,3 +55,11 @@ audited separately from Browser Session traffic.
 The Bootstrap Administrator is the first registered user, receives the `admin`
 role, adopts pre-existing unowned data, and must prove possession of
 the deployment's setup secret before choosing permanent login credentials.
+
+## User Lifecycle Administration
+
+An administrator-only control plane for registered Application Users. It uses
+soft disablement instead of deletion so owned resources and audit records keep
+valid foreign keys. Disabling a user revokes Browser Sessions immediately and
+prevents that user's AI API Tokens from authenticating. The acting administrator
+cannot mutate their own lifecycle through this control plane.

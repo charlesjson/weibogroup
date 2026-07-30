@@ -14,13 +14,19 @@
 | AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 17 个未 `hide` 的只读操作进入 |
 | 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
-| 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；资源按当前用户隔离 | 否 |
+| 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
 | 健康与文档 | `/health/*`、`/api/docs*` | liveness/readiness 和文档按用途开放；详细 crawler 状态在 admin | 否 |
 | Viewer 实时与媒体 | `/ws`、`/api/ui/assets/proxy` | 同一用户 Session；事件/账户按 owner，媒体另有 URL/host/大小限制 | 否 |
 
 AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `/api/v1/*` operation（`src/mcp/openapi-tools.ts:411-436`）。因此隐藏的发送消息、onboarding 和导出 route 不会意外变成模型工具。
 
 首个 `POST /api/auth/register` 使用 `ADMIN_TOKEN` 作为一次性 setup secret，并把迁移前数据交给首个 `admin` 用户；后续登录只提交用户名/密码。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
+
+admin 角色可通过隐藏的 `/api/admin/application-users` 管理其他
+Application User：列表和创建、修改 username/role/status、重置密码、撤销全部
+Browser Session。列表只暴露用户基本信息和账户/Token/规则/Session 数量，不返回
+密码 hash、Session 或 AI Token secret。停用会立即撤销 Session，且 Token 认证查询要求
+owner 为 active；管理员权限不会绕过 `owner_user_id` 读取该用户的私有数据。
 
 ## 2. AI 可见的 17 个操作
 
@@ -112,6 +118,7 @@ listAccounts
 - 新增 `app_users`、`user_sessions`、异步 scrypt 密码 hash 和 opaque Session；`/api/ui/*`、`/api/admin/*` 与 `/ws` 解析同一 Application User。
 - 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
 - Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
+- admin-only 注册用户路由在 Session 身份之上再校验角色；管理员可停用/恢复、重置密码或撤销他人 Session，但不能通过此表单修改自己。
 
 AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 owner identity：前者用于模型调用和逐请求审计，后者用于 Viewer/管理操作。`/api/v1` 不接受浏览器 Cookie，`/api/ui` 不要求前端持有 `wg_ai_*`。
 

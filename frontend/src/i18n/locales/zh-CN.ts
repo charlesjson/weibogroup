@@ -122,11 +122,23 @@ export default {
       deleteAccountMessages: '删除账号消息',
       confirmDelete: '确认删除「{label}」的已抓取消息？',
       tabs: {
-        accounts: '账号管理', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
+        accounts: '账号管理', applicationUsers: '注册用户', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
         keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志',
         trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token',
       },
       ui: {
+        applicationUsers: {
+          kicker: '身份与权限', title: '注册用户管理', description: '创建和管理可登录 Viewer 与管理后台的应用用户。用户停用后，其 Session 与 AI Token 会立即失效。',
+          createTitle: '创建用户', username: '用户名', password: '初始密码（至少 12 位）', role: '角色', status: '状态',
+          create: '创建', created: '用户已创建', save: '保存修改', saved: '用户设置已保存', detail: '用户详情',
+          current: '当前管理员', pending: '待激活', active: '正常', disabled: '已停用', never: '从未', createdAt: '创建时间', lastLogin: '最近登录',
+          sessions: '{count} 个有效 Session', resourceCounts: '{accounts} 个微博账号 · {tokens} 个 AI Token · {rules} 条规则',
+          selfNotice: '为避免锁死唯一管理员，不能在此修改当前登录用户；退出登录请使用左下角按钮。',
+          newPassword: '新密码', resetPassword: '重置密码', passwordReset: '密码已重置，原 Session 已撤销',
+          revokeSessions: '撤销全部 Session', sessionsRevoked: '该用户的全部 Session 已撤销',
+          confirmReset: '重置用户“{username}”的密码并撤销其全部 Session？',
+          confirmRevoke: '撤销用户“{username}”的全部登录 Session？',
+        },
         apiTokens: {
           title: 'AI API Token',
           accessKicker: 'API 访问',

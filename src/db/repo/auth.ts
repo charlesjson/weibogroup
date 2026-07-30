@@ -26,9 +26,22 @@ export interface AuthenticatedUser extends AppUserRecord {
   passwordHash: string;
 }
 
+export interface ManagedAppUserRecord extends AppUserRecord {
+  accountCount: number;
+  apiTokenCount: number;
+  ruleCount: number;
+  activeSessionCount: number;
+}
+
 export class RegistrationDisabledError extends Error {}
 export class SetupAuthorizationRequiredError extends Error {}
 export class UsernameTakenError extends Error {}
+export class ManagedUserNotFoundError extends Error {}
+export class SelfUserManagementError extends Error {}
+
+function isUsernameConflict(error: unknown): boolean {
+  return summarizeError(error).code === '23505';
+}
 
 function publicUser(row: typeof appUsers.$inferSelect): AppUserRecord {
   return {
@@ -115,7 +128,7 @@ export class AuthRepo {
     } catch (error) {
       // Drizzle wraps node-postgres failures in DrizzleQueryError, so inspect
       // the cause chain rather than assuming the SQLSTATE is on the top level.
-      if (summarizeError(error).code === '23505') {
+      if (isUsernameConflict(error)) {
         throw new UsernameTakenError('Username is already registered');
       }
       throw error;
@@ -195,5 +208,144 @@ export class AuthRepo {
       .update(userSessions)
       .set({ revokedAt: nowEpochSql })
       .where(and(eq(userSessions.tokenHash, tokenHash), isNull(userSessions.revokedAt)));
+  }
+
+  async listManagedUsers(nowEpoch: number): Promise<ManagedAppUserRecord[]> {
+    const result = await this.db.execute(sql<{
+      id: string;
+      username: string;
+      role: string;
+      status: string;
+      lastLoginAt: number | null;
+      createdAt: number;
+      updatedAt: number;
+      accountCount: number;
+      apiTokenCount: number;
+      ruleCount: number;
+      activeSessionCount: number;
+    }>`
+      SELECT
+        u.id,
+        u.username,
+        u.role,
+        u.status,
+        u.last_login_at AS "lastLoginAt",
+        u.created_at AS "createdAt",
+        u.updated_at AS "updatedAt",
+        (SELECT count(*)::int FROM accounts a WHERE a.owner_user_id = u.id) AS "accountCount",
+        (SELECT count(*)::int FROM api_tokens t WHERE t.owner_user_id = u.id) AS "apiTokenCount",
+        (SELECT count(*)::int FROM monitor_rules r WHERE r.owner_user_id = u.id) AS "ruleCount",
+        (
+          SELECT count(*)::int FROM user_sessions s
+          WHERE s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > ${nowEpoch}
+        ) AS "activeSessionCount"
+      FROM app_users u
+      ORDER BY u.created_at, u.id
+    `);
+    return result.rows.map((row) => ({
+      id: String(row.id),
+      username: String(row.username),
+      role: row.role as AppUserRole,
+      status: row.status as AppUserStatus,
+      lastLoginAt: row.lastLoginAt == null ? null : Number(row.lastLoginAt),
+      createdAt: Number(row.createdAt),
+      updatedAt: Number(row.updatedAt),
+      accountCount: Number(row.accountCount ?? 0),
+      apiTokenCount: Number(row.apiTokenCount ?? 0),
+      ruleCount: Number(row.ruleCount ?? 0),
+      activeSessionCount: Number(row.activeSessionCount ?? 0),
+    }));
+  }
+
+  async createManagedUser(input: {
+    username: string;
+    passwordHash: string;
+    role: AppUserRole;
+  }): Promise<AppUserRecord> {
+    try {
+      const [row] = await this.db
+        .insert(appUsers)
+        .values({
+          id: randomUUID(),
+          username: input.username,
+          passwordHash: input.passwordHash,
+          role: input.role,
+          status: 'active',
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .returning();
+      if (!row) throw new Error('Managed user insert returned no row');
+      return publicUser(row);
+    } catch (error) {
+      if (isUsernameConflict(error)) throw new UsernameTakenError('Username is already registered');
+      throw error;
+    }
+  }
+
+  async updateManagedUser(
+    userId: string,
+    actorUserId: string,
+    patch: { username?: string; role?: AppUserRole; status?: 'active' | 'disabled' },
+  ): Promise<AppUserRecord> {
+    if (userId === actorUserId) {
+      throw new SelfUserManagementError('Administrators cannot mutate themselves through user management');
+    }
+    try {
+      return await this.db.transaction(async (tx) => {
+        const [existing] = await tx.select().from(appUsers).where(eq(appUsers.id, userId)).limit(1).for('update');
+        if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
+        const [updated] = await tx
+          .update(appUsers)
+          .set({
+            ...(patch.username !== undefined ? { username: patch.username } : {}),
+            ...(patch.role !== undefined ? { role: patch.role } : {}),
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            updatedAt: nowEpochSql,
+          })
+          .where(eq(appUsers.id, userId))
+          .returning();
+        if (!updated) throw new ManagedUserNotFoundError('Managed user not found');
+        if (patch.status === 'disabled') {
+          await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
+            eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
+          ));
+        }
+        return publicUser(updated);
+      });
+    } catch (error) {
+      if (isUsernameConflict(error)) throw new UsernameTakenError('Username is already registered');
+      throw error;
+    }
+  }
+
+  async resetManagedUserPassword(userId: string, actorUserId: string, passwordHash: string): Promise<void> {
+    if (userId === actorUserId) {
+      throw new SelfUserManagementError('Administrators cannot reset their own password through user management');
+    }
+    await this.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(appUsers)
+        .set({ passwordHash, updatedAt: nowEpochSql })
+        .where(eq(appUsers.id, userId))
+        .returning({ id: appUsers.id });
+      if (!updated) throw new ManagedUserNotFoundError('Managed user not found');
+      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
+        eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
+      ));
+    });
+  }
+
+  async revokeManagedUserSessions(userId: string, actorUserId: string): Promise<void> {
+    if (userId === actorUserId) {
+      throw new SelfUserManagementError('Administrators cannot revoke their own sessions through user management');
+    }
+    await this.db.transaction(async (tx) => {
+      const [existing] = await tx.select({ id: appUsers.id }).from(appUsers).where(eq(appUsers.id, userId)).limit(1);
+      if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
+      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
+        eq(userSessions.userId, userId), isNull(userSessions.revokedAt),
+      ));
+    });
   }
 }

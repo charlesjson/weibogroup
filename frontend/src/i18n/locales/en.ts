@@ -122,11 +122,23 @@ export default {
       deleteAccountMessages: 'Delete account messages',
       confirmDelete: 'Delete all collected messages for “{label}”?',
       tabs: {
-        accounts: 'Accounts', users: 'User database', stats: 'Message stats', userstats: 'User activity',
+        accounts: 'Accounts', applicationUsers: 'Registered users', users: 'User database', stats: 'Message stats', userstats: 'User activity',
         keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs',
         trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens',
       },
       ui: {
+        applicationUsers: {
+          kicker: 'Identity & access', title: 'Registered user management', description: 'Create and manage application users who can sign in to Viewer and the admin console. Disabling a user immediately blocks Sessions and AI Tokens.',
+          createTitle: 'Create user', username: 'Username', password: 'Initial password (12+ characters)', role: 'Role', status: 'Status',
+          create: 'Create', created: 'User created', save: 'Save changes', saved: 'User settings saved', detail: 'User details',
+          current: 'Current administrator', pending: 'Pending', active: 'Active', disabled: 'Disabled', never: 'Never', createdAt: 'Created', lastLogin: 'Last login',
+          sessions: '{count} active Sessions', resourceCounts: '{accounts} Weibo accounts · {tokens} AI Tokens · {rules} rules',
+          selfNotice: 'To prevent locking out the only administrator, the current user cannot be changed here. Use the session badge to sign out.',
+          newPassword: 'New password', resetPassword: 'Reset password', passwordReset: 'Password reset and previous Sessions revoked',
+          revokeSessions: 'Revoke all Sessions', sessionsRevoked: 'All Sessions for this user were revoked',
+          confirmReset: 'Reset the password for “{username}” and revoke all Sessions?',
+          confirmRevoke: 'Revoke every login Session for “{username}”?',
+        },
         apiTokens: {
           title: 'AI API Tokens',
           accessKicker: 'API access',

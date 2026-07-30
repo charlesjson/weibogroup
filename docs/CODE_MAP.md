@@ -97,7 +97,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/users.ts` | 抓取用户资料、按 UID 批量读取、账户/群成员作用域列表与计数、成员关系和待抓取 UID。 |
 | `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
 | `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
-| `src/db/repo/auth.ts` | Application User 首次管理员激活、后续注册、登录查找、Session 创建/解析/撤销；用行锁保证并发首注册只有一个 admin。 |
+| `src/db/repo/auth.ts` | Application User 首次管理员激活、后续注册、登录与 Session 生命周期；还提供 admin 管理用户、统计其资源/Session、重置密码和停用撤销，并用行锁保证并发首注册只有一个 admin。 |
 | `src/db/repo/onboarding.ts` | QR/SMS 登录 onboarding session 的创建、领取、code/resend/人工验证 relay、取消与过期。 |
 | `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
 | `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
@@ -115,7 +115,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 重点 |
 |---|---|
 | `src/db/repo/api-tokens.test.ts` | Token 聚合指标、审计过滤/分页和级联删除。 |
-| `src/db/repo/auth.test.ts` | 首位用户成为 admin、接管 `legacy-owner` 数据、注册开关、重名、Session 过期与撤销。 |
+| `src/db/repo/auth.test.ts` | 首位用户成为 admin、接管 `legacy-owner` 数据、注册开关、重名、Session 过期/撤销，以及 admin 创建、修改、停用、重置他人账号和禁止自我变更。 |
 | `src/db/repo/commands.test.ts` | FIFO、活跃命令去重、stale pending/running 过期。 |
 | `src/db/repo/heartbeats.test.ts` | session 状态、heartbeat、realtime 时间和外部请求计数。 |
 | `src/db/repo/notify.test.ts` | Discord/target/rule/whitelist/push job/activity repo 的集成行为。 |
@@ -284,6 +284,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `api.ts` | 所有 route 的注册中心；安装稳定 error handler、外部 Token hook、统一用户 Session hook；将同一只读 handler 注册到 `/api/v1` 与隐藏的 `/api/ui`。 |
 | `auth.ts` | `/api/auth/status|register|login|me|logout`；首注册用 setup secret 激活 admin，后续注册受开关控制，并签发/撤销 opaque Session。 |
+| `application-users.ts` | admin-only 注册用户管理：列表/创建、用户名/角色/状态修改、密码重置和全 Session 撤销；明确禁止当前 admin 自我变更。 |
 | `v1.ts` | 以 `external`/`browser` 边界模式注册查询 REST：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；`/api/v1` 仅含 17 个 AI 只读操作，`/api/ui` 额外挂载 Viewer 消息发送。 |
 | `v1-schemas.ts` | v1/OpenAPI 共享的严格 JSON response/key/error schema。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
@@ -298,6 +299,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `static.ts` | SPA fallback、admin 路由映射、静态文件路径穿越防护和 HTML cache control。 |
 | `api.test.ts` | route/OpenAPI 主契约测试：17 个 AI tools、鉴权、分页、搜索、batch、错误封装、管理 API、onboarding 及手工账户创建/UID lease/tombstone recovery。 |
 | `auth.test.ts` | 首位 admin setup、后续注册开关、重名 409、登录/me/logout、密码错误、Session 过期与 Cookie 契约。 |
+| `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名 409 和自我变更 409。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
 
 ### 9.3 Viewer 服务辅助
@@ -400,6 +402,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `auth.ts` | 注册状态、注册、登录、当前用户和退出调用；只使用 same-origin HttpOnly Cookie，不保存密码/Session Token。 |
+| `application-users.ts` | admin 注册用户列表、创建、修改、密码重置和 Session 撤销的 HTTP client 及类型。 |
 | `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
 | `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
 | `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
@@ -443,8 +446,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`。 |
-| `AdminApp.vue` | 当前用户的管理后台路由/tab 和数据编排：账户、用户、统计、任务、通知、Token 等。 |
+| `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`，并把当前 Application User 传给后台路由。 |
+| `AdminApp.vue` | 当前用户的管理后台路由/tab 和数据编排；只向 admin 显示注册用户页，普通用户直访该路径会回退到账户页。 |
+| `ApplicationUserManager.vue` | admin 的双语注册用户管理表单：列表/资源计数、创建、角色/状态编辑、密码重置和 Session 撤销；当前 admin 行只读。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
 | `AccountGroupList.vue` | 账户下群列表、资料同步和成员面板入口。 |
 | `AddAccountModal.vue` | QR/SMS onboarding UI、轮询、验证码和人工验证交互。 |
@@ -482,9 +486,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper。 |
+| `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper；包含可变的 Application User 创建/修改/重置/撤销 mock 状态。 |
 | `frontend/e2e/viewer.spec.ts` | viewer 主流程：列表、搜索、跳转、发送、回复、错误和移动端。 |
-| `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/用户/统计/导出/i18n/Token/语义搜索/回收站。 |
+| `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/注册用户管理/微博用户数据库/统计/导出/i18n/Token/语义搜索/回收站。 |
 | `frontend/e2e/admin-operations.spec.ts` | 真实操作流：backfill、规则、频道、账户归档、profile sync、任务暂停。 |
 | `frontend/e2e/notify-center.spec.ts` | 通知中心各 section、modal、CRUD 和统计交互。 |
 | `frontend/e2e/models.spec.ts` | 通知模型、任务格式化、asset URL 和 reply 纯函数。 |

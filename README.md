@@ -270,6 +270,23 @@ listing, restoration, and permanent purge; history-job pause/resume/retry; and
 manual group Profile synchronization. Destructive operations require explicit
 confirmation and remain separate from the read-only AI tool surface.
 
+### Registered-user administration
+
+Users with the `admin` role have a dedicated **Admin → Registered users** page.
+It lists every Application User together with owned Weibo-account, AI-Token,
+monitoring-rule and active-Session counts. Administrators can create users,
+rename them, assign the `admin` or `user` role, enable/disable sign-in, reset a
+password, and revoke all browser Sessions. Disabling a user immediately revokes
+their Sessions and makes their AI Tokens fail authentication while retaining
+all owned data for a later re-enable or explicit future transfer workflow.
+
+This lifecycle authority does not bypass ownership: an administrator does not
+implicitly gain access to another user's Weibo messages, accounts, Tokens or
+notification configuration. Hard deletion is intentionally omitted so account
+ownership and audit history cannot be orphaned. The currently signed-in
+administrator is read-only in this form to prevent accidental self-demotion or
+self-disablement.
+
 ## Run
 
 ### First login (recommended: admin UI)

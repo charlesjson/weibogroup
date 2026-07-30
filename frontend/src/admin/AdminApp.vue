@@ -12,6 +12,7 @@ import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
+import ApplicationUserManager from './ApplicationUserManager.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
@@ -20,16 +21,20 @@ import {
   archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
 } from '../api/accounts';
 import type { Account, Group, AdminStats } from '../types';
+import type { AuthUser } from '../api/auth';
+
+const props = defineProps<{ currentUser: AuthUser }>();
 
 const accounts = ref<Account[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
+type TabId = 'accounts' | 'applicationUsers' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
+  applicationUsers: '/admin/application-users',
   users: '/admin/users',
   stats: '/admin/stats',
   userstats: '/admin/userstats',
@@ -44,6 +49,9 @@ const TAB_PATHS: Record<TabId, string> = {
 const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'accounts', label: t('admin.tabs.accounts') },
+  ...(props.currentUser.role === 'admin'
+    ? [{ id: 'applicationUsers' as const, label: t('admin.tabs.applicationUsers') }]
+    : []),
   { id: 'users', label: t('admin.tabs.users') },
   { id: 'stats', label: t('admin.tabs.stats') },
   { id: 'userstats', label: t('admin.tabs.userstats') },
@@ -81,7 +89,8 @@ function isAdminRootPath(normalized: string): boolean {
 function tabFromPath(pathname: string): TabId {
   const normalized = normalizeAdminPath(pathname);
   if (isAdminRootPath(normalized)) return DEFAULT_TAB;
-  return PATH_TABS.get(normalized) ?? DEFAULT_TAB;
+  const tab = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
+  return tab === 'applicationUsers' && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
 }
 
 function tabHref(tab: TabId): string {
@@ -294,17 +303,18 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 onMounted(async () => {
   const mountedTab = tabFromPath(window.location.pathname);
   const normalizedPath = normalizeAdminPath(window.location.pathname);
-  const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath);
+  const administratorTabDenied = normalizedPath === TAB_PATHS.applicationUsers && props.currentUser.role !== 'admin';
+  const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  if (mountedTab !== 'apiTokens') await loadAdminDataForActiveTab();
+  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers') await loadAdminDataForActiveTab();
 });
 onUnmounted(() => {
   window.removeEventListener('popstate', syncTabFromLocation);
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
-  if (tab === 'apiTokens') {
+  if (tab === 'apiTokens' || tab === 'applicationUsers') {
     errorMsg.value = '';
     return;
   }
@@ -492,6 +502,11 @@ watch(activeTab, (tab) => {
             </section>
           </div>
         </template>
+
+        <ApplicationUserManager
+          v-else-if="activeTab === 'applicationUsers' && currentUser.role === 'admin'"
+          :current-user="currentUser"
+        />
 
         <div v-else-if="activeTab === 'users'" class="users-panel">
           <UsersView :accounts="activeAccounts" />

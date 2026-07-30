@@ -36,6 +36,12 @@ every account ID, channel ID and rule ID into an IDOR boundary.
    operators may explicitly enable open registration.
 8. API Tokens belong to users. Token authentication establishes the same owner
    identity as browser login, but remains a separate audited credential type.
+9. Administrators may manage the lifecycle of other Application Users: create,
+   rename, change role/status, reset passwords and revoke Browser Sessions.
+   Lifecycle authority is separate from resource ownership and does not bypass
+   owner predicates. User deletion is excluded; disablement preserves foreign
+   keys and audit history. The acting administrator cannot mutate themselves
+   through this management surface.
 
 ## Consequences
 
@@ -53,5 +59,8 @@ every account ID, channel ID and rule ID into an IDOR boundary.
 - Existing `ADMIN_TOKEN` becomes a bootstrap/setup secret, not an everyday UI
   credential. Browser sessions become revocable without rotating deployment
   configuration.
+- Administrators can stop another user's browser and AI access without deleting
+  that user's data. Re-enabling the user restores eligibility for unrevoked AI
+  Tokens, while revoked Browser Sessions require a fresh login.
 - A future organization/team model will require an explicit migration from
   direct ownership rather than being partially encoded now.

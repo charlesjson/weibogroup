@@ -18,6 +18,11 @@ All notable changes to this project are documented here.
   AI API Tokens, Telegram/Discord channels, targets, grants and monitoring
   rules. Account-derived messages, users, jobs, analytics, media and realtime
   events are owner-scoped, with two-user IDOR regression coverage.
+- **Administrator-managed registered users.** Administrators can list and create
+  Application Users, change another user's name, role or active status, reset
+  passwords, and revoke all browser Sessions from a localized management form.
+  The form exposes only aggregate resource counts and never bypasses per-user
+  ownership; disablement preserves data while immediately blocking access.
 
 ### Changed
 

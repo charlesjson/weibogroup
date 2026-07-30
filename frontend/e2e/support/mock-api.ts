@@ -54,6 +54,20 @@ interface MockSemanticSearchStatus {
   lastError: string | null;
 }
 
+interface MockApplicationUser {
+  id: string;
+  username: string;
+  role: 'admin' | 'user';
+  status: 'active' | 'disabled';
+  lastLoginAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  accountCount: number;
+  apiTokenCount: number;
+  ruleCount: number;
+  activeSessionCount: number;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -202,6 +216,18 @@ export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
   let authenticated = true;
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
+  const applicationUsers: MockApplicationUser[] = [
+    {
+      id: 'mock-admin', username: 'admin', role: 'admin', status: 'active',
+      lastLoginAt: 1_700_000_500, createdAt: 1_699_000_000, updatedAt: 1_700_000_500,
+      accountCount: 1, apiTokenCount: 1, ruleCount: 1, activeSessionCount: 1,
+    },
+    {
+      id: 'mock-member', username: 'member', role: 'user', status: 'active',
+      lastLoginAt: 1_700_000_200, createdAt: 1_699_500_000, updatedAt: 1_700_000_200,
+      accountCount: 0, apiTokenCount: 0, ruleCount: 0, activeSessionCount: 1,
+    },
+  ];
   const semanticStatus: MockSemanticSearchStatus = {
     enabled: true,
     model: 'text-embedding-3-small',
@@ -250,6 +276,43 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     }
     if (path === '/api/auth/logout') {
       authenticated = false;
+      return route.fulfill({ json: { ok: true } });
+    }
+
+    if (path === '/api/admin/application-users' && request.method() === 'GET') {
+      return route.fulfill({ json: { users: applicationUsers } });
+    }
+    if (path === '/api/admin/application-users' && request.method() === 'POST') {
+      const payload = requestJson(request);
+      const created: MockApplicationUser = {
+        id: `mock-user-${applicationUsers.length + 1}`,
+        username: String(payload.username ?? '').trim().toLowerCase(),
+        role: payload.role === 'admin' ? 'admin' : 'user',
+        status: 'active', lastLoginAt: null, createdAt: 1_700_000_700, updatedAt: 1_700_000_700,
+        accountCount: 0, apiTokenCount: 0, ruleCount: 0, activeSessionCount: 0,
+      };
+      applicationUsers.push(created);
+      return route.fulfill({ status: 201, json: { user: created } });
+    }
+    const applicationUserMatch = /^\/api\/admin\/application-users\/([^/]+)$/.exec(path);
+    if (applicationUserMatch && request.method() === 'PATCH') {
+      const managed = applicationUsers.find((candidate) => candidate.id === decodeURIComponent(applicationUserMatch[1]));
+      if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
+      const payload = requestJson(request);
+      if (typeof payload.username === 'string') managed.username = payload.username;
+      if (payload.role === 'admin' || payload.role === 'user') managed.role = payload.role;
+      if (payload.status === 'active' || payload.status === 'disabled') {
+        managed.status = payload.status;
+        if (payload.status === 'disabled') managed.activeSessionCount = 0;
+      }
+      managed.updatedAt = 1_700_000_800;
+      return route.fulfill({ json: { user: managed } });
+    }
+    const userSecurityMatch = /^\/api\/admin\/application-users\/([^/]+)\/(reset-password|revoke-sessions)$/.exec(path);
+    if (userSecurityMatch && request.method() === 'POST') {
+      const managed = applicationUsers.find((candidate) => candidate.id === decodeURIComponent(userSecurityMatch[1]));
+      if (!managed) return route.fulfill({ status: 404, json: { code: 'APPLICATION_USER_NOT_FOUND' } });
+      managed.activeSessionCount = 0;
       return route.fulfill({ json: { ok: true } });
     }
 

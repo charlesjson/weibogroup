@@ -30,6 +30,39 @@ test('user database filters users and opens profile details', async ({ page }) =
   await page.getByRole('button', { name: '关闭' }).click();
 });
 
+test('administrator creates and manages registered application users', async ({ page }) => {
+  const api = await openAdminTab(page, '注册用户');
+  await expect(page.getByRole('heading', { name: '注册用户管理' })).toBeVisible();
+  await expect(page.getByText('member', { exact: true })).toBeVisible();
+
+  const create = page.locator('.create-card');
+  await create.getByPlaceholder('用户名').fill('NewMember');
+  await create.getByPlaceholder('初始密码（至少 12 位）').fill('new member password');
+  await create.locator('select').selectOption('user');
+  await create.getByRole('button', { name: '创建' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users').length).toBe(1);
+  expect(requestJson(api.requestsFor('POST', '/api/admin/application-users')[0])).toEqual({
+    username: 'NewMember', password: 'new member password', role: 'user',
+  });
+  await expect(page.getByRole('heading', { name: 'newmember' })).toBeVisible();
+
+  const editor = page.locator('.editor-card');
+  await editor.getByLabel('角色').selectOption('admin');
+  await editor.getByLabel('状态').selectOption('disabled');
+  await editor.getByRole('button', { name: '保存修改' }).click();
+  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/application-users/mock-user-3').length).toBe(1);
+  await expect(page.getByText('用户设置已保存', { exact: true })).toBeVisible();
+
+  await editor.getByLabel('新密码').fill('replacement password');
+  page.once('dialog', (dialog) => dialog.accept());
+  await editor.getByRole('button', { name: '重置密码' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/reset-password').length).toBe(1);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await editor.getByRole('button', { name: '撤销全部 Session' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length).toBe(1);
+});
+
 test('renders message, user and keyword analytics', async ({ page }) => {
   await openAdminTab(page, '消息统计');
   await expect(page.locator('.chart-svg')).toBeVisible();

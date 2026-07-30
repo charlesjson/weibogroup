@@ -3,4 +3,8 @@ import AuthGate from '../auth/AuthGate.vue';
 import AdminApp from './AdminApp.vue';
 </script>
 
-<template><AuthGate><AdminApp /></AuthGate></template>
+<template>
+  <AuthGate v-slot="{ user }">
+    <AdminApp :current-user="user" />
+  </AuthGate>
+</template>

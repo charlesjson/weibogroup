@@ -1,3 +1,98 @@
+# Administrator-managed registered users
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+Extend the unified Application User model so an administrator can manage other
+registered users from a dedicated bilingual admin form, without turning the
+administrator into an implicit owner of those users' Weibo data.
+
+## Background and design decisions
+
+- `src/db/repo/auth.ts` currently supports setup registration, ordinary
+  registration, login and Session resolution, but has no administrator-facing
+  user lifecycle methods.
+- `src/viewer/routes/api.ts` installs Session authentication for `/api/admin/*`;
+  `src/viewer/user-auth.ts` exposes the resolved role, so the new routes can
+  enforce `admin` independently from owner-scoped account routes.
+- `frontend/src/admin/AdminApp.vue` already has a vertical tab system. Its
+  existing “用户数据库” tab means scraped Weibo users, so registered users need
+  a separate “注册用户” / “Application Users” tab and route.
+- Management will include list, create, rename, role/status update, password
+  reset and Session revocation. Hard deletion is excluded because users own
+  accounts, Tokens and notification resources; disabling preserves referential
+  integrity and audit history.
+- An administrator cannot mutate their own role/status/password through this
+  form. This prevents accidentally disabling or demoting the only active admin;
+  normal logout remains available separately.
+- Disabling a user revokes all browser Sessions immediately. Their AI Tokens
+  also stop authenticating because Token lookup already requires an active owner.
+
+## Implementation steps
+
+1. [x] Add administrator user lifecycle methods and invariants to `AuthRepo`,
+   including resource/session counts and wrapped unique-name errors.
+2. [x] Add admin-only `/api/admin/application-users` routes for list/create,
+   update, password reset and Session revocation, with integration tests.
+3. [x] Add a bilingual registered-user management tab/form for administrators;
+   keep it hidden for ordinary users and add Playwright mock coverage.
+4. [x] Update code map, REST audit, domain/ADR notes and changelog.
+5. [x] Run focused tests, typecheck, full backend/frontend/build verification,
+   and review the diff.
+6. [x] Commit only task files, then rebuild the Viewer container.
+
+## Guardrails
+
+- Administrator user management never bypasses `owner_user_id` on Weibo,
+  message, Token or notification resource APIs.
+- Never return password hashes, raw Sessions or raw AI Tokens.
+- Normalize usernames exactly like registration and return stable 409 conflicts.
+- A disabled user must lose browser and AI access immediately while retaining
+  owned data for later re-enable or an explicit future transfer workflow.
+- Preserve the user's `.dockerignore`, collector logging change, reports,
+  backups, scratchpad and verification JSON files.
+
+## Verification
+
+- [x] Auth repository and admin route focused tests — 9 passed
+- [x] Admin user-management Playwright test
+- [x] `npm run typecheck`
+- [x] `npm test` — 600 passed
+- [x] `npm run build`
+- [x] `npm run test:frontend` — 58 passed
+- [x] `git diff --check`
+- [x] Standards/spec review found no unresolved issue
+- [x] Task-scoped commit and Viewer rebuild; Nginx restarted after
+  upstream address refresh, readiness/auth/admin-page probes return HTTP 200
+
+## Implementation notes
+
+- `AuthRepo.listManagedUsers()` returns only public user fields plus aggregate
+  counts; password hashes, Session hashes and AI Token secrets never cross the
+  repository boundary.
+- Status disablement and Session revocation are transactional. API Token lookup
+  joins the active owner, so disabled users immediately lose AI access; the
+  regression also confirms re-enable restores eligible unrevoked Tokens.
+- The form deliberately has no delete or ownership-transfer action. A future
+  transfer workflow must define how accounts, notification resources, Tokens
+  and audit history move together.
+- The administrator tab skips unrelated account/stat loading, localizes role
+  and status badges, and falls back to `/admin/accounts` when a regular user
+  directly enters the administrator-only URL.
+
+## Review result
+
+- **Standards:** no repository-specific standards file exists; manual review
+  against the project conventions and smell baseline found no unresolved
+  violation. Validation remains at the route boundary, lifecycle invariants in
+  `AuthRepo`, and the frontend uses the existing API/i18n/admin-tab patterns.
+- **Spec:** the requested administrator form covers other registered users'
+  creation and lifecycle management while preserving the prior requirement
+  that Weibo/Token/notification resources remain owner-scoped.
+
+---
+
 # Registered users, unified browser authentication, and per-user resources
 
 **Date:** 2026-07-30 · **Branch:** `dev`

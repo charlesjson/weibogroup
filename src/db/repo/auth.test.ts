@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.js';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
-import { hashPassword } from '../../auth/password.js';
+import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { hashSessionToken } from '../../auth/session.js';
 import {
-  RegistrationDisabledError, SetupAuthorizationRequiredError, UsernameTakenError,
+  RegistrationDisabledError, SelfUserManagementError, SetupAuthorizationRequiredError,
+  UsernameTakenError,
 } from './auth.js';
 
 describe('AuthRepo', () => {
@@ -67,5 +69,71 @@ describe('AuthRepo', () => {
     await db.auth.createSession({ userId: user.id, tokenHash, expiresAt: 1_900_000_000 });
     assert.equal(await db.auth.resolveSession(tokenHash, 1_900_000_000), undefined);
     assert.equal(await db.auth.resolveSession(tokenHash, 1_900_000_001), undefined);
+  });
+
+  test('administrator management creates, updates, disables and resets other users', async () => {
+    const admin = await db.auth.findForLogin('owner');
+    assert.ok(admin);
+    const created = await db.auth.createManagedUser({
+      username: 'managed-user',
+      passwordHash: await hashPassword('managed initial password'),
+      role: 'user',
+    });
+    await db.accounts.upsertAccount({
+      accountId: 'managed-account', ownerUserId: created.id, profileDir: '/tmp/managed-account',
+    });
+    const apiToken = generateApiToken();
+    await db.apiTokens.create({
+      ownerUserId: created.id,
+      name: 'managed token',
+      tokenHash: hashApiToken(apiToken),
+      prefix: apiTokenPrefix(apiToken),
+      scopes: ['api:read'],
+    });
+    const sessionHash = hashSessionToken('managed-active-session');
+    await db.auth.createSession({ userId: created.id, tokenHash: sessionHash, expiresAt: 2_000_000_000 });
+
+    const listed = await db.auth.listManagedUsers(1_900_000_000);
+    const managed = listed.find((user) => user.id === created.id);
+    assert.equal(managed?.accountCount, 1);
+    assert.equal(managed?.apiTokenCount, 1);
+    assert.equal(managed?.activeSessionCount, 1);
+
+    const renamed = await db.auth.updateManagedUser(created.id, admin.id, {
+      username: 'managed-renamed', role: 'admin', status: 'active',
+    });
+    assert.equal(renamed.username, 'managed-renamed');
+    assert.equal(renamed.role, 'admin');
+
+    const resetHash = await hashPassword('managed replacement password');
+    await db.auth.resetManagedUserPassword(created.id, admin.id, resetHash);
+    assert.equal(await db.auth.resolveSession(sessionHash, 1_900_000_000), undefined);
+    const login = await db.auth.findForLogin('managed-renamed');
+    assert.ok(login);
+    assert.equal(await verifyPassword('managed replacement password', login.passwordHash), true);
+
+    await db.auth.updateManagedUser(created.id, admin.id, { status: 'disabled' });
+    assert.equal(await db.auth.findForLogin('managed-renamed'), undefined);
+    assert.equal(await db.apiTokens.findByHash(hashApiToken(apiToken)), undefined);
+
+    await db.auth.updateManagedUser(created.id, admin.id, { status: 'active' });
+    assert.equal((await db.apiTokens.findByHash(hashApiToken(apiToken)))?.ownerUserId, created.id);
+  });
+
+  test('administrator management cannot mutate the acting administrator', async () => {
+    const admin = await db.auth.findForLogin('owner');
+    assert.ok(admin);
+    await assert.rejects(
+      db.auth.updateManagedUser(admin.id, admin.id, { status: 'disabled' }),
+      SelfUserManagementError,
+    );
+    await assert.rejects(
+      db.auth.resetManagedUserPassword(admin.id, admin.id, await hashPassword('replacement admin password')),
+      SelfUserManagementError,
+    );
+    await assert.rejects(
+      db.auth.revokeManagedUserSessions(admin.id, admin.id),
+      SelfUserManagementError,
+    );
   });
 });
