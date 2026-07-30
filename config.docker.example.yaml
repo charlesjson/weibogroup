@@ -25,5 +25,5 @@ redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
 # The first intranet registration automatically becomes the administrator.
-# Later public self-registration remains disabled unless explicitly enabled.
-registrationEnabled: false
+# Later intranet users can self-register unless this is explicitly disabled.
+registrationEnabled: true

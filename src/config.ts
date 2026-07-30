@@ -102,7 +102,7 @@ export function loadConfig(path?: string): AppConfig {
   const registrationEnabled = parseBooleanSetting(
     process.env.REGISTRATION_ENABLED !== undefined ? process.env.REGISTRATION_ENABLED : raw.registrationEnabled,
     'REGISTRATION_ENABLED',
-  ) ?? false;
+  ) ?? true;
   const semanticSearchEnabled = parseBooleanSetting(
     process.env.SEMANTIC_SEARCH_ENABLED !== undefined
       ? process.env.SEMANTIC_SEARCH_ENABLED

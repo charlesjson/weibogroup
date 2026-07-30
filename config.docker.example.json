@@ -19,5 +19,5 @@
   "redisUrl": "redis://redis:6379",
   "redisChannel": "weibogroup:group-updates",
   "redisConnectTimeoutMs": 2000,
-  "registrationEnabled": false
+  "registrationEnabled": true
 }

@@ -20,7 +20,7 @@
 
 AI OpenAPI 由 `src/viewer/openapi.ts:201-258` 生成，MCP 只读取其中的 `/api/v1/*` operation（`src/mcp/openapi-tools.ts:411-436`）。因此隐藏的发送消息、onboarding 和导出 route 不会意外变成模型工具。
 
-内网环境中，首个 `POST /api/auth/register` 只提交用户名/密码，由数据库行锁原子地激活首个 `admin` 并接管迁移前数据；`ADMIN_TOKEN`/`adminToken` 已从路由、配置和 Compose 删除。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
+内网环境中，首个 `POST /api/auth/register` 只提交用户名/密码，由数据库行锁原子地激活首个 `admin` 并接管迁移前数据；`ADMIN_TOKEN`/`adminToken` 已从路由、配置和 Compose 删除。后续内网自助注册默认开启，可通过 `registrationEnabled=false` 关闭。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
 
 admin 角色可通过隐藏的 `/api/admin/application-users` 管理其他
 Application User：列表和创建、修改 username/role/status、重置密码、撤销全部

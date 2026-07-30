@@ -13,12 +13,13 @@ function writeConfig(body: Record<string, unknown>): string {
 }
 
 describe('loadConfig', () => {
-  test('keeps later registration closed by default and accepts an environment override', () => {
+  test('keeps intranet registration open by default and accepts explicit overrides', () => {
     const previous = process.env.REGISTRATION_ENABLED;
     try {
       delete process.env.REGISTRATION_ENABLED;
-      assert.equal(loadConfig(writeConfig({})).registrationEnabled, false);
+      assert.equal(loadConfig(writeConfig({})).registrationEnabled, true);
       assert.equal(loadConfig(writeConfig({ registrationEnabled: true })).registrationEnabled, true);
+      assert.equal(loadConfig(writeConfig({ registrationEnabled: false })).registrationEnabled, false);
       process.env.REGISTRATION_ENABLED = 'false';
       assert.equal(loadConfig(writeConfig({ registrationEnabled: true })).registrationEnabled, false);
       process.env.REGISTRATION_ENABLED = 'invalid';

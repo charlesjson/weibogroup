@@ -64,6 +64,32 @@ test('logs in with the shared username and password session', async ({ page }) =
   expect(browserState.localValues).not.toContain('viewer-password-123');
 });
 
+test('registers an ordinary intranet user after the administrator exists', async ({ page }) => {
+  let authenticated = false;
+  let submitted: Record<string, unknown> = {};
+  await page.route('**/api/auth/me', (route) => authenticated
+    ? route.fulfill({ json: { user: { id: 'member-user', username: 'member', role: 'user' } } })
+    : route.fulfill({ status: 401, json: { code: 'AUTHENTICATION_REQUIRED' } }));
+  await page.route('**/api/auth/status', (route) => route.fulfill({
+    json: { setupRequired: false, registrationEnabled: true },
+  }));
+  await page.route('**/api/auth/register', (route) => {
+    submitted = route.request().postDataJSON() as Record<string, unknown>;
+    authenticated = true;
+    return route.fulfill({ json: { user: { id: 'member-user', username: 'member', role: 'user' } } });
+  });
+
+  await page.reload();
+  await page.getByRole('button', { name: '没有账号？注册' }).click();
+  await expect(page.getByRole('heading', { name: '注册 WeiboGroup' })).toBeVisible();
+  await page.getByLabel('用户名').fill('member');
+  await page.getByLabel(/密码/).fill('member-password-123');
+  await page.getByRole('button', { name: '注册', exact: true }).click();
+
+  await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
+  expect(submitted).toEqual({ username: 'member', password: 'member-password-123' });
+});
+
 test('returns to the login gate when the established browser session expires', async ({ page }) => {
   await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({
     status: 401,

@@ -34,9 +34,10 @@ every account ID, channel ID and rule ID into an IDOR boundary.
    first registration requires only permanent username/password credentials;
    a database row lock serializes concurrent attempts so exactly one caller
    activates the administrator.
-7. Subsequent self-registration is deployment-configurable and disabled by
-   default. The registration endpoint remains available for first-administrator setup;
-   operators may explicitly enable open registration.
+7. Subsequent self-registration is deployment-configurable and enabled by
+   default for the supported intranet environment. Operators may explicitly
+   set `registrationEnabled=false` when every later user must be created by an
+   administrator.
 8. API Tokens belong to users. Token authentication establishes the same owner
    identity as browser login, but remains a separate audited credential type.
 9. Administrators may manage the lifecycle of other Application Users: create,

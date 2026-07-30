@@ -1,3 +1,65 @@
+# Enable ordinary-user intranet registration by default
+
+**Date:** 2026-07-30 · **Branch:** `dev`
+
+## Goal
+
+After the first administrator is created, keep the shared login page's ordinary
+user registration path available in the supported intranet deployment without
+requiring an extra environment override.
+
+## Plan
+
+1. [x] Change the application, active config, examples and Compose default for
+   `registrationEnabled` / `REGISTRATION_ENABLED` to true.
+2. [x] Add browser coverage for switching from login to registration and
+   creating an ordinary `user` after bootstrap.
+3. [x] Update README, REST audit, ADR and changelog while retaining an explicit
+   `false` override for closed-registration deployments.
+4. [x] Run verification and review.
+5. [x] Commit the task hunk only, rebuild and probe live status.
+
+## Guardrails
+
+- The first user remains the only automatic administrator; later self-registered
+  users always receive the `user` role.
+- Operators can still set `REGISTRATION_ENABLED=false`, after which only an
+  administrator can create users from `/admin/application-users`.
+- Registration does not bypass owner scoping or change `/api/v1` Token auth.
+- Preserve the user's collector logging Compose hunk as an uncommitted change.
+
+## Verification
+
+- [x] Config/auth focused tests
+- [x] Ordinary-user registration Playwright test
+- [x] `npm run typecheck` and `npm run build`
+- [x] `npm test` — 600 passed
+- [x] `npm run test:frontend` — 59 passed
+- [x] `git diff --check` and standards/spec review
+- [x] Task-scoped commit and rebuild; container reports
+  `REGISTRATION_ENABLED=true`, `/api/auth/status` returns
+  `{setupRequired:false, registrationEnabled:true}`, and the login page returns HTTP 200
+
+## Implementation notes
+
+- `loadConfig()` now defaults `registrationEnabled` to true, while both YAML/
+  JSON config and `REGISTRATION_ENABLED=false` remain explicit opt-outs.
+- Compose defaults `REGISTRATION_ENABLED` to true, so an administrator does not
+  need to edit `.env` before another intranet user can select “没有账号？注册”.
+- The registration route was already role-safe: bootstrap activates `admin`,
+  while every later self-registration inserts role `user`. No authorization or
+  ownership predicate changed in this task.
+
+## Review result
+
+- **Standards:** the setting keeps one source of truth in `AppConfig`, with
+  Compose/examples/docs matching the runtime default and a focused config test.
+- **Spec:** the ordinary-user registration control remains visible after admin
+  bootstrap, submits username/password to the existing registration endpoint,
+  and creates a regular user rather than another administrator.
+
+---
+
 # Intranet bootstrap without ADMIN_TOKEN
 
 **Date:** 2026-07-30 · **Branch:** `dev`

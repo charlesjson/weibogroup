@@ -174,7 +174,7 @@ chromiumArgs:
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-registrationEnabled: false          # allow later public registrations
+registrationEnabled: true           # allow later intranet registrations
 
 # Optional semantic/hybrid message search. The provider must implement the
 # OpenAI-compatible POST /embeddings contract with 1536-dimensional vectors.
@@ -210,7 +210,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `catchupIntervalMsRange` | `[3000, 8000]` | Jittered floor for catch-up history jobs |
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
-| `registrationEnabled` | `false` | Allow public registrations after the first administrator exists; `REGISTRATION_ENABLED` overrides it |
+| `registrationEnabled` | `true` | Allow intranet registrations after the first administrator exists; `REGISTRATION_ENABLED=false` closes self-registration |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
 | `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
@@ -431,7 +431,8 @@ blank fields are rejected instead of silently broadening a query.
 Open `/` or `/admin`. On a fresh/upgraded installation, the shared AuthGate asks
 for a username and password; the first registered user becomes the
 administrator and adopts all existing data. Later users can register only when
-`registrationEnabled` is enabled. Each user owns multiple Weibo accounts, AI
+`registrationEnabled` is enabled (the intranet default). Set it to `false` to
+require administrators to create every user. Each user owns multiple Weibo accounts, AI
 tokens, Telegram/Discord channels, targets and monitoring rules. The same
 session authorizes Viewer media, owner-filtered WebSocket updates, history
 requests and management navigation. External clients must instead create a

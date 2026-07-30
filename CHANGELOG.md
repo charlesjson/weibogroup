@@ -37,8 +37,9 @@ All notable changes to this project are documented here.
 - **Intranet bootstrap no longer uses `ADMIN_TOKEN`.** The first successful
   username/password registration atomically activates the administrator and
   adopts existing data. `ADMIN_TOKEN`/`adminToken` were removed from the REST
-  body, application configuration and Docker Compose; later self-registration
-  remains controlled by `registrationEnabled`, disabled by default.
+  body, application configuration and Docker Compose. Later intranet
+  self-registration is enabled by default and can be closed explicitly with
+  `registrationEnabled=false` / `REGISTRATION_ENABLED=false`.
 
 ### Fixed
 

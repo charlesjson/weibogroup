@@ -46,8 +46,8 @@ chromiumArgs: []
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 
-# After the bootstrap administrator is registered, allow additional public sign-ups.
-registrationEnabled: false
+# Allow later intranet users to self-register after the first administrator.
+registrationEnabled: true
 
 # /api/v1 always requires a per-user Bearer API token. Viewer and management
 # browser requests share the opaque HttpOnly session created by /api/auth/login.
