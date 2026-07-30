@@ -51,3 +51,11 @@ export async function registerUser(input: {
 export async function logoutUser(): Promise<void> {
   await fetchJson('/api/auth/logout', { method: 'POST' });
 }
+
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  await fetchJson('/api/auth/change-password', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}

@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
@@ -10,6 +11,7 @@ import { runCommandQuantum } from './commands.js';
 const log = pino({ level: 'silent' });
 const fidQueue = { enqueue() {}, async drain() {} };
 const account: RuntimeAccount = {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-command',
   configId: 'cfg-command',
   label: 'Command Account',
@@ -22,7 +24,8 @@ describe('runCommandQuantum', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    await db.accounts.upsertAccount({ accountId: account.id, configId: account.configId, profileDir: account.profileDir });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: account.id, configId: account.configId, profileDir: account.profileDir });
     await db.groups.upsertGroup(account.id, 'group-command', 'Command Group');
   });
 

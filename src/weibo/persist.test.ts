@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 /**
  * Integration tests for weibo/persist.ts — shared message persistence helper.
  * Runs against an in-memory PostgreSQL-compatible database (same pattern as db.test.ts).
@@ -26,7 +27,8 @@ function rawPool(db: ChatDatabase): {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
-  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test' });
+  await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}` });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {

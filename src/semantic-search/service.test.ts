@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { SemanticSearchConfig } from '../config.js';
@@ -39,7 +40,8 @@ describe('SemanticSearchService', () => {
   test('indexes messages, retrieves conceptual matches and excludes stale vectors', async () => {
     const db = await createTestDatabase();
     try {
-      await db.accounts.upsertAccount({ accountId: 'semantic-account', profileDir: '/tmp/semantic-account' });
+      await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'semantic-account', profileDir: '/tmp/semantic-account' });
       await db.groups.upsertGroup('semantic-account', 'semantic-group', 'Semantic Group');
       await db.messages.upsertMessage({
         accountId: 'semantic-account', groupId: 'semantic-group', messageId: '1', messageTime: 100,
@@ -117,7 +119,8 @@ describe('SemanticSearchService', () => {
   test('records provider failures and retries without exposing stale embeddings', async () => {
     const db = await createTestDatabase();
     try {
-      await db.accounts.upsertAccount({ accountId: 'failed-account', profileDir: '/tmp/failed-account' });
+      await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'failed-account', profileDir: '/tmp/failed-account' });
       await db.groups.upsertGroup('failed-account', 'failed-group', 'Failed Group');
       await db.messages.upsertMessage({
         accountId: 'failed-account', groupId: 'failed-group', messageId: '1', content: 'needs embedding', rawJson: {},

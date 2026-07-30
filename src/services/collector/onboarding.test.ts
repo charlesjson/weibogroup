@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,8 @@ describe('onboarding profile swap lease guard', () => {
   test('refuses to replace an account profile while a collector lease is held', async () => {
     const finalDir = join(tempRoot, 'uid-busy');
     await mkdir(finalDir);
-    await db.accounts.upsertAccount({ accountId: 'uid-busy', configId: 'cfg-busy', profileDir: finalDir });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-busy', configId: 'cfg-busy', profileDir: finalDir });
     assert.equal(await db.accounts.acquireAccountLease('cfg-busy', 'collector', 60), true);
 
     await assert.rejects(
@@ -46,7 +48,8 @@ describe('onboarding profile swap lease guard', () => {
   test('holds and releases the existing account lease while replacing an idle profile', async () => {
     const finalDir = join(tempRoot, 'uid-idle');
     await mkdir(finalDir);
-    await db.accounts.upsertAccount({ accountId: 'uid-idle', configId: 'cfg-idle', profileDir: finalDir });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-idle', configId: 'cfg-idle', profileDir: finalDir });
 
     const lease = await acquireOnboardingProfileSwapLease(db, 'uid-idle', 3);
     assert.ok(lease);

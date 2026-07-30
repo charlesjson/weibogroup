@@ -5,7 +5,7 @@ import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { DEFAULT_RULE_INGEST_SOURCES, type IngestSource } from '../../notify/ingest-sources.js';
 import { ruleConditionError, ruleIngestSourcesError, ruleKeywordsError } from '../../notify/rule-intake.js';
-import { ownerOrBootstrap } from '../ownership.js';
+import { lockNotificationChannel } from './channel-lifecycle.js';
 
 export type MatchType = 'contains' | 'exact' | 'regex';
 const MATCHER_RULE_PAGE_SIZE = 5000;
@@ -29,7 +29,7 @@ export class RuleSourceAccountScopeError extends Error {
 }
 
 export interface RuleInput {
-  ownerUserId?: string;
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   targetId: number;
@@ -193,7 +193,7 @@ export class RulesRepo {
     const [row] = await this.db
       .insert(monitorRules)
       .values({
-        ownerUserId: ownerOrBootstrap(input.ownerUserId),
+        ownerUserId: input.ownerUserId,
         platform: input.platform,
         channelConfigId: input.channelConfigId,
         targetId: input.targetId,
@@ -325,32 +325,34 @@ export class RulesRepo {
   async updateRule(
     id: number,
     patch: Partial<Omit<RuleInput, 'platform' | 'channelConfigId' | 'createdBy' | 'ownerUserId'>>,
-    ownerUserId?: string,
-  ): Promise<void> {
+    ownerUserId: string,
+  ): Promise<boolean> {
     assertRuleKeywords(patch.keywords, patch.matchType);
     assertIngestSources(patch.ingestSources);
+    const [current] = await this.db
+      .select({
+        platform: monitorRules.platform,
+        channelConfigId: monitorRules.channelConfigId,
+        keywords: monitorRules.keywords,
+        sourceSenderUids: monitorRules.sourceSenderUids,
+        sourceSenderNames: monitorRules.sourceSenderNames,
+      })
+      .from(monitorRules)
+      .where(and(eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId)))
+      .limit(1);
+    if (!current) return false;
+
     // Patches are partial (enable/disable toggles send only `enabled`), so the
     // no-condition check runs on the merged state, and only when the patch
     // actually touches a condition field.
     if (patch.keywords !== undefined || patch.sourceSenderUids !== undefined || patch.sourceSenderNames !== undefined) {
-      const [current] = await this.db
-        .select({
-          keywords: monitorRules.keywords,
-          sourceSenderUids: monitorRules.sourceSenderUids,
-          sourceSenderNames: monitorRules.sourceSenderNames,
-        })
-        .from(monitorRules)
-        .where(and(eq(monitorRules.id, id), ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined))
-        .execute();
-      if (current) {
-        // The jsonb columns come back as `unknown`; coerce defensively.
-        const asArray = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
-        assertRuleHasCondition(
-          patch.keywords ?? asArray(current.keywords),
-          patch.sourceSenderUids ?? asArray(current.sourceSenderUids),
-          patch.sourceSenderNames ?? asArray(current.sourceSenderNames),
-        );
-      }
+      // The jsonb columns come back as `unknown`; coerce defensively.
+      const asArray = (value: unknown): string[] => (Array.isArray(value) ? value.map(String) : []);
+      assertRuleHasCondition(
+        patch.keywords ?? asArray(current.keywords),
+        patch.sourceSenderUids ?? asArray(current.sourceSenderUids),
+        patch.sourceSenderNames ?? asArray(current.sourceSenderNames),
+      );
     }
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     // The edit modal reuses the create form, so a rule's push target can be
@@ -359,13 +361,7 @@ export class RulesRepo {
       if (!Number.isInteger(patch.targetId) || patch.targetId <= 0) {
         throw new Error('targetId must be a positive integer');
       }
-      const [scope] = await this.db
-        .select({ platform: monitorRules.platform, channelConfigId: monitorRules.channelConfigId })
-        .from(monitorRules)
-        .where(and(eq(monitorRules.id, id), ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined))
-        .limit(1)
-        .execute();
-      if (scope) await this.assertTargetScope(patch.targetId, scope.platform, scope.channelConfigId, ownerUserId);
+      await this.assertTargetScope(patch.targetId, current.platform, current.channelConfigId, ownerUserId);
       update.targetId = patch.targetId;
     }
     if (patch.name !== undefined) update.name = patch.name;
@@ -380,15 +376,17 @@ export class RulesRepo {
     if (patch.pushStrategy !== undefined) update.pushStrategy = patch.pushStrategy;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
     await this.assertSourceAccounts(ownerUserId, patch.sourceAccounts);
-    await this.db.update(monitorRules).set(update).where(and(
-      eq(monitorRules.id, id), ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+    const rows = await this.db.update(monitorRules).set(update).where(and(
+      eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId),
+    )).returning({ id: monitorRules.id });
+    return rows.length > 0;
   }
 
-  async deleteRule(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.delete(monitorRules).where(and(
-      eq(monitorRules.id, id), ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async deleteRule(id: number, ownerUserId: string): Promise<boolean> {
+    const rows = await this.db.delete(monitorRules).where(and(
+      eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId),
+    )).returning({ id: monitorRules.id });
+    return rows.length > 0;
   }
 
   async recordRuleHits(entries: Array<{
@@ -426,7 +424,7 @@ export class RulesRepo {
   }
 
   async insertPushJobs(jobs: Array<{
-    ownerUserId?: string;
+    ownerUserId: string;
     alertEventId: number;
     platform: string;
     channelConfigId: number;
@@ -440,7 +438,7 @@ export class RulesRepo {
     await this.db
       .insert(pushJobs)
       .values(jobs.map((job) => ({
-        ownerUserId: ownerOrBootstrap(job.ownerUserId),
+        ownerUserId: job.ownerUserId,
         alertEventId: job.alertEventId,
         platform: job.platform,
         channelConfigId: job.channelConfigId,
@@ -464,10 +462,22 @@ export class RulesRepo {
     const staleEpoch = sql`${nowEpochSql} - 900`;
     return this.db
       .update(pushJobs)
-      .set({ status: 'sending', claimedAt: nowEpochSql })
+      .set({
+        status: 'sending',
+        claimedAt: nowEpochSql,
+        claimToken: sql`md5(random()::text || clock_timestamp()::text || ${pushJobs.id}::text)`,
+      })
       .where(sql`id IN (
         SELECT id FROM ${pushJobs}
         WHERE platform = ${platform}
+          AND EXISTS (
+            SELECT 1 FROM notification_channels channel
+            WHERE channel.platform = push_jobs.platform
+              AND channel.channel_config_id = push_jobs.channel_config_id
+              AND channel.owner_user_id = push_jobs.owner_user_id
+              AND channel.enabled = 1
+              AND channel.deleted_at IS NULL
+          )
           AND (
             (status IN ('queued', 'failed') AND (next_retry_at IS NULL OR next_retry_at <= ${nowEpochSql}))
             OR (status = 'sending' AND claimed_at IS NOT NULL AND claimed_at <= ${staleEpoch})
@@ -480,30 +490,70 @@ export class RulesRepo {
       .execute();
   }
 
-  async markPushJobSent(id: number): Promise<void> {
-    await this.db
-      .update(pushJobs)
-      .set({ status: 'sent', sentAt: nowEpochSql, nextRetryAt: null, lastError: null, updatedAt: nowEpochSql })
-      .where(eq(pushJobs.id, id))
-      .execute();
+  async lockPushJobForDelivery(input: {
+    id: number;
+    platform: string;
+    channelConfigId: number;
+    ownerUserId: string;
+    claimToken: string;
+  }): Promise<boolean> {
+    await lockNotificationChannel(this.db, input.platform, input.channelConfigId);
+    const result = await this.db.execute(sql`
+      SELECT job.id
+      FROM push_jobs job
+      INNER JOIN notification_channels channel
+        ON channel.platform = job.platform
+       AND channel.channel_config_id = job.channel_config_id
+       AND channel.owner_user_id = job.owner_user_id
+      WHERE job.id = ${input.id}
+        AND job.platform = ${input.platform}
+        AND job.channel_config_id = ${input.channelConfigId}
+        AND job.owner_user_id = ${input.ownerUserId}
+        AND job.status = 'sending'
+        AND job.claim_token = ${input.claimToken}
+        AND channel.enabled = 1
+        AND channel.deleted_at IS NULL
+      FOR UPDATE OF job
+    `);
+    return Number(result.rowCount ?? 0) > 0;
   }
 
-  async markPushJobFailed(id: number, error: string, nextRetryDelaySec: number): Promise<void> {
-    await this.db
+  async markPushJobSent(id: number, claimToken: string): Promise<boolean> {
+    const [updated] = await this.db
+      .update(pushJobs)
+      .set({
+        status: 'sent', sentAt: nowEpochSql, nextRetryAt: null, lastError: null,
+        claimedAt: null, claimToken: null, updatedAt: nowEpochSql,
+      })
+      .where(and(eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken)))
+      .returning({ id: pushJobs.id });
+    return Boolean(updated);
+  }
+
+  async markPushJobFailed(id: number, claimToken: string, error: string, nextRetryDelaySec: number): Promise<boolean> {
+    const [updated] = await this.db
       .update(pushJobs)
       .set({
         status: 'failed',
         attempts: sql`${pushJobs.attempts} + 1`,
         nextRetryAt: sql`${nowEpochSql} + ${nextRetryDelaySec}`,
         lastError: error,
+        claimedAt: null,
+        claimToken: null,
         updatedAt: nowEpochSql,
       })
-      .where(eq(pushJobs.id, id))
-      .execute();
+      .where(and(eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken)))
+      .returning({ id: pushJobs.id });
+    return Boolean(updated);
   }
 
-  async markPushJobDead(id: number, error: string): Promise<void> {
-    await this.db.update(pushJobs).set({ status: 'dead', lastError: error, updatedAt: nowEpochSql }).where(eq(pushJobs.id, id)).execute();
+  async markPushJobDead(id: number, claimToken: string, error: string): Promise<boolean> {
+    const [updated] = await this.db.update(pushJobs).set({
+      status: 'dead', lastError: error, claimedAt: null, claimToken: null, updatedAt: nowEpochSql,
+    }).where(and(
+      eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken),
+    )).returning({ id: pushJobs.id });
+    return Boolean(updated);
   }
 
   async cancelPushJobs(platform: string, channelConfigId: number, ownerUserId?: string): Promise<void> {

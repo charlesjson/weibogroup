@@ -3,8 +3,8 @@ import { userProfiles } from './schema.js';
 
 export interface StoredAccount {
   accountId: string;
-  /** Application user that owns the account. Omit only for legacy/background fixtures. */
-  ownerUserId?: string;
+  /** Application user that owns the account. System callers must pass the bootstrap owner explicitly. */
+  ownerUserId: string;
   configId?: string;
   label?: string;
   profileDir: string;

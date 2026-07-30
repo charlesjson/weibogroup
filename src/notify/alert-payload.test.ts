@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
@@ -49,7 +50,8 @@ describe('alert event payload — SQL mirror', () => {
   });
 
   test('backfillAlertEventsFromMessages builds the identical payload shape', async () => {
-    await db.accounts.upsertAccount({ accountId: 'ap-acc', profileDir: '/tmp/ap-acc' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'ap-acc', profileDir: '/tmp/ap-acc' });
     await db.groups.upsertGroup('ap-acc', 'ap-grp', 'AP Group');
     await db.messages.upsertMessage({
       accountId: 'ap-acc',

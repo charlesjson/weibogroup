@@ -13,7 +13,7 @@ import {
   cookieValue,
 } from '../../auth/session.js';
 import {
-  RegistrationDisabledError, UsernameTakenError, type AppUserRecord,
+  RegistrationDisabledError, UsernameTakenError, type AppUserRecord, type AuthenticatedUser,
 } from '../../db/repo/auth.js';
 import { requirePrincipal } from '../user-auth.js';
 
@@ -26,6 +26,19 @@ interface LoginBody {
   username: string;
   password: string;
 }
+
+interface ChangePasswordBody {
+  currentPassword: string;
+  newPassword: string;
+}
+
+const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$d2VpYm9ncm91cC1kdW1teQ$naW9Hv9bnEvF_MhABNRdqQVSFtV2uquKCsj2qW-kL1DzuGWgw5lN9spH2FQxZxZdMbww73KW6S8_NhmDm_emGw';
+const LOGIN_WINDOW_SECONDS = 15 * 60;
+const LOGIN_USER_LIMIT = 10;
+const LOGIN_IP_LIMIT = 100;
+const CHANGE_PASSWORD_LIMIT = 5;
+const REGISTER_WINDOW_SECONDS = 60 * 60;
+const REGISTER_IP_LIMIT = 20;
 
 const credentialsSchema = {
   type: 'object' as const,
@@ -45,6 +58,28 @@ function secureRequest(request: FastifyRequest): boolean {
   return request.protocol === 'https';
 }
 
+function requestMetadata(request: FastifyRequest): { ipAddress: string; userAgent?: string } {
+  return { ipAddress: request.ip, userAgent: request.headers['user-agent'] };
+}
+
+async function consumeLimit(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  context: ViewerContext,
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<boolean> {
+  if (!context.authRateLimiter) return true;
+  const result = await context.authRateLimiter.consume(key, limit, windowSeconds);
+  if (result.allowed) return true;
+  reply.header('retry-after', String(result.retryAfterSeconds));
+  void reply.code(429).send({
+    code: 'RATE_LIMITED', error: 'Too many authentication attempts', retryAfter: result.retryAfterSeconds,
+  });
+  return false;
+}
+
 async function establishSession(
   request: FastifyRequest,
   reply: FastifyReply,
@@ -59,6 +94,25 @@ async function establishSession(
     userAgent: request.headers['user-agent'],
   });
   reply.header('set-cookie', serializeUserSessionCookie(token, { secure: secureRequest(request) }));
+}
+
+async function establishLoginSession(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  context: ViewerContext,
+  credentials: AuthenticatedUser,
+): Promise<AppUserRecord | undefined> {
+  const token = generateSessionToken();
+  const user = await context.db.auth.createLoginSession({
+    userId: credentials.id,
+    expectedPasswordHash: credentials.passwordHash,
+    tokenHash: hashSessionToken(token),
+    expiresAt: Math.floor(Date.now() / 1000) + USER_SESSION_MAX_AGE_SECONDS,
+    userAgent: request.headers['user-agent'],
+  });
+  if (!user) return undefined;
+  reply.header('set-cookie', serializeUserSessionCookie(token, { secure: secureRequest(request) }));
+  return user;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -88,6 +142,9 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     if (!status.setupRequired && !context.config.registrationEnabled) {
       return reply.code(403).send({ code: 'REGISTRATION_DISABLED', error: 'Registration is disabled' });
     }
+    if (!await consumeLimit(
+      request, reply, context, `register:ip:${request.ip}`, REGISTER_IP_LIMIT, REGISTER_WINDOW_SECONDS,
+    )) return reply;
     try {
       const user = await context.db.auth.register({
         username,
@@ -95,6 +152,13 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
         registrationEnabled: context.config.registrationEnabled,
       });
       await establishSession(request, reply, context, user);
+      await context.db.auth.recordSecurityEvent({
+        actorUserId: user.id,
+        targetUserId: user.id,
+        action: 'user.register',
+        ...requestMetadata(request),
+        detailJson: { role: user.role },
+      });
       return reply.code(201).send({ user: publicUser(user) });
     } catch (error) {
       if (error instanceof RegistrationDisabledError) {
@@ -111,12 +175,44 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
     schema: { hide: true, body: credentialsSchema },
   }, async (request, reply) => {
     const username = normalizeUsername(request.body.username);
+    if (!await consumeLimit(
+      request, reply, context, `login:ip:${request.ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS,
+    )) return reply;
+    const userLimitKey = `login:user:${request.ip}:${username}`;
+    if (!await consumeLimit(
+      request, reply, context, userLimitKey, LOGIN_USER_LIMIT, LOGIN_WINDOW_SECONDS,
+    )) return reply;
     const user = isValidUsername(username) ? await context.db.auth.findForLogin(username) : undefined;
-    if (!user || !await verifyPassword(request.body.password, user.passwordHash)) {
+    const passwordValid = await verifyPassword(request.body.password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
+    if (!user || !passwordValid) {
+      await context.db.auth.recordSecurityEvent({
+        targetUserId: user?.id,
+        action: 'user.login',
+        outcome: 'failure',
+        ...requestMetadata(request),
+        detailJson: { username },
+      });
       return reply.code(401).send({ code: 'INVALID_CREDENTIALS', error: 'Username or password is incorrect' });
     }
-    await Promise.all([context.db.auth.markLogin(user.id), establishSession(request, reply, context, user)]);
-    return { user: publicUser(user) };
+    const currentUser = await establishLoginSession(request, reply, context, user);
+    if (!currentUser) {
+      await context.db.auth.recordSecurityEvent({
+        targetUserId: user.id,
+        action: 'user.login',
+        outcome: 'failure',
+        ...requestMetadata(request),
+        detailJson: { username, reason: 'credentials_changed' },
+      });
+      return reply.code(401).send({ code: 'INVALID_CREDENTIALS', error: 'Username or password is incorrect' });
+    }
+    await context.authRateLimiter?.reset(userLimitKey).catch(() => undefined);
+    await context.db.auth.recordSecurityEvent({
+      actorUserId: currentUser.id,
+      targetUserId: currentUser.id,
+      action: 'user.login',
+      ...requestMetadata(request),
+    });
+    return { user: publicUser(currentUser) };
   });
 
   app.get('/api/auth/me', { schema: { hide: true } }, async (request) => {
@@ -125,9 +221,66 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
   });
 
   app.post('/api/auth/logout', { schema: { hide: true } }, async (request, reply) => {
+    const principal = requirePrincipal(request);
     const token = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
     if (token) await context.db.auth.revokeSession(hashSessionToken(token));
+    await context.db.auth.recordSecurityEvent({
+      actorUserId: principal.userId,
+      targetUserId: principal.userId,
+      action: 'user.logout',
+      ...requestMetadata(request),
+    });
     reply.header('set-cookie', serializeExpiredUserSessionCookie({ secure: secureRequest(request) }));
+    return { ok: true };
+  });
+
+  app.post<{ Body: ChangePasswordBody }>('/api/auth/change-password', {
+    schema: {
+      hide: true,
+      body: {
+        type: 'object', additionalProperties: false, required: ['currentPassword', 'newPassword'],
+        properties: {
+          currentPassword: { type: 'string', minLength: 1, maxLength: 256 },
+          newPassword: { type: 'string', minLength: 12, maxLength: 256 },
+        },
+      },
+    },
+  }, async (request, reply) => {
+    const principal = requirePrincipal(request);
+    const rateLimitKey = `password-change:session:${principal.sessionTokenHash}`;
+    if (!await consumeLimit(
+      request, reply, context, rateLimitKey, CHANGE_PASSWORD_LIMIT, LOGIN_WINDOW_SECONDS,
+    )) return reply;
+    if (!isValidPassword(request.body.newPassword)) {
+      return reply.code(400).send({ code: 'INVALID_PASSWORD', error: 'Password length is invalid' });
+    }
+    const credentials = await context.db.auth.findCredentialsById(principal.userId);
+    if (!credentials || !await verifyPassword(request.body.currentPassword, credentials.passwordHash)) {
+      await context.db.auth.recordSecurityEvent({
+        actorUserId: principal.userId,
+        targetUserId: principal.userId,
+        action: 'user.password.change',
+        outcome: 'failure',
+        ...requestMetadata(request),
+      });
+      return reply.code(401).send({ code: 'INVALID_CURRENT_PASSWORD', error: 'Current password is incorrect' });
+    }
+    const changed = await context.db.auth.changeOwnPassword({
+      userId: principal.userId,
+      expectedPasswordHash: credentials.passwordHash,
+      newPasswordHash: await hashPassword(request.body.newPassword),
+      currentSessionTokenHash: principal.sessionTokenHash!,
+    });
+    if (!changed) {
+      return reply.code(409).send({ code: 'PASSWORD_CHANGED_CONCURRENTLY', error: 'Password changed concurrently; retry' });
+    }
+    await context.db.auth.recordSecurityEvent({
+      actorUserId: principal.userId,
+      targetUserId: principal.userId,
+      action: 'user.password.change',
+      ...requestMetadata(request),
+    });
+    await context.authRateLimiter?.reset(rateLimitKey).catch(() => undefined);
     return { ok: true };
   });
 }

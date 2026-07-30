@@ -3,13 +3,12 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { activityLogs } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
 
 export class ActivityRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async log(entry: {
-    ownerUserId?: string;
+    ownerUserId: string;
     kind: string;
     action: string;
     platform?: string;
@@ -19,7 +18,7 @@ export class ActivityRepo {
     detailJson?: Record<string, unknown>;
   }): Promise<void> {
     await this.db.insert(activityLogs).values({
-      ownerUserId: ownerOrBootstrap(entry.ownerUserId),
+      ownerUserId: entry.ownerUserId,
       kind: entry.kind,
       action: entry.action,
       platform: entry.platform ?? '',

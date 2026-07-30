@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import { WeiboApiError } from '../weibo/api.js';
 import { AccountSessionGovernor } from './collector/governor.js';
 import { profileScrapeDelayMs, runProfileSyncBatch, scrapeUserProfiles } from './profile-scraper.js';
@@ -11,6 +12,12 @@ describe('profile scraper failure handling', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'acc-prof',
+      profileDir: '/tmp/profile-scraper-acc-prof',
+    });
+    await db.groups.upsertGroup('acc-prof', 'grp-prof', 'Profile Group');
   });
 
   afterEach(async () => {

@@ -1,0 +1,144 @@
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import {
+  monitorRules,
+  notificationChannels,
+  pushJobs,
+  pushTargets,
+  whitelistGrants,
+} from '../schema.js';
+import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
+
+export type NotificationPlatform = 'telegram' | 'discord';
+
+/**
+ * Serialize channel enable/delete changes with the external send critical
+ * section. Delivery holds the same transaction-scoped lock from its final
+ * active-channel check through recording the result, so deletion is
+ * linearizable with respect to an in-flight send.
+ */
+export async function lockNotificationChannel(
+  db: NodePgDatabase<typeof schema>,
+  platform: string,
+  channelConfigId: number,
+): Promise<void> {
+  await db.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${platform}), ${channelConfigId})`);
+}
+
+export async function registerNotificationChannel(
+  db: NodePgDatabase<typeof schema>,
+  input: {
+    platform: NotificationPlatform;
+    channelConfigId: number;
+    ownerUserId: string;
+    enabled: boolean;
+  },
+): Promise<void> {
+  await db.insert(notificationChannels).values({
+    platform: input.platform,
+    channelConfigId: input.channelConfigId,
+    ownerUserId: input.ownerUserId,
+    enabled: input.enabled ? 1 : 0,
+    deletedAt: null,
+    createdAt: nowEpochSql,
+    updatedAt: nowEpochSql,
+  });
+}
+
+export async function updateNotificationChannel(
+  db: NodePgDatabase<typeof schema>,
+  input: {
+    platform: NotificationPlatform;
+    channelConfigId: number;
+    ownerUserId: string;
+    enabled?: boolean;
+  },
+): Promise<boolean> {
+  await lockNotificationChannel(db, input.platform, input.channelConfigId);
+  const [row] = await db.update(notificationChannels).set({
+    ...(input.enabled === undefined ? {} : { enabled: input.enabled ? 1 : 0 }),
+    updatedAt: nowEpochSql,
+  }).where(and(
+    eq(notificationChannels.platform, input.platform),
+    eq(notificationChannels.channelConfigId, input.channelConfigId),
+    eq(notificationChannels.ownerUserId, input.ownerUserId),
+    isNull(notificationChannels.deletedAt),
+  )).returning({ channelConfigId: notificationChannels.channelConfigId });
+  if (row && input.enabled === false) {
+    // No delivery can be inside its send critical section while this lock is
+    // held. Return any claimed-but-not-yet-sent work to the queue so enabling
+    // the channel later can resume it without waiting for the stale timeout.
+    await db.update(pushJobs).set({
+      status: 'queued',
+      claimedAt: null,
+      claimToken: null,
+      updatedAt: nowEpochSql,
+    }).where(and(
+      eq(pushJobs.platform, input.platform),
+      eq(pushJobs.channelConfigId, input.channelConfigId),
+      eq(pushJobs.ownerUserId, input.ownerUserId),
+      eq(pushJobs.status, 'sending'),
+    ));
+  }
+  return Boolean(row);
+}
+
+/**
+ * Archive one delivery channel and remove its live configuration graph.
+ * Historical sent/dead jobs and activity rows remain attributable to the
+ * archived parent channel, while runnable jobs are cancelled atomically.
+ */
+export async function archiveNotificationChannel(
+  db: NodePgDatabase<typeof schema>,
+  input: {
+    platform: NotificationPlatform;
+    channelConfigId: number;
+    ownerUserId: string;
+  },
+): Promise<boolean> {
+  await lockNotificationChannel(db, input.platform, input.channelConfigId);
+  const [archived] = await db.update(notificationChannels).set({
+    enabled: 0,
+    deletedAt: nowEpochSql,
+    updatedAt: nowEpochSql,
+  }).where(and(
+    eq(notificationChannels.platform, input.platform),
+    eq(notificationChannels.channelConfigId, input.channelConfigId),
+    eq(notificationChannels.ownerUserId, input.ownerUserId),
+    isNull(notificationChannels.deletedAt),
+  )).returning({ channelConfigId: notificationChannels.channelConfigId });
+  if (!archived) return false;
+
+  await db.update(pushJobs).set({
+    status: 'cancelled',
+    lastError: 'notification channel deleted',
+    claimedAt: null,
+    claimToken: null,
+    updatedAt: nowEpochSql,
+  }).where(and(
+    eq(pushJobs.platform, input.platform),
+    eq(pushJobs.channelConfigId, input.channelConfigId),
+    eq(pushJobs.ownerUserId, input.ownerUserId),
+    inArray(pushJobs.status, ['queued', 'sending', 'failed']),
+  ));
+
+  // Delete rules before targets explicitly so this remains correct even while
+  // upgrading a database whose cascading constraints are not yet present.
+  await db.delete(monitorRules).where(and(
+    eq(monitorRules.platform, input.platform),
+    eq(monitorRules.channelConfigId, input.channelConfigId),
+    eq(monitorRules.ownerUserId, input.ownerUserId),
+  ));
+  await db.delete(pushTargets).where(and(
+    eq(pushTargets.platform, input.platform),
+    eq(pushTargets.channelConfigId, input.channelConfigId),
+    eq(pushTargets.ownerUserId, input.ownerUserId),
+  ));
+  await db.delete(whitelistGrants).where(and(
+    eq(whitelistGrants.platform, input.platform),
+    eq(whitelistGrants.channelConfigId, input.channelConfigId),
+    eq(whitelistGrants.ownerUserId, input.ownerUserId),
+  ));
+  return true;
+}

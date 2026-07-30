@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
@@ -21,7 +22,8 @@ describe('persistMessages ingest policy characterization', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    await db.accounts.upsertAccount({ accountId: 'acc-policy', profileDir: '/tmp/acc-policy' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-policy', profileDir: '/tmp/acc-policy' });
     await db.groups.upsertGroup('acc-policy', 'group-policy', 'Policy Group');
   });
 

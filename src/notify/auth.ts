@@ -31,13 +31,13 @@ export function maxLevel(levels: Array<PermissionLevel | undefined>): Permission
 }
 
 export async function issueAuthCode(db: ChatDatabase, input: {
-  ownerUserId?: string;
+  ownerUserId: string;
   level?: PermissionLevel;
   note?: string;
   maxUses?: number;
   expiresAt?: number;
   createdBy?: string;
-} = {}): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
+}): Promise<{ id: number; code: string; level: string; expiresAt: number }> {
   const now = Math.floor(Date.now() / 1000);
   const requestedExpiresAt = Math.floor(Number(input.expiresAt));
   const expiresAt = Number.isFinite(requestedExpiresAt) && requestedExpiresAt > now
@@ -67,7 +67,7 @@ export async function issueAuthCode(db: ChatDatabase, input: {
 }
 
 export async function redeemAuthCode(db: ChatDatabase, input: {
-  ownerUserId?: string;
+  ownerUserId: string;
   code: string;
   platform: string;
   channelConfigId: number;
@@ -112,7 +112,7 @@ export async function redeemAuthCode(db: ChatDatabase, input: {
 }
 
 export async function getPermission(db: ChatDatabase, scope: {
-  ownerUserId?: string;
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   chatId: string;

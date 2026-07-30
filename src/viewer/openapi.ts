@@ -43,8 +43,8 @@ const AI_PARAMETER_EXAMPLES: Readonly<Record<string, string | number>> = {
 };
 
 const accountExample = {
-  accountId: 'account-id', configId: null, label: 'Research account',
-  profileDir: '/profiles/account-id', uid: '1234567890', screenName: 'Example account',
+  accountId: 'account-id', label: 'Research account',
+  uid: '1234567890', screenName: 'Example account',
   avatarUrl: null, enabled: true, archivedAt: null, groupCount: 1, messageCount: 42,
 };
 

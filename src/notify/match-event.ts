@@ -49,7 +49,7 @@ export async function processAlertEvent(
   const ownerRules = rules.filter((rule) => rule.ownerUserId === account.ownerUserId);
 
   const jobs: Array<{
-    ownerUserId?: string;
+    ownerUserId: string;
     alertEventId: number;
     platform: string;
     channelConfigId: number;

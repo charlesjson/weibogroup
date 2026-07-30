@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
@@ -10,6 +11,7 @@ import { createDeferred, createPublisherStub, rawWeiboMessage, ScriptedWeiboGate
 const log = pino({ level: 'silent' });
 const config = { queryCount: 20 } as const;
 const account: RuntimeAccount = {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-scheduler',
   configId: 'cfg-scheduler',
   label: 'Scheduler Account',
@@ -28,6 +30,7 @@ describe('LatestScheduler characterization', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: account.id,
       configId: account.configId,
       profileDir: account.profileDir,

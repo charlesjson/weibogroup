@@ -52,7 +52,8 @@ describe('external AI and browser UI auth boundaries', () => {
       prefix: apiTokenPrefix(apiToken), scopes: ['api:read'],
     });
     apiTokenId = apiTokenRecord.id;
-    await db.accounts.upsertAccount({ accountId: 'boundary-account', profileDir: '/tmp/boundary-account' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'boundary-account', profileDir: '/tmp/boundary-account' });
     await db.groups.upsertGroup('boundary-account', 'boundary-group', 'Boundary Group');
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
@@ -108,9 +109,14 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(anonymousWs.json().code, 'AUTHENTICATION_REQUIRED');
 
     const authorizedWs = await app.inject({
-      method: 'GET', url: '/ws', headers: { cookie: sessionCookie },
+      method: 'GET', url: '/ws', headers: { cookie: sessionCookie, origin: 'http://localhost' },
     });
     assert.equal(authorizedWs.statusCode, 200);
+    const rejectedWs = await app.inject({
+      method: 'GET', url: '/ws', headers: { cookie: sessionCookie, origin: 'https://attacker.invalid' },
+    });
+    assert.equal(rejectedWs.statusCode, 403);
+    assert.equal(rejectedWs.json().code, 'WEBSOCKET_ORIGIN_REJECTED');
     const auditAfter = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
     assert.equal(auditAfter?.requestCount, auditBefore?.requestCount);
   });

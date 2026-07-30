@@ -1,9 +1,27 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { telegramBots } from '../schema.js';
+import { notificationChannels, telegramBots } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
+import {
+  archiveNotificationChannel, registerNotificationChannel, updateNotificationChannel,
+} from './channel-lifecycle.js';
+
+export interface TelegramBotInput {
+  id?: number;
+  ownerUserId: string;
+  label?: string;
+  botToken?: string;
+  enabled?: boolean;
+  proxyType?: string;
+  proxyHost?: string;
+  proxyPort?: number;
+  proxyUsername?: string;
+  proxyPassword?: string;
+  apiRoot?: string;
+  defaultTarget?: string;
+  remarks?: string;
+}
 
 export class TelegramRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -40,7 +58,16 @@ export class TelegramRepo {
         remarks: telegramBots.remarks,
       })
       .from(telegramBots)
-      .where(eq(telegramBots.enabled, 1))
+      .innerJoin(notificationChannels, and(
+        eq(notificationChannels.platform, 'telegram'),
+        eq(notificationChannels.channelConfigId, telegramBots.id),
+        eq(notificationChannels.ownerUserId, telegramBots.ownerUserId),
+      ))
+      .where(and(
+        eq(telegramBots.enabled, 1),
+        eq(notificationChannels.enabled, 1),
+        isNull(notificationChannels.deletedAt),
+      ))
       .execute();
   }
 
@@ -81,61 +108,58 @@ export class TelegramRepo {
       .execute();
   }
 
-  async upsertTelegramBot(bot: {
-    id?: number;
-    ownerUserId?: string;
-    label?: string;
-    botToken?: string;
-    enabled?: boolean;
-    proxyType?: string;
-    proxyHost?: string;
-    proxyPort?: number;
-    proxyUsername?: string;
-    proxyPassword?: string;
-    apiRoot?: string;
-    defaultTarget?: string;
-    remarks?: string;
-  }): Promise<{ id: number }> {
+  async upsertTelegramBot(bot: TelegramBotInput & { id: number }): Promise<{ id: number } | undefined>;
+  async upsertTelegramBot(bot: TelegramBotInput & { id?: undefined }): Promise<{ id: number }>;
+  async upsertTelegramBot(bot: TelegramBotInput): Promise<{ id: number } | undefined> {
     if (bot.id != null) {
-      const update: Record<string, unknown> = { updatedAt: nowEpochSql };
-      if (bot.label !== undefined) update.label = bot.label;
-      if (bot.botToken) update.botToken = bot.botToken;
-      if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
-      if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
-      if (bot.proxyHost !== undefined) update.proxyHost = bot.proxyHost;
-      if (bot.proxyPort !== undefined) update.proxyPort = bot.proxyPort;
-      if (bot.proxyUsername !== undefined) update.proxyUsername = bot.proxyUsername;
-      if (bot.proxyPassword !== undefined) update.proxyPassword = bot.proxyPassword;
-      if (bot.apiRoot !== undefined) update.apiRoot = bot.apiRoot;
-      if (bot.defaultTarget !== undefined) update.defaultTarget = bot.defaultTarget;
-      if (bot.remarks !== undefined) update.remarks = bot.remarks;
-      await this.db.update(telegramBots).set(update).where(and(
-        eq(telegramBots.id, bot.id),
-        bot.ownerUserId ? eq(telegramBots.ownerUserId, bot.ownerUserId) : undefined,
-      )).execute();
-      return { id: bot.id };
+      return this.db.transaction(async (tx) => {
+        if (!await updateNotificationChannel(tx, {
+          platform: 'telegram', channelConfigId: bot.id!, ownerUserId: bot.ownerUserId, enabled: bot.enabled,
+        })) return undefined;
+        const update: Record<string, unknown> = { updatedAt: nowEpochSql };
+        if (bot.label !== undefined) update.label = bot.label;
+        if (bot.botToken) update.botToken = bot.botToken;
+        if (bot.enabled !== undefined) update.enabled = bot.enabled ? 1 : 0;
+        if (bot.proxyType !== undefined) update.proxyType = bot.proxyType;
+        if (bot.proxyHost !== undefined) update.proxyHost = bot.proxyHost;
+        if (bot.proxyPort !== undefined) update.proxyPort = bot.proxyPort;
+        if (bot.proxyUsername !== undefined) update.proxyUsername = bot.proxyUsername;
+        if (bot.proxyPassword !== undefined) update.proxyPassword = bot.proxyPassword;
+        if (bot.apiRoot !== undefined) update.apiRoot = bot.apiRoot;
+        if (bot.defaultTarget !== undefined) update.defaultTarget = bot.defaultTarget;
+        if (bot.remarks !== undefined) update.remarks = bot.remarks;
+        const [updated] = await tx.update(telegramBots).set(update).where(and(
+          eq(telegramBots.id, bot.id!), eq(telegramBots.ownerUserId, bot.ownerUserId),
+        )).returning({ id: telegramBots.id });
+        if (!updated) throw new Error('notification channel detail is missing');
+        return updated;
+      });
     }
-    const [row] = await this.db
-      .insert(telegramBots)
-      .values({
-        ownerUserId: ownerOrBootstrap(bot.ownerUserId),
-        label: bot.label ?? 'Bot',
-        botToken: bot.botToken || '',
-        enabled: bot.enabled === false ? 0 : 1,
-        proxyType: bot.proxyType || '',
-        proxyHost: bot.proxyHost || '',
-        proxyPort: bot.proxyPort || 0,
-        proxyUsername: bot.proxyUsername || '',
-        proxyPassword: bot.proxyPassword || '',
-        apiRoot: bot.apiRoot || '',
-        defaultTarget: bot.defaultTarget || '',
-        remarks: bot.remarks || '',
-        createdAt: nowEpochSql,
-        updatedAt: nowEpochSql,
-      })
-      .returning({ id: telegramBots.id })
-      .execute();
-    return row;
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(telegramBots)
+        .values({
+          ownerUserId: bot.ownerUserId,
+          label: bot.label ?? 'Bot',
+          botToken: bot.botToken || '',
+          enabled: bot.enabled === false ? 0 : 1,
+          proxyType: bot.proxyType || '',
+          proxyHost: bot.proxyHost || '',
+          proxyPort: bot.proxyPort || 0,
+          proxyUsername: bot.proxyUsername || '',
+          proxyPassword: bot.proxyPassword || '',
+          apiRoot: bot.apiRoot || '',
+          defaultTarget: bot.defaultTarget || '',
+          remarks: bot.remarks || '',
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .returning({ id: telegramBots.id });
+      await registerNotificationChannel(tx, {
+        platform: 'telegram', channelConfigId: row.id, ownerUserId: bot.ownerUserId, enabled: bot.enabled !== false,
+      });
+      return row;
+    });
   }
 
   async getTelegramBotById(id: number, ownerUserId?: string): Promise<{
@@ -179,10 +203,17 @@ export class TelegramRepo {
     return rows[0];
   }
 
-  async deleteTelegramBot(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.delete(telegramBots).where(and(
-      eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async deleteTelegramBot(id: number, ownerUserId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const archived = await archiveNotificationChannel(tx, {
+        platform: 'telegram', channelConfigId: id, ownerUserId,
+      });
+      if (!archived) return false;
+      await tx.delete(telegramBots).where(and(
+        eq(telegramBots.id, id), eq(telegramBots.ownerUserId, ownerUserId),
+      ));
+      return true;
+    });
   }
 
   async setTelegramBotEnabled(id: number, enabled: boolean, ownerUserId?: string): Promise<void> {

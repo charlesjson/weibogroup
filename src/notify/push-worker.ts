@@ -17,22 +17,27 @@ export function isPermanentDeliveryError(errorCode?: number): boolean {
   return errorCode === 400 || errorCode === 401 || errorCode === 403 || errorCode === 404;
 }
 
-export async function applyPushDeliveryResult(db: ChatDatabase, input: {
-  ownerUserId?: string;
+export async function applyPushDeliveryResult(db: Pick<ChatDatabase, 'rules' | 'activity'>, input: {
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
   jobId: number;
+  claimToken: string;
   attempts: number;
   result: PushDeliveryResult;
   permanent?: boolean;
-}): Promise<void> {
+}): Promise<boolean> {
   if (input.result.ok) {
-    await db.rules.markPushJobSent(input.jobId);
-    return;
+    return db.rules.markPushJobSent(input.jobId, input.claimToken);
   }
   if (input.permanent ?? input.result.permanent ?? isPermanentDeliveryError(input.result.errorCode)) {
-    await db.rules.markPushJobDead(input.jobId, input.result.description || input.platform + ' ' + (input.result.errorCode || 'permanent failure'));
+    const applied = await db.rules.markPushJobDead(
+      input.jobId,
+      input.claimToken,
+      input.result.description || input.platform + ' ' + (input.result.errorCode || 'permanent failure'),
+    );
+    if (!applied) return false;
     await db.activity.log({
       ownerUserId: input.ownerUserId,
       kind: 'delivery',
@@ -42,10 +47,13 @@ export async function applyPushDeliveryResult(db: ChatDatabase, input: {
       action: 'push.dead',
       detailJson: { jobId: input.jobId, errorCode: input.result.errorCode },
     });
-    return;
+    return true;
   }
   const delay = retryDelaySec(input.attempts, input.result.errorCode);
-  await db.rules.markPushJobFailed(input.jobId, input.result.description || input.platform + ' send failed', delay);
+  const applied = await db.rules.markPushJobFailed(
+    input.jobId, input.claimToken, input.result.description || input.platform + ' send failed', delay,
+  );
+  if (!applied) return false;
   await db.activity.log({
     ownerUserId: input.ownerUserId,
     kind: 'delivery',
@@ -55,4 +63,5 @@ export async function applyPushDeliveryResult(db: ChatDatabase, input: {
     action: 'push.failed',
     detailJson: { jobId: input.jobId, retryInSec: delay, errorCode: input.result.errorCode },
   });
+  return true;
 }

@@ -5,7 +5,7 @@ import { canOwn, canRead, canWrite } from './auth.js';
 import { isRuleMatchType, ruleKeywordsError, splitList } from './rule-intake.js';
 
 export interface CommandScope {
-  ownerUserId?: string;
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   chatId: string;

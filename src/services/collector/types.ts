@@ -1,5 +1,6 @@
 export interface RuntimeAccount {
   id: string;
+  ownerUserId: string;
   configId: string;
   label: string;
   profileDir: string;

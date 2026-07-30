@@ -1,14 +1,16 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
 import type { RuleInput } from '../db/repo/rules.js';
-import { createTestDatabase } from '../db/testing.js';
+import { createTestDatabase, createTestNotificationChannel } from '../db/testing.js';
 import { buildAlertEventPayload } from './alert-payload.js';
 import { processAlertEvent, type AlertEventRow } from './match-event.js';
 
 describe('processAlertEvent', () => {
   let db: ChatDatabase;
   let seq = 0;
+  const channelIds = new Map<string, number>();
 
   before(async () => {
     db = await createTestDatabase();
@@ -21,7 +23,8 @@ describe('processAlertEvent', () => {
   async function makeEvent(input: { content: string; source?: string; payloadJson?: string }): Promise<AlertEventRow> {
     seq += 1;
     const suffix = `me-${seq}`;
-    await db.accounts.upsertAccount({ accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
     await db.groups.upsertGroup(`acc-${suffix}`, `grp-${suffix}`, `Group ${suffix}`);
     await db.messages.upsertMessage({
       accountId: `acc-${suffix}`,
@@ -51,25 +54,38 @@ describe('processAlertEvent', () => {
     return event;
   }
 
-  async function makeRule(platform: string, overrides: Partial<RuleInput> = {}): Promise<number> {
-    const target = await db.targets.upsertTarget({ platform, channelConfigId: 1, chatId: `-${platform}` });
+  async function channelFor(scenario: string): Promise<number> {
+    const existing = channelIds.get(scenario);
+    if (existing != null) return existing;
+    const created = await createTestNotificationChannel(db, 'telegram', scenario);
+    channelIds.set(scenario, created);
+    return created;
+  }
+
+  async function makeRule(scenario: string, overrides: Partial<RuleInput> = {}): Promise<number> {
+    const channelConfigId = await channelFor(scenario);
+    const target = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: `-${scenario}` });
     const rule = await db.rules.createRule({
-      platform,
-      channelConfigId: 1,
-      targetId: target.id,
       keywords: ['apple'],
       matchType: 'contains',
       ...overrides,
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId,
+      targetId: target.id,
     });
     return rule.id;
   }
 
-  async function enabledRules(platform: string) {
-    return (await db.rules.listEnabledRulesForMatcher()).filter((rule) => rule.platform === platform);
+  async function enabledRules(scenario: string) {
+    const channelConfigId = await channelFor(scenario);
+    return (await db.rules.listEnabledRulesForMatcher())
+      .filter((rule) => rule.platform === 'telegram' && rule.channelConfigId === channelConfigId);
   }
 
-  async function pushJobs(platform: string) {
-    return db.rules.listRecentPushJobs({ platform, channelConfigId: 1 });
+  async function pushJobs(scenario: string) {
+    return db.rules.listRecentPushJobs({ platform: 'telegram', channelConfigId: await channelFor(scenario) });
   }
 
   test('keyword hit records a rule hit and queues a push job', async () => {
@@ -98,8 +114,8 @@ describe('processAlertEvent', () => {
 
   test('disabled rules never match', async () => {
     const ruleId = await makeRule('me-muted');
-    await db.rules.updateRule(ruleId, { enabled: false });
-    const rules = await db.rules.listRules({ platform: 'me-muted', channelConfigId: 1 });
+    await db.rules.updateRule(ruleId, { enabled: false }, BOOTSTRAP_OWNER_ID);
+    const rules = await db.rules.listRules({ platform: 'telegram', channelConfigId: await channelFor('me-muted') });
     const event = await makeEvent({ content: 'apple muted' });
     const result = await processAlertEvent(db, rules, event);
     assert.equal(result.pushJobCount, 0);

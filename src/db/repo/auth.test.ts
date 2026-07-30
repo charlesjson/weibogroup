@@ -1,12 +1,14 @@
+import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
+import type { Pool } from 'pg';
 import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.js';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { hashSessionToken } from '../../auth/session.js';
 import {
-  RegistrationDisabledError, SelfUserManagementError, UsernameTakenError,
+  AdministratorRequiredError, RegistrationDisabledError, SelfUserManagementError, UsernameTakenError,
 } from './auth.js';
 
 describe('AuthRepo', () => {
@@ -86,10 +88,29 @@ describe('AuthRepo', () => {
     assert.equal(await db.auth.resolveSession(tokenHash, 1_900_000_001), undefined);
   });
 
+  test('prunes old expired and revoked sessions without deleting active sessions', async () => {
+    const user = await db.auth.findForLogin('second-user');
+    assert.ok(user);
+    const now = Math.floor(Date.now() / 1000);
+    const expiredHash = hashSessionToken('prune-expired-session');
+    const revokedHash = hashSessionToken('prune-revoked-session');
+    const activeHash = hashSessionToken('prune-active-session');
+    await db.auth.createSession({ userId: user.id, tokenHash: expiredHash, expiresAt: now - 100 });
+    await db.auth.createSession({ userId: user.id, tokenHash: revokedHash, expiresAt: now + 3600 });
+    await db.auth.createSession({ userId: user.id, tokenHash: activeHash, expiresAt: now + 3600 });
+    await db.auth.revokeSession(revokedHash);
+
+    assert.ok(await db.auth.pruneSessions(now + 60) >= 2);
+    assert.equal(await db.auth.resolveSession(expiredHash, now), undefined);
+    assert.equal(await db.auth.resolveSession(revokedHash, now), undefined);
+    assert.equal((await db.auth.resolveSession(activeHash, now))?.id, user.id);
+  });
+
   test('administrator management creates, updates, disables and resets other users', async () => {
     const admin = await db.auth.findForLogin('owner');
     assert.ok(admin);
     const created = await db.auth.createManagedUser({
+      actorUserId: admin.id,
       username: 'managed-user',
       passwordHash: await hashPassword('managed initial password'),
       role: 'user',
@@ -150,5 +171,80 @@ describe('AuthRepo', () => {
       db.auth.revokeManagedUserSessions(admin.id, admin.id),
       SelfUserManagementError,
     );
+  });
+
+  test('waits for a concurrent password update and refuses the stale verified hash', async () => {
+    const raceDb = await createTestDatabase({ poolMax: 2 });
+    const pool = (raceDb as unknown as { pool: Pool }).pool;
+    const client = await pool.connect();
+    let transactionOpen = false;
+    try {
+      const user = await raceDb.auth.register({
+        username: 'password-race-user',
+        passwordHash: await hashPassword('password race original'),
+        registrationEnabled: false,
+      });
+      const credentials = await raceDb.auth.findForLogin(user.username);
+      assert.ok(credentials);
+      const newPasswordHash = await hashPassword('password race replacement');
+      await client.query('BEGIN');
+      transactionOpen = true;
+      await client.query(
+        'UPDATE app_users SET password_hash = $2, updated_at = updated_at + 1 WHERE id = $1',
+        [credentials.id, newPasswordHash],
+      );
+
+      const staleTokenHash = hashSessionToken('stale-credential-login');
+      let loginSettled = false;
+      const login = raceDb.auth.createLoginSession({
+        userId: credentials.id,
+        expectedPasswordHash: credentials.passwordHash,
+        tokenHash: staleTokenHash,
+        expiresAt: 2_000_000_000,
+      }).finally(() => { loginSettled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(loginSettled, false, 'login should wait on the password update row lock');
+      await client.query('COMMIT');
+      transactionOpen = false;
+
+      assert.equal(await login, undefined);
+      assert.equal(await raceDb.auth.resolveSession(staleTokenHash, 1_900_000_000), undefined);
+      const current = await raceDb.auth.findForLogin(user.username);
+      assert.ok(current);
+      assert.equal(current.passwordHash, newPasswordHash);
+    } finally {
+      if (transactionOpen) await client.query('ROLLBACK').catch(() => undefined);
+      client.release();
+      await raceDb.close();
+    }
+  });
+
+  test('serializes administrators demoting each other and preserves one active administrator', async () => {
+    const raceDb = await createTestDatabase({ poolMax: 2 });
+    try {
+      const first = await raceDb.auth.register({
+        username: 'race-admin-one',
+        passwordHash: await hashPassword('race admin one password'),
+        registrationEnabled: false,
+      });
+      const second = await raceDb.auth.createManagedUser({
+        actorUserId: first.id,
+        username: 'race-admin-two',
+        passwordHash: await hashPassword('race admin two password'),
+        role: 'admin',
+      });
+      const results = await Promise.allSettled([
+        raceDb.auth.updateManagedUser(second.id, first.id, { role: 'user' }),
+        raceDb.auth.updateManagedUser(first.id, second.id, { role: 'user' }),
+      ]);
+      assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+      const rejection = results.find((result) => result.status === 'rejected');
+      assert.ok(rejection?.status === 'rejected');
+      assert.ok(rejection.reason instanceof AdministratorRequiredError);
+      const users = await raceDb.auth.listManagedUsers(Math.floor(Date.now() / 1000));
+      assert.equal(users.filter((user) => user.role === 'admin' && user.status === 'active').length, 1);
+    } finally {
+      await raceDb.close();
+    }
   });
 });

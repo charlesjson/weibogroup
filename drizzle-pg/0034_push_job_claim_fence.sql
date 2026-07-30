@@ -1,0 +1,1 @@
+ALTER TABLE "push_jobs" ADD COLUMN "claim_token" text;

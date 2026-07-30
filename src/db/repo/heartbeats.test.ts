@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
@@ -8,7 +9,8 @@ describe('crawler session status and worker heartbeats', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    await db.accounts.upsertAccount({ accountId: 'acc-heartbeat', profileDir: '/tmp/acc-heartbeat' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-heartbeat', profileDir: '/tmp/acc-heartbeat' });
   });
 
   afterEach(async () => {

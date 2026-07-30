@@ -3,7 +3,6 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { accountOnboardingSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
 import type { OnboardingMode, OnboardingSession, OnboardingStatus } from '../types.js';
 
 /** Statuses that are still in flight (a collector may still be driving them). */
@@ -81,7 +80,7 @@ export class OnboardingRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
   async createSession(input: {
-    ownerUserId?: string;
+    ownerUserId: string;
     label?: string;
     mode: OnboardingMode;
     phone?: string;
@@ -89,7 +88,7 @@ export class OnboardingRepo {
     const rows = await this.db
       .insert(accountOnboardingSessions)
       .values({
-        ownerUserId: ownerOrBootstrap(input.ownerUserId),
+        ownerUserId: input.ownerUserId,
         label: input.label ?? '',
         mode: input.mode,
         phone: input.phone ?? null,

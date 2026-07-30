@@ -1,9 +1,9 @@
 # REST API / LLM 工具接口审查
 
-> 审查日期：2026-07-30
+> 审查日期：2026-07-31
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 17 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。剩余问题主要是 v2 DTO、分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 17 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 1. 接口边界
 
@@ -12,7 +12,7 @@
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
 | AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 17 个未 `hide` 的只读操作进入 |
-| 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout 要求 `wg_session` | 否 |
+| 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout/change-password 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
 | 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
 | 健康与文档 | `/health/*`、`/api/docs*` | liveness/readiness 和文档按用途开放；详细 crawler 状态在 admin | 否 |
@@ -27,6 +27,13 @@ Application User：列表和创建、修改 username/role/status、重置密码�
 Browser Session。列表只暴露用户基本信息和账户/Token/规则/Session 数量，不返回
 密码 hash、Session 或 AI Token secret。停用会立即撤销 Session，且 Token 认证查询要求
 owner 为 active；管理员权限不会绕过 `owner_user_id` 读取该用户的私有数据。
+
+身份入口还使用 Redis/进程内固定窗口限速：注册按 IP，登录同时按 IP 与
+IP+username，改密按当前 Browser Session。未知用户名仍执行同参数的 dummy
+scrypt 验证，降低用户名存在性的时序差异；登录、注册、退出、改密和管理员
+用户操作写入独立安全审计。Nginx 部署只信任一层转发地址，客户端预置的
+`X-Forwarded-For` 不能改写限速所见 IP；WebSocket 还要求 Origin 与代理后的
+请求 origin 一致。
 
 ## 2. AI 可见的 17 个操作
 
@@ -108,6 +115,14 @@ listAccounts
 
 该修改不改变 response shape，只修正计数语义。
 
+### 已修复：AI 账户 DTO 不再暴露 worker/profile 内部字段
+
+`listAccounts` 的公开 schema、运行响应和 OpenAPI 示例现在只返回模型发现与
+选择账户需要的字段；`configId` 和容器内 `profileDir` 只保留在隐藏的管理
+`ManagedApiAccount` DTO。Viewer 的 `/api/ui/accounts` 同样使用公开 DTO，管理
+后台的 `/api/admin/accounts` 使用管理 DTO，因此没有把内部路径重新带回 AI
+OpenAPI/MCP。
+
 ## 5. 已解决的高优先级鉴权问题
 
 ### 已解决：外部 AI 凭据与统一注册用户 Session 各司其职
@@ -119,6 +134,7 @@ listAccounts
 - 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
 - Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
 - admin-only 注册用户路由在 Session 身份之上再校验角色；管理员可停用/恢复、重置密码或撤销他人 Session，但不能通过此表单修改自己。
+- 用户可在账户安全页验证当前密码后自助改密；当前 Session 保留，其他 Session 原子撤销。admin 可查看最近安全审计，历史过期/撤销 Session 每日清理。
 
 AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 owner identity：前者用于模型调用和逐请求审计，后者用于 Viewer/管理操作。`/api/v1` 不接受浏览器 Cookie，`/api/ui` 不要求前端持有 `wg_ai_*`。
 
@@ -140,12 +156,6 @@ AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 ow
 - onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 只注册 17 个只读操作。
 
 ## 6. 中优先级改进建议
-
-### P2：AI 账户 DTO 暴露不需要的内部运行字段
-
-`accountSchema` 要求返回 `configId` 和 `profileDir`（`src/viewer/routes/v1-schemas.ts:148-168`）。运行探针也确认响应包含容器内 profile 路径。模型发现账户只需要 accountId、label、显示资料和计数；worker key/profile filesystem path 不属于查询领域。
-
-建议在 v2 建立独立 AI DTO，移除 `profileDir`，并仅在确有用途时保留 `configId`。若要兼容 v1，可先标记 deprecated，不要在新 MCP tool 输出中继续扩大内部字段。
 
 ### P2：成员/用户 offset 分页缺少明确 `nextOffset`，且排序字段会变化
 
@@ -203,28 +213,26 @@ OpenAPI tag 把 analytics 描述为 bounded，但：
 多用户改造全量验证：
 
 - `npm run typecheck`：通过；
-- `npm test`：596 passed；
+- `npm test`：614 passed；
 - `npm run build`：通过；
-- `npm run test:frontend`：57 passed；
+- `npm run test:frontend`：60 passed；
+- `npm run db:check` / `npm run db:generate`：通过，最新迁移为 `0034_push_job_claim_fence`；
 - `git diff --check`：通过。
 
-### 8.2 改造前运行探针与部署状态
+### 8.2 当前运行探针
 
-在本次鉴权改造前，2026-07-30 对本机旧镜像执行的只读检查记录了问题基线：
+2026-07-31 经 Nginx HTTPS 入口对当前 Compose 服务执行只读检查：
 
-- `viewer` 容器 healthy；
-- `/health/live`：HTTP 200 `{"ok":true}`；
+- `/api/docs/json`：HTTP 200，恰好 17 个 operation；
+- `/api/v1/accounts` 无 Token：HTTP 401 `API_TOKEN_REQUIRED`；
 - `/health/ready`：HTTP 200 `{"ok":true}`；
-- `/api/docs/json`：`Weibo Group AI API` v1.1.0，恰好 17 个 operation；
-- `/api/v1/accounts?limit=1` 无 Token：HTTP 200；
-- `/api/admin/stats` 无凭据：HTTP 401；
-- `/api/history/jobs/active` 无凭据：HTTP 200。
+- Viewer `/` 与管理后台 `/admin.html`：HTTP 200。
 
-这些是旧镜像的基线证据，不代表当前源码行为。按本任务 guardrail，只有源码、完整测试和代码审查全部通过后才会重建运行容器；当前源码边界由 Fastify injection、OpenAPI/MCP 和 Playwright 测试验证。
+这与 Fastify injection、OpenAPI/MCP 编译和双用户隔离测试的边界一致：内置
+Viewer 不再调用外部 AI namespace，外部 AI namespace 也不存在匿名旁路。
 
 ## 9. 最终建议优先级
 
-1. 发布鉴权边界拆分与成员 `total` 修复。
-2. v2 收窄账户 DTO，成员/用户改 cursor pagination。
-3. 给 analytics 增加 query cost/rate limits 和更明确的模型推荐 limit。
-4. 在现有显式 logout/数据库撤销基础上，增加会话列表、“退出所有设备”和必要的 CSRF hardening。
+1. 成员/用户改为 cursor pagination，并补明确 `nextOffset` 过渡字段。
+2. 给 analytics 增加 query cost/per-token rate limits 和更明确的模型推荐 limit。
+3. 在现有显式 logout、改密撤销和数据库 Session 撤销基础上，增加会话列表与“退出所有设备”。

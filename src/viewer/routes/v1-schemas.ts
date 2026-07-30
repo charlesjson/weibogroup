@@ -149,14 +149,12 @@ export const accountSchema = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'accountId', 'configId', 'label', 'profileDir', 'uid', 'screenName',
+    'accountId', 'label', 'uid', 'screenName',
     'avatarUrl', 'enabled', 'archivedAt', 'groupCount', 'messageCount',
   ],
   properties: {
     accountId: { type: 'string' },
-    configId: nullableString,
     label: nullableString,
-    profileDir: { type: 'string' },
     uid: nullableString,
     screenName: nullableString,
     avatarUrl: nullableString,
@@ -164,6 +162,16 @@ export const accountSchema = {
     archivedAt: nullableInteger,
     groupCount: { type: 'integer' },
     messageCount: { type: 'integer' },
+  },
+} as const;
+
+export const managedAccountSchema = {
+  ...accountSchema,
+  required: [...accountSchema.required, 'configId', 'profileDir'],
+  properties: {
+    ...accountSchema.properties,
+    configId: nullableString,
+    profileDir: { type: 'string' },
   },
 } as const;
 

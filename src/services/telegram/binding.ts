@@ -18,7 +18,7 @@ export interface TelegramBindingActor {
 export interface TelegramBindingInput {
   db: ChatDatabase;
   botId: number;
-  ownerUserId?: string;
+  ownerUserId: string;
   rawCode: string;
   chat?: TelegramBindingChat;
   actor?: TelegramBindingActor;

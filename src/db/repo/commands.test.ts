@@ -2,12 +2,21 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
+import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 
 describe('Crawl commands repo', () => {
   let db: ChatDatabase;
 
   beforeEach(async () => {
     db = await createTestDatabase();
+    for (const accountId of ['acc-cmd', 'other']) {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId,
+        profileDir: `/tmp/commands-${accountId}`,
+      });
+      await db.groups.upsertGroup(accountId, 'g1', `${accountId} group`);
+    }
   });
 
   afterEach(async () => {

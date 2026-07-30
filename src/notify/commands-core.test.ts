@@ -1,7 +1,8 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
-import { createTestDatabase } from '../db/testing.js';
+import { createTestDatabase, createTestNotificationChannel } from '../db/testing.js';
 import {
   cmdAddRuleCore,
   cmdDelRuleCore,
@@ -19,13 +20,17 @@ describe('command-core permission matrix', () => {
   let db: ChatDatabase;
   let targetId: number;
   let ownerRuleId: number;
+  let channelConfigId: number;
 
   before(async () => {
     db = await createTestDatabase();
-    targetId = (await db.targets.upsertTarget({ platform: 'discord', channelConfigId: 1, chatId: 'chan-1' })).id;
+    channelConfigId = await createTestNotificationChannel(db, 'discord', 'commands');
+    targetId = (await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'discord', channelConfigId, chatId: 'chan-1' })).id;
     ownerRuleId = (await db.rules.createRule({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
-      channelConfigId: 1,
+      channelConfigId,
       targetId,
       keywords: ['owned'],
       createdBy: 'dc:owner',
@@ -37,7 +42,7 @@ describe('command-core permission matrix', () => {
   });
 
   function scope(actorLevel: CommandScope['actorLevel'], userId: string): CommandScope {
-    return { platform: 'discord', channelConfigId: 1, chatId: 'chan-1', userId, actorLevel };
+    return { ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'discord', channelConfigId, chatId: 'chan-1', userId, actorLevel };
   }
 
   test('owner/admin/viewer/unauthorized matrix for each shared command', async () => {
@@ -74,7 +79,8 @@ describe('command-core permission matrix', () => {
   test('recent push command formats time in scope timezone', async () => {
     const viewer = scope('viewer', 'viewer');
     viewer.timeZone = 'Asia/Shanghai';
-    await db.accounts.upsertAccount({ accountId: 'cmd-recent-acc', profileDir: '/tmp/cmd-recent-acc' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'cmd-recent-acc', profileDir: '/tmp/cmd-recent-acc' });
     await db.groups.upsertGroup('cmd-recent-acc', 'cmd-recent-grp', 'Command Recent Group');
     await db.messages.upsertMessage({
       accountId: 'cmd-recent-acc',
@@ -95,18 +101,21 @@ describe('command-core permission matrix', () => {
     });
     const [event] = await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
-    const target = await db.targets.upsertTarget({ platform: 'discord', channelConfigId: 1, chatId: 'chan-1' });
+    const target = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'discord', channelConfigId, chatId: 'chan-1' });
     const rule = await db.rules.createRule({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       platform: 'discord',
-      channelConfigId: 1,
+      channelConfigId,
       targetId: target.id,
       keywords: ['recent'],
       createdBy: 'dc:owner',
     });
     await db.rules.insertPushJobs([{
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       alertEventId: event.id,
       platform: 'discord',
-      channelConfigId: 1,
+      channelConfigId,
       ruleId: rule.id,
       targetChat: 'chan-1',
       ruleHitIds: [],

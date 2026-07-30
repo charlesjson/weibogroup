@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
@@ -12,7 +13,8 @@ describe('createCookieWeiboGateway', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     originalFetch = globalThis.fetch;
-    await db.accounts.upsertAccount({ accountId: 'acc-gateway', profileDir: '/tmp/acc-gateway' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-gateway', profileDir: '/tmp/acc-gateway' });
     await db.accounts.updateAccountCookies('acc-gateway', [
       { name: 'SUB', value: 'cookie', domain: '.api.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
     ]);

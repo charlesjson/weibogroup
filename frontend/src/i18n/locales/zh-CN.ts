@@ -121,11 +121,18 @@ export default {
       deleteAccountMessages: '删除账号消息',
       confirmDelete: '确认删除「{label}」的已抓取消息？',
       tabs: {
-        accounts: '账号管理', applicationUsers: '注册用户', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
+        accounts: '账号管理', applicationUsers: '注册用户', security: '账户安全', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
         keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志',
         trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token',
       },
       ui: {
+        security: {
+          kicker: '身份安全', title: '账户与密码', description: '当前登录用户：{username}。修改密码后，除当前会话外的其他登录会话将全部撤销。',
+          currentPassword: '当前密码', newPassword: '新密码（至少 12 位）', confirmPassword: '确认新密码', changePassword: '修改密码',
+          passwordMismatch: '两次输入的新密码不一致', passwordChanged: '密码已修改，其他登录会话已撤销',
+          auditKicker: '安全审计', auditTitle: '最近身份与权限事件', time: '时间', actor: '操作人', action: '事件', target: '目标用户', outcome: '结果',
+          auditEmpty: '暂无安全审计记录',
+        },
         applicationUsers: {
           kicker: '身份与权限', title: '注册用户管理', description: '创建和管理可登录 Viewer 与管理后台的应用用户。用户停用后，其 Session 与 AI Token 会立即失效。',
           createTitle: '创建用户', username: '用户名', password: '初始密码（至少 12 位）', role: '角色', status: '状态',

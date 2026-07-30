@@ -7,6 +7,7 @@ import type { ViewerContext } from '../context.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAuthRoutes } from './auth.js';
 import { hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
+import { MemoryAuthRateLimiter, type AuthRateLimiter } from '../../auth/rate-limiter.js';
 
 function testConfig(registrationEnabled = false): AppConfig {
   return {
@@ -48,10 +49,10 @@ function testConfig(registrationEnabled = false): AppConfig {
   };
 }
 
-async function createAuthApp(registrationEnabled = false) {
+async function createAuthApp(registrationEnabled = false, authRateLimiter?: AuthRateLimiter) {
   const db = await createTestDatabase();
-  const app = Fastify({ trustProxy: true });
-  const context = { db, config: testConfig(registrationEnabled) } as ViewerContext;
+  const app = Fastify({ trustProxy: 1 });
+  const context = { db, config: testConfig(registrationEnabled), authRateLimiter } as ViewerContext;
   registerUserSessionAuthHook(app, db);
   registerAuthRoutes(app, context);
   await app.ready();
@@ -195,6 +196,136 @@ describe('registered user HTTP authentication', () => {
       assert.equal(me.json().code, 'AUTHENTICATION_REQUIRED');
     } finally {
       await app.close();
+      await db.close();
+    }
+  });
+
+  test('self-service password change preserves the current session and revokes every other session', async () => {
+    const limiter = new MemoryAuthRateLimiter();
+    const { app, db } = await createAuthApp(false, limiter);
+    try {
+      const registered = await app.inject({
+        method: 'POST', url: '/api/auth/register',
+        payload: { username: 'admin', password: 'original sufficiently long password' },
+      });
+      const firstCookie = cookieFrom(registered);
+      const secondLogin = await app.inject({
+        method: 'POST', url: '/api/auth/login',
+        payload: { username: 'admin', password: 'original sufficiently long password' },
+      });
+      const currentCookie = cookieFrom(secondLogin);
+
+      const wrongCurrent = await app.inject({
+        method: 'POST', url: '/api/auth/change-password', headers: { cookie: currentCookie },
+        payload: { currentPassword: 'wrong current password', newPassword: 'replacement sufficiently long password' },
+      });
+      assert.equal(wrongCurrent.statusCode, 401);
+
+      const changed = await app.inject({
+        method: 'POST', url: '/api/auth/change-password', headers: { cookie: currentCookie },
+        payload: {
+          currentPassword: 'original sufficiently long password',
+          newPassword: 'replacement sufficiently long password',
+        },
+      });
+      assert.equal(changed.statusCode, 200);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: currentCookie } })).statusCode, 200);
+      assert.equal((await app.inject({ method: 'GET', url: '/api/auth/me', headers: { cookie: firstCookie } })).statusCode, 401);
+
+      const oldLogin = await app.inject({
+        method: 'POST', url: '/api/auth/login',
+        payload: { username: 'admin', password: 'original sufficiently long password' },
+      });
+      assert.equal(oldLogin.statusCode, 401);
+      const newLogin = await app.inject({
+        method: 'POST', url: '/api/auth/login',
+        payload: { username: 'admin', password: 'replacement sufficiently long password' },
+      });
+      assert.equal(newLogin.statusCode, 200);
+
+      const events = await db.auth.listSecurityEvents();
+      assert.ok(events.some((event) => event.action === 'user.password.change' && event.outcome === 'failure'));
+      assert.ok(events.some((event) => event.action === 'user.password.change' && event.outcome === 'success'));
+    } finally {
+      await app.close();
+      await limiter.close();
+      await db.close();
+    }
+  });
+
+  test('login throttling returns 429 with Retry-After', async () => {
+    const limiter = new MemoryAuthRateLimiter();
+    const { app, db } = await createAuthApp(false, limiter);
+    try {
+      await app.inject({
+        method: 'POST', url: '/api/auth/register',
+        payload: { username: 'admin', password: 'a sufficiently long password' },
+      });
+      let response;
+      for (let attempt = 0; attempt < 11; attempt += 1) {
+        response = await app.inject({
+          method: 'POST', url: '/api/auth/login',
+          payload: { username: 'admin', password: 'incorrect but sufficiently long' },
+        });
+      }
+      assert.equal(response!.statusCode, 429);
+      assert.equal(response!.json().code, 'RATE_LIMITED');
+      assert.ok(Number(response!.headers['retry-after']) >= 1);
+    } finally {
+      await app.close();
+      await limiter.close();
+      await db.close();
+    }
+  });
+
+  test('one-proxy trust ignores a client-prepended address when throttling login', async () => {
+    const limiter = new MemoryAuthRateLimiter();
+    const { app, db } = await createAuthApp(false, limiter);
+    try {
+      await app.inject({
+        method: 'POST', url: '/api/auth/register',
+        payload: { username: 'admin', password: 'a sufficiently long password' },
+      });
+      let response;
+      for (let attempt = 0; attempt < 11; attempt += 1) {
+        response = await app.inject({
+          method: 'POST', url: '/api/auth/login',
+          headers: { 'x-forwarded-for': `198.51.100.${attempt + 1}, 203.0.113.8` },
+          payload: { username: 'admin', password: 'incorrect but sufficiently long' },
+        });
+      }
+      assert.equal(response!.statusCode, 429);
+    } finally {
+      await app.close();
+      await limiter.close();
+      await db.close();
+    }
+  });
+
+  test('password-change verification is throttled per browser session', async () => {
+    const limiter = new MemoryAuthRateLimiter();
+    const { app, db } = await createAuthApp(false, limiter);
+    try {
+      const registered = await app.inject({
+        method: 'POST', url: '/api/auth/register',
+        payload: { username: 'admin', password: 'original sufficiently long password' },
+      });
+      const cookie = cookieFrom(registered);
+      let response;
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        response = await app.inject({
+          method: 'POST', url: '/api/auth/change-password', headers: { cookie },
+          payload: {
+            currentPassword: 'wrong current password',
+            newPassword: 'replacement sufficiently long password',
+          },
+        });
+      }
+      assert.equal(response!.statusCode, 429);
+      assert.equal(response!.json().code, 'RATE_LIMITED');
+    } finally {
+      await app.close();
+      await limiter.close();
       await db.close();
     }
   });

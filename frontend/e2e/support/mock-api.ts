@@ -94,6 +94,21 @@ export const account = {
   enabled: true, archivedAt: null, messageCount: MESSAGE_COUNT, online: true,
 };
 
+const publicAccount = Object.fromEntries(
+  Object.entries(account).filter(([key]) => key !== 'configId' && key !== 'profileDir'),
+);
+
+const securityAuditEvents = [{
+  id: 701,
+  actorUsername: 'admin',
+  targetUsername: 'admin',
+  action: 'user.login',
+  outcome: 'success',
+  ipAddress: '203.0.113.8',
+  detailJson: {},
+  createdAt: 1_700_000_500,
+}];
+
 export const groups = [
   { groupId: 'group-1', name: '产品群', tracked: 1, active: true, messageCount: MESSAGE_COUNT, lastMessageTime: 1_700_000_400 },
   { groupId: 'group-2', name: '闲聊群', tracked: 0, active: false, messageCount: 0 },
@@ -278,6 +293,9 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       authenticated = false;
       return route.fulfill({ json: { ok: true } });
     }
+    if (path === '/api/auth/change-password' && request.method() === 'POST') {
+      return route.fulfill({ json: { ok: true } });
+    }
 
     if (path === '/api/admin/application-users' && request.method() === 'GET') {
       return route.fulfill({ json: { users: applicationUsers } });
@@ -293,6 +311,9 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       };
       applicationUsers.push(created);
       return route.fulfill({ status: 201, json: { user: created } });
+    }
+    if (path === '/api/admin/security-audit' && request.method() === 'GET') {
+      return route.fulfill({ json: { events: securityAuditEvents } });
     }
     const applicationUserMatch = /^\/api\/admin\/application-users\/([^/]+)$/.exec(path);
     if (applicationUserMatch && request.method() === 'PATCH') {
@@ -316,7 +337,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { ok: true } });
     }
 
-    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [account], nextCursor: null } });
+    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [publicAccount], nextCursor: null } });
     if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });
     if (/^\/api\/admin\/accounts\/[^/]+\/(archive|restore)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });

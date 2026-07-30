@@ -283,6 +283,13 @@ ownership and audit history cannot be orphaned. The currently signed-in
 administrator is read-only in this form to prevent accidental self-demotion or
 self-disablement.
 
+Every signed-in user also has **Admin → Account security** for changing their
+own password. A successful change keeps the current Session active and revokes
+all other Sessions. Administrators additionally see recent identity/security
+audit events. Registration, login and current-password verification are
+rate-limited; the supported Nginx deployment trusts one proxy hop so a client
+cannot evade those limits with a prepended `X-Forwarded-For` value.
+
 ## Run
 
 ### First login (recommended: admin UI)
@@ -427,6 +434,10 @@ strict parameters and response objects, mandatory Bearer-token security,
 documented defaults, safe non-live parameter/envelope examples, and
 machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
 blank fields are rejected instead of silently broadening a query.
+
+AI account discovery intentionally omits worker identifiers and browser-profile
+filesystem paths. Those fields are available only from the owner-scoped admin
+account endpoint and never enter the generated OpenAPI/MCP contract.
 
 Open `/` or `/admin`. On a fresh/upgraded installation, the shared AuthGate asks
 for a username and password; the first registered user becomes the

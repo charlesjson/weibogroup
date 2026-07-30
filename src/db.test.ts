@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from './db/ownership.js';
 /**
  * Integration tests for ChatDatabase — run against an in-memory PostgreSQL-compatible database.
  *   npx tsx --test src/db.test.ts
@@ -5,7 +6,7 @@
 import { describe, test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatDatabase } from './db/index.js';
-import { createTestDatabase } from './db/testing.js';
+import { createTestDatabase, createTestNotificationChannel } from './db/testing.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -16,7 +17,8 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
-  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test' });
+  await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}` });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'Group'): Promise<void> {
@@ -1049,10 +1051,55 @@ describe('history jobs', () => {
 describe('renameAccount', () => {
   test('cascades rename to all related tables', async () => {
     const db = await makeDb();
-    await db.accounts.upsertAccount({ accountId: 'old', profileDir: '/tmp' });
+    const pool = (db as unknown as { pool: { query: (text: string, values?: unknown[]) => Promise<{ rows: unknown[] }> } }).pool;
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'before', profileDir: '/tmp/before' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'old', profileDir: '/tmp/old' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'after', profileDir: '/tmp/after' });
     await db.groups.upsertGroup('old', 'g1', 'G1');
     await db.messages.upsertMessage({ accountId: 'old', groupId: 'g1', messageId: '1', messageTime: 1000, content: 'x', rawJson: {} });
     await db.groups.createSession('old', 'g1', '1', '1');
+    await pool.query(
+      `INSERT INTO users (account_id, uid, screen_name, raw_json, updated_at)
+       VALUES ($1, $2, $3, '{}'::jsonb, extract(epoch from now())::int)`,
+      ['old', 'u1', 'User One'],
+    );
+    await db.users.upsertGroupMember('old', 'g1', 'u1');
+    await db.messages.upsertAsset({
+      accountId: 'old', groupId: 'g1', messageId: '1', assetType: 'image', assetKey: 'a1',
+    });
+    await db.groups.enqueueBackfillJob('old', 'g1');
+    await db.commands.enqueueCommand({ accountId: 'old', groupId: 'g1', kind: 'sync-latest' });
+    const onboarding = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    await db.onboarding.update(onboarding.id, { accountId: 'old', status: 'success' });
+    await db.alerts.insertAlertEvent({
+      accountId: 'old', groupId: 'g1', messageId: '1', source: 'rename-test', payloadJson: '{}',
+    });
+    const [alert] = await db.alerts.claimPendingAlertEvents(1);
+    assert.ok(alert);
+    const channelConfigId = await createTestNotificationChannel(db, 'telegram', 'rename');
+    const target = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: '-rename',
+    });
+    const rule = await db.rules.createRule({
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId,
+      targetId: target.id, keywords: ['rename'], sourceAccounts: ['before', 'old', 'old', 'after'],
+    });
+    const hitIds = await db.rules.recordRuleHits([{
+      ruleId: rule.id, accountId: 'old', groupId: 'g1', messageId: '1', matchedKeyword: 'rename',
+    }]);
+    await db.rules.insertPushJobs([{
+      ownerUserId: BOOTSTRAP_OWNER_ID, alertEventId: alert.id, platform: 'telegram', channelConfigId,
+      ruleId: rule.id, targetChat: '-rename', ruleHitIds: [...hitIds.values()], alertJson: '{}',
+    }]);
+    await pool.query(
+      `INSERT INTO message_embeddings
+       (account_id, group_id, message_id, model, source_revision, status, attempt_count, next_retry_at, updated_at)
+       VALUES ($1, $2, $3, 'test', 1, 'pending', 0, 0, extract(epoch from now())::int)`,
+      ['old', 'g1', '1'],
+    );
 
     await db.accounts.renameAccount('old', 'new');
 
@@ -1062,12 +1109,25 @@ describe('renameAccount', () => {
     assert.equal(await db.accounts.getAccount('old'), undefined);
     const state = await db.groups.getState('new', 'g1');
     assert.equal(state.newestMid, '1');
+    for (const table of [
+      'groups', 'users', 'messages', 'message_assets', 'message_embeddings', 'history_jobs',
+      'crawl_commands', 'crawl_sessions', 'group_members', 'alert_events', 'rule_hits',
+    ]) {
+      const result = await pool.query(`SELECT account_id FROM ${table} WHERE account_id IN ($1, $2)`, ['old', 'new']);
+      assert.ok(result.rows.length > 0, `${table} should retain renamed rows`);
+      assert.ok(result.rows.every((row) => (row as { account_id: string }).account_id === 'new'), `${table} must cascade account_id`);
+    }
+    assert.equal((await db.onboarding.getSession(onboarding.id))?.accountId, 'new');
+    const [renamedRule] = await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId });
+    assert.deepEqual(renamedRule.sourceAccounts, ['before', 'new', 'after']);
+    assert.equal((await db.rules.listRecentPushJobs({ channelConfigId })).length, 1);
     await db.close();
   });
 
   test('no-op when old === new', async () => {
     const db = await makeDb();
-    await db.accounts.upsertAccount({ accountId: 'acc', profileDir: '/tmp' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc', profileDir: '/tmp' });
     await db.accounts.renameAccount('acc', 'acc');
     assert.ok(await db.accounts.getAccount('acc'));
     await db.close();
@@ -1188,8 +1248,10 @@ describe('listGroups', () => {
 
   test('without accountId returns all accounts\' groups', async () => {
     const db = await makeDb();
-    await db.accounts.upsertAccount({ accountId: 'a1', profileDir: '/tmp/a' });
-    await db.accounts.upsertAccount({ accountId: 'a2', profileDir: '/tmp/b' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'a1', profileDir: '/tmp/a' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'a2', profileDir: '/tmp/b' });
     await db.groups.upsertGroup('a1', 'g1', 'G1');
     await db.groups.upsertGroup('a2', 'g2', 'G2');
     assert.equal((await db.groups.listGroups()).length, 2);

@@ -154,4 +154,24 @@ export class ChatDatabase {
       return fn({ messages, groups, alerts } as Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>);
     });
   }
+
+  async withPushJobDelivery<T>(
+    job: {
+      id: number;
+      platform: string;
+      channelConfigId: number;
+      ownerUserId: string;
+      claimToken: string;
+    },
+    fn: (repos: { rules: RulesRepo; activity: ActivityRepo }) => Promise<T>,
+  ): Promise<{ accepted: false } | { accepted: true; value: T }> {
+    const db = createDb(this.pool);
+    return db.transaction(async (tx) => {
+      const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);
+      const accepted = await rules.lockPushJobForDelivery(job);
+      if (!accepted) return { accepted: false } as const;
+      const activity = new ActivityRepo(tx as NodePgDatabase<typeof schema>);
+      return { accepted: true, value: await fn({ rules, activity }) } as const;
+    });
+  }
 }

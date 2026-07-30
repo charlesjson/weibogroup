@@ -1,6 +1,6 @@
 // Typed client for account/group/admin-stats endpoints.
 import { fetchJson } from '../utils/api';
-import type { Account, AdminStats, Group, UserProfile } from '../types';
+import type { Account, AdminStats, Group, ManagedAccount, UserProfile } from '../types';
 
 export async function listAccounts(): Promise<Account[]> {
   const accounts: Account[] = [];
@@ -15,9 +15,9 @@ export async function listAccounts(): Promise<Account[]> {
   return accounts;
 }
 
-export async function listManagedAccounts(state: 'active' | 'archived' | 'all' = 'all'): Promise<Account[]> {
+export async function listManagedAccounts(state: 'active' | 'archived' | 'all' = 'all'): Promise<ManagedAccount[]> {
   const params = new URLSearchParams({ state });
-  return (await fetchJson<{ accounts?: Account[] }>(`/api/admin/accounts?${params}`)).accounts ?? [];
+  return (await fetchJson<{ accounts?: ManagedAccount[] }>(`/api/admin/accounts?${params}`)).accounts ?? [];
 }
 
 export async function archiveAccount(accountId: string): Promise<void> {

@@ -3,7 +3,6 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { authCodes, whitelistGrants } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
 
 export const PERMISSION_LEVELS = ['owner', 'admin', 'viewer'] as const;
 
@@ -14,7 +13,7 @@ export function isPermissionLevel(value: unknown): value is PermissionLevel {
 }
 
 export interface GrantInput {
-  ownerUserId?: string;
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -38,7 +37,7 @@ export class WhitelistRepo {
     const [row] = await this.db
       .insert(whitelistGrants)
       .values({
-        ownerUserId: ownerOrBootstrap(input.ownerUserId),
+        ownerUserId: input.ownerUserId,
         platform: input.platform,
         channelConfigId: input.channelConfigId,
         chatId: input.chatId,
@@ -105,22 +104,24 @@ export class WhitelistRepo {
     return rows[0];
   }
 
-  async updateGrant(id: number, patch: GrantPatch, ownerUserId?: string): Promise<void> {
+  async updateGrant(id: number, patch: GrantPatch, ownerUserId: string): Promise<boolean> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.level !== undefined) update.level = patch.level;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
     if (patch.displayName !== undefined) update.displayName = patch.displayName;
     if (patch.userName !== undefined) update.userName = patch.userName;
-    await this.db.update(whitelistGrants).set(update).where(and(
-      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+    const rows = await this.db.update(whitelistGrants).set(update).where(and(
+      eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId),
+    )).returning({ id: whitelistGrants.id });
+    return rows.length > 0;
   }
 
-  async deleteGrant(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.delete(whitelistGrants).where(and(
-      eq(whitelistGrants.id, id), ownerUserId ? eq(whitelistGrants.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async deleteGrant(id: number, ownerUserId: string): Promise<boolean> {
+    const rows = await this.db.delete(whitelistGrants).where(and(
+      eq(whitelistGrants.id, id), eq(whitelistGrants.ownerUserId, ownerUserId),
+    )).returning({ id: whitelistGrants.id });
+    return rows.length > 0;
   }
 
   async findEnabledGrants(scope: {
@@ -146,7 +147,7 @@ export class WhitelistRepo {
   }
 
   async createAuthCode(input: {
-    ownerUserId?: string;
+    ownerUserId: string;
     code: string;
     level?: PermissionLevel;
     note?: string;
@@ -157,7 +158,7 @@ export class WhitelistRepo {
     const [row] = await this.db
       .insert(authCodes)
       .values({
-        ownerUserId: ownerOrBootstrap(input.ownerUserId),
+        ownerUserId: input.ownerUserId,
         code: input.code,
         level: input.level ?? 'admin',
         note: input.note ?? '',
@@ -198,9 +199,10 @@ export class WhitelistRepo {
     return row;
   }
 
-  async revokeAuthCode(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(and(
-      eq(authCodes.id, id), ownerUserId ? eq(authCodes.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async revokeAuthCode(id: number, ownerUserId: string): Promise<boolean> {
+    const rows = await this.db.update(authCodes).set({ expiresAt: nowEpochSql }).where(and(
+      eq(authCodes.id, id), eq(authCodes.ownerUserId, ownerUserId),
+    )).returning({ id: authCodes.id });
+    return rows.length > 0;
   }
 }

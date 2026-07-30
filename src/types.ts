@@ -94,9 +94,7 @@ export interface ApiMessage {
 
 export interface ApiAccount {
   accountId: string;
-  configId: string | null;
   label: string | null;
-  profileDir: string;
   uid: string | null;
   screenName: string | null;
   avatarUrl: string | null;
@@ -105,6 +103,11 @@ export interface ApiAccount {
   groupCount: number;
   messageCount: number;
   online?: boolean;
+}
+
+export interface ManagedApiAccount extends ApiAccount {
+  configId: string | null;
+  profileDir: string;
 }
 
 export interface ApiGroup {

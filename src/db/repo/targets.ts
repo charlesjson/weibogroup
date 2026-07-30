@@ -3,10 +3,9 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { pushTargets } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
 
 export interface TargetInput {
-  ownerUserId?: string;
+  ownerUserId: string;
   platform: string;
   channelConfigId: number;
   chatId: string;
@@ -28,7 +27,7 @@ export class TargetsRepo {
     const [row] = await this.db
       .insert(pushTargets)
       .values({
-        ownerUserId: ownerOrBootstrap(input.ownerUserId),
+        ownerUserId: input.ownerUserId,
         platform: input.platform,
         channelConfigId: input.channelConfigId,
         chatId: input.chatId,
@@ -89,7 +88,7 @@ export class TargetsRepo {
     return rows[0];
   }
 
-  async updateTarget(id: number, patch: TargetPatch, ownerUserId?: string): Promise<void> {
+  async updateTarget(id: number, patch: TargetPatch, ownerUserId: string): Promise<boolean> {
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
     if (patch.chatId !== undefined) update.chatId = patch.chatId;
     if (patch.chatType !== undefined) update.chatType = patch.chatType;
@@ -97,15 +96,17 @@ export class TargetsRepo {
     if (patch.username !== undefined) update.username = patch.username;
     if (patch.source !== undefined) update.source = patch.source;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
-    await this.db.update(pushTargets).set(update).where(and(
-      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+    const rows = await this.db.update(pushTargets).set(update).where(and(
+      eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId),
+    )).returning({ id: pushTargets.id });
+    return rows.length > 0;
   }
 
-  async deleteTarget(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.delete(pushTargets).where(and(
-      eq(pushTargets.id, id), ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async deleteTarget(id: number, ownerUserId: string): Promise<boolean> {
+    const rows = await this.db.delete(pushTargets).where(and(
+      eq(pushTargets.id, id), eq(pushTargets.ownerUserId, ownerUserId),
+    )).returning({ id: pushTargets.id });
+    return rows.length > 0;
   }
 
   async backfillTelegramTargetMetadata(input: {

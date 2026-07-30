@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from './db/ownership.js';
 /**
  * Integration tests for admin-facing DB methods added for the stats/export/jobs features.
  *   npx tsx --test src/db-admin.test.ts
@@ -16,7 +17,8 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 async function seedAccount(db: ChatDatabase, accountId = 'acc1', screenName = 'TestUser'): Promise<void> {
-  await db.accounts.upsertAccount({ accountId, profileDir: '/tmp/test', screenName });
+  await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}`, screenName });
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'TestGroup'): Promise<void> {

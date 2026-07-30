@@ -173,6 +173,7 @@ export async function syncAccountProfile(db: ChatDatabase, page: Page, account: 
 
   await db.accounts.upsertAccount({
     accountId: account.id,
+    ownerUserId: account.ownerUserId,
     configId: account.configId,
     label: account.label,
     profileDir: account.profileDir,

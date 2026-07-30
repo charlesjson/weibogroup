@@ -1,13 +1,15 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { discordConfigs } from '../schema.js';
+import { discordConfigs, notificationChannels } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
-import { ownerOrBootstrap } from '../ownership.js';
+import {
+  archiveNotificationChannel, registerNotificationChannel, updateNotificationChannel,
+} from './channel-lifecycle.js';
 
 export interface DiscordConfigInput {
   id?: number;
-  ownerUserId?: string;
+  ownerUserId: string;
   label?: string;
   botToken?: string;
   applicationId?: string;
@@ -49,9 +51,19 @@ export class DiscordRepo {
     return this.db
       .select()
       .from(discordConfigs)
-      .where(eq(discordConfigs.enabled, 1))
+      .innerJoin(notificationChannels, and(
+        eq(notificationChannels.platform, 'discord'),
+        eq(notificationChannels.channelConfigId, discordConfigs.id),
+        eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+      ))
+      .where(and(
+        eq(discordConfigs.enabled, 1),
+        eq(notificationChannels.enabled, 1),
+        isNull(notificationChannels.deletedAt),
+      ))
       .orderBy(asc(discordConfigs.createdAt))
-      .execute();
+      .execute()
+      .then((rows) => rows.map((row) => row.discord_configs));
   }
 
   async listDiscordConfigs(ownerUserId?: string): Promise<DiscordConfigPublic[]> {
@@ -86,56 +98,74 @@ export class DiscordRepo {
     return rows[0];
   }
 
-  async upsertDiscordConfig(config: DiscordConfigInput): Promise<{ id: number }> {
+  async upsertDiscordConfig(config: DiscordConfigInput & { id: number }): Promise<{ id: number } | undefined>;
+  async upsertDiscordConfig(config: DiscordConfigInput & { id?: undefined }): Promise<{ id: number }>;
+  async upsertDiscordConfig(config: DiscordConfigInput): Promise<{ id: number } | undefined> {
     const now = nowEpochSql;
     if (config.id != null) {
-      const update: Record<string, unknown> = { updatedAt: now };
-      if (config.label !== undefined) update.label = config.label;
-      if (config.botToken !== undefined && config.botToken) update.botToken = config.botToken;
-      if (config.applicationId !== undefined) update.applicationId = config.applicationId;
-      if (config.enabled !== undefined) update.enabled = config.enabled ? 1 : 0;
-      if (config.proxyType !== undefined) update.proxyType = config.proxyType;
-      if (config.proxyHost !== undefined) update.proxyHost = config.proxyHost;
-      if (config.proxyPort !== undefined) update.proxyPort = config.proxyPort;
-      if (config.proxyUsername !== undefined) update.proxyUsername = config.proxyUsername;
-      if (config.proxyPassword !== undefined) update.proxyPassword = config.proxyPassword;
-      if (config.apiBase !== undefined) update.apiBase = config.apiBase;
-      if (config.defaultTarget !== undefined) update.defaultTarget = config.defaultTarget;
-      if (config.remarks !== undefined) update.remarks = config.remarks;
-      await this.db.update(discordConfigs).set(update).where(and(
-        eq(discordConfigs.id, config.id),
-        config.ownerUserId ? eq(discordConfigs.ownerUserId, config.ownerUserId) : undefined,
-      )).execute();
-      return { id: config.id };
+      return this.db.transaction(async (tx) => {
+        if (!await updateNotificationChannel(tx, {
+          platform: 'discord', channelConfigId: config.id!, ownerUserId: config.ownerUserId, enabled: config.enabled,
+        })) return undefined;
+        const update: Record<string, unknown> = { updatedAt: now };
+        if (config.label !== undefined) update.label = config.label;
+        if (config.botToken !== undefined && config.botToken) update.botToken = config.botToken;
+        if (config.applicationId !== undefined) update.applicationId = config.applicationId;
+        if (config.enabled !== undefined) update.enabled = config.enabled ? 1 : 0;
+        if (config.proxyType !== undefined) update.proxyType = config.proxyType;
+        if (config.proxyHost !== undefined) update.proxyHost = config.proxyHost;
+        if (config.proxyPort !== undefined) update.proxyPort = config.proxyPort;
+        if (config.proxyUsername !== undefined) update.proxyUsername = config.proxyUsername;
+        if (config.proxyPassword !== undefined) update.proxyPassword = config.proxyPassword;
+        if (config.apiBase !== undefined) update.apiBase = config.apiBase;
+        if (config.defaultTarget !== undefined) update.defaultTarget = config.defaultTarget;
+        if (config.remarks !== undefined) update.remarks = config.remarks;
+        const [updated] = await tx.update(discordConfigs).set(update).where(and(
+          eq(discordConfigs.id, config.id!), eq(discordConfigs.ownerUserId, config.ownerUserId),
+        )).returning({ id: discordConfigs.id });
+        if (!updated) throw new Error('notification channel detail is missing');
+        return updated;
+      });
     }
 
-    const [row] = await this.db
-      .insert(discordConfigs)
-      .values({
-        ownerUserId: ownerOrBootstrap(config.ownerUserId),
-        label: config.label ?? 'Discord',
-        botToken: config.botToken || '',
-        applicationId: config.applicationId || '',
-        enabled: config.enabled === false ? 0 : 1,
-        proxyType: config.proxyType || '',
-        proxyHost: config.proxyHost || '',
-        proxyPort: config.proxyPort || 0,
-        proxyUsername: config.proxyUsername || '',
-        proxyPassword: config.proxyPassword || '',
-        apiBase: config.apiBase || '',
-        defaultTarget: config.defaultTarget || '',
-        remarks: config.remarks || '',
-        createdAt: now,
-        updatedAt: now,
-      })
-      .returning({ id: discordConfigs.id })
-      .execute();
-    return row;
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(discordConfigs)
+        .values({
+          ownerUserId: config.ownerUserId,
+          label: config.label ?? 'Discord',
+          botToken: config.botToken || '',
+          applicationId: config.applicationId || '',
+          enabled: config.enabled === false ? 0 : 1,
+          proxyType: config.proxyType || '',
+          proxyHost: config.proxyHost || '',
+          proxyPort: config.proxyPort || 0,
+          proxyUsername: config.proxyUsername || '',
+          proxyPassword: config.proxyPassword || '',
+          apiBase: config.apiBase || '',
+          defaultTarget: config.defaultTarget || '',
+          remarks: config.remarks || '',
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning({ id: discordConfigs.id });
+      await registerNotificationChannel(tx, {
+        platform: 'discord', channelConfigId: row.id, ownerUserId: config.ownerUserId, enabled: config.enabled !== false,
+      });
+      return row;
+    });
   }
 
-  async deleteDiscordConfig(id: number, ownerUserId?: string): Promise<void> {
-    await this.db.delete(discordConfigs).where(and(
-      eq(discordConfigs.id, id), ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
-    )).execute();
+  async deleteDiscordConfig(id: number, ownerUserId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const archived = await archiveNotificationChannel(tx, {
+        platform: 'discord', channelConfigId: id, ownerUserId,
+      });
+      if (!archived) return false;
+      await tx.delete(discordConfigs).where(and(
+        eq(discordConfigs.id, id), eq(discordConfigs.ownerUserId, ownerUserId),
+      ));
+      return true;
+    });
   }
 }

@@ -16,6 +16,7 @@ export async function loadRuntimeAccounts(
       const configId = String(row.configId || row.accountId);
       return {
         id,
+        ownerUserId: String(row.ownerUserId),
         configId,
         label: String(row.screenName || row.label || id),
         profileDir: String(row.profileDir || `.weibo-profile-${id}`),

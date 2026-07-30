@@ -59,6 +59,10 @@ describe('administrator application-user management', () => {
     });
     assert.equal(response.statusCode, 403);
     assert.equal(response.json().code, 'ADMINISTRATOR_REQUIRED');
+    const audit = await app.inject({
+      method: 'GET', url: '/api/admin/security-audit', headers: { cookie: memberCookie },
+    });
+    assert.equal(audit.statusCode, 403);
   });
 
   test('administrators create, edit, disable and revoke other users but not themselves', async () => {
@@ -125,5 +129,15 @@ describe('administrator application-user management', () => {
     });
     assert.equal(selfMutation.statusCode, 409);
     assert.equal(selfMutation.json().code, 'SELF_MANAGEMENT_FORBIDDEN');
+
+    const audit = await app.inject({
+      method: 'GET', url: '/api/admin/security-audit?limit=100', headers,
+    });
+    assert.equal(audit.statusCode, 200);
+    const actions = audit.json().events.map((event: { action: string }) => event.action);
+    assert.ok(actions.includes('user.create'));
+    assert.ok(actions.includes('user.update'));
+    assert.ok(actions.includes('user.password.reset'));
+    assert.ok(actions.includes('user.sessions.revoke'));
   });
 });

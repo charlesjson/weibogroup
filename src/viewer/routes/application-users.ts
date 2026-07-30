@@ -3,7 +3,8 @@ import {
   hashPassword, isValidPassword, isValidUsername, normalizeUsername,
 } from '../../auth/password.js';
 import {
-  ManagedUserNotFoundError, SelfUserManagementError, UsernameTakenError,
+  AdministratorRequiredError, LastAdministratorError, ManagedUserNotFoundError,
+  SelfUserManagementError, UsernameTakenError,
   type AppUserRole,
 } from '../../db/repo/auth.js';
 import type { ViewerContext } from '../context.js';
@@ -50,6 +51,16 @@ function managementError(error: unknown, reply: FastifyReply): unknown {
       error: 'Use the normal account controls instead of mutating the current administrator here',
     });
   }
+  if (error instanceof AdministratorRequiredError) {
+    return reply.code(403).send({
+      code: 'ADMINISTRATOR_REQUIRED', error: 'Active administrator role is required',
+    });
+  }
+  if (error instanceof LastAdministratorError) {
+    return reply.code(409).send({
+      code: 'LAST_ADMINISTRATOR_REQUIRED', error: 'At least one active administrator must remain',
+    });
+  }
   throw error;
 }
 
@@ -59,6 +70,19 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
     return {
       users: await context.db.auth.listManagedUsers(Math.floor(Date.now() / 1000)),
     };
+  });
+
+  app.get<{ Querystring: { limit?: number } }>('/api/admin/security-audit', {
+    schema: {
+      hide: true,
+      querystring: {
+        type: 'object', additionalProperties: false,
+        properties: { limit: { type: 'integer', minimum: 1, maximum: 500, default: 200 } },
+      },
+    },
+  }, async (request, reply) => {
+    if (!requireAdministrator(request, reply)) return reply;
+    return { events: await context.db.auth.listSecurityEvents(request.query.limit ?? 200) };
   });
 
   app.post<{ Body: CreateUserBody }>('/api/admin/application-users', {
@@ -83,10 +107,20 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
       return reply.code(400).send({ code: 'INVALID_PASSWORD', error: 'Password length is invalid' });
     }
     try {
+      const actor = requirePrincipal(request);
       const user = await context.db.auth.createManagedUser({
+        actorUserId: actor.userId,
         username,
         passwordHash: await hashPassword(request.body.password),
         role: request.body.role ?? 'user',
+      });
+      await context.db.auth.recordSecurityEvent({
+        actorUserId: actor.userId,
+        targetUserId: user.id,
+        action: 'user.create',
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+        detailJson: { username: user.username, role: user.role },
       });
       return reply.code(201).send({ user });
     } catch (error) {
@@ -124,6 +158,15 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
         requirePrincipal(request).userId,
         { ...request.body, ...(username !== undefined ? { username } : {}) },
       );
+      const actor = requirePrincipal(request);
+      await context.db.auth.recordSecurityEvent({
+        actorUserId: actor.userId,
+        targetUserId: user.id,
+        action: 'user.update',
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+        detailJson: { ...request.body },
+      });
       return { user };
     } catch (error) {
       return managementError(error, reply);
@@ -156,6 +199,14 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
           requirePrincipal(request).userId,
           await hashPassword(request.body.password),
         );
+        const actor = requirePrincipal(request);
+        await context.db.auth.recordSecurityEvent({
+          actorUserId: actor.userId,
+          targetUserId: request.params.userId,
+          action: 'user.password.reset',
+          ipAddress: request.ip,
+          userAgent: request.headers['user-agent'],
+        });
         return { ok: true };
       } catch (error) {
         return managementError(error, reply);
@@ -177,6 +228,14 @@ export function registerApplicationUserRoutes(app: FastifyInstance, context: Vie
       await context.db.auth.revokeManagedUserSessions(
         request.params.userId, requirePrincipal(request).userId,
       );
+      const actor = requirePrincipal(request);
+      await context.db.auth.recordSecurityEvent({
+        actorUserId: actor.userId,
+        targetUserId: request.params.userId,
+        action: 'user.sessions.revoke',
+        ipAddress: request.ip,
+        userAgent: request.headers['user-agent'],
+      });
       return { ok: true };
     } catch (error) {
       return managementError(error, reply);

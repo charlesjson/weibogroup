@@ -2,6 +2,51 @@
 
 All notable changes to this project are documented here.
 
+## [2026-07-31]
+
+### Added
+
+- **Account security controls and audit.** Signed-in users can change their own
+  password while preserving the current browser Session and revoking all other
+  Sessions. Administrators can inspect recent login, registration, logout,
+  password and user-management events from a localized account-security page.
+- **Authentication throttling.** Registration, login and current-password
+  verification use Redis-backed fixed windows with an in-process fallback;
+  unknown usernames still execute a dummy scrypt check to reduce timing
+  differences.
+- **Database-enforced tenant integrity.** Migration `0033` adds graph-wide
+  account/message/job foreign keys, notification-channel ownership parents,
+  scoped target/rule/channel constraints, profile/config uniqueness and
+  security-audit storage. Migration generation/check scripts now reject stale
+  journals, non-monotonic entries and incomplete snapshots.
+
+### Changed
+
+- **AI account discovery no longer returns runtime filesystem details.** The
+  public `/api/v1` and hidden Viewer account DTO omit `profileDir` and
+  `configId`; only the owner-scoped management DTO retains those fields.
+- **Browser proxy identity is single-hop.** Viewer trusts exactly the supported
+  Nginx hop, so a client-prepended `X-Forwarded-For` value cannot bypass auth
+  throttling. WebSocket Sessions additionally require a same-origin `Origin`.
+- **Notification channel deletion is transactional.** Telegram/Discord channel
+  removal archives a durable parent, cancels runnable push jobs and removes its
+  live rules, targets and grants in the same database transaction while
+  preserving historical job attribution.
+
+### Fixed
+
+- **Owner attribution can no longer fall back silently.** Accounts, notification
+  resources, push jobs and worker state now require an explicit Application
+  User owner at every write boundary.
+- **Account/profile allocation races fail deterministically.** Canonical profile
+  paths are direct children of the configured root and database unique indexes
+  resolve concurrent profile/config claims without check-then-write ambiguity.
+- **Deleting a notification channel can no longer race an in-flight worker.**
+  Migration `0034` adds a per-claim token; completion requires the current
+  `sending` claim, while delivery and channel deletion share a database lock.
+  Delete-before-send performs no external request, and send-before-delete is
+  recorded as sent before the channel is archived.
+
 ## [2026-07-30]
 
 ### Added

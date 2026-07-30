@@ -54,7 +54,7 @@ function permanentDiscordError(code?: number): boolean {
 
 export interface DiscordProviderOptions {
   id: number;
-  ownerUserId?: string;
+  ownerUserId: string;
   label: string;
   botToken: string;
   applicationId: string;

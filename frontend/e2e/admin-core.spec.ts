@@ -63,6 +63,25 @@ test('administrator creates and manages registered application users', async ({ 
   await expect.poll(() => api.requestsFor('POST', '/api/admin/application-users/mock-user-3/revoke-sessions').length).toBe(1);
 });
 
+test('changes the current password and shows administrator security audit events', async ({ page }) => {
+  const api = await openAdminTab(page, '账户安全');
+  await expect(page.getByRole('heading', { name: '账户与密码' })).toBeVisible();
+  await expect(page.getByText('user.login', { exact: true })).toBeVisible();
+  await expect(page.getByText('203.0.113.8', { exact: true })).toBeVisible();
+
+  await page.getByLabel('当前密码').fill('current sufficiently long password');
+  await page.getByLabel('新密码（至少 12 位）').fill('replacement sufficiently long password');
+  await page.getByLabel('确认新密码').fill('replacement sufficiently long password');
+  await page.getByRole('button', { name: '修改密码' }).click();
+
+  await expect.poll(() => api.requestsFor('POST', '/api/auth/change-password').length).toBe(1);
+  expect(requestJson(api.requestsFor('POST', '/api/auth/change-password')[0])).toEqual({
+    currentPassword: 'current sufficiently long password',
+    newPassword: 'replacement sufficiently long password',
+  });
+  await expect(page.getByText('密码已修改，其他登录会话已撤销', { exact: true })).toBeVisible();
+});
+
 test('renders message, user and keyword analytics', async ({ page }) => {
   await openAdminTab(page, '消息统计');
   await expect(page.locator('.chart-svg')).toBeVisible();

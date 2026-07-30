@@ -52,27 +52,33 @@ export async function deliverPushJob(
   job: PushJobRow,
   log?: Logger,
 ): Promise<void> {
+  if (!job.claimToken) return;
   const base = {
     ownerUserId: job.ownerUserId,
     platform: adapter.platform,
     channelConfigId: job.channelConfigId,
     chatId: job.targetChat,
     jobId: job.id,
+    claimToken: job.claimToken,
     attempts: job.attempts,
   };
-  const alert = parseAlertPayload(job.alertJson);
-  if (!alert) {
-    await applyPushDeliveryResult(db, { ...base, result: { ok: false, description: 'malformed alert payload', permanent: true } });
-    return;
-  }
-  let result: PushDeliveryResult;
-  try {
-    result = await adapter.send(job, alert);
-  } catch (error) {
-    result = { ok: false, description: error instanceof Error ? error.message : String(error) };
-  }
-  await applyPushDeliveryResult(db, { ...base, result });
-  if (result.ok && adapter.onSent) {
+  const delivery = await db.withPushJobDelivery(job as PushJobRow & { claimToken: string }, async (repos) => {
+    const alert = parseAlertPayload(job.alertJson);
+    let result: PushDeliveryResult;
+    if (!alert) {
+      result = { ok: false, description: 'malformed alert payload', permanent: true };
+    } else {
+      try {
+        result = await adapter.send(job, alert);
+      } catch (error) {
+        result = { ok: false, description: error instanceof Error ? error.message : String(error) };
+      }
+    }
+    const applied = await applyPushDeliveryResult(repos, { ...base, result });
+    return { result, applied };
+  });
+  if (!delivery.accepted || !delivery.value.applied) return;
+  if (delivery.value.result.ok && adapter.onSent) {
     try {
       await adapter.onSent(job);
     } catch (error) {

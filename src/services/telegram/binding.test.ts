@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
@@ -12,15 +13,19 @@ describe('telegram auth-code binding', () => {
 
   before(async () => {
     db = await createTestDatabase();
-    const bot = await db.telegram.upsertTelegramBot({ label: 'bind-bot', botToken: 'token' });
+    const bot = await db.telegram.upsertTelegramBot({
+      ownerUserId: BOOTSTRAP_OWNER_ID, label: 'bind-bot', botToken: 'token',
+    });
     botId = bot.id;
   });
 
   after(async () => { await db.close(); });
 
   test('binds a private user chat to a target and user grant', async () => {
-    const issued = await issueAuthCode(db, { level: 'admin' });
+    const issued = await issueAuthCode(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, level: 'admin' });
     const result = await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
       rawCode: issued.code,
@@ -33,12 +38,15 @@ describe('telegram auth-code binding', () => {
 
     const targets = await db.targets.listTargets({ platform: 'telegram', channelConfigId: botId });
     assert.ok(targets.some((target) => target.chatId === '42' && target.chatType === 'user' && target.displayName === 'Alice'));
-    assert.equal(await getPermission(db, { platform: 'telegram', channelConfigId: botId, chatId: '42', userId: '42', write: true }), 'admin');
+    assert.equal(await getPermission(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId: botId, chatId: '42', userId: '42', write: true }), 'admin');
   });
 
   test('binds a group as a push target and gives the actor write access', async () => {
-    const issued = await issueAuthCode(db, { level: 'admin' });
+    const issued = await issueAuthCode(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, level: 'admin' });
     const result = await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
       rawCode: issued.code,
@@ -55,14 +63,19 @@ describe('telegram auth-code binding', () => {
     const grants = await db.whitelist.listGrants({ platform: 'telegram', channelConfigId: botId, chatId: '-100123' });
     assert.ok(grants.some((grant) => grant.userId === '77' && grant.level === 'admin'));
     assert.ok(grants.some((grant) => grant.userId === '' && grant.level === 'viewer'));
-    assert.equal(await getPermission(db, { platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '77', write: true }), 'admin');
-    assert.equal(await getPermission(db, { platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '88', write: false }), 'viewer');
-    assert.equal(await getPermission(db, { platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '88', write: true }), undefined);
+    assert.equal(await getPermission(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '77', write: true }), 'admin');
+    assert.equal(await getPermission(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '88', write: false }), 'viewer');
+    assert.equal(await getPermission(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId: botId, chatId: '-100123', userId: '88', write: true }), undefined);
   });
 
   test('rejects missing and reused authorization codes', async () => {
-    const issued = await issueAuthCode(db, { level: 'viewer' });
+    const issued = await issueAuthCode(db, {
+      ownerUserId: BOOTSTRAP_OWNER_ID, level: 'viewer' });
     const first = await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
       rawCode: issued.code,
@@ -71,14 +84,17 @@ describe('telegram auth-code binding', () => {
     assert.equal(first.ok, true);
 
     const reused = await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       db,
       botId,
       rawCode: issued.code,
       chat: { id: -100457, type: 'channel', title: 'Other' },
     });
     assert.deepEqual(reused, { ok: false, reason: 'invalid' });
-    assert.deepEqual(await bindTelegramChat({ db, botId, rawCode: '   ', chat: { id: 1 } }), { ok: false, reason: 'missing_code' });
-    assert.deepEqual(await bindTelegramChat({ db, botId, rawCode: 'ABCDEFGH' }), { ok: false, reason: 'missing_chat' });
+    assert.deepEqual(await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID, db, botId, rawCode: '   ', chat: { id: 1 } }), { ok: false, reason: 'missing_code' });
+    assert.deepEqual(await bindTelegramChat({
+      ownerUserId: BOOTSTRAP_OWNER_ID, db, botId, rawCode: 'ABCDEFGH' }), { ok: false, reason: 'missing_chat' });
   });
 
   test('normalizes telegram chat metadata for binding', () => {

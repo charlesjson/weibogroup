@@ -17,6 +17,7 @@ export type {
   RealtimeEvent,
   ApiAsset as Asset,
   ApiAccount as Account,
+  ManagedApiAccount as ManagedAccount,
   ApiGroup as Group,
   ApiHistoryJob as HistoryJob,
   ApiUserProfile as UserProfile,

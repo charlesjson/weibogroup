@@ -501,7 +501,9 @@ export function registerQueryRoutes(
       ownerUserId: requirePrincipal(request).userId,
     });
     return {
-      accounts: page.accounts.map((account) => ({ ...account, enabled: account.enabled !== 0 })),
+      accounts: page.accounts.map(({ configId: _configId, profileDir: _profileDir, ...account }) => ({
+        ...account, enabled: account.enabled !== 0,
+      })),
       nextCursor: encodeResourceCursor('accounts', 'all', page.nextCursor),
     };
   });
@@ -1024,7 +1026,7 @@ export function registerQueryRoutes(
     schema: {
       operationId: 'getPlatformStats',
       tags: ['analytics'], summary: 'Aggregate platform stats',
-      description: 'Returns global archive totals across every monitored account; this operation accepts no filters.',
+      description: 'Returns archive totals across the authenticated Token owner\'s monitored accounts; this operation accepts no filters.',
       querystring: { type: 'object', additionalProperties: false, properties: {} },
       response: {
         200: {

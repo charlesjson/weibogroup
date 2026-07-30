@@ -394,7 +394,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         properties: { platform: platformQueryProperty },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const platform = request.query.platform ?? 'telegram';
     const ownerUserId = requirePrincipal(request).userId;
     if (platform === 'discord') {
@@ -443,7 +443,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
 
   app.post<{ Body: ChannelBody }>('/api/admin/channels', {
     schema: { body: { type: 'object', additionalProperties: false, properties: channelBodyProperties } },
-  }, async (request) => {
+  }, async (request, reply) => {
     const body = request.body;
     const ownerUserId = requirePrincipal(request).userId;
     const platform = body.platform ?? 'telegram';
@@ -463,6 +463,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         defaultTarget: body.defaultTarget,
         remarks: body.remarks,
       });
+      if (!result) return { ok: false, error: '渠道创建失败' };
       await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'discord', channelConfigId: result.id, action: 'channel.create' });
       return { ok: true, id: result.id };
     }
@@ -481,6 +482,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       defaultTarget: body.defaultTarget,
       remarks: body.remarks,
     });
+    if (!result) return { ok: false, error: '渠道创建失败' };
     await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'telegram', channelConfigId: result.id, action: 'channel.create' });
     return { ok: true, id: result.id };
   });
@@ -490,13 +492,13 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string', enum: ['telegram', 'discord'] }, id: idParam } },
       body: { type: 'object', additionalProperties: false, properties: channelPatchProperties },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const params = request.params;
     const body = request.body;
     const id = Number.parseInt(params.id, 10);
     const ownerUserId = requirePrincipal(request).userId;
     if (params.platform === 'discord') {
-      await context.db.discord.upsertDiscordConfig({
+      const updated = await context.db.discord.upsertDiscordConfig({
         id,
         ownerUserId,
         label: body.label,
@@ -512,12 +514,13 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         defaultTarget: body.defaultTarget,
         remarks: body.remarks,
       });
+      if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Discord 配置不存在' });
       if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id, ownerUserId);
       await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'discord', channelConfigId: id, action: 'channel.update' });
       return { ok: true };
     }
     if (params.platform !== 'telegram') return { ok: false, error: '不支持的平台' };
-    await context.db.telegram.upsertTelegramBot({
+    const updated = await context.db.telegram.upsertTelegramBot({
       id,
       ownerUserId,
       label: body.label,
@@ -532,16 +535,19 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       defaultTarget: body.defaultTarget,
       remarks: body.remarks,
     });
+    if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Telegram 配置不存在' });
     if (body.enabled === false) await context.db.rules.cancelPushJobs('telegram', id, ownerUserId);
     await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'telegram', channelConfigId: id, action: 'channel.update' });
     return { ok: true };
   });
 
-  app.delete('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string' }, id: idParam } } } }, async (request) => {
+  app.delete('/api/admin/channels/:platform/:id', { schema: { params: { type: 'object', required: ['platform', 'id'], properties: { platform: { type: 'string', enum: ['telegram', 'discord'] }, id: idParam } } } }, async (request, reply) => {
     const params = request.params as Record<string, string>;
     const ownerUserId = requirePrincipal(request).userId;
-    if (params.platform === 'telegram') await context.db.telegram.deleteTelegramBot(Number(params.id), ownerUserId);
-    else if (params.platform === 'discord') await context.db.discord.deleteDiscordConfig(Number(params.id), ownerUserId);
+    const deleted = params.platform === 'telegram'
+      ? await context.db.telegram.deleteTelegramBot(Number(params.id), ownerUserId)
+      : await context.db.discord.deleteDiscordConfig(Number(params.id), ownerUserId);
+    if (!deleted) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: '渠道不存在' });
     return { ok: true };
   });
 
@@ -586,7 +592,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         },
       },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const query = request.query;
     return { targets: await context.db.targets.listTargets({
       ownerUserId: requirePrincipal(request).userId,
@@ -633,7 +639,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       params: { type: 'object', required: ['id'], properties: { id: idParam } },
       body: { type: 'object', additionalProperties: false, properties: targetPatchProperties },
     },
-  }, async (request) => {
+  }, async (request, reply) => {
     const body = request.body;
     const patch: TargetPatch = {
       chatId: body.chatId,
@@ -643,16 +649,18 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       source: body.source,
       enabled: body.enabled,
     };
-    await context.db.targets.updateTarget(
+    const updated = await context.db.targets.updateTarget(
       Number.parseInt(request.params.id, 10), patch, requirePrincipal(request).userId,
     );
+    if (!updated) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
     return { ok: true };
   });
 
-  app.delete('/api/admin/targets/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
-    await context.db.targets.deleteTarget(
+  app.delete('/api/admin/targets/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+    const deleted = await context.db.targets.deleteTarget(
       Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
     );
+    if (!deleted) return reply.code(404).send({ code: 'TARGET_NOT_FOUND', error: '推送目标不存在' });
     return { ok: true };
   });
 
@@ -741,16 +749,18 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       displayName: body.displayName,
       userName: body.userName,
     };
-    await context.db.whitelist.updateGrant(
+    const updated = await context.db.whitelist.updateGrant(
       Number.parseInt(request.params.id, 10), patch, requirePrincipal(request).userId,
     );
+    if (!updated) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
     return { ok: true };
   });
 
-  app.delete('/api/admin/whitelist/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
-    await context.db.whitelist.deleteGrant(
+  app.delete('/api/admin/whitelist/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+    const deleted = await context.db.whitelist.deleteGrant(
       Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
     );
+    if (!deleted) return reply.code(404).send({ code: 'GRANT_NOT_FOUND', error: '白名单不存在' });
     return { ok: true };
   });
 
@@ -794,10 +804,11 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     return { ok: true, ...result };
   });
 
-  app.delete('/api/admin/auth-codes/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
-    await context.db.whitelist.revokeAuthCode(
+  app.delete('/api/admin/auth-codes/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+    const revoked = await context.db.whitelist.revokeAuthCode(
       Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
     );
+    if (!revoked) return reply.code(404).send({ code: 'AUTH_CODE_NOT_FOUND', error: '授权码不存在' });
     return { ok: true };
   });
 
@@ -858,13 +869,15 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       requirePrincipal(request).userId,
     ));
     if (!write.ok) return write.response;
+    if (!write.value) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
     return { ok: true };
   });
 
-  app.delete('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request) => {
-    await context.db.rules.deleteRule(
+  app.delete('/api/admin/rules/:id', { schema: { params: { type: 'object', required: ['id'], properties: { id: idParam } } } }, async (request, reply) => {
+    const deleted = await context.db.rules.deleteRule(
       Number((request.params as Record<string, string>).id), requirePrincipal(request).userId,
     );
+    if (!deleted) return reply.code(404).send({ code: 'RULE_NOT_FOUND', error: '监控规则不存在' });
     return { ok: true };
   });
 

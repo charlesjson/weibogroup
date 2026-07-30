@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../../db/index.js';
@@ -16,7 +17,8 @@ describe('viewer Weibo client characterization', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    await db.accounts.upsertAccount({ accountId: 'acc-viewer', profileDir: '/tmp/acc-viewer' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-viewer', profileDir: '/tmp/acc-viewer' });
     await db.accounts.updateAccountCookies('acc-viewer', [
       { name: 'SUB', value: 'cookie', domain: '.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },
       { name: 'SUBP', value: 'cookie2', domain: '.api.weibo.com', expires: Math.floor(Date.now() / 1000) + 3600 },

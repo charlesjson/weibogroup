@@ -1,3 +1,63 @@
+# Registered-user integrity and security hardening
+
+**Date:** 2026-07-31 · **Branch:** `dev`
+
+## Goal
+
+Finish the UI/external-AI authentication split with enforceable database
+ownership, hardened identity entry points and documentation that remains a
+reliable first-read map for later code/API work.
+
+## Plan
+
+1. [x] Remove implicit bootstrap-owner writes and enforce account/message/job
+   and notification channel ownership with PostgreSQL constraints.
+2. [x] Add self-service password change, Session revocation/pruning, security
+   audit, login/registration/改密 throttling and WebSocket Origin checks.
+3. [x] Separate public AI account DTOs from management-only profile/config
+   fields and keep OpenAPI examples consistent with the strict response schema.
+4. [x] Add migration generation/metadata checks and a complete current schema
+   snapshot.
+5. [x] Update `CODE_MAP`, REST audit and changelog; run focused/full tests,
+   typecheck, build and diff validation.
+
+## Guardrails
+
+- `/api/v1/*` remains Token-only and exposes exactly 17 read operations;
+  `/api/ui/*`, `/api/admin/*` and `/ws` remain Browser-Session boundaries.
+- Viewer never receives an AI Token, and AI Token calls never accept a browser
+  Cookie as a credential.
+- Administrator lifecycle authority does not grant ownership of another
+  user's Weibo/notification resources.
+- Preserve unrelated `.dockerignore`, collector logging, reports, backups,
+  scratchpad and verification JSON changes.
+
+## Verification
+
+- [x] Focused auth/REST/OpenAPI/migration tests.
+- [x] `npm run typecheck`.
+- [x] `npm test` — 614 passed after all review fixes.
+- [x] `npm run build`.
+- [x] `npm run test:frontend` — 60 passed.
+- [x] `npm run db:check` / `npm run db:generate`.
+- [x] `git diff --check` and Standards/Spec review.
+
+## Implementation notes
+
+- Nginx remains the only trusted proxy hop. Authentication limits therefore
+  use the actual address appended by Nginx rather than a client-prepended
+  `X-Forwarded-For` value.
+- Public account discovery deliberately omits container paths and worker keys;
+  admin account management uses a separate `ManagedApiAccount` DTO.
+- Migration `0033` has already been exercised from an empty database by every
+  isolated integration schema and is present in the current running database;
+  follow-up schema changes must use a later migration rather than rewriting it.
+- Migration `0034` adds push-job claim tokens. Delivery and channel deletion
+  share a transaction advisory lock so an archived channel cannot be sent
+  through or have a cancelled job resurrected by an in-flight worker.
+
+---
+
 # Enable ordinary-user intranet registration by default
 
 **Date:** 2026-07-30 · **Branch:** `dev`

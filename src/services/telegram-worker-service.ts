@@ -273,7 +273,13 @@ export async function startTelegramWorker(): Promise<void> {
 
     bot.help(async (ctx) => {
       const scope = await scopeFor(ctx);
-      const fallback = { platform: 'telegram', channelConfigId: botRow.id, chatId: String(ctx.chat?.id || ''), userId: String(ctx.from?.id || '') };
+      const fallback: CommandScope = {
+        ownerUserId: botRow.ownerUserId,
+        platform: 'telegram',
+        channelConfigId: botRow.id,
+        chatId: String(ctx.chat?.id || ''),
+        userId: String(ctx.from?.id || ''),
+      };
       await ctx.reply(await cmdHelpCore(scope || fallback));
       await audit(scope, 'cmd./help');
     });

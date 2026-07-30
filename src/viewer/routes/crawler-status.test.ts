@@ -60,6 +60,7 @@ describe('crawler status and health routes', () => {
         registrationEnabled: false,
       });
       await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
         accountId: 'acc-status',
         configId: 'cfg-status',
         label: 'Status account',

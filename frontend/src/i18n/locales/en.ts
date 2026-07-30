@@ -121,11 +121,18 @@ export default {
       deleteAccountMessages: 'Delete account messages',
       confirmDelete: 'Delete all collected messages for “{label}”?',
       tabs: {
-        accounts: 'Accounts', applicationUsers: 'Registered users', users: 'User database', stats: 'Message stats', userstats: 'User activity',
+        accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
         keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs',
         trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens',
       },
       ui: {
+        security: {
+          kicker: 'Identity security', title: 'Account and password', description: 'Signed in as {username}. Changing your password revokes every other login Session while keeping this one active.',
+          currentPassword: 'Current password', newPassword: 'New password (12+ characters)', confirmPassword: 'Confirm new password', changePassword: 'Change password',
+          passwordMismatch: 'The new passwords do not match', passwordChanged: 'Password changed and other login Sessions revoked',
+          auditKicker: 'Security audit', auditTitle: 'Recent identity and access events', time: 'Time', actor: 'Actor', action: 'Action', target: 'Target user', outcome: 'Outcome',
+          auditEmpty: 'No security audit events yet',
+        },
         applicationUsers: {
           kicker: 'Identity & access', title: 'Registered user management', description: 'Create and manage application users who can sign in to Viewer and the admin console. Disabling a user immediately blocks Sessions and AI Tokens.',
           createTitle: 'Create user', username: 'Username', password: 'Initial password (12+ characters)', role: 'Role', status: 'Status',

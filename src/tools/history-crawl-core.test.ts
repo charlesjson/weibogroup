@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
@@ -22,7 +23,8 @@ describe('history crawler account lease', () => {
   });
 
   test('refuses to run when the collector owns the account lease', async () => {
-    await db.accounts.upsertAccount({ accountId: 'uid-1', configId: 'cfg-1', profileDir: '/tmp/uid-1' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-1', configId: 'cfg-1', profileDir: '/tmp/uid-1' });
     assert.equal(await db.accounts.acquireAccountLease('cfg-1', 'collector', 60), true);
 
     await assert.rejects(
@@ -32,7 +34,8 @@ describe('history crawler account lease', () => {
   });
 
   test('releases the acquired lease after the crawler finishes', async () => {
-    await db.accounts.upsertAccount({ accountId: 'uid-2', configId: 'cfg-2', profileDir: '/tmp/uid-2' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'uid-2', configId: 'cfg-2', profileDir: '/tmp/uid-2' });
 
     const lease = await acquireHistoryCrawlerAccountLease(db, { accountId: 'uid-2', leaseKey: 'cfg-2' }, 'full');
     assert.equal(await db.accounts.acquireAccountLease('cfg-2', 'collector', 60), false);

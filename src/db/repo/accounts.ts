@@ -20,7 +20,6 @@ import {
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import type { AccountSessionStatus, StoredAccount } from '../types.js';
-import { ownerOrBootstrap } from '../ownership.js';
 
 export interface AccountListItem {
   accountId: string;
@@ -72,7 +71,7 @@ export class AccountsRepo {
       .insert(accounts)
       .values({
         accountId: account.accountId,
-        ownerUserId: ownerOrBootstrap(account.ownerUserId),
+        ownerUserId: account.ownerUserId,
         configId: account.configId ?? null,
         label: account.label ?? null,
         profileDir: account.profileDir,
@@ -314,12 +313,13 @@ export class AccountsRepo {
    * the management-oriented query for the admin UI.
    */
   async listEnabledAccounts(): Promise<Array<{
-    accountId: string; configId: string | null; label: string | null;
+    accountId: string; ownerUserId: string; configId: string | null; label: string | null;
     screenName: string | null; profileDir: string; enabled: number;
   }>> {
     return this.db
       .select({
         accountId: accounts.accountId,
+        ownerUserId: accounts.ownerUserId,
         configId: accounts.configId,
         label: accounts.label,
         screenName: accounts.screenName,
@@ -562,13 +562,50 @@ export class AccountsRepo {
   async renameAccount(oldId: string, newId: string): Promise<void> {
     if (oldId === newId) return;
     await this.db.transaction(async (tx) => {
-      await tx.update(groups).set({ accountId: newId }).where(eq(groups.accountId, oldId)).execute();
-      await tx.update(messages).set({ accountId: newId }).where(eq(messages.accountId, oldId)).execute();
-      await tx.update(users).set({ accountId: newId }).where(eq(users.accountId, oldId)).execute();
-      await tx.update(messageAssets).set({ accountId: newId }).where(eq(messageAssets.accountId, oldId)).execute();
-      await tx.update(crawlSessions).set({ accountId: newId }).where(eq(crawlSessions.accountId, oldId)).execute();
-      await tx.update(historyJobs).set({ accountId: newId }).where(eq(historyJobs.accountId, oldId)).execute();
-      await tx.update(accounts).set({ accountId: newId }).where(eq(accounts.accountId, oldId)).execute();
+      const [source] = await tx
+        .select({ ownerUserId: accounts.ownerUserId })
+        .from(accounts)
+        .where(eq(accounts.accountId, oldId))
+        .limit(1)
+        .for('update');
+      if (!source) throw new Error(`account ${oldId} does not exist`);
+      const [conflict] = await tx
+        .select({ accountId: accounts.accountId })
+        .from(accounts)
+        .where(eq(accounts.accountId, newId))
+        .limit(1)
+        .for('update');
+      if (conflict) throw new Error(`account ${newId} already exists`);
+
+      // account_id is the root key for the relational account graph. Database
+      // ON UPDATE CASCADE constraints move groups, messages, jobs, members,
+      // alerts, embeddings and onboarding references atomically.
+      await tx.update(accounts).set({ accountId: newId, updatedAt: nowEpochSql })
+        .where(eq(accounts.accountId, oldId)).execute();
+
+      // Monitoring rule account filters are JSON arrays rather than relational
+      // foreign keys. Replace the old ID, preserve order, and deduplicate if a
+      // rule already contained the resolved UID.
+      await tx.update(monitorRules).set({
+        sourceAccounts: sql`coalesce((
+          SELECT jsonb_agg(replaced ORDER BY first_ordinality)
+          FROM (
+            SELECT replaced, min(ordinality) AS first_ordinality
+            FROM (
+              SELECT
+                CASE WHEN item.value = ${oldId} THEN ${newId} ELSE item.value END AS replaced,
+                item.ordinality
+              FROM jsonb_array_elements_text(${monitorRules.sourceAccounts})
+                WITH ORDINALITY AS item(value, ordinality)
+            ) rewritten
+            GROUP BY replaced
+          ) deduplicated
+        ), '[]'::jsonb)`,
+        updatedAt: nowEpochSql,
+      }).where(and(
+        eq(monitorRules.ownerUserId, source.ownerUserId),
+        sql`${monitorRules.sourceAccounts} ? ${oldId}`,
+      )).execute();
     });
   }
 }

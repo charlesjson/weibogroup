@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { appUsers, userSessions } from '../schema.js';
+import { appUsers, securityAuditEvents, userSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import { summarizeError } from '../../utils/error-summary.js';
+import { rootLogger } from '../../logger.js';
 
 export { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 
@@ -33,10 +34,32 @@ export interface ManagedAppUserRecord extends AppUserRecord {
   activeSessionCount: number;
 }
 
+export interface SecurityAuditRecord {
+  id: number;
+  actorUserId: string | null;
+  targetUserId: string | null;
+  actorUsername: string | null;
+  targetUsername: string | null;
+  action: string;
+  outcome: 'success' | 'failure';
+  ipAddress: string | null;
+  userAgent: string | null;
+  detailJson: Record<string, unknown>;
+  createdAt: number;
+}
+
 export class RegistrationDisabledError extends Error {}
 export class UsernameTakenError extends Error {}
 export class ManagedUserNotFoundError extends Error {}
 export class SelfUserManagementError extends Error {}
+export class AdministratorRequiredError extends Error {}
+export class LastAdministratorError extends Error {}
+
+// Serializes administrator mutations that can change who is allowed to manage
+// users. Row locks alone are insufficient when two administrators target each
+// other concurrently because each transaction would otherwise validate a
+// stale actor role before either update commits.
+const ADMIN_MANAGEMENT_LOCK_KEY = 20_260_731;
 
 function isUsernameConflict(error: unknown): boolean {
   return summarizeError(error).code === '23505';
@@ -142,8 +165,12 @@ export class AuthRepo {
     return { ...publicUser(row), passwordHash: row.passwordHash };
   }
 
-  async markLogin(userId: string): Promise<void> {
-    await this.db.update(appUsers).set({ lastLoginAt: nowEpochSql, updatedAt: nowEpochSql }).where(eq(appUsers.id, userId));
+  async findCredentialsById(userId: string): Promise<AuthenticatedUser | undefined> {
+    const [row] = await this.db.select().from(appUsers).where(and(
+      eq(appUsers.id, userId), eq(appUsers.status, 'active'),
+    )).limit(1);
+    if (!row?.passwordHash) return undefined;
+    return { ...publicUser(row), passwordHash: row.passwordHash };
   }
 
   async createSession(input: {
@@ -159,6 +186,37 @@ export class AuthRepo {
       lastSeenAt: nowEpochSql,
       userAgent: input.userAgent ?? null,
       createdAt: nowEpochSql,
+    });
+  }
+
+  async createLoginSession(input: {
+    userId: string;
+    expectedPasswordHash: string;
+    tokenHash: string;
+    expiresAt: number;
+    userAgent?: string;
+  }): Promise<AppUserRecord | undefined> {
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(appUsers)
+        .where(eq(appUsers.id, input.userId))
+        .limit(1)
+        .for('update');
+      if (row?.status !== 'active' || row.passwordHash !== input.expectedPasswordHash) return undefined;
+      await tx.insert(userSessions).values({
+        userId: row.id,
+        tokenHash: input.tokenHash,
+        expiresAt: input.expiresAt,
+        lastSeenAt: nowEpochSql,
+        userAgent: input.userAgent ?? null,
+        createdAt: nowEpochSql,
+      });
+      await tx.update(appUsers).set({
+        lastLoginAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      }).where(eq(appUsers.id, row.id));
+      return publicUser(row);
     });
   }
 
@@ -205,6 +263,122 @@ export class AuthRepo {
       .update(userSessions)
       .set({ revokedAt: nowEpochSql })
       .where(and(eq(userSessions.tokenHash, tokenHash), isNull(userSessions.revokedAt)));
+  }
+
+  async changeOwnPassword(input: {
+    userId: string;
+    expectedPasswordHash: string;
+    newPasswordHash: string;
+    currentSessionTokenHash: string;
+  }): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [updated] = await tx.update(appUsers).set({
+        passwordHash: input.newPasswordHash,
+        updatedAt: nowEpochSql,
+      }).where(and(
+        eq(appUsers.id, input.userId),
+        eq(appUsers.status, 'active'),
+        eq(appUsers.passwordHash, input.expectedPasswordHash),
+      )).returning({ id: appUsers.id });
+      if (!updated) return false;
+      await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(
+        eq(userSessions.userId, input.userId),
+        ne(userSessions.tokenHash, input.currentSessionTokenHash),
+        isNull(userSessions.revokedAt),
+      ));
+      return true;
+    });
+  }
+
+  async pruneSessions(cutoffEpoch: number): Promise<number> {
+    const result = await this.db.delete(userSessions).where(or(
+      lt(userSessions.expiresAt, cutoffEpoch),
+      and(isNotNull(userSessions.revokedAt), lt(userSessions.revokedAt, cutoffEpoch)),
+    ));
+    return Number(result.rowCount ?? 0);
+  }
+
+  async recordSecurityEvent(input: {
+    actorUserId?: string;
+    targetUserId?: string;
+    action: string;
+    outcome?: 'success' | 'failure';
+    ipAddress?: string;
+    userAgent?: string;
+    detailJson?: Record<string, unknown>;
+  }): Promise<void> {
+    try {
+      await this.db.insert(securityAuditEvents).values({
+        actorUserId: input.actorUserId ?? null,
+        targetUserId: input.targetUserId ?? null,
+        action: input.action,
+        outcome: input.outcome ?? 'success',
+        ipAddress: input.ipAddress ?? null,
+        userAgent: input.userAgent ?? null,
+        detailJson: input.detailJson ?? {},
+        createdAt: nowEpochSql,
+      });
+    } catch (error) {
+      // Authentication and user-management state changes must not be reported
+      // as failed merely because their append-only audit side effect failed.
+      rootLogger.warn({
+        err: summarizeError(error),
+        action: input.action,
+      }, 'security audit event write failed');
+    }
+  }
+
+  async listSecurityEvents(limit = 200): Promise<SecurityAuditRecord[]> {
+    const result = await this.db.execute(sql<{
+      id: number;
+      actorUserId: string | null;
+      targetUserId: string | null;
+      actorUsername: string | null;
+      targetUsername: string | null;
+      action: string;
+      outcome: 'success' | 'failure';
+      ipAddress: string | null;
+      userAgent: string | null;
+      detailJson: Record<string, unknown>;
+      createdAt: number;
+    }>`
+      SELECT
+        e.id,
+        e.actor_user_id AS "actorUserId",
+        e.target_user_id AS "targetUserId",
+        actor.username AS "actorUsername",
+        target.username AS "targetUsername",
+        e.action,
+        e.outcome,
+        e.ip_address AS "ipAddress",
+        e.user_agent AS "userAgent",
+        e.detail_json AS "detailJson",
+        e.created_at AS "createdAt"
+      FROM security_audit_events e
+      LEFT JOIN app_users actor ON actor.id = e.actor_user_id
+      LEFT JOIN app_users target ON target.id = e.target_user_id
+      ORDER BY e.created_at DESC, e.id DESC
+      LIMIT ${Math.max(1, Math.min(Math.floor(limit), 500))}
+    `);
+    const rows = result.rows as unknown as Array<{
+      id: number;
+      actorUserId: string | null;
+      targetUserId: string | null;
+      actorUsername: string | null;
+      targetUsername: string | null;
+      action: string;
+      outcome: 'success' | 'failure';
+      ipAddress: string | null;
+      userAgent: string | null;
+      detailJson: Record<string, unknown> | null;
+      createdAt: number;
+    }>;
+    return rows.map((row) => ({
+      ...row,
+      id: Number(row.id),
+      createdAt: Number(row.createdAt),
+      detailJson: row.detailJson ?? {},
+    }));
   }
 
   async listManagedUsers(nowEpoch: number): Promise<ManagedAppUserRecord[]> {
@@ -255,25 +429,34 @@ export class AuthRepo {
   }
 
   async createManagedUser(input: {
+    actorUserId: string;
     username: string;
     passwordHash: string;
     role: AppUserRole;
   }): Promise<AppUserRecord> {
     try {
-      const [row] = await this.db
-        .insert(appUsers)
-        .values({
-          id: randomUUID(),
-          username: input.username,
-          passwordHash: input.passwordHash,
-          role: input.role,
-          status: 'active',
-          createdAt: nowEpochSql,
-          updatedAt: nowEpochSql,
-        })
-        .returning();
-      if (!row) throw new Error('Managed user insert returned no row');
-      return publicUser(row);
+      return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
+        const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
+          .from(appUsers).where(eq(appUsers.id, input.actorUserId)).limit(1).for('update');
+        if (actor?.role !== 'admin' || actor.status !== 'active') {
+          throw new AdministratorRequiredError('Active administrator role is required');
+        }
+        const [row] = await tx
+          .insert(appUsers)
+          .values({
+            id: randomUUID(),
+            username: input.username,
+            passwordHash: input.passwordHash,
+            role: input.role,
+            status: 'active',
+            createdAt: nowEpochSql,
+            updatedAt: nowEpochSql,
+          })
+          .returning();
+        if (!row) throw new Error('Managed user insert returned no row');
+        return publicUser(row);
+      });
     } catch (error) {
       if (isUsernameConflict(error)) throw new UsernameTakenError('Username is already registered');
       throw error;
@@ -290,8 +473,28 @@ export class AuthRepo {
     }
     try {
       return await this.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
+        const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
+          .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+        if (actor?.role !== 'admin' || actor.status !== 'active') {
+          throw new AdministratorRequiredError('Active administrator role is required');
+        }
         const [existing] = await tx.select().from(appUsers).where(eq(appUsers.id, userId)).limit(1).for('update');
         if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
+        const removesActiveAdministrator = existing.role === 'admin' && existing.status === 'active'
+          && (patch.role === 'user' || patch.status === 'disabled');
+        if (removesActiveAdministrator) {
+          const [remaining] = await tx.select({ count: sql<number>`count(*)::int` })
+            .from(appUsers)
+            .where(and(
+              eq(appUsers.role, 'admin'),
+              eq(appUsers.status, 'active'),
+              ne(appUsers.id, userId),
+            ));
+          if (Number(remaining?.count ?? 0) === 0) {
+            throw new LastAdministratorError('At least one active administrator must remain');
+          }
+        }
         const [updated] = await tx
           .update(appUsers)
           .set({
@@ -321,6 +524,12 @@ export class AuthRepo {
       throw new SelfUserManagementError('Administrators cannot reset their own password through user management');
     }
     await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
+      const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
+        .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+      if (actor?.role !== 'admin' || actor.status !== 'active') {
+        throw new AdministratorRequiredError('Active administrator role is required');
+      }
       const [updated] = await tx
         .update(appUsers)
         .set({ passwordHash, updatedAt: nowEpochSql })
@@ -338,6 +547,12 @@ export class AuthRepo {
       throw new SelfUserManagementError('Administrators cannot revoke their own sessions through user management');
     }
     await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${ADMIN_MANAGEMENT_LOCK_KEY})`);
+      const [actor] = await tx.select({ role: appUsers.role, status: appUsers.status })
+        .from(appUsers).where(eq(appUsers.id, actorUserId)).limit(1).for('update');
+      if (actor?.role !== 'admin' || actor.status !== 'active') {
+        throw new AdministratorRequiredError('Active administrator role is required');
+      }
       const [existing] = await tx.select({ id: appUsers.id }).from(appUsers).where(eq(appUsers.id, userId)).limit(1);
       if (!existing) throw new ManagedUserNotFoundError('Managed user not found');
       await tx.update(userSessions).set({ revokedAt: nowEpochSql }).where(and(

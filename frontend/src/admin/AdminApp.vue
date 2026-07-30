@@ -13,6 +13,7 @@ import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
 import ApplicationUserManager from './ApplicationUserManager.vue';
+import AccountSecurity from './AccountSecurity.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
@@ -20,21 +21,22 @@ import { fetchJson } from '../utils/api';
 import {
   archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
 } from '../api/accounts';
-import type { Account, Group, AdminStats } from '../types';
+import type { Account, Group, AdminStats, ManagedAccount } from '../types';
 import type { AuthUser } from '../api/auth';
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
-const accounts = ref<Account[]>([]);
+const accounts = ref<ManagedAccount[]>([]);
 const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'applicationUsers' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
+type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
   applicationUsers: '/admin/application-users',
+  security: '/admin/security',
   users: '/admin/users',
   stats: '/admin/stats',
   userstats: '/admin/userstats',
@@ -52,6 +54,7 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   ...(props.currentUser.role === 'admin'
     ? [{ id: 'applicationUsers' as const, label: t('admin.tabs.applicationUsers') }]
     : []),
+  { id: 'security', label: t('admin.tabs.security') },
   { id: 'users', label: t('admin.tabs.users') },
   { id: 'stats', label: t('admin.tabs.stats') },
   { id: 'userstats', label: t('admin.tabs.userstats') },
@@ -177,7 +180,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
   } catch (error) {
-    if (activeTab.value === 'apiTokens') return;
+    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security') return;
     errorMsg.value = error instanceof Error ? error.message : String(error);
   }
 }
@@ -307,14 +310,16 @@ onMounted(async () => {
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers') await loadAdminDataForActiveTab();
+  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security') {
+    await loadAdminDataForActiveTab();
+  }
 });
 onUnmounted(() => {
   window.removeEventListener('popstate', syncTabFromLocation);
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
-  if (tab === 'apiTokens' || tab === 'applicationUsers') {
+  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security') {
     errorMsg.value = '';
     return;
   }
@@ -507,6 +512,8 @@ watch(activeTab, (tab) => {
           v-else-if="activeTab === 'applicationUsers' && currentUser.role === 'admin'"
           :current-user="currentUser"
         />
+
+        <AccountSecurity v-else-if="activeTab === 'security'" :current-user="currentUser" />
 
         <div v-else-if="activeTab === 'users'" class="users-panel">
           <UsersView :accounts="activeAccounts" />

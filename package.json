@@ -21,14 +21,15 @@
     "scrape:once": "tsx src/app/collector.ts --once",
     "scrape:latest": "tsx src/app/collector.ts --once",
     "build": "vite build",
-    "db:generate": "drizzle-kit generate",
+    "db:generate": "node scripts/db-generate.mjs",
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/app/viewer.ts\" \"vite\"",
     "telegram-worker": "tsx src/app/telegram-worker.ts",
     "test": "env -u NODE -u npm_node_execpath node --import tsx --test --test-concurrency=1 --test-reporter=spec \"src/**/*.test.ts\"",
     "test:frontend": "playwright test",
     "typecheck": "tsc --noEmit && tsc -p frontend/tsconfig.json --noEmit && tsc -p frontend/e2e/tsconfig.json --noEmit",
     "viewer": "tsx src/app/viewer.ts",
-    "web": "tsx src/app/viewer.ts"
+    "web": "tsx src/app/viewer.ts",
+    "db:check": "node scripts/check-migrations.mjs"
   },
   "keywords": [],
   "author": "",

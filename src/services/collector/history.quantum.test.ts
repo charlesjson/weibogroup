@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
@@ -18,6 +19,7 @@ import { createPublisherStub, rawWeiboMessage, ScriptedWeiboGateway } from '../.
 
 const log = pino({ level: 'silent' });
 const account: RuntimeAccount = {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
   id: 'acc-history',
   configId: 'cfg-history',
   label: 'History Account',
@@ -36,6 +38,7 @@ describe('runHistoryJobQuantum characterization', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: account.id,
       configId: account.configId,
       profileDir: account.profileDir,
@@ -864,6 +867,7 @@ describe('sweepDurationExpiredJobs', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: account.id,
       configId: account.configId,
       profileDir: account.profileDir,
@@ -953,6 +957,7 @@ describe('catch-up requeue scheduling', () => {
   beforeEach(async () => {
     db = await createTestDatabase();
     await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       accountId: account.id,
       configId: account.configId,
       profileDir: account.profileDir,

@@ -15,6 +15,7 @@ import { createRealtimeBroadcaster } from '../viewer/ws/realtime.js';
 import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
+import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -22,7 +23,10 @@ export async function startViewer(): Promise<void> {
 
   const app = Fastify({
     logger: false,
-    trustProxy: true,
+    // The supported deployment has exactly one reverse proxy (Nginx). Trusting
+    // an arbitrary forwarded chain would let a client spoof request.ip and
+    // bypass the authentication rate limiter by prepending X-Forwarded-For.
+    trustProxy: 1,
     // Unknown fields must fail validation rather than being silently removed;
     // silent query typos are especially dangerous when an AI builds filters.
     ajv: { customOptions: { removeAdditional: false } },
@@ -30,6 +34,7 @@ export async function startViewer(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
   semanticSearch.start();
+  const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
 
   rootLogger.info({
     redisUrl: config.redisUrl ? connectionLogTarget(config.redisUrl) : '(db polling fallback)',
@@ -40,6 +45,14 @@ export async function startViewer(): Promise<void> {
   // Evict stale entries on startup, then daily
   assetCache.evictExpired();
   const evictInterval = setInterval(() => assetCache.evictExpired(), 24 * 60 * 60 * 1000);
+  const pruneSessions = (): void => {
+    const cutoff = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60;
+    void db.auth.pruneSessions(cutoff).catch((error: unknown) => {
+      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'session pruning failed');
+    });
+  };
+  pruneSessions();
+  const sessionPruneInterval = setInterval(pruneSessions, 24 * 60 * 60 * 1000);
 
   const context: ViewerContext = {
     app,
@@ -47,6 +60,7 @@ export async function startViewer(): Promise<void> {
     db,
     assetCache,
     semanticSearch,
+    authRateLimiter,
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
   };
@@ -90,10 +104,12 @@ export async function startViewer(): Promise<void> {
   app.addHook('onClose', async () => {
     rootLogger.info('viewer shutting down');
     clearInterval(evictInterval);
+    clearInterval(sessionPruneInterval);
     if (realtimeInterval) clearInterval(realtimeInterval);
     for (const ws of context.websocketClients) ws.close();
     await subscriber.close().catch(() => undefined);
     await semanticSearch.close();
+    await authRateLimiter.close();
     await assetCache.close();
     await context.db.close();
   });

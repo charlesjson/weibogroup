@@ -1,7 +1,8 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../db/index.js';
-import { createTestDatabase } from '../db/testing.js';
+import { createTestDatabase, createTestNotificationChannel } from '../db/testing.js';
 import {
   createPushJobPump,
   deliverPushJob,
@@ -51,19 +52,22 @@ describe('alert delivery module', () => {
   let seq = 0;
 
   before(async () => {
-    db = await createTestDatabase();
+    db = await createTestDatabase({ poolMax: 2 });
   });
 
   after(async () => {
     await db.close();
   });
 
-  // Each fixture uses a unique platform string so claimPushJobs (which filters
-  // by platform) fully isolates tests from each other's jobs.
-  async function makeJob(platform: string, alertJson: string = GOOD_ALERT): Promise<PushJobRow> {
+  // Each fixture uses a real channel. The database now rejects notification
+  // resources that do not belong to a registered Telegram/Discord channel.
+  async function makeJob(scenario: string, alertJson: string = GOOD_ALERT): Promise<PushJobRow> {
+    const platform = 'telegram';
+    const channelConfigId = await createTestNotificationChannel(db, platform, scenario);
     seq += 1;
-    const suffix = `${platform}-${seq}`;
-    await db.accounts.upsertAccount({ accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
+    const suffix = `${scenario}-${seq}`;
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: `acc-${suffix}`, profileDir: `/tmp/acc-${suffix}` });
     await db.groups.upsertGroup(`acc-${suffix}`, `grp-${suffix}`, `Group ${suffix}`);
     await db.messages.upsertMessage({
       accountId: `acc-${suffix}`,
@@ -85,34 +89,39 @@ describe('alert delivery module', () => {
     const [event] = await db.alerts.claimPendingAlertEvents(1);
     assert.ok(event);
     const target = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       platform,
-      channelConfigId: 1,
+      channelConfigId,
       chatId: `-${seq}`,
       displayName: `Target ${suffix}`,
     });
     const rule = await db.rules.createRule({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       platform,
-      channelConfigId: 1,
+      channelConfigId,
       targetId: target.id,
       keywords: ['apple'],
       matchType: 'contains',
     });
     await db.rules.insertPushJobs([{
+      ownerUserId: BOOTSTRAP_OWNER_ID,
       alertEventId: event.id,
       platform,
-      channelConfigId: 1,
+      channelConfigId,
       ruleId: rule.id,
       targetChat: `-${seq}`,
       ruleHitIds: [],
       alertJson,
     }]);
-    const [job] = await db.rules.claimPushJobs(platform, 1);
+    const jobs = await db.rules.claimPushJobs(platform, 100);
+    const job = jobs.find((row) => row.channelConfigId === channelConfigId);
+
     assert.ok(job);
     return job;
   }
 
-  async function jobStatus(platform: string, status: string): Promise<Array<{ attempts: number; lastError: string | null }>> {
-    const rows = await db.rules.listRecentPushJobs({ platform, channelConfigId: 1, status });
+  async function jobStatus(job: PushJobRow, status: string): Promise<Array<{ attempts: number; lastError: string | null }>> {
+    const rows = await db.rules.listRecentPushJobs({ platform: job.platform, channelConfigId: job.channelConfigId, status });
     return rows.map((row) => ({ attempts: Number(row.attempts ?? 0), lastError: (row.lastError ?? null) as string | null }));
   }
 
@@ -121,7 +130,7 @@ describe('alert delivery module', () => {
     const seen: Array<{ chat: string; content: string }> = [];
     let onSentJobs = 0;
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-ok',
+      platform: 'telegram',
       async send(j, alert) {
         seen.push({ chat: j.targetChat, content: alert.content });
         return { ok: true };
@@ -133,19 +142,19 @@ describe('alert delivery module', () => {
     await deliverPushJob(db, adapter, job);
     assert.deepEqual(seen, [{ chat: job.targetChat, content: 'apple pie' }]);
     assert.equal(onSentJobs, 1);
-    assert.equal((await jobStatus('dlv-ok', 'sent')).length, 1);
+    assert.equal((await jobStatus(job, 'sent')).length, 1);
   });
 
   test('retryable failure marks the job failed with attempts incremented', async () => {
     const job = await makeJob('dlv-retry');
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-retry',
+      platform: 'telegram',
       async send() {
         return { ok: false, errorCode: 500, description: 'server hiccup' };
       },
     };
     await deliverPushJob(db, adapter, job);
-    const failed = await jobStatus('dlv-retry', 'failed');
+    const failed = await jobStatus(job, 'failed');
     assert.equal(failed.length, 1);
     assert.equal(failed[0].attempts, 1);
     assert.match(failed[0].lastError ?? '', /server hiccup/);
@@ -154,25 +163,25 @@ describe('alert delivery module', () => {
   test('permanent error code dead-letters via the shared state machine', async () => {
     const job = await makeJob('dlv-403');
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-403',
+      platform: 'telegram',
       async send() {
         return { ok: false, errorCode: 403, description: 'forbidden' };
       },
     };
     await deliverPushJob(db, adapter, job);
-    assert.equal((await jobStatus('dlv-403', 'dead')).length, 1);
+    assert.equal((await jobStatus(job, 'dead')).length, 1);
   });
 
   test('adapter can force permanent dead-letter without an error code', async () => {
     const job = await makeJob('dlv-gone');
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-gone',
+      platform: 'telegram',
       async send() {
         return { ok: false, permanent: true, description: 'bot not found or disabled' };
       },
     };
     await deliverPushJob(db, adapter, job);
-    const dead = await jobStatus('dlv-gone', 'dead');
+    const dead = await jobStatus(job, 'dead');
     assert.equal(dead.length, 1);
     assert.match(dead[0].lastError ?? '', /bot not found/);
   });
@@ -180,13 +189,13 @@ describe('alert delivery module', () => {
   test('adapter throw is a retryable failure', async () => {
     const job = await makeJob('dlv-throw');
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-throw',
+      platform: 'telegram',
       async send() {
         throw new Error('socket reset');
       },
     };
     await deliverPushJob(db, adapter, job);
-    const failed = await jobStatus('dlv-throw', 'failed');
+    const failed = await jobStatus(job, 'failed');
     assert.equal(failed.length, 1);
     assert.match(failed[0].lastError ?? '', /socket reset/);
   });
@@ -195,7 +204,7 @@ describe('alert delivery module', () => {
     const job = await makeJob('dlv-badjson', '{broken');
     let sends = 0;
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-badjson',
+      platform: 'telegram',
       async send() {
         sends += 1;
         return { ok: true };
@@ -203,15 +212,60 @@ describe('alert delivery module', () => {
     };
     await deliverPushJob(db, adapter, job);
     assert.equal(sends, 0);
-    const dead = await jobStatus('dlv-badjson', 'dead');
+    const dead = await jobStatus(job, 'dead');
     assert.equal(dead.length, 1);
     assert.match(dead[0].lastError ?? '', /malformed alert payload/);
+  });
+
+  test('an archived channel fences a claimed job before any external send', async () => {
+    const job = await makeJob('dlv-archived-before-send');
+    let sends = 0;
+    assert.equal(await db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID), true);
+    await deliverPushJob(db, {
+      platform: 'telegram',
+      async send() {
+        sends += 1;
+        return { ok: true };
+      },
+    }, job);
+    assert.equal(sends, 0);
+    assert.equal((await jobStatus(job, 'cancelled')).length, 1);
+    assert.equal(await db.rules.markPushJobSent(job.id, job.claimToken!), false);
+    assert.equal((await jobStatus(job, 'sent')).length, 0);
+  });
+
+  test('channel deletion waits for an already-started send and preserves its sent history', async () => {
+    const job = await makeJob('dlv-delete-race');
+    let startSend!: () => void;
+    const sendStarted = new Promise<void>((resolve) => { startSend = resolve; });
+    let releaseSend!: () => void;
+    const sendReleased = new Promise<void>((resolve) => { releaseSend = resolve; });
+    const delivery = deliverPushJob(db, {
+      platform: 'telegram',
+      async send() {
+        startSend();
+        await sendReleased;
+        return { ok: true };
+      },
+    }, job);
+    await sendStarted;
+
+    let deletionSettled = false;
+    const deletion = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID)
+      .finally(() => { deletionSettled = true; });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(deletionSettled, false, 'deletion should wait for the delivery channel lock');
+    releaseSend();
+    await delivery;
+    assert.equal(await deletion, true);
+    assert.equal((await jobStatus(job, 'sent')).length, 1);
+    assert.equal((await jobStatus(job, 'cancelled')).length, 0);
   });
 
   test('onSent failure is swallowed and the job stays sent', async () => {
     const job = await makeJob('dlv-hook');
     const adapter: AlertDeliveryAdapter = {
-      platform: 'dlv-hook',
+      platform: 'telegram',
       async send() {
         return { ok: true };
       },
@@ -220,23 +274,20 @@ describe('alert delivery module', () => {
       },
     };
     await deliverPushJob(db, adapter, job);
-    assert.equal((await jobStatus('dlv-hook', 'sent')).length, 1);
+    assert.equal((await jobStatus(job, 'sent')).length, 1);
   });
 
   test('pump drains a batch and reports isRunning correctly', async () => {
-    await makeJob('dlv-pump');
-    await makeJob('dlv-pump');
-    // makeJob claims each inserted job to return the row; release them back to
-    // the queue so the pump's own claim can pick them up.
-    for (const row of await db.rules.listRecentPushJobs({ platform: 'dlv-pump', channelConfigId: 1, status: 'sending' })) {
-      await db.rules.markPushJobFailed(Number(row.id), 'requeue for pump', -1);
-    }
+    const firstJob = await makeJob('dlv-pump');
+    const secondJob = await makeJob('dlv-pump');
+    await db.rules.markPushJobFailed(firstJob.id, firstJob.claimToken!, 'requeue for pump', -1);
+    await db.rules.markPushJobFailed(secondJob.id, secondJob.claimToken!, 'requeue for pump', -1);
     let refreshes = 0;
     let sends = 0;
     const pump = createPushJobPump({
       db,
       adapter: {
-        platform: 'dlv-pump',
+        platform: 'telegram',
         async send() {
           sends += 1;
           return { ok: true };
@@ -251,19 +302,18 @@ describe('alert delivery module', () => {
     assert.equal(pump.isRunning(), false);
     assert.equal(refreshes, 1);
     assert.equal(sends, 2);
-    assert.equal((await jobStatus('dlv-pump', 'sent')).length, 2);
+    assert.equal((await jobStatus(firstJob, 'sent')).length, 1);
+    assert.equal((await jobStatus(secondJob, 'sent')).length, 1);
   });
 
   test('pump respects shutdown unless the run is final', async () => {
-    await makeJob('dlv-shut');
-    for (const row of await db.rules.listRecentPushJobs({ platform: 'dlv-shut', channelConfigId: 1, status: 'sending' })) {
-      await db.rules.markPushJobFailed(Number(row.id), 'requeue for pump', -1);
-    }
+    const job = await makeJob('dlv-shut');
+    await db.rules.markPushJobFailed(job.id, job.claimToken!, 'requeue for pump', -1);
     let sends = 0;
     const pump = createPushJobPump({
       db,
       adapter: {
-        platform: 'dlv-shut',
+        platform: 'telegram',
         async send() {
           sends += 1;
           return { ok: true };
@@ -275,6 +325,6 @@ describe('alert delivery module', () => {
     assert.equal(sends, 0);
     await pump.run(true);
     assert.equal(sends, 1);
-    assert.equal((await jobStatus('dlv-shut', 'sent')).length, 1);
+    assert.equal((await jobStatus(job, 'sent')).length, 1);
   });
 });

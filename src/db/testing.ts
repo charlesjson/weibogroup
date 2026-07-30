@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { ChatDatabase } from './index.js';
+import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 
 function resolveTestDatabaseUrl(): string {
   return process.env.WEIBO_CHAT_TEST_DATABASE_URL
@@ -27,9 +28,10 @@ async function getCurrentSchema(pool: Pool): Promise<string> {
   return result.rows[0]?.current_schema || 'public';
 }
 
-export async function createTestDatabase(): Promise<ChatDatabase> {
+export async function createTestDatabase(options: { poolMax?: number } = {}): Promise<ChatDatabase> {
   const connectionString = resolveTestDatabaseUrl();
   const schema = createSchemaName();
+  const poolMax = Math.max(1, Math.floor(options.poolMax ?? 1));
   const adminPool = new Pool({ connectionString, max: 1 });
   adminPool.on('error', () => { /* short-lived pool — errors are benign */ });
 
@@ -40,7 +42,7 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
   }
 
   const scopedUrl = withSearchPath(connectionString, schema);
-  const pool = new Pool({ connectionString: scopedUrl, min: 1, max: 1 });
+  const pool = new Pool({ connectionString: scopedUrl, min: 1, max: poolMax });
 
   try {
     await pool.query(`set search_path to "${schema}", public`);
@@ -77,4 +79,24 @@ export async function createTestDatabase(): Promise<ChatDatabase> {
     }
     throw error;
   }
+}
+
+export async function createTestNotificationChannel(
+  db: ChatDatabase,
+  platform: 'telegram' | 'discord',
+  suffix: string,
+  ownerUserId = BOOTSTRAP_OWNER_ID,
+): Promise<number> {
+  if (platform === 'telegram') {
+    return (await db.telegram.upsertTelegramBot({
+      ownerUserId,
+      label: `Telegram ${suffix}`,
+      botToken: `telegram-${suffix}-${randomUUID()}`,
+    })).id;
+  }
+  return (await db.discord.upsertDiscordConfig({
+    ownerUserId,
+    label: `Discord ${suffix}`,
+    botToken: `discord-${suffix}-${randomUUID()}`,
+  })).id;
 }

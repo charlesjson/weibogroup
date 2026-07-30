@@ -120,7 +120,8 @@ describe('viewer API + OpenAPI', () => {
     const accountId = `api-acc-${suffix}`;
     const groupId = `api-grp-${suffix}`;
     const messageId = `api-msg-${suffix}`;
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, `Group ${suffix}`);
     await db.messages.upsertMessage({
       accountId,
@@ -145,7 +146,8 @@ describe('viewer API + OpenAPI', () => {
   }
 
   async function createUnleasedRunningBackfill(accountId: string, workerKey: string, groupId: string) {
-    await db.accounts.upsertAccount({ accountId, configId: workerKey, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, configId: workerKey, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Paused Job Group');
     const job = await db.groups.enqueueBackfillJob(accountId, groupId);
     const owner = `${workerKey}-owner`;
@@ -244,6 +246,12 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(operations.every((operation) => (
       operation.responses?.['200']?.content?.['application/json']?.example !== undefined
     )), 'all AI success responses include an envelope example');
+    const accountExample = spec.paths['/api/v1/accounts']?.get
+      ?.responses?.['200']?.content?.['application/json']?.example as {
+        accounts?: Array<Record<string, unknown>>;
+      } | undefined;
+    assert.equal('profileDir' in (accountExample?.accounts?.[0] ?? {}), false);
+    assert.equal('configId' in (accountExample?.accounts?.[0] ?? {}), false);
     for (const [status, code] of [
       ['400', 'INVALID_REQUEST'],
       ['401', 'INVALID_API_TOKEN'],
@@ -298,8 +306,20 @@ describe('viewer API + OpenAPI', () => {
   test('GET /api/v1/accounts returns an array envelope', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/accounts' });
     assert.equal(res.statusCode, 200);
-    assert.ok(Array.isArray(res.json().accounts));
-    assert.ok('nextCursor' in res.json());
+    const body = res.json();
+    assert.ok(Array.isArray(body.accounts));
+    assert.ok('nextCursor' in body);
+    for (const account of body.accounts) {
+      assert.equal('profileDir' in account, false);
+      assert.equal('configId' in account, false);
+    }
+
+    const ui = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
+    assert.equal(ui.statusCode, 200);
+    for (const account of ui.json().accounts) {
+      assert.equal('profileDir' in account, false);
+      assert.equal('configId' in account, false);
+    }
   });
 
   test('unexpected API failures return a stable error without leaking internals', async () => {
@@ -519,8 +539,10 @@ describe('viewer API + OpenAPI', () => {
 
   test('account and group listings use opaque keyset cursors without duplicates', async () => {
     const accountId = 'api-page-account';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
-    await db.accounts.upsertAccount({ accountId: 'api-page-account-2', profileDir: '/tmp/api-page-account-2' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'api-page-account-2', profileDir: '/tmp/api-page-account-2' });
     for (const [groupId, name] of [['page-a', 'Page A'], ['page-b', 'Page B'], ['page-c', 'Page C']] as const) {
       await db.groups.upsertGroup(accountId, groupId, name);
     }
@@ -549,7 +571,8 @@ describe('viewer API + OpenAPI', () => {
   test('message search returns relevance, snippet and structured highlights with a stable cursor', async () => {
     const accountId = 'api-ranked-search-account';
     const groupId = 'api-ranked-search-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Ranked Search Group');
     for (const [messageId, content] of [
       ['rank-1', 'prefix incident report suffix'],
@@ -602,7 +625,8 @@ describe('viewer API + OpenAPI', () => {
   test('semantic message search finds conceptual matches and reports component scores', async () => {
     const accountId = 'api-semantic-account';
     const groupId = 'api-semantic-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Semantic API Group');
     await db.messages.upsertMessage({
       accountId, groupId, messageId: 'semantic-1', messageTime: 100,
@@ -691,7 +715,8 @@ describe('viewer API + OpenAPI', () => {
     const groupId = 'api-batch-group';
     const messageId = 'api-batch-message';
     const uid = 'api-batch-user';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Batch Group');
     await db.messages.upsertMessage({
       accountId, groupId, messageId, messageTime: 100, senderUid: uid, content: 'batch content', rawJson: { private: false },
@@ -740,7 +765,8 @@ describe('viewer API + OpenAPI', () => {
     for (const suffix of ['a', 'b']) {
       const accountId = `api-cursor-account-${suffix}`;
       const groupId = `api-cursor-group-${suffix}`;
-      await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+      await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
       await db.groups.upsertGroup(accountId, groupId, `Cursor Group ${suffix}`);
       await db.messages.upsertMessage({
         accountId,
@@ -772,7 +798,8 @@ describe('viewer API + OpenAPI', () => {
   test('message cursor remains unique when numeric IDs differ only by leading zeroes', async () => {
     const accountId = 'api-leading-zero-account';
     const groupId = 'api-leading-zero-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Leading zero group');
     for (const messageId of ['1', '01']) {
       await db.messages.upsertMessage({
@@ -795,7 +822,8 @@ describe('viewer API + OpenAPI', () => {
   test('message cursor rejects changed filters instead of silently returning the wrong page', async () => {
     const accountId = 'api-cursor-filter-account';
     const groupId = 'api-cursor-filter-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Cursor filter group');
     for (const messageId of ['1', '2']) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime: 1234, rawJson: {} });
@@ -815,7 +843,8 @@ describe('viewer API + OpenAPI', () => {
   test('message cursor rejects non-integer and out-of-range database timestamps', async () => {
     const accountId = 'api-cursor-time-account';
     const groupId = 'api-cursor-time-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Cursor time group');
     for (const [messageId, messageTime] of [['1', 100], ['2', 200]] as const) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, rawJson: {} });
@@ -844,7 +873,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('PATCH /api/admin/accounts/:accountId/groups/order persists group order', async () => {
-    await db.accounts.upsertAccount({ accountId: 'api-acc-order', profileDir: '/tmp/api-acc-order' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'api-acc-order', profileDir: '/tmp/api-acc-order' });
     await db.groups.upsertGroup('api-acc-order', 'g-beta', 'Beta');
     await db.groups.upsertGroup('api-acc-order', 'g-alpha', 'Alpha');
     await db.groups.upsertGroup('api-acc-order', 'g-gamma', 'Gamma');
@@ -864,7 +894,8 @@ describe('viewer API + OpenAPI', () => {
 
   test('admin account lifecycle supports archive, restore and permanent deletion', async () => {
     const accountId = 'api-managed-account';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, 'api-managed-group', 'Managed Group');
     await db.messages.upsertMessage({
       accountId, groupId: 'api-managed-group', messageId: 'api-managed-message', content: 'managed', rawJson: {},
@@ -923,10 +954,34 @@ describe('viewer API + OpenAPI', () => {
     assert.equal((await db.accounts.getAccount(accountId))?.profileDir, profileDir);
   });
 
+  test('manual account creation enforces direct-child profile paths and resolves concurrent conflicts in the database', async () => {
+    const nested = await app.inject({
+      method: 'POST', url: '/api/admin/accounts',
+      payload: { accountId: 'api-profile-nested', profileDir: '/tmp/nested/profile' },
+    });
+    assert.equal(nested.statusCode, 409);
+    assert.equal(nested.json().code, 'PROFILE_PATH_OUTSIDE_ROOT');
+
+    const profileDir = `/tmp/api-profile-race-${Date.now()}`;
+    const responses = await Promise.all([
+      app.inject({
+        method: 'POST', url: '/api/admin/accounts',
+        payload: { accountId: 'api-profile-race-a', profileDir },
+      }),
+      app.inject({
+        method: 'POST', url: '/api/admin/accounts',
+        payload: { accountId: 'api-profile-race-b', profileDir },
+      }),
+    ]);
+    assert.deepEqual(responses.map((response) => response.statusCode).sort(), [200, 409]);
+    assert.equal(responses.find((response) => response.statusCode === 409)?.json().code, 'PROFILE_PATH_CONFLICT');
+  });
+
   test('admin message trash lists, restores and purges deleted messages', async () => {
     const accountId = 'api-trash-account';
     const groupId = 'api-trash-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Trash Group');
     for (const messageId of ['api-trash-1', 'api-trash-2']) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, content: messageId, rawJson: {} });
@@ -961,7 +1016,8 @@ describe('viewer API + OpenAPI', () => {
   test('history job API supports pause, resume, retry and manual profile sync', async () => {
     const accountId = 'api-job-control-account';
     const groupId = 'api-job-control-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Job Control Group');
     const job = await db.groups.enqueueBackfillJob(accountId, groupId);
 
@@ -1034,7 +1090,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('v1 message window and jump replace legacy message routes', async () => {
-    await db.accounts.upsertAccount({ accountId: 'api-acc-window', profileDir: '/tmp/api-acc-window' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'api-acc-window', profileDir: '/tmp/api-acc-window' });
     await db.groups.upsertGroup('api-acc-window', 'api-grp-window', 'API Window Group');
     await db.messages.upsertMessage({
       accountId: 'api-acc-window',
@@ -1063,7 +1120,8 @@ describe('viewer API + OpenAPI', () => {
   test('message windows do not silently skip null-time messages', async () => {
     const accountId = 'api-null-time-account';
     const groupId = 'api-null-time-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Null time group');
     for (const [messageId, messageTime] of [['1', undefined], ['2', undefined], ['3', 10]] as const) {
       await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, content: messageId, rawJson: {} });
@@ -1085,7 +1143,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('v1 query helpers expose coverage, sender messages and timeline', async () => {
-    await db.accounts.upsertAccount({ accountId: 'api-acc-query', profileDir: '/tmp/api-acc-query' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'api-acc-query', profileDir: '/tmp/api-acc-query' });
     await db.groups.upsertGroup('api-acc-query', 'api-grp-query', 'API Query Group');
     await db.messages.upsertMessage({
       accountId: 'api-acc-query',
@@ -1207,7 +1266,8 @@ describe('viewer API + OpenAPI', () => {
   test('timeline and keyword buckets use the configured application timezone', async () => {
     const accountId = 'api-timezone-account';
     const groupId = 'api-timezone-group';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Timezone Group');
     await db.messages.upsertMessage({
       accountId,
@@ -1245,7 +1305,8 @@ describe('viewer API + OpenAPI', () => {
     const accountId = 'api-member-total-account';
     const groupId = 'api-member-total-group';
     const profiledUid = 'api-member-profiled';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Member Total Group');
     await db.users.upsertGroupMember(accountId, groupId, profiledUid);
     await db.users.upsertGroupMember(accountId, groupId, 'api-member-not-yet-scraped');
@@ -1275,7 +1336,8 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('admin path identifiers are decoded exactly once', async () => {
-    await db.accounts.upsertAccount({ accountId: '%', profileDir: '/tmp/api-percent-account' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: '%', profileDir: '/tmp/api-percent-account' });
     await db.groups.upsertGroup('%', '%', 'Percent group');
     await db.messages.upsertMessage({
       accountId: '%', groupId: '%', messageId: 'percent-message', messageTime: 100, rawJson: {},
@@ -1462,7 +1524,8 @@ describe('viewer API + OpenAPI', () => {
   test('GET /api/v1/analytics/user-messages exposes deterministic pagination', async () => {
     const accountId = 'api-acc-user-page';
     const groupId = 'api-grp-user-page';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'User Page Group');
     for (let i = 1; i <= 3; i += 1) {
       await db.messages.upsertMessage({
@@ -1497,7 +1560,8 @@ describe('viewer API + OpenAPI', () => {
   test('word cloud and export responses disclose sampling/truncation metadata', async () => {
     const accountId = 'api-acc-truncation';
     const groupId = 'api-grp-truncation';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     await db.groups.upsertGroup(accountId, groupId, 'Truncation Group');
     for (let i = 1; i <= 2; i += 1) {
       await db.messages.upsertMessage({
@@ -1533,7 +1597,8 @@ describe('viewer API + OpenAPI', () => {
 
   test('account-wide word clouds sample every group instead of silently choosing the first', async () => {
     const accountId = 'api-wordcloud-account-wide';
-    await db.accounts.upsertAccount({ accountId, profileDir: `/tmp/${accountId}` });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
     for (const [groupId, messageId] of [['g1', 'm1'], ['g2', 'm2']] as const) {
       await db.groups.upsertGroup(accountId, groupId, groupId);
       await db.messages.upsertMessage({ accountId, groupId, messageId, content: 'account wide sample', rawJson: {} });
@@ -1577,7 +1642,7 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('verification actions reject implicitly coerced coordinates', async () => {
-    const invalidSession = await db.onboarding.createSession({ mode: 'qr' });
+    const invalidSession = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.onboarding.update(invalidSession.id, { status: 'awaiting_verification' });
     const response = await app.inject({
       method: 'POST',
@@ -1587,7 +1652,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(response.statusCode, 400);
     assert.equal((await db.onboarding.getSession(invalidSession.id))?.verificationInput, undefined);
 
-    const session = await db.onboarding.createSession({ mode: 'qr' });
+    const session = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.onboarding.update(session.id, { status: 'awaiting_verification' });
     const valid = await app.inject({
       method: 'POST',
@@ -1755,6 +1820,21 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(channels.find((row) => row.id === channelId)?.enabled, 0);
     assert.equal(targets.find((row) => row.id === targetId)?.enabled, 0);
     assert.equal(grants.find((row) => row.id === grantId)?.enabled, 0);
+  });
+
+  test('notification resource updates and deletes return 404 for unknown IDs', async () => {
+    const requests = [
+      { method: 'PATCH' as const, url: '/api/admin/targets/2147483647', payload: { enabled: false } },
+      { method: 'DELETE' as const, url: '/api/admin/targets/2147483647' },
+      { method: 'PATCH' as const, url: '/api/admin/whitelist/2147483647', payload: { enabled: false } },
+      { method: 'DELETE' as const, url: '/api/admin/whitelist/2147483647' },
+      { method: 'PATCH' as const, url: '/api/admin/rules/2147483647', payload: { enabled: false } },
+      { method: 'DELETE' as const, url: '/api/admin/rules/2147483647' },
+    ];
+    for (const request of requests) {
+      const response = await app.inject(request);
+      assert.equal(response.statusCode, 404, `${request.method} ${request.url}`);
+    }
   });
 
   test('admin rule writes reject targets owned by another channel', async () => {
@@ -1959,7 +2039,8 @@ describe('viewer API + OpenAPI', () => {
     const [rule] = await db.rules.listRules({ platform: 'telegram', channelConfigId: channelId });
     assert.ok(rule);
     assert.deepEqual(rule.ingestSources, ['catchup']);
-    await db.accounts.upsertAccount({ accountId: 'api-acc-stats', profileDir: '/tmp/api-acc-stats' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'api-acc-stats', profileDir: '/tmp/api-acc-stats' });
     await db.groups.upsertGroup('api-acc-stats', 'api-grp-stats', 'API Stats Group');
     await db.messages.upsertMessage({
       accountId: 'api-acc-stats',
@@ -1984,6 +2065,7 @@ describe('viewer API + OpenAPI', () => {
     const alertEventId = await createAlertEvent('stats');
     await db.rules.insertPushJobs([
       {
+      ownerUserId: BOOTSTRAP_OWNER_ID,
         alertEventId,
         platform: 'telegram',
         channelConfigId: channelId,
@@ -1995,7 +2077,7 @@ describe('viewer API + OpenAPI', () => {
     ]);
     const [job] = await db.rules.claimPushJobs('telegram', 1);
     assert.ok(job);
-    await db.rules.markPushJobDead(job.id, 'network');
+    await db.rules.markPushJobDead(job.id, job.claimToken!, 'network');
 
     const overview = await app.inject({ method: 'GET', url: `/api/admin/stats/overview?platform=telegram&channelId=${channelId}` });
     assert.equal(overview.statusCode, 200);

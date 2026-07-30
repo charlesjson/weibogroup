@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import pino from 'pino';
@@ -25,7 +26,8 @@ describe('collector --once regression', () => {
 
   beforeEach(async () => {
     db = await createTestDatabase();
-    await db.accounts.upsertAccount({ accountId: 'acc-once', profileDir: '/tmp/acc-once' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'acc-once', profileDir: '/tmp/acc-once' });
     await db.groups.upsertGroup('acc-once', 'group-once', 'Once Group');
   });
 

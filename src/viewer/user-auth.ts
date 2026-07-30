@@ -8,7 +8,38 @@ function requiresBrowserIdentity(url: string): boolean {
     || pathname.startsWith('/api/admin/')
     || pathname === '/ws'
     || pathname === '/api/auth/me'
-    || pathname === '/api/auth/logout';
+    || pathname === '/api/auth/logout'
+    || pathname === '/api/auth/change-password';
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+export function expectedRequestOrigin(request: FastifyRequest): string | undefined {
+  const protocol = firstHeader(request.headers['x-forwarded-proto'])?.split(',')[0]?.trim() || request.protocol;
+  let host = firstHeader(request.headers['x-forwarded-host'])?.split(',')[0]?.trim() || request.headers.host;
+  const port = firstHeader(request.headers['x-forwarded-port'])?.split(',')[0]?.trim();
+  if (!host) return undefined;
+  const hostHasPort = host.startsWith('[') ? host.includes(']:') : /:\d+$/.test(host);
+  const defaultPort = protocol === 'https' ? '443' : '80';
+  if (!hostHasPort && port && port !== defaultPort) host = `${host}:${port}`;
+  try {
+    return new URL(`${protocol}://${host}`).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function hasAllowedWebSocketOrigin(request: FastifyRequest): boolean {
+  const origin = request.headers.origin;
+  const expected = expectedRequestOrigin(request);
+  if (!origin || !expected) return false;
+  try {
+    return new URL(origin).origin === expected;
+  } catch {
+    return false;
+  }
 }
 
 export function requirePrincipal(request: FastifyRequest): NonNullable<FastifyRequest['principal']> {
@@ -29,6 +60,9 @@ export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDataba
       : undefined;
     if (!user) {
       return reply.code(401).send({ code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' });
+    }
+    if (request.url.split('?', 1)[0] === '/ws' && !hasAllowedWebSocketOrigin(request)) {
+      return reply.code(403).send({ code: 'WEBSOCKET_ORIGIN_REJECTED', error: 'WebSocket origin is not allowed' });
     }
     request.principal = {
       userId: user.id,

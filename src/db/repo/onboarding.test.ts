@@ -1,3 +1,4 @@
+import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
@@ -10,7 +11,7 @@ describe('OnboardingRepo', () => {
   afterEach(async () => { await db.close(); });
 
   test('createSession round-trips and defaults to pending', async () => {
-    const s = await db.onboarding.createSession({ mode: 'qr', label: 'test-acct' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr', label: 'test-acct' });
     assert.equal(s.status, 'pending');
     assert.equal(s.mode, 'qr');
     assert.equal(s.label, 'test-acct');
@@ -19,8 +20,8 @@ describe('OnboardingRepo', () => {
   });
 
   test('claimNextPending claims the oldest pending exactly once', async () => {
-    const first = await db.onboarding.createSession({ mode: 'qr' });
-    const second = await db.onboarding.createSession({ mode: 'qr' });
+    const first = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    const second = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
 
     const claimedA = await db.onboarding.claimNextPending();
     assert.equal(claimedA?.id, first.id);
@@ -36,7 +37,7 @@ describe('OnboardingRepo', () => {
   });
 
   test('SMS code relay is stored then cleared on consume', async () => {
-    const s = await db.onboarding.createSession({ mode: 'sms', phone: '13800000000' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
     await db.onboarding.update(s.id, { status: 'awaiting_code' });
     await db.onboarding.setCode(s.id, '123456');
     assert.equal((await db.onboarding.getSession(s.id))?.codeInput, '123456');
@@ -45,8 +46,8 @@ describe('OnboardingRepo', () => {
   });
 
   test('SMS resend can be requested only while awaiting a code', async () => {
-    const sms = await db.onboarding.createSession({ mode: 'sms', phone: '13800000000' });
-    const qr = await db.onboarding.createSession({ mode: 'qr' });
+    const sms = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
+    const qr = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
 
     assert.equal(await db.onboarding.requestSmsResend(sms.id), undefined);
     await db.onboarding.update(sms.id, { status: 'awaiting_code' });
@@ -59,7 +60,7 @@ describe('OnboardingRepo', () => {
   });
 
   test('manual verification action is stored only while awaiting verification', async () => {
-    const s = await db.onboarding.createSession({ mode: 'sms', phone: '13800000000' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' });
     assert.equal(await db.onboarding.setVerificationAction(s.id, '{"type":"click","xRatio":0.5,"yRatio":0.5}'), undefined);
 
     await db.onboarding.update(s.id, {
@@ -75,7 +76,10 @@ describe('OnboardingRepo', () => {
   });
 
   test('success update records the resolved account', async () => {
-    const s = await db.onboarding.createSession({ mode: 'qr' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId: '999', profileDir: '/p/999',
+    });
     await db.onboarding.update(s.id, { status: 'success', accountId: '999', profileDir: '/p/999' });
     const done = await db.onboarding.getSession(s.id);
     assert.equal(done?.status, 'success');
@@ -83,14 +87,14 @@ describe('OnboardingRepo', () => {
   });
 
   test('canceled sessions are not claimable', async () => {
-    const s = await db.onboarding.createSession({ mode: 'qr' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     await db.onboarding.cancel(s.id);
     assert.equal((await db.onboarding.getSession(s.id))?.status, 'canceled');
     assert.equal(await db.onboarding.claimNextPending(), undefined);
   });
 
   test('expireStale expires in-flight sessions older than the cutoff', async () => {
-    const s = await db.onboarding.createSession({ mode: 'qr' });
+    const s = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     // Cutoff far in the future so the just-created row counts as stale.
     const future = Math.floor(Date.now() / 1000) + 3600;
     const count = await db.onboarding.expireStale(future);

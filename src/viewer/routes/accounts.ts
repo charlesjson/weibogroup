@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { rootLogger } from '../../logger.js';
 import type { ViewerContext } from '../context.js';
-import { accountSchema, apiErrorSchema } from './v1-schemas.js';
+import { apiErrorSchema, managedAccountSchema } from './v1-schemas.js';
 import {
   discardStagedAccountProfiles,
   discardStagedProfileDirectory,
@@ -13,6 +13,7 @@ import {
   UnsafeProfilePathError,
 } from '../../services/account-profile.js';
 import { requirePrincipal } from '../user-auth.js';
+import { summarizeError } from '../../utils/error-summary.js';
 
 const accountIdParam = { type: 'string' as const };
 const groupIdParam = { type: 'string' as const };
@@ -37,30 +38,33 @@ interface DeleteAccountQuery {
 
 const ACCOUNT_MUTATION_LEASE_TTL_SECONDS = 300;
 
-function isStrictChild(root: string, target: string): boolean {
-  const relation = relative(root, target);
-  return relation !== '' && relation !== '..' && !relation.startsWith(`..${sep}`) && !isAbsolute(relation);
-}
-
 async function profilePathError(
   context: ViewerContext,
   profileDir: string,
   accountId: string,
-): Promise<{ code: string; error: string } | undefined> {
+): Promise<{ error?: { code: string; error: string }; canonicalPath?: string }> {
   const root = resolve(context.config.profilesRootDir);
   const target = resolve(profileDir);
-  if (!isStrictChild(root, target)) {
-    return { code: 'PROFILE_PATH_OUTSIDE_ROOT', error: 'profileDir must be a child of profilesRootDir' };
+  // New path assignments are always one canonical directory directly under
+  // profilesRootDir. This turns overlap into exact equality, which the unique
+  // database index can enforce even across concurrent users.
+  if (target === root || dirname(target) !== root) {
+    return { error: { code: 'PROFILE_PATH_OUTSIDE_ROOT', error: 'profileDir must be a direct child of profilesRootDir' } };
   }
   const allAccounts = await context.db.accounts.listAccounts({ state: 'all' });
   for (const account of allAccounts) {
     if (account.accountId === accountId) continue;
     const other = resolve(account.profileDir);
-    if (target === other || isStrictChild(target, other) || isStrictChild(other, target)) {
-      return { code: 'PROFILE_PATH_CONFLICT', error: 'profileDir overlaps another Weibo account profile' };
+    if (target === other || other.startsWith(`${target}/`) || target.startsWith(`${other}/`)) {
+      return { error: { code: 'PROFILE_PATH_CONFLICT', error: 'profileDir overlaps another Weibo account profile' } };
     }
   }
-  return undefined;
+  return { canonicalPath: target };
+}
+
+function isProfilePathConflict(error: unknown): boolean {
+  const summary = summarizeError(error);
+  return summary.code === '23505' && summary.constraint === 'uq_accounts_profile_dir';
 }
 
 export function registerAccountRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -74,7 +78,7 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       response: {
         200: {
           type: 'object', additionalProperties: false, required: ['accounts'],
-          properties: { accounts: { type: 'array', items: accountSchema } },
+          properties: { accounts: { type: 'array', items: managedAccountSchema } },
         },
       },
     },
@@ -146,19 +150,30 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
         });
       }
 
-      const pathError = await profilePathError(context, profileDir, accountId);
-      if (pathError) return reply.code(409).send(pathError);
+      const pathCheck = await profilePathError(context, profileDir, accountId);
+      if (pathCheck.error) return reply.code(409).send(pathCheck.error);
+      const canonicalProfileDir = pathCheck.canonicalPath!;
       // A committed purge can leave only its hidden tombstone if the viewer
       // crashes before cleanup. Since this creator now owns the UID lease and
       // no account row exists, remove that old owner's profile before claim.
-      await discardStagedAccountProfiles(profileDir, context.config.profilesRootDir);
-      const saved = await context.db.accounts.upsertAccount({
-        accountId,
-        ownerUserId,
-        label: label || accountId,
-        profileDir,
-        enabled: enabled !== false,
-      });
+      await discardStagedAccountProfiles(canonicalProfileDir, context.config.profilesRootDir);
+      let saved: boolean;
+      try {
+        saved = await context.db.accounts.upsertAccount({
+          accountId,
+          ownerUserId,
+          label: label || accountId,
+          profileDir: canonicalProfileDir,
+          enabled: enabled !== false,
+        });
+      } catch (error) {
+        if (isProfilePathConflict(error)) {
+          return reply.code(409).send({
+            code: 'PROFILE_PATH_CONFLICT', error: 'profileDir is already assigned to another account',
+          });
+        }
+        throw error;
+      }
       if (!saved) {
         return reply.code(409).send({
           code: 'ACCOUNT_ALREADY_OWNED',
@@ -195,15 +210,26 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       return reply.code(409).send({ code: 'ACCOUNT_ARCHIVED', error: 'Restore the account before editing it' });
     }
     const body = request.body;
+    let canonicalProfileDir: string | undefined;
     if (body.profileDir !== undefined) {
-      const pathError = await profilePathError(context, body.profileDir, accountId);
-      if (pathError) return reply.code(409).send(pathError);
+      const pathCheck = await profilePathError(context, body.profileDir, accountId);
+      if (pathCheck.error) return reply.code(409).send(pathCheck.error);
+      canonicalProfileDir = pathCheck.canonicalPath;
     }
-    await context.db.accounts.updateAccount(accountId, {
-      label: body.label,
-      profileDir: body.profileDir,
-      enabled: body.enabled,
-    }, ownerUserId);
+    try {
+      await context.db.accounts.updateAccount(accountId, {
+        label: body.label,
+        profileDir: canonicalProfileDir,
+        enabled: body.enabled,
+      }, ownerUserId);
+    } catch (error) {
+      if (isProfilePathConflict(error)) {
+        return reply.code(409).send({
+          code: 'PROFILE_PATH_CONFLICT', error: 'profileDir is already assigned to another account',
+        });
+      }
+      throw error;
+    }
     return { ok: true, account: await context.db.accounts.getAccount(accountId, ownerUserId) };
   });
 
