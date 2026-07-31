@@ -63,6 +63,7 @@ export interface LlmProviderPreset {
   baseUrl: string;
   model: string;
   apiKeyEnv: string;
+  apiKeyAliases?: readonly string[];
 }
 
 export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPreset>> = {
@@ -77,9 +78,10 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
     apiKeyEnv: 'DEEPSEEK_API_KEY',
   },
   volcengine: {
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    model: 'doubao-seed-1-6-flash-250715',
-    apiKeyEnv: 'VOLCENGINE_API_KEY',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+    model: 'doubao-seed-2.1-turbo',
+    apiKeyEnv: 'ARK_API_KEY',
+    apiKeyAliases: ['VOLCENGINE_API_KEY'],
   },
   custom: {
     baseUrl: 'https://api.openai.com/v1',
@@ -90,6 +92,15 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
 
 export function isLlmProvider(value: unknown): value is LlmProvider {
   return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'custom';
+}
+
+export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | undefined {
+  const environmentNames: readonly string[] = [preset.apiKeyEnv, ...(preset.apiKeyAliases ?? [])];
+  for (const environmentName of environmentNames) {
+    const value: string | undefined = process.env[environmentName]?.trim();
+    if (value) return value;
+  }
+  return undefined;
 }
 
 export interface LlmConfig {
@@ -189,7 +200,7 @@ export function loadConfig(path?: string): AppConfig {
   const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
   const configuredBaseUrl: string | undefined = process.env.LLM_BASE_URL
     || (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
-  const providerApiKey: string | undefined = process.env[providerPreset.apiKeyEnv];
+  const providerApiKey: string | undefined = resolveLlmProviderApiKey(providerPreset);
   const llmEnabled: boolean = parseBooleanSetting(
     process.env.LLM_ENABLED !== undefined ? process.env.LLM_ENABLED : rawLlm.enabled,
     'LLM_ENABLED',
@@ -318,7 +329,8 @@ export function loadConfig(path?: string): AppConfig {
     ['maxInputCharacters', result.llm.maxInputCharacters, 1000, 500_000],
     ['maxOutputTokens', result.llm.maxOutputTokens, 128, 32_000],
   ];
-  for (const validationRange: readonly [string, number, number, number] of llmValidationRanges) {
+  for (let validationIndex: number = 0; validationIndex < llmValidationRanges.length; validationIndex += 1) {
+    const validationRange: readonly [string, number, number, number] = llmValidationRanges[validationIndex]!;
     const name: string = validationRange[0];
     const value: number = validationRange[1];
     const min: number = validationRange[2];

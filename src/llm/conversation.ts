@@ -58,7 +58,8 @@ function buildTranscript(input: ConversationAiInput, maxInputCharacters: number)
   let usedMessageCount: number = 0;
   let truncated: boolean = input.totalMessageCount > input.messages.length;
 
-  for (const message: ExportMessageRow of input.messages) {
+  for (let messageIndex: number = 0; messageIndex < input.messages.length; messageIndex += 1) {
+    const message: ExportMessageRow = input.messages[messageIndex]!;
     const line: string = formatMessageLine(message, input.timezone);
     const separatorLength: number = lines.length === 0 ? 0 : 1;
     if (usedCharacters + separatorLength + line.length > maxInputCharacters) {

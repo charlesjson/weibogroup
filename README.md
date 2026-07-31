@@ -241,7 +241,8 @@ input.
 
 Set `LLM_API_KEY` for the configured provider secret. When switching providers
 from the Viewer panel, use the matching server-side variable
-(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `VOLCENGINE_API_KEY`) so that the key
+(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `ARK_API_KEY`; the legacy
+`VOLCENGINE_API_KEY` alias is also accepted) so that the key
 never reaches the browser. For example, the supplied test provider can be
 enabled at runtime without putting its key in a config file:
 
@@ -255,7 +256,8 @@ npm run viewer
 ```
 
 Built-in presets use these defaults: DeepSeek → `https://api.deepseek.com`,
-Volcano Engine Ark → `https://ark.cn-beijing.volces.com/api/v3`. Set only
+Volcano Engine Ark Coding → `https://ark.cn-beijing.volces.com/api/coding/v3`
+with model `doubao-seed-2.1-turbo`. Set only
 `LLM_PROVIDER=deepseek` or `LLM_PROVIDER=volcengine` when the preset defaults
 are suitable; set `LLM_BASE_URL` and `LLM_MODEL` to override them.
 

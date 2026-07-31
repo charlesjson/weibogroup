@@ -73,11 +73,15 @@ describe('loadConfig', () => {
     const previousProvider: string | undefined = process.env.LLM_PROVIDER;
     const previousBaseUrl: string | undefined = process.env.LLM_BASE_URL;
     const previousModel: string | undefined = process.env.LLM_MODEL;
+    const previousArkApiKey: string | undefined = process.env.ARK_API_KEY;
+    const previousVolcengineApiKey: string | undefined = process.env.VOLCENGINE_API_KEY;
     try {
       delete process.env.LLM_ENABLED;
       delete process.env.LLM_PROVIDER;
       delete process.env.LLM_BASE_URL;
       delete process.env.LLM_MODEL;
+      delete process.env.ARK_API_KEY;
+      delete process.env.VOLCENGINE_API_KEY;
       const defaults: AppConfig = loadConfig(writeConfig({}));
       assert.equal(defaults.llm.enabled, false);
       assert.equal(defaults.llm.provider, 'openai');
@@ -87,6 +91,14 @@ describe('loadConfig', () => {
       assert.equal(deepseek.llm.provider, 'deepseek');
       assert.equal(deepseek.llm.baseUrl, 'https://api.deepseek.com');
       assert.equal(deepseek.llm.model, 'deepseek-v4-flash');
+      process.env.LLM_PROVIDER = 'volcengine';
+      process.env.ARK_API_KEY = 'ark-test-key';
+      const volcengine: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      assert.equal(volcengine.llm.provider, 'volcengine');
+      assert.equal(volcengine.llm.baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
+      assert.equal(volcengine.llm.model, 'doubao-seed-2.1-turbo');
+      assert.equal(volcengine.llm.apiKey, 'ark-test-key');
+      process.env.LLM_PROVIDER = 'deepseek';
       process.env.LLM_ENABLED = 'true';
       process.env.LLM_BASE_URL = 'http://llm.internal/v1';
       process.env.LLM_MODEL = 'local-chat-model';
@@ -105,6 +117,10 @@ describe('loadConfig', () => {
       else process.env.LLM_BASE_URL = previousBaseUrl;
       if (previousModel == null) delete process.env.LLM_MODEL;
       else process.env.LLM_MODEL = previousModel;
+      if (previousArkApiKey == null) delete process.env.ARK_API_KEY;
+      else process.env.ARK_API_KEY = previousArkApiKey;
+      if (previousVolcengineApiKey == null) delete process.env.VOLCENGINE_API_KEY;
+      else process.env.VOLCENGINE_API_KEY = previousVolcengineApiKey;
     }
   });
 

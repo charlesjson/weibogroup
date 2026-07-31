@@ -151,6 +151,14 @@ describe('AI conversation routes', () => {
     assert.equal(deepseekContext.json().baseUrl, 'https://api.deepseek.com');
     assert.equal(deepseekContext.json().model, 'deepseek-v4-flash');
 
+    const volcengineContext: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/context', headers: { cookie },
+      payload: { ...payload, provider: 'volcengine' },
+    });
+    assert.equal(volcengineContext.statusCode, 200);
+    assert.equal(volcengineContext.json().baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
+    assert.equal(volcengineContext.json().model, 'doubao-seed-2.1-turbo');
+
     const summaryResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/summary', headers: { cookie }, payload,
     });

@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ExportMessageRow } from '../../db/repo/messages.js';
 import {
   LLM_PROVIDER_PRESETS,
+  resolveLlmProviderApiKey,
   type LlmConfig,
   type LlmProvider,
   type LlmProviderPreset,
@@ -103,9 +104,7 @@ function resolveLlmConfig(context: ViewerContext, requestedProvider?: LlmProvide
     return { ...configured, configured: provider === 'custom' || Boolean(configured.apiKey) };
   }
   const customProvider: boolean = provider === 'custom';
-  const apiKey: string | undefined = customProvider
-    ? configured.apiKey
-    : process.env[preset.apiKeyEnv]?.trim() || undefined;
+  const apiKey: string | undefined = customProvider ? configured.apiKey : resolveLlmProviderApiKey(preset);
   return {
     ...configured,
     provider,
