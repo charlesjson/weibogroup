@@ -400,7 +400,11 @@ export async function scrapeUserProfiles(
       }
     } catch (err) {
       if (err instanceof ProfileSyncCanceledError) throw err;
-      if (governor && err instanceof WeiboApiError) throw err;
+      // Auth, risk-control, rate-limit, timeout, and HTTP errors must reach the
+      // durable retry/cooldown boundary. A malformed profile body is scoped to
+      // this third-party UID, however: aborting the whole batch here leaves
+      // every later member without a profile.
+      if (governor && err instanceof WeiboApiError && err.code !== 'malformed') throw err;
       log.warn({ uid, err: err instanceof Error ? err.message : String(err) }, 'profile scrape failed');
       failed++;
     }

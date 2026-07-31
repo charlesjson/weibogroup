@@ -261,4 +261,33 @@ describe('profile scraper failure handling', () => {
       (error: unknown) => error instanceof WeiboApiError && error.code === 'timeout',
     );
   });
+
+  test('a malformed profile body only fails that UID and does not abort the batch', async () => {
+    const page = {
+      async evaluate(fn: (arg: unknown) => Promise<unknown>, arg: unknown) {
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('uid=u-malformed')) return new Response('<html>challenge</html>', { status: 200 }) as never;
+          if (url.includes('/ajax/profile/info')) {
+            return new Response(JSON.stringify({ ok: 1, data: { user: {
+              id: 42, screen_name: 'Recovered user', avatar_large: 'https://img.example/avatar.jpg', gender: 'f',
+            } } }), { status: 200, headers: { 'content-type': 'application/json' } }) as never;
+          }
+          return new Response(JSON.stringify({ ok: 1, data: {} }), { status: 200, headers: { 'content-type': 'application/json' } }) as never;
+        };
+        try {
+          return await fn(arg);
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      },
+    };
+    const governor = new AccountSessionGovernor({ mode: 'observe' });
+
+    const result = await scrapeUserProfiles(db, page as never, ['u-malformed', 'u-valid'], undefined, governor);
+
+    assert.deepEqual(result, { total: 2, updated: 1, failed: 1, skipped: 0 });
+    assert.equal((await db.users.getUserProfile('u-valid'))?.screenName, 'Recovered user');
+  });
 });
