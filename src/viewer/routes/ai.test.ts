@@ -66,6 +66,22 @@ function testConfig(baseUrl: string): AppConfig {
   };
 }
 
+async function waitForAnalysisJob(
+  app: FastifyInstance,
+  cookie: string,
+  jobId: string,
+): Promise<LightMyRequestResponse> {
+  let response: LightMyRequestResponse | undefined;
+  for (let attempt: number = 0; attempt < 30; attempt += 1) {
+    response = await app.inject({
+      method: 'GET', url: `/api/ui/ai/jobs/${jobId}`, headers: { cookie },
+    });
+    if (response.json().status === 'succeeded' || response.json().status === 'failed') return response;
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+  }
+  assert.fail(`AI analysis job ${jobId} did not finish: ${response?.body ?? 'no response'}`);
+}
+
 describe('AI conversation routes', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
@@ -82,17 +98,25 @@ describe('AI conversation routes', () => {
       request.on('end', (): void => {
         const body: Record<string, unknown> = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
         providerRequests.push(body);
-        const responseBody: Record<string, unknown> = providerRequestCount === 1
+        const requestMessages = body.messages as Array<{ role?: string; content?: string }>;
+        const prompt: string = requestMessages.find((message) => message.role === 'user')?.content ?? '';
+        const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
+        const shouldSearch: boolean = !hasToolResult && (prompt.includes('中文日报') || prompt.includes('用户问题'));
+        const responseBody: Record<string, unknown> = shouldSearch
           ? {
             choices: [{ message: {
               content: null,
               tool_calls: [{
-                id: 'search-call-1', type: 'function',
-                function: { name: 'search_chat_messages', arguments: '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}' },
+                id: prompt.includes('中文日报') ? 'summary-search-call' : 'question-search-call',
+                type: 'function',
+                function: {
+                  name: 'search_chat_messages',
+                  arguments: '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}',
+                },
               }],
             } }],
           }
-          : { choices: [{ message: { content: '测试模型回答' } }] };
+          : { choices: [{ message: { content: '核心讨论话题\n测试模型回答' } }] };
         response.statusCode = 200;
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify(responseBody));
@@ -182,6 +206,7 @@ describe('AI conversation routes', () => {
       messageCount: 1,
       sampledMessageCount: 1,
       truncated: false,
+      openGapCount: 0,
     });
 
     const providerOverride: LightMyRequestResponse = await app.inject({
@@ -195,26 +220,24 @@ describe('AI conversation routes', () => {
     });
     assert.equal(summaryResponse.statusCode, 202, summaryResponse.body);
     const summaryJobId: string = summaryResponse.json().id;
-    let summaryJobResponse: LightMyRequestResponse | undefined;
-    for (let attempt: number = 0; attempt < 30; attempt += 1) {
-      summaryJobResponse = await app.inject({
-        method: 'GET', url: `/api/ui/ai/jobs/${summaryJobId}`, headers: { cookie },
-      });
-      if (summaryJobResponse.json().status === 'succeeded') break;
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-    assert.ok(summaryJobResponse);
+    const summaryJobResponse: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, summaryJobId);
     assert.equal(summaryJobResponse.statusCode, 200, summaryJobResponse.body);
     assert.equal(summaryJobResponse.json().status, 'succeeded', summaryJobResponse.body);
-    assert.equal(summaryJobResponse.json().content, '测试模型回答');
+    assert.match(summaryJobResponse.json().content, /^AI Test Group日报 2026-07-01\n/u);
+    assert.match(summaryJobResponse.json().content, /核心讨论话题\n测试模型回答$/u);
     assert.equal(summaryJobResponse.json().messageCount, 1);
     assert.equal(providerRequestCount, 2);
     const initialRequestMessages: unknown[] = providerRequests[0]?.messages as unknown[];
     const continuedRequestMessages: unknown[] = providerRequests[1]?.messages as unknown[];
     assert.ok(Array.isArray(providerRequests[0]?.tools));
     assert.equal((continuedRequestMessages.at(-1) as { role: string }).role, 'tool');
-    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
-    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /ai-message-1/);
+    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
+    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /invalid|不允许|failed/iu);
+    const summaryTool = (providerRequests[0]?.tools as Array<{
+      function: { parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.equal(summaryTool?.function.parameters.properties.from, undefined);
+    assert.equal(summaryTool?.function.parameters.properties.to, undefined);
     assert.equal((initialRequestMessages.at(-1) as { role: string }).role, 'user');
 
     const questionResponse: LightMyRequestResponse = await app.inject({
@@ -223,16 +246,77 @@ describe('AI conversation routes', () => {
     });
     assert.equal(questionResponse.statusCode, 202, questionResponse.body);
     const questionJobId: string = questionResponse.json().id;
-    let questionJobResponse: LightMyRequestResponse | undefined;
-    for (let attempt: number = 0; attempt < 30; attempt += 1) {
-      questionJobResponse = await app.inject({
-        method: 'GET', url: `/api/ui/ai/jobs/${questionJobId}`, headers: { cookie },
-      });
-      if (questionJobResponse.json().status === 'succeeded') break;
-      await new Promise<void>((resolve) => setTimeout(resolve, 10));
-    }
-    assert.ok(questionJobResponse);
+    const questionJobResponse: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, questionJobId);
     assert.equal(questionJobResponse.json().status, 'succeeded', questionJobResponse.body);
-    assert.equal(questionJobResponse.json().content, '测试模型回答');
+    assert.equal(questionJobResponse.json().content, '核心讨论话题\n测试模型回答');
+    assert.equal(providerRequestCount, 4);
+    const questionInitialRequest = providerRequests[2]!;
+    const questionContinuedMessages = providerRequests[3]?.messages as Array<{ role: string; content: string }>;
+    const questionTool = (questionInitialRequest.tools as Array<{
+      function: { parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.equal(questionTool?.function.parameters.properties.from, undefined);
+    assert.equal(questionTool?.function.parameters.properties.to, undefined);
+    assert.equal(questionContinuedMessages.at(-1)?.role, 'tool');
+    assert.doesNotMatch(questionContinuedMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
+    assert.match(questionContinuedMessages.at(-1)?.content ?? '', /invalid|不允许|failed/iu);
+
+    const datedQuestionResponse: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: { ...payload, question: '2026-07-02 谁讨论了发布计划？' },
+    });
+    assert.equal(datedQuestionResponse.statusCode, 202, datedQuestionResponse.body);
+    const datedQuestionJobId: string = datedQuestionResponse.json().id;
+    const datedQuestionJobResponse: LightMyRequestResponse = await waitForAnalysisJob(
+      app,
+      cookie,
+      datedQuestionJobId,
+    );
+    assert.equal(datedQuestionJobResponse.json().status, 'succeeded', datedQuestionJobResponse.body);
+    assert.equal(providerRequestCount, 6);
+    const datedQuestionInitialRequest = providerRequests[4]!;
+    const datedQuestionContinuedMessages = providerRequests[5]?.messages as Array<{ role: string; content: string }>;
+    const datedQuestionTool = (datedQuestionInitialRequest.tools as Array<{
+      function: { description: string; parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.ok(datedQuestionTool?.function.parameters.properties.from);
+    assert.ok(datedQuestionTool?.function.parameters.properties.to);
+    assert.match(datedQuestionTool?.function.description ?? '', /2026-07-02 至 2026-07-02/u);
+    assert.equal(datedQuestionContinuedMessages.at(-1)?.role, 'tool');
+    assert.match(datedQuestionContinuedMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
+    assert.doesNotMatch(datedQuestionContinuedMessages.at(-1)?.content ?? '', /ai-message-1/u);
+    const questionToolResult = JSON.parse(datedQuestionContinuedMessages.at(-1)?.content ?? '{}') as {
+      messages?: Array<{ messageTimeLocal?: string }>;
+      timezone?: string;
+      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
+    };
+    assert.equal(questionToolResult.timezone, 'Asia/Shanghai');
+    assert.deepEqual(questionToolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-02T00:00:00+08:00') / 1000,
+      toEpochSeconds: Date.parse('2026-07-02T23:59:59+08:00') / 1000,
+    });
+    assert.match(questionToolResult.messages?.[0]?.messageTimeLocal ?? '', /2026.*07.*02.*12:00/u);
+
+    const emptySelectedRangeResponse: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        ...payload,
+        from: '2026-07-03',
+        to: '2026-07-03',
+        question: '请查找 2026-07-02 的发布计划。',
+      },
+    });
+    assert.equal(emptySelectedRangeResponse.statusCode, 202, emptySelectedRangeResponse.body);
+    const emptySelectedRangeJobId: string = emptySelectedRangeResponse.json().id;
+    const emptySelectedRangeJob: LightMyRequestResponse = await waitForAnalysisJob(
+      app,
+      cookie,
+      emptySelectedRangeJobId,
+    );
+    assert.equal(emptySelectedRangeJob.json().status, 'succeeded', emptySelectedRangeJob.body);
+    assert.equal(emptySelectedRangeJob.json().messageCount, 0);
+    assert.equal(providerRequestCount, 8);
+    const emptyRangeToolMessages = providerRequests[7]?.messages as Array<{ role: string; content: string }>;
+    assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
   });
 });

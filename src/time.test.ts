@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { dayEndEpoch, dayStartEpoch, rangeBoundaryEpoch } from './time.js';
+import { dayEndEpoch, dayStartEpoch, formatZonedMinute, rangeBoundaryEpoch } from './time.js';
 
 const TZ = 'Asia/Shanghai'; // fixed UTC+8, no DST
 
 function utc(y: number, mo: number, d: number, h: number, mi: number, s: number): number {
   return Date.UTC(y, mo - 1, d, h, mi, s) / 1000;
 }
+
+describe('formatZonedMinute', () => {
+  test('formats epoch seconds in the requested timezone through minutes', () => {
+    const epochSeconds: number = utc(2026, 7, 2, 4, 34, 0);
+
+    assert.equal(formatZonedMinute(epochSeconds, 'Asia/Shanghai'), '2026/07/02 12:34');
+    assert.equal(formatZonedMinute(epochSeconds, 'UTC'), '2026/07/02 04:34');
+  });
+});
 
 describe('rangeBoundaryEpoch', () => {
   test('a bare date keeps the day-start/day-end semantics', () => {

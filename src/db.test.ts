@@ -159,13 +159,23 @@ describe('listMessages', () => {
     await db.close();
   });
 
-  test('from: prefix filters by sender name only', async () => {
+  test('from: prefix filters by sender name', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     // Bob sends messages 100, 300, 500
     const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Bob', limit: 10 });
     assert.equal(msgs.length, 3);
     assert.deepEqual(msgs.map((m) => m.messageId), ['100', '300', '500']);
+    await db.close();
+  });
+
+  test('from: prefix directly matches a sender UID without a scraped profile', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:u2', limit: 10 });
+
+    assert.deepEqual(msgs.map((message) => message.messageId), ['200']);
     await db.close();
   });
 

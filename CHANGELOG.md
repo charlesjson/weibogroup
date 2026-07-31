@@ -2,6 +2,53 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-01]
+
+### Added
+
+- **Durable time-range AI reports and questions.** The Viewer can run persisted
+  background analyses with progress, survive page refreshes, consolidate long
+  conversations in bounded chunks, and use a scoped read-only message-search
+  tool for evidence. Saved OpenAI-compatible provider profiles can be tested,
+  activated, and changed without restarting the Viewer.
+
+### Changed
+
+- **Daily-report evidence is now structurally grounded.** Raw chat evidence is
+  valid bounded NDJSON; long content is clipped before serialization and marked.
+  Mapped digests are escaped as explicitly derived evidence, while report title,
+  disclaimer, and known crawl-gap warnings are rendered by the application.
+  Prompts require message-ID citations, speaker/time attribution, disagreements,
+  explicit decisions and actionable commitments without forcing empty topics.
+- **Summary and question search have separate range policy.** Daily summaries
+  cannot leave the selected range. Questions may search another date in the same
+  owned group only when valid `YYYY-MM-DD` dates are explicit; the server rejects
+  one-sided and out-of-approved-range arguments. At most two tool executions are
+  permitted, oversized parallel batches fail before execution, and successful or
+  error tool results share one bounded output budget. Results remain valid JSON
+  with scope, filter, timezone, and local-time metadata.
+- **MCP clients receive operational evidence rules at initialization.** The
+  instructions cover untrusted archive data, crawl gaps, cursor termination,
+  partial pagination, semantic fallback, citation verification, batch use, and
+  conservative raw-payload limits. High-risk output fields now document time
+  units and completeness semantics.
+
+### Fixed
+
+- **Discovery cursor examples now match their actual resource envelopes.**
+  `listAccounts`, `listGroups`, and `searchMessages` have distinct cursor
+  descriptions/examples, and the message example's encoded filter key matches
+  its advertised filters in every configured timezone. New message cursors bind
+  date filters as timezone-neutral day strings while v1 epoch cursors remain
+  accepted, so models no longer pass a message cursor to account or group
+  discovery.
+- **MCP success payloads cannot drift silently from their advertised schema.**
+  The adapter validates `structuredContent` before returning it and maps a
+  mismatch to sanitized `UPSTREAM_INVALID_RESPONSE` instead of exposing malformed
+  data as evidence.
+- **Sender filters match unscripted UIDs directly.** `from:<sender>` can find a
+  message by `senderUid` even when no scraped user-profile row exists.
+
 ## [2026-07-31]
 
 ### Added

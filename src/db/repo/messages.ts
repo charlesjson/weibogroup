@@ -452,6 +452,7 @@ export class MessagesRepo {
           .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
         conditions.push(or(
           sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
+          sql`${messages.senderUid} LIKE ${senderPattern} ESCAPE '\\'`,
           inArray(messages.senderUid, senderSubq),
         ));
       }

@@ -311,6 +311,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `history.ts` | Viewer 历史页任务及 admin backfill/pause/resume/retry/profile-sync Contract。 |
 | `onboarding.ts` | QR/SMS onboarding 状态机的 HTTP Contract。 |
 | `semantic-search.ts` | 语义索引状态/run/reindex Contract。 |
+| `ai.ts` | Viewer 时段 AI context、日报/问答后台任务和 job 查询 Contract；不进入外部 OpenAPI/MCP。 |
 | `notify.ts` | channel、target、grant/auth-code、rule、统计、push job 和 activity log Contract；通知领域解析不放在这里。 |
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
@@ -334,6 +335,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
+| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行，以及日报固定范围与从问题中提取 `YYYY-MM-DD` 的历史问答批准范围。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
@@ -342,6 +344,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `auth.test.ts` | 首位 admin setup、后续注册开关、登录/me/logout/改密、Session 过期、限速、单层代理 IP 防伪和 Cookie 契约。 |
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
+| `ai.test.ts` | 日报固定日期范围、问题显式历史日期检索、工具 schema/结果和后台 job 轮询。 |
 
 ### 9.4 Viewer 服务辅助
 
@@ -352,6 +355,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
+| `src/viewer/services/ai-search-tool.ts` | 内置 AI 的群内证据检索工具；以统一 policy 区分日报固定范围与服务端批准的问答历史范围，拒绝单边/越界日期，绑定 cursor/filter，并返回本地时间和实际筛选元数据。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
@@ -364,18 +368,22 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 `weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
 代理 SSRF/大小限制和 viewer→collector command 行为。
 
-## 10. LLM/MCP 适配层 `src/mcp/`
+## 10. LLM/MCP 适配层 `src/llm/`、`src/mcp/`
 
 | 文件 | 作用 |
 |---|---|
-| `openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化为严格 MCP input/output schema。 |
-| `http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，并生成 structuredContent 或稳定的 MCP error。 |
-| `bounded-fetch.ts` | header + streamed body 共用 deadline；按 Content-Length 和实际字节数限制响应。 |
-| `server.ts` | MCP 配置解析、同源 OpenAPI Token 策略、catalog 构建、工具注册和 stdio 生命周期。 |
-| `openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
-| `http-tools.test.ts` | 参数映射、Bearer、body、错误码、dot segment、超时和响应大小。 |
-| `server.test.ts` | URL/整数配置、跨源 Token 不泄露、启动错误净化。 |
-| `stdio.test.ts` | 用官方 MCP client 启动真实 stdio 子进程，验证 list/call tool。 |
+| `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和统一的工具成功/错误输出预算。 |
+| `src/llm/chat-client.ts` | OpenAI-compatible chat completion、模型列表，以及同时限制 round 与总调用数（含并行 batch）的 tool-call 协议。 |
+| `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
+| `src/llm/chat-client.test.ts` | provider 请求、错误响应、tool-call continuation 和超额并行 batch 拒绝。 |
+| `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |
+| `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并生成 structuredContent 或稳定 MCP error。 |
+| `src/mcp/bounded-fetch.ts` | header + streamed body 共用 deadline；按 Content-Length 和实际字节数限制响应。 |
+| `src/mcp/server.ts` | MCP 配置解析、同源 OpenAPI Token 策略、catalog/工具注册、证据与完整性 instructions 和 stdio 生命周期。 |
+| `src/mcp/openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
+| `src/mcp/http-tools.test.ts` | 参数映射、Bearer、body、错误码、output schema drift、dot segment、超时和响应大小。 |
+| `src/mcp/server.test.ts` | URL/整数配置、跨源 Token 不泄露、启动错误净化。 |
+| `src/mcp/stdio.test.ts` | 用官方 MCP client 启动真实 stdio 子进程，验证 initialization instructions 与 list/call tool。 |
 
 ## 11. 通用工具和测试素材
 

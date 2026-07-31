@@ -114,4 +114,47 @@ describe('OpenAiChatClient', () => {
     assert.equal((secondMessages.at(-1) as { role: string }).role, 'tool');
     assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
+
+  test('rejects a parallel tool-call batch before it can exceed the total call budget', async () => {
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    let executionCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      maxToolCallsTotal: 2,
+      fetch: async (): Promise<Response> => new Response(JSON.stringify({
+        choices: [{ message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [1, 2, 3].map((index: number) => ({
+            id: `call-${index}`,
+            type: 'function',
+            function: { name: 'search_chat_messages', arguments: '{}' },
+          })),
+        } }],
+      }), { status: 200 }),
+    });
+
+    await assert.rejects(
+      () => client.completeWithTools(
+        [{ role: 'user', content: '检索' }],
+        [tool],
+        async (): Promise<string> => {
+          executionCount += 1;
+          return '{}';
+        },
+      ),
+      (error: unknown) => error instanceof LlmProviderError
+        && /total tool-call limit/u.test(error.message),
+    );
+    assert.equal(executionCount, 0);
+  });
 });

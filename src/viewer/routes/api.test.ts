@@ -201,6 +201,99 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(catalog.tools.every((tool) => tool.inputSchema.additionalProperties === false));
   });
 
+  test('publishes resource-specific opaque cursor guidance and examples', () => {
+    type Parameter = { name?: string; description?: string; example?: unknown };
+    type Operation = { parameters?: Parameter[] };
+    const spec = app.swagger() as { paths: Record<string, Record<string, Operation>> };
+    const cursorFor = (path: string): Parameter => {
+      const cursor: Parameter | undefined = spec.paths[path]?.get?.parameters?.find(
+        (parameter: Parameter): boolean => parameter.name === 'cursor',
+      );
+      assert.ok(cursor, `${path} exposes a cursor parameter`);
+      return cursor;
+    };
+    const decodeExample = (parameter: Parameter): Record<string, unknown> => {
+      assert.equal(typeof parameter.example, 'string');
+      return JSON.parse(Buffer.from(parameter.example as string, 'base64url').toString('utf8')) as Record<string, unknown>;
+    };
+
+    const accountCursor: Parameter = cursorFor('/api/v1/accounts');
+    const groupCursor: Parameter = cursorFor('/api/v1/groups');
+    const messageCursor: Parameter = cursorFor('/api/v1/messages');
+
+    assert.match(accountCursor.description ?? '', /listAccounts/u);
+    assert.doesNotMatch(accountCursor.description ?? '', /searchMessages/u);
+    assert.equal(decodeExample(accountCursor).resource, 'accounts');
+    assert.match(groupCursor.description ?? '', /listGroups/u);
+    assert.doesNotMatch(groupCursor.description ?? '', /searchMessages/u);
+    assert.equal(decodeExample(groupCursor).resource, 'groups');
+    assert.match(messageCursor.description ?? '', /searchMessages/u);
+    const decodedMessageCursor: Record<string, unknown> = decodeExample(messageCursor);
+    assert.equal(decodedMessageCursor.resource, undefined);
+    assert.equal(decodedMessageCursor.version, 2);
+    assert.equal(decodedMessageCursor.filterKey, JSON.stringify([
+      'account-id', 'group-id', '1234567890', 'incident report',
+      '2026-07-01', '2026-07-07', 'desc',
+    ]));
+  });
+
+  test('describes MCP output fields that control time and completeness claims', () => {
+    const catalog = buildMcpToolCatalog(app.swagger());
+    const outputOf = (name: string): Record<string, unknown> => {
+      const output = catalog.tools.find((tool) => tool.name === name)?.outputSchema;
+      assert.ok(output, `${name} publishes an output schema`);
+      return output as Record<string, unknown>;
+    };
+    const propertiesOf = (schema: Record<string, unknown>): Record<string, Record<string, unknown>> => (
+      schema.properties as Record<string, Record<string, unknown>>
+    );
+
+    const groupOutput = propertiesOf(outputOf('listGroups'));
+    const groupItem = (groupOutput.groups.items as Record<string, unknown>);
+    const groupFields = propertiesOf(groupItem);
+    assert.match(String(groupFields.hasOpenGap.description ?? ''), /incomplete|gap/iu);
+    assert.match(String(groupFields.openGapCount.description ?? ''), /unfilled|gap/iu);
+    assert.match(String(groupFields.messageCount.description ?? ''), /archived.*incomplete/iu);
+    assert.match(String(groupFields.firstMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
+    assert.match(String(groupFields.lastMessageTime.description ?? ''), /Unix.*seconds.*not proof/iu);
+
+    const messageOutput = propertiesOf(outputOf('searchMessages'));
+    const messageItem = messageOutput.messages.items as Record<string, unknown>;
+    const messageFields = propertiesOf(messageItem);
+    assert.match(String(messageFields.messageTime.description ?? ''), /Unix.*seconds/iu);
+    assert.match(String(messageOutput.nextCursor.description ?? ''), /null.*complete/iu);
+    assert.match(String(messageOutput.search.description ?? ''), /fallback/iu);
+
+    const wordCloudOutput = propertiesOf(outputOf('getWordCloud'));
+    assert.match(String(wordCloudOutput.sampleSize.description ?? ''), /messages/iu);
+    assert.match(String(wordCloudOutput.truncated.description ?? ''), /incomplete|limit/iu);
+
+    const membersOutput = propertiesOf(outputOf('listGroupMembers'));
+    assert.match(String(membersOutput.total.description ?? ''), /scraped profiles/iu);
+  });
+
+  test('gives MCP clients explicit tool-selection and bounded-query guidance', () => {
+    const catalog = buildMcpToolCatalog(app.swagger());
+    const tool = (name: string) => {
+      const found = catalog.tools.find((candidate) => candidate.name === name);
+      assert.ok(found, `${name} is present`);
+      return found;
+    };
+
+    const search = tool('searchMessages');
+    assert.match(search.description ?? '', /100 or less/iu);
+    assert.match(search.description ?? '', /raw=0/iu);
+    assert.match(search.description ?? '', /hasOpenGap/iu);
+    const searchProperties = search.inputSchema.properties as Record<string, { description?: string }>;
+    assert.match(searchProperties.order?.description ?? '', /relevance.*desc/iu);
+    assert.match(searchProperties.raw?.description ?? '', /string.*0.*1/iu);
+
+    assert.match(tool('getMessageWindow').description ?? '', /not.*nextCursor/iu);
+    assert.match(tool('getKeywordStats').description ?? '', /getMessageTimeline/iu);
+    const batchProperties = tool('getMessagesBatch').inputSchema.properties as Record<string, { description?: string }>;
+    assert.match(batchProperties.raw?.description ?? '', /boolean/iu);
+  });
+
   test('OpenAPI exposes a strict, read-only AI tool surface', () => {
     type Operation = {
       operationId?: string;
@@ -829,6 +922,51 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(second.statusCode, 200);
     const ids = [first.json().messages[0].messageId, second.json().messages[0]?.messageId];
     assert.deepEqual([...ids].sort(), ['01', '1']);
+  });
+
+  test('message cursor accepts legacy epoch filter keys while issuing timezone-neutral day keys', async () => {
+    const accountId = 'api-cursor-version-account';
+    const groupId = 'api-cursor-version-group';
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}`,
+    });
+    await db.groups.upsertGroup(accountId, groupId, 'Cursor version group');
+    for (const [messageId, messageTime] of [
+      ['1', Date.parse('2026-07-02T12:00:00+08:00') / 1000],
+      ['2', Date.parse('2026-07-03T12:00:00+08:00') / 1000],
+    ] as const) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, rawJson: {} });
+    }
+    const query = `accountId=${accountId}&groupId=${groupId}&from=2026-07-01&to=2026-07-07&order=asc&limit=1`;
+    const first = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(first.statusCode, 200);
+    const currentEnvelope: unknown = JSON.parse(
+      Buffer.from(first.json().nextCursor as string, 'base64url').toString('utf8'),
+    );
+    assert.ok(isRecord(currentEnvelope));
+    assert.equal(currentEnvelope.version, 2);
+    assert.equal(currentEnvelope.filterKey, JSON.stringify([
+      accountId, groupId, null, null, '2026-07-01', '2026-07-07', 'asc',
+    ]));
+
+    const legacyCursor: string = Buffer.from(JSON.stringify({
+      version: 1,
+      position: currentEnvelope.position,
+      filterKey: JSON.stringify([
+        accountId,
+        groupId,
+        null,
+        null,
+        Date.parse('2026-07-01T00:00:00+08:00') / 1000,
+        Date.parse('2026-07-07T23:59:59+08:00') / 1000,
+        'asc',
+      ]),
+    }), 'utf8').toString('base64url');
+    const continued = await app.inject({
+      method: 'GET', url: `/api/v1/messages?${query}&cursor=${encodeURIComponent(legacyCursor)}`,
+    });
+    assert.equal(continued.statusCode, 200, continued.body);
+    assert.equal(continued.json().messages[0]?.messageId, '2');
   });
 
   test('message cursor rejects changed filters instead of silently returning the wrong page', async () => {

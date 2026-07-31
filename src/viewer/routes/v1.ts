@@ -72,14 +72,18 @@ function textField(row: Record<string, unknown>, key: string): string | undefine
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function messageCursorFilterKey(query: MessagePageQuery): string {
+function messageCursorFilterKey(
+  query: MessagePageQuery,
+  from: string | number | null,
+  to: string | number | null,
+): string {
   const key: unknown[] = [
     query.accountId ?? null,
     query.groupId ?? null,
     query.senderUid ?? null,
     query.search ?? null,
-    query.fromTs ?? null,
-    query.toTs ?? null,
+    from,
+    to,
     query.order ?? 'desc',
   ];
   // Preserve compatibility with existing chronological cursors. Relevance is
@@ -93,24 +97,31 @@ function messageCursorFilterKey(query: MessagePageQuery): string {
   return JSON.stringify(key);
 }
 
-function encodeMessageCursor(cursor: MessagePageCursor | undefined, query: MessagePageQuery): string | null {
+interface MessageCursorFilterKeys {
+  current: string;
+  legacy: string;
+}
+
+function encodeMessageCursor(cursor: MessagePageCursor | undefined, filterKey: string): string | null {
   if (!cursor) return null;
-  return Buffer.from(JSON.stringify({ version: 1, position: cursor, filterKey: messageCursorFilterKey(query) }), 'utf8')
+  return Buffer.from(JSON.stringify({ version: 2, position: cursor, filterKey }), 'utf8')
     .toString('base64url');
 }
 
 function decodeMessageCursor(
   cursor: string | undefined,
-  expectedFilterKey: string,
+  expectedFilterKeys: MessageCursorFilterKeys,
   sort: 'time' | 'relevance',
 ): MessagePageCursor | undefined {
   if (!cursor) return undefined;
   const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
   if (!isRecord(decoded)) throw new Error('invalid cursor');
   const position = decoded.position;
+  const filterMatches: boolean = decoded.version === 2
+    ? decoded.filterKey === expectedFilterKeys.current
+    : decoded.version === 1 && decoded.filterKey === expectedFilterKeys.legacy;
   if (
-    decoded.version !== 1
-    || decoded.filterKey !== expectedFilterKey
+    !filterMatches
     || !isRecord(position)
   ) {
     throw new Error('invalid cursor');
@@ -234,7 +245,7 @@ function parseMessagePageQuery(
   query: MessageListQuery,
   range: { fromTs?: number; toTs?: number },
   defaultLimit = 100,
-): { pageQuery: MessagePageQuery; raw: boolean } {
+): { pageQuery: MessagePageQuery; raw: boolean; cursorFilterKey: string } {
   const order = query.order === 'asc' ? 'asc' : 'desc';
   const sort = query.sort === 'relevance' ? 'relevance' : 'time';
   const searchMode: MessageSearchMode = query.searchMode === 'semantic' || query.searchMode === 'hybrid'
@@ -252,10 +263,15 @@ function parseMessagePageQuery(
     sort,
     searchMode,
   };
-  pageQuery.cursor = decodeMessageCursor(query.cursor, messageCursorFilterKey(pageQuery), sort);
+  const cursorFilterKeys: MessageCursorFilterKeys = {
+    current: messageCursorFilterKey(pageQuery, query.from ?? null, query.to ?? null),
+    legacy: messageCursorFilterKey(pageQuery, range.fromTs ?? null, range.toTs ?? null),
+  };
+  pageQuery.cursor = decodeMessageCursor(query.cursor, cursorFilterKeys, sort);
   return {
     pageQuery,
     raw: query.raw === '1',
+    cursorFilterKey: cursorFilterKeys.current,
   };
 }
 
@@ -417,7 +433,7 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError(range.code, range.error);
     }
-    let parsed: { pageQuery: MessagePageQuery; raw: boolean };
+    let parsed: { pageQuery: MessagePageQuery; raw: boolean; cursorFilterKey: string };
     try {
       parsed = parseMessagePageQuery(query, range);
     } catch {
@@ -447,7 +463,7 @@ export function registerQueryRoutes(
     }
     return {
       messages: presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search),
-      nextCursor: encodeMessageCursor(result.page.nextCursor, parsed.pageQuery),
+      nextCursor: encodeMessageCursor(result.page.nextCursor, parsed.cursorFilterKey),
       search: result.execution,
     };
   });

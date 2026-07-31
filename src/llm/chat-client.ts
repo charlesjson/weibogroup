@@ -47,6 +47,8 @@ export interface OpenAiChatClientOptions {
   maxOutputTokens: number;
   /** Guardrail for model-directed tool loops; defaults to four for generic callers. */
   maxToolRounds?: number;
+  /** Guardrail across all rounds, including calls returned together in one provider response. */
+  maxToolCallsTotal?: number;
   fetch?: typeof fetch;
 }
 
@@ -170,9 +172,17 @@ export class OpenAiChatClient {
     if (tools.length === 0) return this.complete(messages, maxOutputTokens);
     let conversation: LlmCompletionMessage[] = [...messages];
     const maxToolRounds: number = this.options.maxToolRounds ?? 4;
+    const maxToolCallsTotal: number = Math.max(
+      1,
+      Math.min(64, Math.floor(this.options.maxToolCallsTotal ?? 16)),
+    );
+    let completedToolCalls: number = 0;
     for (let round: number = 0; round <= maxToolRounds; round += 1) {
       const response: LlmCompletionResponse = await this.request(conversation, tools, maxOutputTokens);
       if (response.toolCalls.length === 0) return response.content;
+      if (completedToolCalls + response.toolCalls.length > maxToolCallsTotal) {
+        throw new LlmProviderError('LLM provider exceeded the total tool-call limit');
+      }
       if (round === maxToolRounds) break;
 
       conversation.push({
@@ -180,6 +190,7 @@ export class OpenAiChatClient {
         content: response.content,
         tool_calls: response.toolCalls,
       });
+      completedToolCalls += response.toolCalls.length;
       for (const toolCall of response.toolCalls) {
         let toolContent: string;
         try {

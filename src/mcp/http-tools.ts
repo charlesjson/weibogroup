@@ -232,5 +232,14 @@ export async function executeMcpTool(
   if (!isRecord(parsed)) {
     return adapterError(operation, 'UPSTREAM_INVALID_RESPONSE', 'REST API success response must be a JSON object', response.status);
   }
-  return textResult(operation, response.status, parsed, false);
+  const outputValidation = operation.validateOutput?.(parsed);
+  if (outputValidation && !outputValidation.valid) {
+    return adapterError(
+      operation,
+      'UPSTREAM_INVALID_RESPONSE',
+      'REST API success response did not match the advertised output schema',
+      response.status,
+    );
+  }
+  return textResult(operation, response.status, outputValidation?.data ?? parsed, false);
 }

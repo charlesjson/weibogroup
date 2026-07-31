@@ -21,6 +21,7 @@ export interface AiContextResponse {
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
+  openGapCount: number;
 }
 
 export type AiAnalysisJobKind = 'summary' | 'ask';
@@ -64,7 +65,7 @@ const aiConversationBodySchema: Record<string, unknown> = {
 const aiContextResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['enabled', 'provider', 'baseUrl', 'configured', 'model', 'groupName', 'from', 'to', 'messageCount', 'sampledMessageCount', 'truncated'],
+  required: ['enabled', 'provider', 'baseUrl', 'configured', 'model', 'groupName', 'from', 'to', 'messageCount', 'sampledMessageCount', 'truncated', 'openGapCount'],
   properties: {
     enabled: { type: 'boolean' },
     provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'custom'] },
@@ -77,6 +78,7 @@ const aiContextResponseSchema: Record<string, unknown> = {
     messageCount: { type: 'integer' },
     sampledMessageCount: { type: 'integer' },
     truncated: { type: 'boolean' },
+    openGapCount: { type: 'integer', minimum: 0 },
   },
 };
 

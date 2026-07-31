@@ -23,6 +23,18 @@ export function formatZonedDateTime(epochSeconds: number, timeZone = DEFAULT_TIM
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
+/** Format epoch-seconds as a zh-CN wall-clock value through minutes in `timeZone`. */
+export function formatZonedMinute(epochSeconds: number, timeZone: string): string {
+  return new Intl.DateTimeFormat('zh-CN', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(epochSeconds * 1000));
+}
+
 /**
  * Seconds to add to a UTC instant to get the wall-clock time in `timeZone`
  * (i.e. the zone's UTC offset at that instant, DST-aware).

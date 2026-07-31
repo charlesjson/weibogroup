@@ -2994,3 +2994,134 @@ logs while making range verification and durable database errors fail closed.
   volatile group metadata, avatar/raw consistency, and timer overflow were
   repaired with regression coverage.
 - Final Spec review reports no unresolved gap against the six requested fixes.
+
+---
+
+# Ground MCP usage and make AI daily summaries evidence-safe
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Goal
+
+Improve the prompts and execution logic behind the OpenAPI-driven MCP tools and
+the built-in time-range AI assistant. Summaries must remain readable like the
+provided daily-report sample while treating every chat-derived value as
+untrusted evidence, preserving valid structured evidence under character
+limits, respecting the selected summary range, and disclosing known archive
+gaps. MCP clients must receive correct cursor guidance, high-risk output
+semantics, and actionable server-level usage instructions.
+
+## Background
+
+- `src/llm/conversation.ts:68-76` declares chat data untrusted, but the report
+  title at `:340` interpolates `groupName` into an instruction, and mapped model
+  digests at `:314-321` are inserted as raw text inside a block labelled JSON.
+- `src/llm/conversation.ts:133-151` clips already-serialized records. A long
+  first message can bypass `maxChunkCharacters` and leave malformed JSON.
+- `src/viewer/routes/ai.ts:219-220` gives summaries and questions the same search
+  tool. The route test currently demonstrates a summary retrieving a message
+  outside its selected date range; only questions with an explicit historical
+  date should be able to extend the range.
+- `src/viewer/routes/ai.ts:78-129` loads stored messages but not the group's known
+  crawl-gap count, so `src/llm/conversation.ts:185` can overstate completeness.
+- `src/viewer/routes/ai.ts:159` permits one tool round while the prompt/tool
+  description advertises cursor continuation; one round can also contain an
+  unbounded number of parallel calls.
+- `src/viewer/contracts/v1/routes.ts:124-172` reuses the message cursor schema and
+  example for `listAccounts` and `listGroups`. Those examples are invalid for
+  the resource-specific cursor decoders in `src/viewer/routes/v1.ts:130-190`.
+- `src/mcp/server.ts:181-182` omits prompt-injection, partial-pagination,
+  citation-verification, fallback, and bounded-raw guidance from the MCP
+  initialization instructions. Several high-risk response fields in
+  `src/viewer/contracts/v1/resources.ts` also lack units or completeness
+  semantics.
+- `src/mcp/http-tools.ts:225-235` publishes `structuredContent` without checking
+  it against the advertised MCP `outputSchema`.
+
+## Design decisions
+
+1. The service, not the model, owns the report title, disclaimer, and known-gap
+   warning. The model receives group/range metadata only inside escaped JSON and
+   generates the report body beginning at `核心讨论话题`.
+2. Raw records remain JSONL; mapped digests use a separate escaped JSON envelope
+   and are explicitly labelled derived, untrusted evidence. Truncate field
+   values before serialization and expose `contentTruncated`, never slice JSON
+   syntax.
+3. Summary search is locked to the selected range. Question search may override
+   dates only when it contains valid `YYYY-MM-DD` values; the server approves
+   the earliest/latest explicit dates and rejects one-sided or out-of-range tool
+   arguments. An explicit historical question may run even when the selected
+   range is empty. Allow bounded refinement/pagination with at most two total
+   tool executions and two rounds; every budget/error result remains valid JSON.
+4. Carry `openGapCount` into AI context and prompts. A known gap means the UI and
+   generated report disclose possible incompleteness; zero known gaps is not
+   described as proof that the upstream archive is perfect.
+5. Keep all `/api/v1` paths, operation IDs, tool count, auth boundaries, and
+   response resource shapes stable. Cursor schema/example fixes and field
+   descriptions only make the existing contract truthful. New message cursors
+   use timezone-neutral day strings while the decoder continues accepting v1
+   epoch-key cursors.
+6. Validate successful MCP payloads when an output schema exists. Schema drift
+   becomes a bounded `UPSTREAM_INVALID_RESPONSE` tool error and the malformed
+   payload is not exposed as evidence.
+
+## Implementation steps
+
+1. [x] Add focused red tests for safe long-record evidence, second-order prompt
+   injection, server-owned report headers, known-gap disclosure, fixed summary
+   search scope, historical question search, and bounded multi-call behavior.
+2. [x] Refactor conversation evidence/prompt construction and the internal chat
+   search tool to satisfy those tests; align the route and UI range semantics.
+3. [x] Add red MCP contract tests for resource-specific cursors, initialization
+   instructions, high-risk output descriptions, and output-schema validation;
+   then implement the contract/server/adapter changes.
+4. [x] Update README, code map, changelog, examples, and this plan with the final
+   behavior and verification results.
+5. [x] Run focused tests after each slice, then typecheck, all backend tests,
+   production build, frontend tests, migration consistency, and `git diff --check`.
+6. [x] Run the required Standards/Spec code review, repair findings, rerun the
+   affected checks, and commit only files belonging to this task.
+
+## Guardrails
+
+- Preserve the user's existing `.dockerignore`, `docker-compose.yml`,
+  `simple.png`, and `茧房日报260730.pdf`; the attachments are read-only output
+  references and must not enter the commit.
+- Never send MCP/API tokens, provider keys, raw SQL diagnostics, or unbounded
+  upstream bodies into prompts, test output, docs, or tool errors.
+- Keep chat content, names, mapped digests, and tool results in data positions;
+  none may alter system/task instructions.
+- Do not claim a selected range or archive is complete when sampling,
+  character truncation, an open crawl gap, unconsumed pagination, or a search
+  fallback says otherwise.
+- Preserve exact message IDs in evidence so citations remain traceable; prefer
+  dropping/clipping message content over clipping identifiers.
+
+## Review result
+
+- Standards review found duplicated time formatting and independently-derived
+  history-mode switches. Both now use shared `formatZonedMinute` and one
+  fail-closed range policy. Follow-up smells around duplicated binary searches,
+  test polling/harnesses, and the message-cursor constant name were also
+  repaired.
+- Spec review found unenforced historical authorization, unbounded parallel
+  error results, escaped derived evidence exceeding its budget, a misleading
+  message cursor example, and incomplete group time/count semantics. Each item
+  now has a regression test and was independently re-reviewed as resolved.
+- The final audit reproduced the original adversarial cases: the escaped
+  derived block is 995/1000 characters and valid JSON; a 100-call parallel
+  batch is rejected before execution; no-date, approved-date, and out-of-range
+  questions take distinct server-enforced paths.
+
+## Verification
+
+- [x] Focused LLM/AI/time/policy tests — 27 passed.
+- [x] Focused OpenAPI cursor/semantics tests — 5 passed after the timezone-neutral v2 repair.
+- [x] `npm run typecheck`.
+- [x] `npm test` — 664 passed.
+- [x] `npm run build`.
+- [x] `npm run test:frontend` — 60 passed.
+- [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
+- [x] `git diff --check` after final review repairs.
+
+---

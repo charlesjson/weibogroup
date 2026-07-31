@@ -121,6 +121,22 @@ export const offsetSchema = {
   description: 'Zero-based result offset; advance by the number of returned rows.',
 } as const;
 
+const opaqueCursorSchema = {
+  type: 'string', minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$',
+} as const;
+const accountCursorSchema = {
+  ...opaqueCursorSchema,
+  description: 'Opaque nextCursor returned by listAccounts; pass it back only to listAccounts. Omit it on the first page; null in the response means pagination is complete.',
+} as const;
+const groupCursorSchema = {
+  ...opaqueCursorSchema,
+  description: 'Opaque nextCursor returned by listGroups; pass it back only to listGroups with the same accountId filter. Omit it on the first page; null means pagination is complete.',
+} as const;
+const messageCursorSchema = {
+  ...opaqueCursorSchema,
+  description: 'Opaque nextCursor returned by searchMessages; pass it back only to searchMessages with identical filters, searchMode, sort, and order. Omit it on the first page; null means pagination is complete.',
+} as const;
+
 export const messageQueryProperties = {
   accountId: accountIdSchema,
   groupId: groupIdSchema,
@@ -133,11 +149,11 @@ export const messageQueryProperties = {
   from: fromDaySchema,
   to: toDaySchema,
   limit: { type: 'integer', minimum: 1, maximum: 1000, default: 100, description: 'Maximum messages in this page.' },
-  cursor: {
-    type: 'string', minLength: 1, maxLength: 4096, pattern: '^[A-Za-z0-9_-]+$',
-    description: 'Opaque nextCursor from the preceding searchMessages response; reuse it with identical filters and order.',
+  cursor: messageCursorSchema,
+  order: {
+    type: 'string', enum: ['asc', 'desc'], default: 'desc',
+    description: 'Message order; desc returns newest first. sort=relevance requires order=desc.',
   },
-  order: { type: 'string', enum: ['asc', 'desc'], default: 'desc', description: 'Message order; desc returns newest first.' },
   sort: {
     type: 'string', enum: ['time', 'relevance'], default: 'time',
     description: 'time preserves chronological order; relevance requires q and ranks matches using searchMode.',
@@ -148,19 +164,36 @@ export const messageQueryProperties = {
   },
   raw: {
     type: 'string', enum: ['0', '1'], default: '0',
-    description: 'Set to 1 to include each message rawJson payload; this can substantially increase response size.',
+    description: 'String flag, not a boolean: use "0" by default or "1" to include rawJson. raw=1 can substantially increase response size.',
   },
 } as const;
 
-const DEFAULT_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
-  version: 1,
+const DEFAULT_MESSAGE_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
+  version: 2,
   position: {
-    messageTime: 1_751_846_400,
+    messageTime: 1_783_166_400,
     messageId: '5000123456789012',
     accountId: 'account-id',
     groupId: 'group-id',
   },
-  filterKey: JSON.stringify([null, null, null, null, null, null, 'desc']),
+  filterKey: JSON.stringify([
+    'account-id', 'group-id', '1234567890', 'incident report',
+    '2026-07-01', '2026-07-07', 'desc',
+  ]),
+}), 'utf8').toString('base64url');
+const DEFAULT_ACCOUNT_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
+  version: 1,
+  resource: 'accounts',
+  filterKey: 'all',
+  position: { updatedAt: 1_751_846_400, accountId: 'account-id' },
+}), 'utf8').toString('base64url');
+const DEFAULT_GROUP_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
+  version: 1,
+  resource: 'groups',
+  filterKey: JSON.stringify(['account-id']),
+  position: {
+    accountId: 'account-id', groupId: 'group-id', name: 'Example group', displayOrder: 0,
+  },
 }), 'utf8').toString('base64url');
 
 const exampleValues = {
@@ -168,7 +201,7 @@ const exampleValues = {
   messageId: '5000123456789012', beforeMessageId: '5000123456789012',
   afterMessageId: '5000123456789013', q: 'incident report', keyword: '故障',
   from: '2026-07-01', to: '2026-07-07', limit: 100, offset: 0,
-  cursor: DEFAULT_CURSOR_EXAMPLE, order: 'desc', sort: 'time', searchMode: 'lexical',
+  cursor: DEFAULT_MESSAGE_CURSOR_EXAMPLE, order: 'desc', sort: 'time', searchMode: 'lexical',
   raw: '0', period: 'daily', before: 30, after: 30,
 } as const;
 
@@ -222,7 +255,7 @@ export const listAccountsContract = defineAiRouteContract('listAccounts', {
       type: 'object', additionalProperties: false,
       properties: {
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 100, description: 'Maximum accounts in this page.' },
-        cursor: messageQueryProperties.cursor,
+        cursor: accountCursorSchema,
       },
     },
     response: {
@@ -230,14 +263,17 @@ export const listAccountsContract = defineAiRouteContract('listAccounts', {
         type: 'object', additionalProperties: false, required: ['accounts', 'nextCursor'],
         properties: {
           accounts: { type: 'array', items: accountSchema },
-          nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          nextCursor: {
+            anyOf: [{ type: 'string' }, { type: 'null' }],
+            description: 'Opaque cursor for the next listAccounts page; null means pagination is complete.',
+          },
         },
       },
       400: apiErrorSchema,
     },
   },
   examples: {
-    parameters: parameterExamples('limit', 'cursor'),
+    parameters: { ...parameterExamples('limit'), cursor: DEFAULT_ACCOUNT_CURSOR_EXAMPLE },
     success: { accounts: [accountExample], nextCursor: null },
   },
 });
@@ -252,7 +288,7 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
       properties: {
         accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' },
         limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200, description: 'Maximum groups in this page.' },
-        cursor: messageQueryProperties.cursor,
+        cursor: groupCursorSchema,
       },
     },
     response: {
@@ -260,14 +296,17 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
         type: 'object', additionalProperties: false, required: ['groups', 'nextCursor'],
         properties: {
           groups: { type: 'array', items: groupSchema },
-          nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+          nextCursor: {
+            anyOf: [{ type: 'string' }, { type: 'null' }],
+            description: 'Opaque cursor for the next listGroups page; null means pagination is complete.',
+          },
         },
       },
       400: apiErrorSchema,
     },
   },
   examples: {
-    parameters: parameterExamples('accountId', 'limit', 'cursor'),
+    parameters: { ...parameterExamples('accountId', 'limit'), cursor: DEFAULT_GROUP_CURSOR_EXAMPLE },
     success: { groups: [groupExample], nextCursor: null },
   },
 });
@@ -291,7 +330,10 @@ export const listGroupMembersContract = defineAiRouteContract('listGroupMembers'
     response: {
       200: {
         type: 'object', additionalProperties: false, required: ['members', 'total'],
-        properties: { members: { type: 'array', items: userProfileSchema }, total: { type: 'integer' } },
+        properties: {
+          members: { type: 'array', items: userProfileSchema },
+          total: { type: 'integer', description: 'Total scraped profiles available for this account/group pair, not the upstream group member count.' },
+        },
       },
     },
   },
@@ -390,7 +432,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
   method: 'GET', path: '/messages',
   schema: {
     tags: ['messages'], summary: 'List/search messages with cursor pagination',
-    description: 'Reuse the same filters, searchMode and order with nextCursor. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search was applied or fell back to lexical ranking.',
+    description: 'Search archived messages after discovering accountId/groupId with listAccounts/listGroups. Check hasOpenGap before completeness-sensitive summaries. Prefer limit 100 or less and raw=0; use order=asc with sort=time for chronological summaries. Reuse identical filters, searchMode, sort and order with nextCursor until null only when full pagination is needed. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search applied or fell back to lexical ranking.',
     querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
     response: { 200: messagePageSchema, 400: apiErrorSchema, 503: apiErrorSchema },
   },
@@ -431,7 +473,7 @@ export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch'
           items: messageResourceKeySchema,
           description: 'Up to 200 unique account/group/message composite keys.',
         },
-        raw: { type: 'boolean', default: false, description: 'Include rawJson payloads when true.' },
+        raw: { type: 'boolean', default: false, description: 'Boolean flag (unlike searchMessages raw="0"|"1"); keep false unless rawJson is required for a small known key set.' },
       },
     },
     response: {
@@ -512,8 +554,8 @@ export const getMessageContextContract = defineAiRouteContract('getMessageContex
 export const getMessageWindowContract = defineAiRouteContract('getMessageWindow', {
   method: 'GET', path: '/messages/window',
   schema: {
-    tags: ['messages'], summary: 'Fetch a message window around a cursor',
-    description: 'beforeMessageId and afterMessageId are mutually exclusive.',
+    tags: ['messages'], summary: 'Fetch older or newer messages relative to a message ID',
+    description: 'beforeMessageId and afterMessageId are message IDs, not an opaque nextCursor, and are mutually exclusive. The anchor message itself is not returned; omit both anchors for the latest window.',
     querystring: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
       properties: {
@@ -659,7 +701,7 @@ export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', 
   method: 'GET', path: '/analytics/keyword-stats',
   schema: {
     tags: ['keywords'], summary: 'Keyword hit counts over time',
-    description: 'Counts literal, case-sensitive keyword matches in chronological calendar buckets.',
+    description: 'Counts literal, case-sensitive keyword matches across the full visible archive scope; this operation has no date filter. For a keyword count restricted by date or sender, use getMessageTimeline with q/from/to/senderUid instead.',
     querystring: {
       type: 'object', additionalProperties: false, required: ['keyword'],
       properties: {
@@ -706,7 +748,9 @@ export const getWordCloudContract = defineAiRouteContract('getWordCloud', {
         required: ['words', 'sampleSize', 'sampleLimit', 'truncated'],
         properties: {
           words: { type: 'array', items: wordEntrySchema },
-          sampleSize: { type: 'integer' }, sampleLimit: { type: 'integer' }, truncated: { type: 'boolean' },
+          sampleSize: { type: 'integer', description: 'Number of archived messages examined for this word-frequency result.' },
+          sampleLimit: { type: 'integer', description: 'Maximum archived messages the operation is allowed to examine.' },
+          truncated: { type: 'boolean', description: 'True when the message sample hit sampleLimit, so word frequencies may be incomplete.' },
         },
       },
       400: apiErrorSchema,

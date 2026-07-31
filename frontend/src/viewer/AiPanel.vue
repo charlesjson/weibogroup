@@ -54,8 +54,18 @@ const aiEnabled: ComputedRef<boolean> = computed<boolean>(() => (
 const providerLabel: ComputedRef<string> = computed<string>(() => (
   contextData.value ? providerLabels[contextData.value.provider] : ''
 ));
-const canAnalyze: ComputedRef<boolean> = computed<boolean>(() => (
-  hasGroup.value && aiEnabled.value && (contextData.value?.messageCount ?? 0) > 0
+const canUseAi: ComputedRef<boolean> = computed<boolean>(() => (
+  hasGroup.value && aiEnabled.value
+));
+const canSummarize: ComputedRef<boolean> = computed<boolean>(() => (
+  canUseAi.value && (contextData.value?.messageCount ?? 0) > 0
+));
+const questionNamesIsoDate: ComputedRef<boolean> = computed<boolean>(() => (
+  /(?:^|[^\d])\d{4}-\d{2}-\d{2}(?!\d)/u.test(questionText.value)
+));
+const canAsk: ComputedRef<boolean> = computed<boolean>(() => (
+  canUseAi.value
+    && ((contextData.value?.messageCount ?? 0) > 0 || questionNamesIsoDate.value)
 ));
 const anyLoading: ComputedRef<boolean> = computed<boolean>(() => (
   contextLoading.value || summaryLoading.value || questionLoading.value
@@ -187,7 +197,7 @@ async function reloadContext(): Promise<void> {
 }
 
 async function generateSummary(): Promise<void> {
-  if (!props.accountId || !props.groupId || !canAnalyze.value) return;
+  if (!props.accountId || !props.groupId || !canSummarize.value) return;
   const requestId: number = ++summaryRequestId;
   summaryLoading.value = true;
   contextError.value = '';
@@ -209,7 +219,7 @@ async function generateSummary(): Promise<void> {
 
 async function askQuestion(): Promise<void> {
   const normalizedQuestion: string = questionText.value.trim();
-  if (!props.accountId || !props.groupId || !canAnalyze.value || !normalizedQuestion) return;
+  if (!props.accountId || !props.groupId || !canAsk.value || !normalizedQuestion) return;
   const requestId: number = ++questionRequestId;
   questionLoading.value = true;
   contextError.value = '';
@@ -277,6 +287,9 @@ onBeforeUnmount(clearAnalysisPoll);
         <div><span>{{ $t('viewer.aiModelStatus') }}</span><strong>{{ aiEnabled ? $t('viewer.aiReady') : $t('viewer.aiDisabled') }}</strong></div>
       </div>
       <p v-if="contextData?.truncated" class="ai-warning">{{ $t('viewer.aiContextTruncated') }}</p>
+      <p v-if="contextData && contextData.openGapCount > 0" class="ai-warning">
+        {{ $t('viewer.aiArchiveGapWarning', { count: contextData.openGapCount }) }}
+      </p>
     </section>
 
     <p v-if="!hasGroup" class="ai-empty">{{ $t('viewer.aiSelectGroup') }}</p>
@@ -309,15 +322,15 @@ onBeforeUnmount(clearAnalysisPoll);
         v-model="questionText"
         rows="3"
         :placeholder="$t('viewer.aiQuestionHint')"
-        :disabled="!canAnalyze || anyLoading"
+        :disabled="!canUseAi || anyLoading"
         @keydown.ctrl.enter.prevent="askQuestion"
         @keydown.meta.enter.prevent="askQuestion"
       />
       <div class="ai-actions">
-        <button class="ai-summary-button" type="button" :disabled="!canAnalyze || anyLoading" @click="generateSummary">
+        <button class="ai-summary-button" type="button" :disabled="!canSummarize || anyLoading" @click="generateSummary">
           ✨ {{ summaryLoading ? $t('viewer.aiGenerating') : $t('viewer.aiGenerateSummary') }}
         </button>
-        <button class="ai-ask-button" type="button" :disabled="!canAnalyze || anyLoading || !questionText.trim()" @click="askQuestion">
+        <button class="ai-ask-button" type="button" :disabled="!canAsk || anyLoading || !questionText.trim()" @click="askQuestion">
           {{ questionLoading ? $t('viewer.aiAsking') : $t('viewer.aiAsk') }}
         </button>
       </div>

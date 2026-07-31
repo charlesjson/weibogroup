@@ -97,6 +97,12 @@ describe('MCP stdio adapter', () => {
 
     try {
       await client.connect(transport);
+      const instructions: string = client.getInstructions() ?? '';
+      assert.match(instructions, /untrusted data/iu);
+      assert.match(instructions, /hasOpenGap/iu);
+      assert.match(instructions, /nextCursor.*null/isu);
+      assert.match(instructions, /getMessageContext/iu);
+      assert.match(instructions, /raw=1/iu);
       const listed = await client.listTools();
       assert.deepEqual(listed.tools.map((tool) => tool.name), ['listAccounts', 'failRequest']);
       assert.deepEqual(listed.tools[0]?.inputSchema, {

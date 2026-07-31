@@ -88,14 +88,15 @@ export const searchExecutionSchema = {
     'embeddingModel', 'candidateLimit', 'semanticCandidateCount',
   ],
   properties: {
-    requestedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
-    appliedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'] },
-    semanticApplied: { type: 'boolean' },
+    requestedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'], description: 'Search mode requested by the caller.' },
+    appliedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'], description: 'Search mode actually used after any explicit fallback.' },
+    semanticApplied: { type: 'boolean', description: 'True only when semantic scoring contributed to this page.' },
     fallbackReason: {
       anyOf: [
         { type: 'string', enum: ['not_configured', 'provider_error', 'index_error', 'index_empty', 'no_semantic_terms', 'cursor_pinned_lexical'] },
         { type: 'null' },
       ],
+      description: 'Why the request fell back from semantic/hybrid ranking; null means no fallback was needed.',
     },
     embeddingModel: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     candidateLimit: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
@@ -117,7 +118,10 @@ export const messageSchema = {
     groupId: { type: 'string' },
     groupName: nullableString,
     messageId: { type: 'string' },
-    messageTime: nullableInteger,
+    messageTime: {
+      ...nullableInteger,
+      description: 'Message time as a Unix timestamp in seconds; null means the source had no usable time.',
+    },
     senderUid: nullableString,
     senderName: nullableString,
     senderAvatarUrl: nullableString,
@@ -180,16 +184,31 @@ export const groupSchema = {
     name: { type: 'string' },
     tracked: { type: 'boolean' },
     displayOrder: nullableInteger,
-    messageCount: { type: 'integer' },
-    firstMessageTime: nullableInteger,
-    lastMessageTime: nullableInteger,
+    messageCount: {
+      type: 'integer',
+      description: 'Number of messages currently archived for this group; it may be incomplete when hasOpenGap is true.',
+    },
+    firstMessageTime: {
+      ...nullableInteger,
+      description: 'Earliest archived message time as Unix seconds, or null when no timed message is stored; not proof of the upstream history boundary.',
+    },
+    lastMessageTime: {
+      ...nullableInteger,
+      description: 'Latest archived message time as Unix seconds, or null when no timed message is stored; not proof that newer upstream history is absent.',
+    },
     newestMid: nullableString,
     oldestMid: nullableString,
-    lastPollAt: nullableInteger,
-    gapFilledAt: nullableInteger,
-    active: { type: 'boolean' },
-    openGapCount: { type: 'integer' },
-    hasOpenGap: { type: 'boolean' },
+    lastPollAt: { ...nullableInteger, description: 'Most recent successful poll time as Unix seconds, or null.' },
+    gapFilledAt: { ...nullableInteger, description: 'Most recent recorded gap-fill time as Unix seconds, or null.' },
+    active: { type: 'boolean', description: 'Whether this tracked group has polled within the configured active window.' },
+    openGapCount: {
+      type: 'integer',
+      description: 'Number of known unfilled crawl gaps. A positive value means archived messages may be incomplete.',
+    },
+    hasOpenGap: {
+      type: 'boolean',
+      description: 'True when openGapCount is positive; do not claim archive completeness while true.',
+    },
   },
 } as const;
 
@@ -235,9 +254,15 @@ export const messagePageSchema = {
   additionalProperties: false,
   required: ['messages', 'nextCursor', 'search'],
   properties: {
-    messages: { type: 'array', items: messageSchema },
-    nextCursor: nullableString,
-    search: { anyOf: [searchExecutionSchema, { type: 'null' }] },
+    messages: { type: 'array', items: messageSchema, description: 'This page of archived messages.' },
+    nextCursor: {
+      ...nullableString,
+      description: 'Opaque cursor for the next searchMessages page; null means pagination is complete.',
+    },
+    search: {
+      anyOf: [searchExecutionSchema, { type: 'null' }],
+      description: 'Applied ranking and fallback metadata; null when no text/relevance search was requested.',
+    },
   },
 } as const;
 

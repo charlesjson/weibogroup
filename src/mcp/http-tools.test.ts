@@ -103,6 +103,25 @@ const openApiFixture = {
         responses: { 200: { description: 'empty' } },
       },
     },
+    '/api/v1/invalid-shape': {
+      get: {
+        operationId: 'getInvalidShape',
+        responses: {
+          200: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['messages'],
+                  properties: { messages: { type: 'array', items: { type: 'object' } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
   },
 } as const;
 
@@ -141,6 +160,7 @@ describe('MCP HTTP tool execution', () => {
         response.end();
         return;
       }
+      if (request.url?.endsWith('/api/v1/invalid-shape')) return json(response, 200, { unexpected: true });
       json(response, 200, { messages: [{ messageId: 'm1' }] });
     });
     server.listen(0, '127.0.0.1');
@@ -315,6 +335,31 @@ describe('MCP HTTP tool execution', () => {
       operationId: 'getEmptyResponse',
       httpStatus: 200,
       errorCode: 'UPSTREAM_INVALID_JSON',
+    });
+  });
+
+  test('rejects a success payload that violates the advertised MCP output schema', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'getInvalidShape', {}, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.content, [{
+      type: 'text',
+      text: JSON.stringify({
+        code: 'UPSTREAM_INVALID_RESPONSE',
+        error: 'REST API success response did not match the advertised output schema',
+      }),
+    }]);
+    assert.deepEqual(result._meta, {
+      operationId: 'getInvalidShape',
+      httpStatus: 200,
+      errorCode: 'UPSTREAM_INVALID_RESPONSE',
     });
   });
 });

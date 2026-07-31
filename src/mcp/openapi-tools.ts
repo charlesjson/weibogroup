@@ -26,6 +26,7 @@ export interface McpToolOperation {
   hasRequestBody: boolean;
   tool: Tool;
   validateArguments: JsonSchemaValidator<Record<string, unknown>>;
+  validateOutput?: JsonSchemaValidator<Record<string, unknown>>;
 }
 
 export interface McpToolCatalog {
@@ -405,6 +406,9 @@ function buildOperation(
     hasRequestBody: body !== undefined,
     tool,
     validateArguments: validatorProvider.getValidator<Record<string, unknown>>(inputSchema),
+    ...(outputSchema ? {
+      validateOutput: validatorProvider.getValidator<Record<string, unknown>>(outputSchema),
+    } : {}),
   };
 }
 

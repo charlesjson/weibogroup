@@ -15,6 +15,7 @@ export interface AiContextResponse {
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
+  openGapCount: number;
 }
 
 export interface AiCompletionResponse {

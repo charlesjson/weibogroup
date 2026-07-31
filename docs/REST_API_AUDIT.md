@@ -1,9 +1,27 @@
 # REST API / LLM 工具接口审查
 
-> 审查日期：2026-07-31
+> 审查日期：2026-07-31；2026-08-01 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
 > 结论：**AI 可见的 17 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。剩余问题主要是分页和查询成本等中优先级改进。**
+
+## 2026-08-01 follow-up
+
+- `listAccounts`、`listGroups`、`searchMessages` 不再复用错误的 message
+  cursor 说明/示例；三者的 opaque envelope、来源工具和终止语义分别声明。
+- MCP initialize instructions 现在把消息、群名和工具结果定义为不可信证据，并
+  直接提供 gap、分页、fallback、引用核验和 `raw` 限额规则，不再依赖模型另读
+  README。
+- 生成的 MCP operation 同时编译 input 与 output validator。REST 2xx body 若
+  不符合 advertised output schema，会变成净化后的
+  `UPSTREAM_INVALID_RESPONSE`，不会作为成功证据进入模型。
+- 高风险 response 字段补齐 Unix 秒、crawl gap、semantic fallback、word-cloud
+  sampling/truncation 和 `nextCursor=null` 语义；工具描述也明确了保守 limit、
+  `raw` 类型差异、relevance 排序及 message ID/window 与 pagination cursor 的区别。
+- 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入这 17 个 MCP tools。它现在将
+  日报检索锁在选定范围，只允许包含有效 `YYYY-MM-DD` 的提问扩展到服务端批准的
+  同群日期范围；单边/越界参数会被拒绝。它用合法 NDJSON、按完整转义 envelope
+  计量的派生摘要、固定日报头和 crawl-gap 警告约束证据链。
 
 ## 1. 接口边界
 
@@ -87,7 +105,7 @@ listAccounts
 ### 3.2 分页和作用域基本正确
 
 - account/group/message 使用 opaque keyset cursor；cursor 带 filter key，改变账户、群、日期、搜索模式、排序后继续使用会返回 `INVALID_CURSOR`，不会静默返回错误页面。
-- message cursor 包含时间、完整 message ID、accountId、groupId 和 relevance/embedding model 信息，处理了跨账户/群重复 ID、前导零和超长数值 ID。
+- message cursor 包含时间、完整 message ID、accountId、groupId 和 relevance/embedding model 信息，处理了跨账户/群重复 ID、前导零和超长数值 ID；v2 filter key 直接绑定 `YYYY-MM-DD`，示例不依赖部署时区，同时兼容既有 v1 epoch filter key。
 - `groupId` 需要与 `accountId` 配对；所有 account-scoped AI 查询都拒绝单独的 `groupId`。
 - batch 输入使用复合 key，并显式返回 `missing`/`missingUids`，适合模型可靠地判断缺失而不是从数组长度猜测。
 
@@ -184,11 +202,14 @@ OpenAPI tag 把 analytics 描述为 bounded，但：
 
 结果数组有自然边界，但数据库扫描成本没有严格边界。建议至少增加可选/推荐日期范围、最大跨度、per-token rate limit 和慢查询指标；大库环境可要求 accountId 或时间窗口。
 
-### P2：高上限 + `raw` 可能超过 MCP 默认 4 MiB
+### P2（已缓解）：高上限 + `raw` 可能超过 MCP 默认 4 MiB
 
 `searchMessages` 最多 1000 条且可 `raw=1`；message batch 最多 200 条且可带 raw。MCP 会安全地返回 `UPSTREAM_RESPONSE_TOO_LARGE`，不会内存失控，但模型可能在合法参数下稳定失败。
 
-建议在 tool description 中给出更保守的模型推荐值（例如 search 50～100、raw 只对少量已知 key 使用），或按 `raw=true` 使用更低 schema maximum。
+tool description 和 MCP initialize instructions 已推荐 search limit 不超过 100、
+默认 `raw=0`，并只对少量已知 key 使用 raw；适配器仍以
+`UPSTREAM_RESPONSE_TOO_LARGE` fail closed。硬 schema maximum 未降低，因此这项
+仍保留为部署容量风险，而不再是缺少调用指引的问题。
 
 ## 7. HTTP/REST 语义评价
 
@@ -215,15 +236,18 @@ OpenAPI tag 把 analytics 描述为 bounded，但：
 - two-user tenant isolation：覆盖 AI Token、账户/消息/用户、history/onboarding、通知资源、rule source account、matcher 和 WebSocket；
 - MCP HTTP/catalog/server/stdio：通过。
 
-覆盖内容包括 17 tools 编译、strict schema、Token 生命周期、稳定错误、cursor、搜索、semantic fallback、batch、日期/时区、word cloud、OpenAPI `$ref`、URL 安全、response deadline/size 和真实 stdio MCP 调用。
+覆盖内容包括 17 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
+resource-specific cursor、搜索、semantic fallback、batch、日期/时区、word cloud、
+OpenAPI `$ref`、URL 安全、response deadline/size、initialize instructions 和真实
+stdio MCP 调用。
 
 多用户改造全量验证：
 
 - `npm run typecheck`：通过；
-- `npm test`：614 passed；
+- `npm test`：655 passed；
 - `npm run build`：通过；
 - `npm run test:frontend`：60 passed；
-- `npm run db:check` / `npm run db:generate`：通过，最新迁移为 `0034_push_job_claim_fence`；
+- `npm run db:check`：通过，共 41 个迁移，最新为 `0040_robust_magik`；
 - `git diff --check`：通过。
 
 ### 8.2 当前运行探针
