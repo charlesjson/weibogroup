@@ -3,6 +3,8 @@ import { onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { changePassword, type AuthUser } from '../api/auth';
 import { listSecurityAuditEvents, type SecurityAuditEvent } from '../api/security';
+import { formatTime } from '../utils/format';
+import { localizedError } from '../utils/api';
 
 const props = defineProps<{ currentUser: AuthUser }>();
 const { t } = useI18n({ useScope: 'global' });
@@ -13,6 +15,12 @@ const busy = ref(false);
 const feedback = ref('');
 const failed = ref(false);
 const events = ref<SecurityAuditEvent[]>([]);
+
+function outcomeLabel(outcome: string): string {
+  if (outcome === 'success') return t('admin.ui.security.outcomeSuccess');
+  if (outcome === 'failure') return t('admin.ui.security.outcomeFailure');
+  return outcome;
+}
 
 async function submit(): Promise<void> {
   failed.value = false;
@@ -32,7 +40,7 @@ async function submit(): Promise<void> {
     if (props.currentUser.role === 'admin') events.value = await listSecurityAuditEvents();
   } catch (error) {
     failed.value = true;
-    feedback.value = error instanceof Error ? error.message : String(error);
+    feedback.value = localizedError(error);
   } finally {
     busy.value = false;
   }
@@ -44,7 +52,7 @@ onMounted(async () => {
     events.value = await listSecurityAuditEvents();
   } catch (error) {
     failed.value = true;
-    feedback.value = error instanceof Error ? error.message : String(error);
+    feedback.value = localizedError(error);
   }
 });
 </script>
@@ -73,11 +81,11 @@ onMounted(async () => {
           <thead><tr><th>{{ $t('admin.ui.security.time') }}</th><th>{{ $t('admin.ui.security.actor') }}</th><th>{{ $t('admin.ui.security.action') }}</th><th>{{ $t('admin.ui.security.target') }}</th><th>{{ $t('admin.ui.security.outcome') }}</th><th>IP</th></tr></thead>
           <tbody>
             <tr v-for="event in events" :key="event.id">
-              <td>{{ new Date(event.createdAt * 1000).toLocaleString() }}</td>
+              <td>{{ formatTime(event.createdAt) }}</td>
               <td>{{ event.actorUsername ?? '—' }}</td>
               <td><code>{{ event.action }}</code></td>
               <td>{{ event.targetUsername ?? '—' }}</td>
-              <td>{{ event.outcome }}</td>
+              <td>{{ outcomeLabel(event.outcome) }}</td>
               <td>{{ event.ipAddress ?? '—' }}</td>
             </tr>
             <tr v-if="events.length === 0"><td colspan="6">{{ $t('admin.ui.security.auditEmpty') }}</td></tr>

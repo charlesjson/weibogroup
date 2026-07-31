@@ -246,6 +246,13 @@
       "when": 1790302200000,
       "tag": "0034_push_job_claim_fence",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1790302200001,
+      "tag": "0035_hot_mentallo",
+      "breakpoints": true
     }
   ]
 }

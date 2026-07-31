@@ -6,6 +6,7 @@ import { listAccountGroups, listGroupMembers, listUserProfiles } from '../api/ac
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import UserProfileModal from './UserProfileModal.vue';
+import { localizedError } from '../utils/api';
 
 const props = defineProps<{ accounts: Account[] }>();
 
@@ -50,7 +51,7 @@ async function loadUsers(): Promise<void> {
   } catch (err) {
     users.value = [];
     total.value = 0;
-    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.usersLoadFailed');
+    errorMsg.value = localizedError(err, 'admin.ui.usersLoadFailed');
   } finally {
     loading.value = false;
   }

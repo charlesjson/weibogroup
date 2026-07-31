@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
@@ -86,10 +86,10 @@ async function startPolling(id: number): Promise<void> {
         emit('added', data.session.accountId);
       } else if (['failed', 'expired', 'canceled'].includes(data.session.status)) {
         stopPolling();
-        errorMsg.value = data.session.error || statusText.value[data.session.status] || t('admin.ui.onboarding.failed');
+        errorMsg.value = statusText.value[data.session.status] || t('admin.ui.onboarding.failed');
       }
     } catch (err) {
-      errorMsg.value = err instanceof Error ? err.message : String(err);
+      errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
     }
   }, 2000);
 }
@@ -105,7 +105,7 @@ async function beginQr(): Promise<void> {
     step.value = 'progress';
     await startPolling(data.session.id);
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
   }
@@ -123,7 +123,7 @@ async function beginSms(): Promise<void> {
     step.value = 'progress';
     await startPolling(data.session.id);
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
   }
@@ -139,7 +139,7 @@ async function submitCode(): Promise<void> {
     });
     code.value = '';
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
   }
@@ -154,7 +154,7 @@ async function resendCode(): Promise<void> {
     });
     session.value = data.session;
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
   }
@@ -182,7 +182,7 @@ async function submitVerificationAction(action: Record<string, unknown>): Promis
     });
     session.value = data.session;
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
   } finally {
     busy.value = false;
   }
@@ -358,7 +358,7 @@ onBeforeUnmount(stopPolling);
             </div>
 
             <div v-else-if="session?.status === 'awaiting_verification' && session.verificationImage" class="verification-wrap">
-              <p class="hint">{{ session.verificationPrompt || $t('admin.ui.onboarding.verificationHint') }}</p>
+              <p class="hint">{{ $t('admin.ui.onboarding.verificationHint') }}</p>
               <img
                 :src="session.verificationImage"
                 :alt="$t('admin.ui.onboarding.verificationAlt')"
@@ -379,7 +379,7 @@ onBeforeUnmount(stopPolling);
             <div v-else-if="session?.status === 'success'" class="success-mark">✓</div>
 
             <div v-else class="spinner" aria-hidden="true"></div>
-            <p v-if="session?.error && !['failed', 'expired', 'canceled'].includes(session.status)" class="hint">{{ session.error }}</p>
+            <p v-if="session?.error && !['failed', 'expired', 'canceled'].includes(session.status)" class="hint">{{ $t('admin.ui.onboarding.failed') }}</p>
           </div>
         </template>
 

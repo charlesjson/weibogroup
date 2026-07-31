@@ -46,6 +46,7 @@ export async function startDiscordWorker(): Promise<void> {
       proxyPassword: row.proxyPassword || '',
       apiBase: row.apiBase || '',
       defaultTarget: row.defaultTarget || '',
+      locale: row.locale,
     });
   }
 

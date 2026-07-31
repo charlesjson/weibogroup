@@ -1,4 +1,5 @@
 import { Telegram } from 'telegraf';
+import type { SupportedLocale } from '../i18n/locale.js';
 import { rootLogger } from '../logger.js';
 import { renderTelegramAlert } from '../notify/render.js';
 import { isRecord } from '../utils/helpers.js';
@@ -107,8 +108,9 @@ export async function sendTelegramAlert(
   context?: TelegramDeliveryContext,
   apiRoot?: string,
   timeZone?: string,
+  locale: SupportedLocale = 'zh-CN',
 ): Promise<TelegramSendResult> {
-  const text = renderTelegramAlert(template, alert, timeZone);
+  const text = renderTelegramAlert(template, alert, timeZone, locale);
 
   try {
     const tg = getTelegramClient(botToken, proxy, apiRoot);

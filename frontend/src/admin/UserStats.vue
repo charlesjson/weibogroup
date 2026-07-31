@@ -2,8 +2,8 @@
 import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
-import { fetchJson } from '../utils/api';
-import { formatTime, fallbackAvatar } from '../utils/format';
+import { fetchJson, localizedError } from '../utils/api';
+import { formatNumber, formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
@@ -39,7 +39,7 @@ async function load() {
     users.value = data.users ?? [];
   } catch (err) {
     users.value = [];
-    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.userStatsLoadFailed');
+    errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -103,7 +103,7 @@ function label(name: string | null, uid: string | null): string {
               <span class="row-name">{{ label(u.screenName, u.uid) }}</span>
             </td>
             <td class="uid-cell">{{ u.uid ?? '—' }}</td>
-            <td class="num msg-count">{{ u.msgCount.toLocaleString() }}</td>
+            <td class="num msg-count">{{ formatNumber(u.msgCount) }}</td>
             <td class="time-cell">{{ u.lastMessageTime ? formatTime(u.lastMessageTime) : '—' }}</td>
           </tr>
         </tbody>

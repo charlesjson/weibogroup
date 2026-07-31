@@ -120,7 +120,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   // Export
   registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => {
-    const { accountId, groupId, from, to, format = 'csv', limit } = request.query;
+    const { accountId, groupId, from, to, format = 'csv', limit, locale = 'zh-CN' } = request.query;
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     const exported = await context.db.messages.exportMessagesResult({
@@ -130,7 +130,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     rootLogger.info({ accountId, groupId, from, to, format, rows: exported.rows.length }, 'export');
 
     return sendMessageExport(
-      reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone,
+      reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone, locale,
     );
   });
 

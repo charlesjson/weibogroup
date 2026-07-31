@@ -11,6 +11,8 @@ import {
 import { ACTIVE_STATUSES, STATUS_OPTIONS } from './jobs/model';
 import BackfillForm from './jobs/BackfillForm.vue';
 import JobsTable from './jobs/JobsTable.vue';
+import { formatNumber } from '../utils/format';
+import { localizedError } from '../utils/api';
 
 defineProps<{ accounts: Account[] }>();
 
@@ -44,7 +46,7 @@ async function load() {
   } catch (err) {
     jobs.value = [];
     total.value = 0;
-    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.jobsLoadFailed');
+    errorMsg.value = localizedError(err, 'admin.ui.jobsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -61,7 +63,7 @@ async function runJobAction(job: HistoryJobRow, action: (id: number) => Promise<
     await action(job.id);
     await load();
   } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : t('admin.ui.jobActionFailed');
+    errorMsg.value = localizedError(error, 'admin.ui.jobActionFailed');
   } finally {
     const next = new Set(actingIds.value);
     next.delete(job.id);
@@ -117,7 +119,7 @@ const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
         </div>
       </fieldset>
       <button type="button" class="refresh-btn admin-btn secondary" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
-      <span class="total-hint">{{ $t('admin.ui.totalItems', { count: total.toLocaleString() }) }}</span>
+      <span class="total-hint">{{ $t('admin.ui.totalItems', { count: formatNumber(total) }) }}</span>
     </div>
 
     <JobsTable

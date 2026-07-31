@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
 import type { Account, Group } from '../types';
+import { formatNumber } from '../utils/format';
 
 const props = defineProps<{
   accounts: Account[];
@@ -42,7 +43,7 @@ async function load() {
     buckets.value = data.buckets ?? [];
   } catch (err) {
     buckets.value = [];
-    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.keywordStatsLoadFailed');
+    errorMsg.value = localizedError(err, 'admin.ui.keywordStatsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -170,7 +171,7 @@ const hovered = ref<number | null>(null);
         <g v-for="v in yTicks" :key="v">
           <line :x1="ML" :y1="yPos(v)" :x2="W - MR" :y2="yPos(v)" stroke="var(--color-chart-grid)" stroke-width="1" />
           <text :x="ML - 6" :y="yPos(v)" text-anchor="end" dominant-baseline="middle" font-size="10" fill="var(--color-muted)">
-            {{ v.toLocaleString() }}
+            {{ formatNumber(v) }}
           </text>
         </g>
         <g v-for="(b, i) in displayed" :key="b.label">
@@ -201,13 +202,13 @@ const hovered = ref<number | null>(null);
             :y="barY(displayed[hovered].count) - 19 + 5"
             text-anchor="middle" dominant-baseline="middle"
             font-size="11" fill="var(--color-ink)" font-weight="600"
-          >{{ displayed[hovered].count.toLocaleString() }}</text>
+          >{{ formatNumber(displayed[hovered].count) }}</text>
         </g>
       </svg>
     </div>
 
     <div v-if="displayed.length" class="chart-footer">
-      {{ $t('admin.ui.keywordPeriodTotal', { keyword, count: displayed.reduce((s, b) => s + b.count, 0).toLocaleString(), periods: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
+      {{ $t('admin.ui.keywordPeriodTotal', { keyword, count: formatNumber(displayed.reduce((s, b) => s + b.count, 0)), periods: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
     </div>
   </div>
 </template>

@@ -2,6 +2,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { notificationChannels, telegramBots } from '../schema.js';
 import type * as schema from '../schema.js';
+import type { SupportedLocale } from '../../i18n/locale.js';
 import { nowEpochSql } from '../shared.js';
 import {
   archiveNotificationChannel, registerNotificationChannel, updateNotificationChannel,
@@ -21,6 +22,7 @@ export interface TelegramBotInput {
   apiRoot?: string;
   defaultTarget?: string;
   remarks?: string;
+  locale?: SupportedLocale;
 }
 
 export class TelegramRepo {
@@ -40,6 +42,7 @@ export class TelegramRepo {
     apiRoot: string;
     defaultTarget: string;
     remarks: string;
+    locale: SupportedLocale;
   }>> {
     return this.db
       .select({
@@ -56,6 +59,7 @@ export class TelegramRepo {
         apiRoot: telegramBots.apiRoot,
         defaultTarget: telegramBots.defaultTarget,
         remarks: telegramBots.remarks,
+        locale: notificationChannels.locale,
       })
       .from(telegramBots)
       .innerJoin(notificationChannels, and(
@@ -83,6 +87,7 @@ export class TelegramRepo {
     apiRoot: string;
     defaultTarget: string;
     remarks: string;
+    locale: SupportedLocale;
     createdAt: number;
     updatedAt: number;
   }>> {
@@ -99,11 +104,20 @@ export class TelegramRepo {
         apiRoot: telegramBots.apiRoot,
         defaultTarget: telegramBots.defaultTarget,
         remarks: telegramBots.remarks,
+        locale: notificationChannels.locale,
         createdAt: telegramBots.createdAt,
         updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)
-      .where(ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined)
+      .innerJoin(notificationChannels, and(
+        eq(notificationChannels.platform, 'telegram'),
+        eq(notificationChannels.channelConfigId, telegramBots.id),
+        eq(notificationChannels.ownerUserId, telegramBots.ownerUserId),
+      ))
+      .where(and(
+        ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined,
+        isNull(notificationChannels.deletedAt),
+      ))
       .orderBy(asc(telegramBots.createdAt))
       .execute();
   }
@@ -115,6 +129,7 @@ export class TelegramRepo {
       return this.db.transaction(async (tx) => {
         if (!await updateNotificationChannel(tx, {
           platform: 'telegram', channelConfigId: bot.id!, ownerUserId: bot.ownerUserId, enabled: bot.enabled,
+          locale: bot.locale,
         })) return undefined;
         const update: Record<string, unknown> = { updatedAt: nowEpochSql };
         if (bot.label !== undefined) update.label = bot.label;
@@ -157,6 +172,7 @@ export class TelegramRepo {
         .returning({ id: telegramBots.id });
       await registerNotificationChannel(tx, {
         platform: 'telegram', channelConfigId: row.id, ownerUserId: bot.ownerUserId, enabled: bot.enabled !== false,
+        locale: bot.locale,
       });
       return row;
     });
@@ -176,6 +192,7 @@ export class TelegramRepo {
     apiRoot: string;
     defaultTarget: string;
     remarks: string;
+    locale: SupportedLocale;
     createdAt: number;
     updatedAt: number;
   } | undefined> {
@@ -194,11 +211,20 @@ export class TelegramRepo {
         apiRoot: telegramBots.apiRoot,
         defaultTarget: telegramBots.defaultTarget,
         remarks: telegramBots.remarks,
+        locale: notificationChannels.locale,
         createdAt: telegramBots.createdAt,
         updatedAt: telegramBots.updatedAt,
       })
       .from(telegramBots)
-      .where(and(eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined))
+      .innerJoin(notificationChannels, and(
+        eq(notificationChannels.platform, 'telegram'),
+        eq(notificationChannels.channelConfigId, telegramBots.id),
+        eq(notificationChannels.ownerUserId, telegramBots.ownerUserId),
+      ))
+      .where(and(
+        eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined,
+        isNull(notificationChannels.deletedAt),
+      ))
       .execute();
     return rows[0];
   }

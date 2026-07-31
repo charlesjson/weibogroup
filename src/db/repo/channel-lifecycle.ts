@@ -8,6 +8,7 @@ import {
   whitelistGrants,
 } from '../schema.js';
 import type * as schema from '../schema.js';
+import type { SupportedLocale } from '../../i18n/locale.js';
 import { nowEpochSql } from '../shared.js';
 
 export type NotificationPlatform = 'telegram' | 'discord';
@@ -33,6 +34,7 @@ export async function registerNotificationChannel(
     channelConfigId: number;
     ownerUserId: string;
     enabled: boolean;
+    locale?: SupportedLocale;
   },
 ): Promise<void> {
   await db.insert(notificationChannels).values({
@@ -40,6 +42,7 @@ export async function registerNotificationChannel(
     channelConfigId: input.channelConfigId,
     ownerUserId: input.ownerUserId,
     enabled: input.enabled ? 1 : 0,
+    locale: input.locale ?? 'zh-CN',
     deletedAt: null,
     createdAt: nowEpochSql,
     updatedAt: nowEpochSql,
@@ -53,11 +56,13 @@ export async function updateNotificationChannel(
     channelConfigId: number;
     ownerUserId: string;
     enabled?: boolean;
+    locale?: SupportedLocale;
   },
 ): Promise<boolean> {
   await lockNotificationChannel(db, input.platform, input.channelConfigId);
   const [row] = await db.update(notificationChannels).set({
     ...(input.enabled === undefined ? {} : { enabled: input.enabled ? 1 : 0 }),
+    ...(input.locale === undefined ? {} : { locale: input.locale }),
     updatedAt: nowEpochSql,
   }).where(and(
     eq(notificationChannels.platform, input.platform),

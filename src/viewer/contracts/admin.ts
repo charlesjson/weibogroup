@@ -1,4 +1,5 @@
 import type { MessageResourceKey } from '../../db/repo/messages.js';
+import type { SupportedLocale } from '../../i18n/locale.js';
 import type { ExportFormat } from '../services/export.js';
 import { apiErrorSchema, defineRouteContract, PG_INTEGER_MAX } from './common.js';
 import { messageResourceKeySchema, messageSchema } from './v1/resources.js';
@@ -13,7 +14,7 @@ export interface AdminWordCloudQuery extends AdminStatsScopeQuery {
   senderUid?: string; from?: string; to?: string; limit?: number;
 }
 export interface AdminExportQuery {
-  accountId: string; groupId: string; from?: string; to?: string; format?: ExportFormat; limit?: number;
+  accountId: string; groupId: string; from?: string; to?: string; format?: ExportFormat; limit?: number; locale?: SupportedLocale;
 }
 export interface AdminHistoryJobsQuery { accountId?: string; status?: string; limit?: number; offset?: number }
 export interface AdminTrashQuery { accountId?: string; groupId?: string; limit?: number; offset?: number }
@@ -109,6 +110,7 @@ export const exportMessagesContract = defineRouteContract({
         from: daySchema, to: daySchema,
         format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
         limit: { type: 'integer', minimum: 1, maximum: 100000 },
+        locale: { type: 'string', enum: ['zh-CN', 'en'], default: 'zh-CN' },
       },
     },
   },

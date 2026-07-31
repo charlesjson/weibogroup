@@ -248,9 +248,6 @@ function onVideoKeydown(event: KeyboardEvent): void {
         <div v-if="failedVideoKeys.has(item.key)" class="video-hint video-hint-error">
           {{ $t('viewer.unsupportedVideoCodec') }}
         </div>
-        <!-- <div v-else class="video-hint">
-          如果画面黑屏，通常是当前浏览器不支持该视频编码，可改用“打开原文件”或“下载原文件”。
-        </div> -->
       </div>
     </div>
 

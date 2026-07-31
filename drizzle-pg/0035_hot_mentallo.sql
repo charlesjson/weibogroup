@@ -1,0 +1,2 @@
+ALTER TABLE "notification_channels" ADD COLUMN "locale" text DEFAULT 'zh-CN' NOT NULL;--> statement-breakpoint
+ALTER TABLE "notification_channels" ADD CONSTRAINT "notification_channels_locale_check" CHECK ("notification_channels"."locale" in ('zh-CN', 'en'));

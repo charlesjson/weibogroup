@@ -51,6 +51,12 @@ describe('buildMessageExport', () => {
     assert.ok((out.body as Buffer).length > 0);
   });
 
+  test('localizes CSV headers', () => {
+    const out = buildMessageExport(rows, 'csv', 'msgs', 'Asia/Shanghai', 'en');
+    assert.match(String(out.body), /Message ID,Time,Sender UID,Sender name,Message type,Content/);
+    assert.doesNotMatch(String(out.body).split('\n')[0], /消息|发送者|内容/);
+  });
+
   test('exportFilenameBase strips path/unsafe characters', () => {
     const base = exportFilenameBase('群/组:1', '2026-01-01', '2026-01-31');
     assert.doesNotMatch(base, /[/:]/, 'no slashes or colons remain');

@@ -2,6 +2,7 @@ import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { discordConfigs, notificationChannels } from '../schema.js';
 import type * as schema from '../schema.js';
+import type { SupportedLocale } from '../../i18n/locale.js';
 import { nowEpochSql } from '../shared.js';
 import {
   archiveNotificationChannel, registerNotificationChannel, updateNotificationChannel,
@@ -22,6 +23,7 @@ export interface DiscordConfigInput {
   apiBase?: string;
   defaultTarget?: string;
   remarks?: string;
+  locale?: SupportedLocale;
 }
 
 export type DiscordConfigPublic = {
@@ -38,6 +40,7 @@ export type DiscordConfigPublic = {
   apiBase: string;
   defaultTarget: string;
   remarks: string;
+  locale: SupportedLocale;
   createdAt: number;
   updatedAt: number;
 };
@@ -49,7 +52,25 @@ export class DiscordRepo {
 
   async listEnabledDiscordConfigs(): Promise<DiscordConfigSecret[]> {
     return this.db
-      .select()
+      .select({
+        id: discordConfigs.id,
+        ownerUserId: discordConfigs.ownerUserId,
+        label: discordConfigs.label,
+        botToken: discordConfigs.botToken,
+        applicationId: discordConfigs.applicationId,
+        enabled: discordConfigs.enabled,
+        proxyType: discordConfigs.proxyType,
+        proxyHost: discordConfigs.proxyHost,
+        proxyPort: discordConfigs.proxyPort,
+        proxyUsername: discordConfigs.proxyUsername,
+        proxyPassword: discordConfigs.proxyPassword,
+        apiBase: discordConfigs.apiBase,
+        defaultTarget: discordConfigs.defaultTarget,
+        remarks: discordConfigs.remarks,
+        locale: notificationChannels.locale,
+        createdAt: discordConfigs.createdAt,
+        updatedAt: discordConfigs.updatedAt,
+      })
       .from(discordConfigs)
       .innerJoin(notificationChannels, and(
         eq(notificationChannels.platform, 'discord'),
@@ -62,8 +83,7 @@ export class DiscordRepo {
         isNull(notificationChannels.deletedAt),
       ))
       .orderBy(asc(discordConfigs.createdAt))
-      .execute()
-      .then((rows) => rows.map((row) => row.discord_configs));
+      .execute();
   }
 
   async listDiscordConfigs(ownerUserId?: string): Promise<DiscordConfigPublic[]> {
@@ -82,18 +102,50 @@ export class DiscordRepo {
         apiBase: discordConfigs.apiBase,
         defaultTarget: discordConfigs.defaultTarget,
         remarks: discordConfigs.remarks,
+        locale: notificationChannels.locale,
         createdAt: discordConfigs.createdAt,
         updatedAt: discordConfigs.updatedAt,
       })
       .from(discordConfigs)
-      .where(ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined)
+      .innerJoin(notificationChannels, and(
+        eq(notificationChannels.platform, 'discord'),
+        eq(notificationChannels.channelConfigId, discordConfigs.id),
+        eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+      ))
+      .where(and(
+        ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+        isNull(notificationChannels.deletedAt),
+      ))
       .orderBy(asc(discordConfigs.createdAt))
       .execute();
   }
 
   async getDiscordConfigById(id: number, ownerUserId?: string): Promise<DiscordConfigSecret | undefined> {
-    const rows = await this.db.select().from(discordConfigs).where(and(
+    const rows = await this.db.select({
+      id: discordConfigs.id,
+      ownerUserId: discordConfigs.ownerUserId,
+      label: discordConfigs.label,
+      botToken: discordConfigs.botToken,
+      applicationId: discordConfigs.applicationId,
+      enabled: discordConfigs.enabled,
+      proxyType: discordConfigs.proxyType,
+      proxyHost: discordConfigs.proxyHost,
+      proxyPort: discordConfigs.proxyPort,
+      proxyUsername: discordConfigs.proxyUsername,
+      proxyPassword: discordConfigs.proxyPassword,
+      apiBase: discordConfigs.apiBase,
+      defaultTarget: discordConfigs.defaultTarget,
+      remarks: discordConfigs.remarks,
+      locale: notificationChannels.locale,
+      createdAt: discordConfigs.createdAt,
+      updatedAt: discordConfigs.updatedAt,
+    }).from(discordConfigs).innerJoin(notificationChannels, and(
+      eq(notificationChannels.platform, 'discord'),
+      eq(notificationChannels.channelConfigId, discordConfigs.id),
+      eq(notificationChannels.ownerUserId, discordConfigs.ownerUserId),
+    )).where(and(
       eq(discordConfigs.id, id), ownerUserId ? eq(discordConfigs.ownerUserId, ownerUserId) : undefined,
+      isNull(notificationChannels.deletedAt),
     )).limit(1).execute();
     return rows[0];
   }
@@ -106,6 +158,7 @@ export class DiscordRepo {
       return this.db.transaction(async (tx) => {
         if (!await updateNotificationChannel(tx, {
           platform: 'discord', channelConfigId: config.id!, ownerUserId: config.ownerUserId, enabled: config.enabled,
+          locale: config.locale,
         })) return undefined;
         const update: Record<string, unknown> = { updatedAt: now };
         if (config.label !== undefined) update.label = config.label;
@@ -151,6 +204,7 @@ export class DiscordRepo {
         .returning({ id: discordConfigs.id });
       await registerNotificationChannel(tx, {
         platform: 'discord', channelConfigId: row.id, ownerUserId: config.ownerUserId, enabled: config.enabled !== false,
+        locale: config.locale,
       });
       return row;
     });

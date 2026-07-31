@@ -1,4 +1,5 @@
 import { PERMISSION_LEVELS } from '../../db/repo/whitelist.js';
+import type { SupportedLocale } from '../../i18n/locale.js';
 import { defineRouteContract, PG_INTEGER_MAX } from './common.js';
 
 export const NOTIFY_PLATFORMS = ['telegram', 'discord'] as const;
@@ -21,6 +22,7 @@ export interface ChannelBody {
   apiRoot?: string;
   defaultTarget?: string;
   remarks?: string;
+  locale?: SupportedLocale;
 }
 export interface ChannelParams { platform: NotifyPlatform; id: string }
 export interface ChannelTestParams { platform: string; id: string }
@@ -152,6 +154,7 @@ const channelBodyProperties = {
   apiRoot: { type: 'string' },
   defaultTarget: { type: 'string' },
   remarks: { type: 'string' },
+  locale: { type: 'string', enum: ['zh-CN', 'en'] },
 } as const;
 const { platform: _channelPlatformSchema, ...channelPatchProperties } = channelBodyProperties;
 

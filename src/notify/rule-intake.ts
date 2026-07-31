@@ -12,6 +12,8 @@ export type RuleMatchType = (typeof RULE_MATCH_TYPES)[number];
 
 export const REGEX_KEYWORD_MAX_LENGTH = 200;
 
+export type RuleKeywordsErrorCode = 'regexTooLong';
+
 export function isRuleMatchType(value: unknown): value is RuleMatchType {
   return typeof value === 'string' && (RULE_MATCH_TYPES as readonly string[]).includes(value);
 }
@@ -26,12 +28,19 @@ export function splitList(value: unknown): string[] {
   return [];
 }
 
-export function ruleKeywordsError(keywords: string[] | undefined, matchType: string | undefined): string | undefined {
+/** Return a stable, locale-independent validation code for regex keyword errors. */
+export function ruleKeywordsErrorCode(keywords: string[] | undefined, matchType: string | undefined): RuleKeywordsErrorCode | undefined {
   if (matchType !== 'regex') return undefined;
   for (const keyword of keywords ?? []) {
-    if (keyword.length > REGEX_KEYWORD_MAX_LENGTH) return '正则规则不能超过 ' + REGEX_KEYWORD_MAX_LENGTH + ' 个字符';
+    if (keyword.length > REGEX_KEYWORD_MAX_LENGTH) return 'regexTooLong';
   }
   return undefined;
+}
+
+/** Backwards-compatible Chinese API/repository error text. UI surfaces should use the code above. */
+export function ruleKeywordsError(keywords: string[] | undefined, matchType: string | undefined): string | undefined {
+  const code = ruleKeywordsErrorCode(keywords, matchType);
+  return code === 'regexTooLong' ? '正则规则不能超过 ' + REGEX_KEYWORD_MAX_LENGTH + ' 个字符' : undefined;
 }
 
 /**

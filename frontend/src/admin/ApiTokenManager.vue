@@ -15,7 +15,7 @@ import {
   type ApiTokenStatus,
   type CreateApiTokenInput,
 } from '../api/apiTokens';
-import { formatTime } from '../utils/format';
+import { formatNumber, formatTime } from '../utils/format';
 import {
   getSemanticSearchStatus,
   reindexSemanticSearch,
@@ -395,10 +395,10 @@ onMounted(() => {
         </div>
         <div class="semantic-metrics">
           <div><span>{{ $t('admin.ui.apiTokens.semanticCoverage') }}</span><strong>{{ coverage(semanticStatus.coverage) }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span><strong>{{ semanticStatus.ready.toLocaleString() }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticPending') }}</span><strong>{{ semanticStatus.pending.toLocaleString() }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticFailed') }}</span><strong :class="{ 'metric-error': semanticStatus.failed > 0 }">{{ semanticStatus.failed.toLocaleString() }}</strong></div>
-          <div><span>{{ $t('admin.ui.apiTokens.semanticEligible') }}</span><strong>{{ semanticStatus.eligible.toLocaleString() }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticReady') }}</span><strong>{{ formatNumber(semanticStatus.ready) }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticPending') }}</span><strong>{{ formatNumber(semanticStatus.pending) }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticFailed') }}</span><strong :class="{ 'metric-error': semanticStatus.failed > 0 }">{{ formatNumber(semanticStatus.failed) }}</strong></div>
+          <div><span>{{ $t('admin.ui.apiTokens.semanticEligible') }}</span><strong>{{ formatNumber(semanticStatus.eligible) }}</strong></div>
           <div><span>{{ $t('admin.ui.apiTokens.semanticLastRun') }}</span><strong>{{ optionalTime(semanticStatus.lastRunAt, 'admin.ui.apiTokens.neverUsed') }}</strong></div>
         </div>
         <p v-if="!semanticStatus.enabled" class="semantic-hint">{{ $t('admin.ui.apiTokens.semanticDisabledHint') }}</p>
@@ -501,7 +501,7 @@ onMounted(() => {
             <td>{{ optionalTime(token.expiresAt, 'admin.ui.apiTokens.neverExpires') }}</td>
             <td>{{ optionalTime(token.lastUsedAt, 'admin.ui.apiTokens.neverUsed') }}</td>
             <td>
-              {{ token.requestCount.toLocaleString() }}
+              {{ formatNumber(token.requestCount) }}
               <small v-if="token.lastStatusCode !== null" class="last-status">HTTP {{ token.lastStatusCode }}</small>
             </td>
             <td :class="{ 'metric-error': token.errorCount > 0 }">{{ percentage(token.errorRate) }}</td>
@@ -539,7 +539,7 @@ onMounted(() => {
         <div>
           <div class="section-kicker">{{ $t('admin.ui.apiTokens.auditKicker') }}</div>
           <h3 id="token-audit-title">{{ $t('admin.ui.apiTokens.auditTitle', { name: auditToken.name }) }}</h3>
-          <p>{{ $t('admin.ui.apiTokens.auditSummary', { calls: auditToken.requestCount.toLocaleString(), errors: auditToken.errorCount.toLocaleString() }) }}</p>
+          <p>{{ $t('admin.ui.apiTokens.auditSummary', { calls: formatNumber(auditToken.requestCount), errors: formatNumber(auditToken.errorCount) }) }}</p>
         </div>
         <button type="button" class="token-secondary-button" @click="closeAudit">{{ $t('common.close') }}</button>
       </header>

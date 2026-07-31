@@ -3,7 +3,7 @@ import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
 import { getPermission, normalizeAuthCode } from '../notify/auth.js';
-import { botLocale, botText, type BotTextKey } from '../notify/bot-i18n.js';
+import { botLocale, botText, type BotLocale, type BotTextKey } from '../notify/bot-i18n.js';
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import {
   cmdAddRuleCore,
@@ -34,6 +34,7 @@ interface BotCacheEntry {
   fingerprint: string;
   proxy?: ProxyConfig;
   apiRoot?: string;
+  locale: BotLocale;
 }
 
 interface RunningPoller {
@@ -76,22 +77,24 @@ export async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): P
   return result;
 }
 
-const COMMAND_DEFS = [
-  { command: 'start', description: '开始绑定' },
-  { command: 'bind', description: '绑定授权码' },
-  { command: 'status', description: '查看状态' },
-  { command: 'rules', description: '查看规则' },
-  { command: 'addrule', description: '添加规则' },
-  { command: 'setrule', description: '修改规则' },
-  { command: 'mute', description: '静音规则' },
-  { command: 'unmute', description: '恢复规则' },
-  { command: 'delrule', description: '删除规则' },
-  { command: 'stats', description: '查看统计' },
-  { command: 'recent', description: '最近推送' },
-  { command: 'grant', description: '授权用户' },
-  { command: 'revoke', description: '撤销授权' },
-  { command: 'help', description: '查看帮助' },
-];
+function commandDefinitions(locale: BotLocale) {
+  return [
+    { command: 'start', description: botText(locale, 'bot.command.start') },
+    { command: 'bind', description: botText(locale, 'bot.command.bind') },
+    { command: 'status', description: botText(locale, 'bot.command.status') },
+    { command: 'rules', description: botText(locale, 'bot.command.rules') },
+    { command: 'addrule', description: botText(locale, 'bot.command.addRule') },
+    { command: 'setrule', description: botText(locale, 'bot.command.setRule') },
+    { command: 'mute', description: botText(locale, 'bot.command.mute') },
+    { command: 'unmute', description: botText(locale, 'bot.command.unmute') },
+    { command: 'delrule', description: botText(locale, 'bot.command.deleteRule') },
+    { command: 'stats', description: botText(locale, 'bot.command.stats') },
+    { command: 'recent', description: botText(locale, 'bot.command.recent') },
+    { command: 'grant', description: botText(locale, 'bot.command.grant') },
+    { command: 'revoke', description: botText(locale, 'bot.command.revoke') },
+    { command: 'help', description: botText(locale, 'bot.command.help') },
+  ];
+}
 
 export async function startTelegramWorker(): Promise<void> {
   const config = loadConfig();
@@ -116,6 +119,7 @@ export async function startTelegramWorker(): Promise<void> {
       proxyUsername: bot.proxyUsername || '',
       proxyPassword: bot.proxyPassword || '',
       apiRoot: bot.apiRoot || '',
+      locale: bot.locale,
     });
   }
 
@@ -130,6 +134,7 @@ export async function startTelegramWorker(): Promise<void> {
         fingerprint: botFingerprint(bot),
         proxy: toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword),
         apiRoot: bot.apiRoot || undefined,
+        locale: bot.locale,
       });
     }
     botCache = next;
@@ -158,8 +163,14 @@ export async function startTelegramWorker(): Promise<void> {
     startingPollers.set(botRow.id, { botToken: botRow.botToken, fingerprint });
     startingTokenOwners.set(botRow.botToken, botRow.id);
 
-    bot.telegram.setMyCommands(COMMAND_DEFS).catch((error: unknown) => {
+    bot.telegram.setMyCommands(commandDefinitions(botRow.locale)).catch((error: unknown) => {
       log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
+    });
+    bot.telegram.setMyCommands(commandDefinitions('en'), { language_code: 'en' }).catch((error: unknown) => {
+      log.warn({ err: error, botId: botRow.id }, 'failed to register English bot commands');
+    });
+    bot.telegram.setMyCommands(commandDefinitions('zh-CN'), { language_code: 'zh' }).catch((error: unknown) => {
+      log.warn({ err: error, botId: botRow.id }, 'failed to register Chinese bot commands');
     });
 
     const arg = (text: string | undefined): string => (text ?? '').replace(/^\/\w+(@\w+)?\s*/, '');
@@ -204,6 +215,7 @@ export async function startTelegramWorker(): Promise<void> {
         userName: ctx.from?.username || '',
         actorLevel,
         timeZone: config.timezone,
+        locale: botLocale(ctx.from?.language_code),
       };
     }
 
@@ -260,7 +272,7 @@ export async function startTelegramWorker(): Promise<void> {
       else if (ctx.chat?.type === 'channel') await ctx.reply(text(ctx, 'telegram.bind.successChannel'));
       else {
         await ctx.reply(text(ctx, 'telegram.bind.successGroup', {
-          actor: ctx.from?.username ? '@' + ctx.from.username : String(ctx.from?.id || '未知'),
+          actor: ctx.from?.username ? '@' + ctx.from.username : String(ctx.from?.id || botText(botLocale(ctx.from?.language_code), 'common.unknown')),
           level: result.level,
         }));
       }
@@ -279,6 +291,7 @@ export async function startTelegramWorker(): Promise<void> {
         channelConfigId: botRow.id,
         chatId: String(ctx.chat?.id || ''),
         userId: String(ctx.from?.id || ''),
+        locale: botLocale(ctx.from?.language_code),
       };
       await ctx.reply(await cmdHelpCore(scope || fallback));
       await audit(scope, 'cmd./help');
@@ -363,7 +376,7 @@ export async function startTelegramWorker(): Promise<void> {
         if (action === 'mute' || action === 'unmute') {
           await cmdSetRuleMutedCore(db, scope, String(ruleId), action === 'mute');
           const card = await cmdRuleCardCore(db, scope, ruleId);
-          await ctx.answerCbQuery(action === 'mute' ? '已静音' : '已恢复');
+          await ctx.answerCbQuery(botText(scope.locale, action === 'mute' ? 'command.callback.muted' : 'command.callback.unmuted'));
           await ctx.editMessageText(card.text, keyboardExtra(card.buttons));
           await audit(scope, 'cmd.callback.' + action);
           return;
@@ -374,7 +387,7 @@ export async function startTelegramWorker(): Promise<void> {
         await audit(scope, 'cmd.callback.rule');
       } catch (err) {
         log.warn({ err: err instanceof Error ? err.message : String(err), botId: botRow.id }, 'telegram rule callback failed');
-        await ctx.answerCbQuery('操作失败').catch(() => undefined);
+        await ctx.answerCbQuery(botText(botLocale(ctx.from?.language_code), 'command.callback.failed')).catch(() => undefined);
       }
     });
 
@@ -469,6 +482,7 @@ export async function startTelegramWorker(): Promise<void> {
         { botLabel: bot.label, target: job.targetChat, messageId: 'push-job-' + job.id },
         bot.apiRoot,
         config.timezone,
+        bot.locale,
       );
     },
     async onSent(job) {

@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
-import { AUTHENTICATION_REQUIRED_EVENT } from '../utils/api';
+import { AUTHENTICATION_REQUIRED_EVENT, localizedError } from '../utils/api';
 import { useAuthSession } from './useAuthSession';
 
 const session = useAuthSession();
@@ -31,7 +31,7 @@ async function submit(): Promise<void> {
     }
     password.value = '';
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     busy.value = false;
   }
@@ -45,7 +45,7 @@ function onAuthenticationRequired(): void {
 onMounted(() => {
   window.addEventListener(AUTHENTICATION_REQUIRED_EVENT, onAuthenticationRequired);
   void session.restore().catch((cause) => {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   });
 });
 onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAuthenticationRequired));

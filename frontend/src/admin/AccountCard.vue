@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
-import { fallbackAvatar } from '../utils/format';
+import { fallbackAvatar, formatNumber } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ account: Account; groups: Group[]; selected: boolean }>();
@@ -43,7 +43,7 @@ const status = computed(() => {
       <div class="card-stats">
         <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups.length }) }}</span>
         <span class="dot-sep">·</span>
-        <span>{{ $t('admin.ui.messageStat', { messages: (account.messageCount ?? 0).toLocaleString() }) }}</span>
+        <span>{{ $t('admin.ui.messageStat', { messages: formatNumber(account.messageCount ?? 0) }) }}</span>
       </div>
     </div>
     <span class="card-status" :class="status.cls">

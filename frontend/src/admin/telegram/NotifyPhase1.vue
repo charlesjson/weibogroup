@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
-import { fetchJson } from '../../utils/api';
+import { fetchJson, localizedError } from '../../utils/api';
+import { formatNumber, formatPercent, formatTime } from '../../utils/format';
+import type { AppLocale } from '../../i18n';
 import {
-  formatTime,
   grantChatLabel,
   grantScopeLabel,
   type AuthCodeRow,
@@ -21,7 +22,7 @@ import {
   type TargetRow,
 } from './model';
 
-const { t } = useI18n({ useScope: 'global' });
+const { t, locale } = useI18n({ useScope: 'global' });
 const sections: Array<{ id: SectionId; labelKey: string }> = [
   { id: 'channels', labelKey: 'admin.ui.telegram.phase1.sections.channels' },
   { id: 'targets', labelKey: 'admin.ui.telegram.phase1.sections.targets' },
@@ -53,6 +54,7 @@ const channelApplicationId = ref('');
 const channelApiBase = ref('');
 const channelDefaultTarget = ref('');
 const channelRemarks = ref('');
+const channelLocale = ref<AppLocale>(locale.value as AppLocale);
 const channelTestState = ref<Record<string, { message: string; tone: 'pending' | 'ok' | 'error' }>>({});
 
 const targetModalOpen = ref(false);
@@ -147,7 +149,7 @@ async function run(action: () => Promise<void>, success = ''): Promise<boolean> 
     feedbackTone.value = 'ok';
     return true;
   } catch (error) {
-    feedback.value = error instanceof Error ? error.message : String(error);
+    feedback.value = localizedError(error);
     feedbackTone.value = 'error';
     return false;
   } finally {
@@ -159,12 +161,8 @@ function normalizeList(raw: string): string[] {
   return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
 }
 
-function formatPercent(value: number | undefined): string {
-  return `${Math.round((value ?? 0) * 100)}%`;
-}
-
 function formatStatsRatio(row: OverviewTotals): string {
-  return `${row.hitCount}/${row.pushCount}`;
+  return `${formatNumber(row.hitCount)}/${formatNumber(row.pushCount)}`;
 }
 
 function statsLabel(row: StatsRow, fallback: string): string {
@@ -182,11 +180,60 @@ function chatTypeLabel(value: string): string {
     group: 'admin.ui.telegram.phase1.grantKindGroup',
     channel: 'admin.ui.telegram.phase1.grantKindChannel',
   };
-  return keys[value] ? t(keys[value]) : value;
+  return keys[value] ? t(keys[value]) : t('common.unknown');
 }
 
 function entitySourceLabel(value: string): string {
-  return value === 'manual' ? t('admin.ui.telegram.phase1.sourceManual') : value;
+  const keys: Record<string, string> = {
+    manual: 'admin.ui.telegram.phase1.sourceManual',
+    bot: 'admin.ui.telegram.phase1.sourceBot',
+    import: 'admin.ui.telegram.phase1.sourceImport',
+    system: 'admin.ui.telegram.phase1.sourceSystem',
+  };
+  return keys[value] ? t(keys[value]) : t('common.unknown');
+}
+
+function platformLabel(value: string): string {
+  const keys: Record<string, string> = {
+    telegram: 'admin.ui.telegram.phase1.platformTelegram',
+    discord: 'admin.ui.telegram.phase1.platformDiscord',
+  };
+  return keys[value] ? t(keys[value]) : t('common.unknown');
+}
+
+function pushStatusLabel(value: string): string {
+  const keys: Record<string, string> = {
+    sent: 'admin.ui.telegram.phase1.pushStatusSent',
+    failed: 'admin.ui.telegram.phase1.pushStatusFailed',
+    dead: 'admin.ui.telegram.phase1.pushStatusDead',
+    queued: 'admin.ui.telegram.phase1.pushStatusQueued',
+    sending: 'admin.ui.telegram.phase1.pushStatusSending',
+    cancelled: 'admin.ui.telegram.phase1.pushStatusCancelled',
+  };
+  return keys[value] ? t(keys[value]) : t('common.unknown');
+}
+
+function activityKindLabel(value: string): string {
+  const keys: Record<string, string> = {
+    command: 'admin.ui.telegram.phase1.activityKindCommand',
+    config: 'admin.ui.telegram.phase1.activityKindConfig',
+    auth: 'admin.ui.telegram.phase1.activityKindAuth',
+  };
+  return keys[value] ? t(keys[value]) : t('common.unknown');
+}
+
+function activityActionLabel(value: string): string {
+  const keys: Record<string, string> = {
+    'channel.create': 'admin.ui.telegram.phase1.activityChannelCreate',
+    'channel.update': 'admin.ui.telegram.phase1.activityChannelUpdate',
+    'channel.delete': 'admin.ui.telegram.phase1.activityChannelDelete',
+    'target.upsert': 'admin.ui.telegram.phase1.activityTargetUpsert',
+    'target.delete': 'admin.ui.telegram.phase1.activityTargetDelete',
+    'auth.code.create': 'admin.ui.telegram.phase1.activityAuthCodeCreate',
+    bind: 'admin.ui.telegram.phase1.activityBind',
+    addrule: 'admin.ui.telegram.phase1.activityAddRule',
+  };
+  return keys[value] ? t(keys[value]) : t('common.unknown');
 }
 
 function accessLevelLabel(value: string): string {
@@ -215,6 +262,7 @@ function resetChannelForm(): void {
   channelApiBase.value = '';
   channelDefaultTarget.value = '';
   channelRemarks.value = '';
+  channelLocale.value = locale.value as AppLocale;
 }
 
 function openCreateChannel(): void {
@@ -377,7 +425,7 @@ async function guardedLoad(loader: () => Promise<void>): Promise<void> {
   try {
     await loader();
   } catch (error) {
-    feedback.value = error instanceof Error ? error.message : String(error);
+    feedback.value = localizedError(error);
     feedbackTone.value = 'error';
   } finally {
     loading.value = false;
@@ -421,6 +469,7 @@ async function saveChannel(): Promise<void> {
         apiBase: selectedPlatform.value === 'discord' ? channelApiBase.value.trim() : undefined,
         defaultTarget: channelDefaultTarget.value.trim(),
         remarks: channelRemarks.value.trim(),
+        locale: channelLocale.value,
       }),
     });
     await loadChannels();
@@ -440,6 +489,7 @@ function editChannel(channel: ChannelRow): void {
   channelApiBase.value = (channel.platform === 'telegram' ? channel.apiRoot : channel.apiBase) ?? '';
   channelDefaultTarget.value = channel.defaultTarget ?? '';
   channelRemarks.value = channel.remarks ?? '';
+  channelLocale.value = channel.locale ?? (locale.value as AppLocale);
 }
 
 function openEditChannel(channel: ChannelRow): void {
@@ -479,7 +529,7 @@ async function testChannel(channel: ChannelRow): Promise<void> {
       [key]: { message: result.ok ? t('admin.ui.telegram.phase1.testOk') : t('admin.ui.telegram.phase1.testFailedShort'), tone: result.ok ? 'ok' : 'error' },
     };
   } catch (error) {
-    channelTestState.value = { ...channelTestState.value, [key]: { message: error instanceof Error ? error.message : String(error), tone: 'error' } };
+    channelTestState.value = { ...channelTestState.value, [key]: { message: localizedError(error), tone: 'error' } };
   }
 }
 
@@ -790,7 +840,7 @@ onMounted(refreshAll);
     <div v-if="activeSection === 'channels'" class="entity-section">
       <header class="entity-section-head">
         <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedPlatform }}</span>
+          <span class="entity-kicker">{{ platformLabel(selectedPlatform) }}</span>
           <h2>{{ $t('admin.ui.telegram.phase1.sections.channels') }}</h2>
           <p>{{ $t('admin.ui.telegram.phase1.channelsDescription') }}</p>
         </div>
@@ -807,7 +857,7 @@ onMounted(refreshAll);
             <div class="entity-avatar" :class="`platform-${channel.platform}`" aria-hidden="true">{{ channel.platform === 'telegram' ? 'T' : 'D' }}</div>
             <div class="entity-identity">
               <h3>{{ channel.label }}</h3>
-              <p>{{ channel.platform }} · #{{ channel.id }}</p>
+              <p>{{ platformLabel(channel.platform) }} · #{{ formatNumber(channel.id) }}</p>
             </div>
             <span class="state-pill" :class="channel.enabled ? 'on' : 'off'">
               <i></i>{{ channel.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}
@@ -852,7 +902,7 @@ onMounted(refreshAll);
     <div v-else-if="activeSection === 'targets'" class="entity-section">
       <header class="entity-section-head">
         <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || selectedPlatform }}</span>
+          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
           <h2>{{ $t('admin.ui.telegram.phase1.targets') }}</h2>
           <p>{{ $t('admin.ui.telegram.phase1.targetsDescription') }}</p>
         </div>
@@ -885,7 +935,7 @@ onMounted(refreshAll);
     <div v-else-if="activeSection === 'whitelist'" class="entity-section">
       <header class="entity-section-head">
         <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || selectedPlatform }}</span>
+          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
           <h2>{{ $t('admin.ui.telegram.phase1.whitelist') }}</h2>
           <p>{{ $t('admin.ui.telegram.phase1.whitelistDescription') }}</p>
         </div>
@@ -902,7 +952,7 @@ onMounted(refreshAll);
             <h3>{{ $t('admin.ui.telegram.phase1.authCodes') }}</h3>
             <p>{{ $t('admin.ui.telegram.phase1.authCodesDescription') }}</p>
           </div>
-          <span class="entity-count">{{ authCodes.length }}</span>
+          <span class="entity-count">{{ formatNumber(authCodes.length) }}</span>
         </header>
         <div v-if="!authCodes.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noAuthCodes') }}</div>
         <div v-else class="entity-list compact-list">
@@ -914,7 +964,7 @@ onMounted(refreshAll);
             </div>
             <div class="auth-code-stats">
               <span class="level-pill">{{ accessLevelLabel(code.level) }}</span>
-              <span>{{ $t('admin.ui.telegram.phase1.usageLabel') }} {{ code.usedCount }}/{{ code.maxUses }}</span>
+              <span>{{ $t('admin.ui.telegram.phase1.usageLabel') }} {{ formatNumber(code.usedCount) }}/{{ formatNumber(code.maxUses) }}</span>
               <span>{{ $t('admin.ui.telegram.phase1.expiresLabel') }} {{ formatTime(code.expiresAt) }}</span>
             </div>
             <div class="entity-row-actions">
@@ -963,8 +1013,8 @@ onMounted(refreshAll);
           <div v-if="!whitelistOverview.rules?.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noRulesForGrant') }}</div>
           <div v-for="rule in whitelistOverview.rules" :key="rule.id" class="rule-detail-card">
             <div><strong>#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</strong> {{ rule.enabled ? '✅' : '🔇' }}</div>
-            <div>{{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') }} · {{ rule.matchType }}</div>
-            <div>{{ $t('admin.ui.telegram.phase1.ruleSourcesLabel') }}{{ rule.ingestSources.join(' · ') }}</div>
+            <div>{{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') }} · {{ matchTypeLabel(rule.matchType) }}</div>
+            <div>{{ $t('admin.ui.telegram.phase1.ruleSourcesLabel') }}{{ rule.ingestSources.map(ingestSourceLabel).join(' · ') }}</div>
             <div>
               {{ $t('admin.ui.telegram.phase1.ruleAccountsLabel') }}{{ rule.sourceAccounts.length ? rule.sourceAccounts.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
               · {{ $t('admin.ui.telegram.phase1.ruleGroupsLabel') }}{{ rule.sourceGroups.length ? rule.sourceGroups.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
@@ -982,7 +1032,7 @@ onMounted(refreshAll);
     <div v-else-if="activeSection === 'rules'" class="entity-section">
       <header class="entity-section-head">
         <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || selectedPlatform }}</span>
+          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
           <h2>{{ $t('admin.ui.telegram.phase1.rules') }}</h2>
           <p>{{ $t('admin.ui.telegram.phase1.rulesDescription') }}</p>
         </div>
@@ -1025,7 +1075,7 @@ onMounted(refreshAll);
             </div>
           </div>
           <div class="rule-metric">
-            <strong>{{ rule.hitCount.toLocaleString() }}</strong>
+            <strong>{{ formatNumber(rule.hitCount) }}</strong>
             <span>{{ $t('admin.ui.telegram.phase1.hits') }}</span>
           </div>
           <div class="entity-row-actions rule-actions">
@@ -1044,11 +1094,11 @@ onMounted(refreshAll);
           <div class="stats-cards">
             <div class="stat-card">
               <span>{{ $t('admin.ui.telegram.phase1.totalHits') }}</span>
-              <strong>{{ overviewTotals.hitCount }}</strong>
+          <strong>{{ formatNumber(overviewTotals.hitCount) }}</strong>
             </div>
             <div class="stat-card">
               <span>{{ $t('admin.ui.telegram.phase1.totalPushes') }}</span>
-              <strong>{{ overviewTotals.pushCount }}</strong>
+          <strong>{{ formatNumber(overviewTotals.pushCount) }}</strong>
             </div>
             <div class="stat-card">
               <span>{{ $t('admin.ui.telegram.phase1.successRate') }}</span>
@@ -1056,7 +1106,7 @@ onMounted(refreshAll);
             </div>
             <div class="stat-card danger">
               <span>{{ $t('admin.ui.telegram.phase1.totalFailures') }}</span>
-              <strong>{{ overviewTotals.failedCount }}</strong>
+          <strong>{{ formatNumber(overviewTotals.failedCount) }}</strong>
             </div>
           </div>
 
@@ -1065,7 +1115,7 @@ onMounted(refreshAll);
             <div v-if="!channelOverview.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
             <div v-for="channel in channelOverview" :key="channel.platform + ':' + channel.channelConfigId" class="metric-row">
               <div class="metric-main">
-                <strong>{{ channel.platform }} #{{ channel.channelConfigId }}</strong>
+                <strong>{{ platformLabel(channel.platform) }} #{{ formatNumber(channel.channelConfigId) }}</strong>
                 <span>{{ $t('admin.ui.telegram.phase1.chatCountSummary', { count: channel.chatCount }) }} · {{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: channel.ruleCount }) }}</span>
               </div>
               <div class="metric-values">
@@ -1124,13 +1174,13 @@ onMounted(refreshAll);
             <div class="stats-panel event-panel">
               <div class="stats-panel-title">
                 <span>{{ $t('admin.ui.telegram.phase1.failureList') }}</span>
-                <small>{{ visibleFailures.length }}/{{ failures.length }}</small>
+                <small>{{ formatNumber(visibleFailures.length) }}/{{ formatNumber(failures.length) }}</small>
               </div>
               <div v-if="!visibleFailures.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noFailures') }}</div>
               <div v-for="row in visibleFailures" :key="row.id" class="event-row">
                 <div class="event-main">
                   <strong>#{{ row.id }} · {{ row.targetChat }}</strong>
-                  <span>{{ row.lastError || row.status }}</span>
+                  <span>{{ row.lastError || pushStatusLabel(row.status) }}</span>
                 </div>
                 <time>{{ formatTime(row.updatedAt) }}</time>
               </div>
@@ -1139,13 +1189,13 @@ onMounted(refreshAll);
             <div class="stats-panel event-panel">
               <div class="stats-panel-title">
                 <span>{{ $t('admin.ui.telegram.phase1.activityStreams') }}</span>
-                <small>{{ visibleLogs.length }}/{{ logs.length }}</small>
+                <small>{{ formatNumber(visibleLogs.length) }}/{{ formatNumber(logs.length) }}</small>
               </div>
               <div v-if="!visibleLogs.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noLogs') }}</div>
               <div v-for="row in visibleLogs" :key="row.id" class="event-row">
                 <div class="event-main">
-                  <strong>{{ row.action }}</strong>
-                  <span>{{ row.kind }} · {{ row.chatId || '-' }}</span>
+                  <strong>{{ activityActionLabel(row.action) }}</strong>
+                  <span>{{ activityKindLabel(row.kind) }} · {{ row.chatId || '-' }}</span>
                 </div>
                 <time>{{ formatTime(row.createdAt) }}</time>
               </div>
@@ -1189,6 +1239,13 @@ onMounted(refreshAll);
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</span>
             <input v-model="channelRemarks" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.channelRemarks')" />
+          </label>
+          <label class="modal-field">
+            <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelLocale') }}</span>
+            <select v-model="channelLocale" class="tg-input">
+              <option value="zh-CN">{{ $t('common.chinese') }}</option>
+              <option value="en">{{ $t('common.english') }}</option>
+            </select>
           </label>
         </div>
       </div>
@@ -1241,7 +1298,11 @@ onMounted(refreshAll);
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.matchType') }}</span>
-            <select v-model="ruleMatchType" class="tg-input"><option>contains</option><option>exact</option><option>regex</option></select>
+            <select v-model="ruleMatchType" class="tg-input">
+              <option value="contains">{{ $t('admin.ui.telegram.phase1.matchContains') }}</option>
+              <option value="exact">{{ $t('admin.ui.telegram.phase1.matchExact') }}</option>
+              <option value="regex">{{ $t('admin.ui.telegram.phase1.matchRegex') }}</option>
+            </select>
           </label>
         </div>
         <label class="modal-field">
@@ -1297,7 +1358,7 @@ onMounted(refreshAll);
         <div v-if="importPreview.length" class="route-list">
           <div v-for="row in importPreview" :key="row.index" class="route-row">
             <span>#{{ row.index + 1 }} {{ row.chatId }} · {{ row.name || row.keywords.join('、') }}</span>
-            <span>{{ row.ok ? $t('admin.ui.telegram.phase1.previewOk') : (row.error || $t('common.loadFailed', { error: '' })) }}</span>
+            <span>{{ row.ok ? $t('admin.ui.telegram.phase1.previewOk') : $t('admin.ui.telegram.phase1.previewFailed') }}</span>
           </div>
         </div>
       </div>
@@ -1320,7 +1381,7 @@ onMounted(refreshAll);
         <div class="row">
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantChat') }}</span><input v-model="grantChatId" class="tg-input" autocomplete="off" required :placeholder="$t('admin.ui.telegram.phase1.grantChat')" /></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.grantUser') }}</span><input v-model="grantUserId" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.grantUser')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="grantLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select></label>
+          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="grantLevel" class="tg-input"><option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option><option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option><option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option></select></label>
         </div>
       </div>
       <template #footer>
@@ -1340,7 +1401,7 @@ onMounted(refreshAll);
     >
       <div class="modal-form">
         <div class="row">
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="authLevel" class="tg-input"><option>viewer</option><option>admin</option><option>owner</option></select></label>
+          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accessLevel') }}</span><select v-model="authLevel" class="tg-input"><option value="viewer">{{ $t('admin.ui.telegram.phase1.levelViewer') }}</option><option value="admin">{{ $t('admin.ui.telegram.phase1.levelAdmin') }}</option><option value="owner">{{ $t('admin.ui.telegram.phase1.levelOwner') }}</option></select></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxUses') }}</span><input v-model.number="authMaxUses" class="tg-input" type="number" min="1" step="1" required /></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.expiresHours') }}</span><input v-model.number="authExpiresHours" class="tg-input" type="number" min="1" step="1" required /></label>
         </div>

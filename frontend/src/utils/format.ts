@@ -1,6 +1,7 @@
 import { i18n, translate } from '../i18n';
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
+const numberFormatters = new Map<string, Intl.NumberFormat>();
 
 function dateFormatter(): Intl.DateTimeFormat {
   const locale = i18n.global.locale.value;
@@ -22,6 +23,26 @@ function dateFormatter(): Intl.DateTimeFormat {
 export function formatTime(seconds: number | undefined | null): string {
   if (!seconds) return translate('common.unknownTime');
   return dateFormatter().format(new Date(Number(seconds) * 1000));
+}
+
+export function formatNumber(value: number | bigint): string {
+  const locale = i18n.global.locale.value;
+  let formatter = numberFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    numberFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
+}
+
+export function formatPercent(value: number | undefined | null): string {
+  const locale = i18n.global.locale.value;
+  let formatter = numberFormatters.get(`${locale}:percent`);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 });
+    numberFormatters.set(`${locale}:percent`, formatter);
+  }
+  return formatter.format(value ?? 0);
 }
 
 export function fallbackAvatar(label: string | undefined | null): string {

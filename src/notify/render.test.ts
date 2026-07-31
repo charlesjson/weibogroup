@@ -26,4 +26,14 @@ describe('notification rendering', () => {
     const text = renderDiscordAlert(undefined, alert, 'Asia/Shanghai');
     assert.match(text, /时间：2026-07-10 11:30:42/);
   });
+
+  test('localizes default Telegram and Discord alert labels', () => {
+    const telegram = renderTelegramAlert(undefined, alert, 'Asia/Shanghai', 'en');
+    const discord = renderDiscordAlert(undefined, alert, 'Asia/Shanghai', 'en');
+    assert.match(telegram, /<b>Sender:<\/b>/);
+    assert.match(telegram, /<b>Group:<\/b>/);
+    assert.match(discord, /Sender:/);
+    assert.match(discord, /Group:/);
+    assert.doesNotMatch(telegram + discord, /发送者|群组|时间|未知/);
+  });
 });

@@ -1,4 +1,6 @@
 import type { ChatDatabase } from '../../db/index.js';
+import { normalizeLocale, type SupportedLocale } from '../../i18n/locale.js';
+import { serverText, type ServerTextKey } from '../../i18n/server.js';
 import { getPermission, normalizeAuthCode, redeemAuthCode } from '../../notify/auth.js';
 import {
   cmdAddRuleCore,
@@ -62,6 +64,7 @@ export interface DiscordProviderOptions {
   apiBase?: string;
   defaultTarget?: string;
   timeZone?: string;
+  locale: SupportedLocale;
 }
 
 export class DiscordProvider implements NotificationProvider {
@@ -114,7 +117,7 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   async sendAlert(target: NotificationTarget, alert: NotifyAlert, template?: string): Promise<{ ok: boolean; errorCode?: number; description?: string }> {
-    return this.sendMessage(target, { text: renderDiscordAlert(template, alert, this.options.timeZone) });
+    return this.sendMessage(target, { text: renderDiscordAlert(template, alert, this.options.timeZone, this.options.locale) });
   }
 
   async start(): Promise<void> {
@@ -170,21 +173,28 @@ export class DiscordProvider implements NotificationProvider {
   }
 
   private slashCommands(): Array<Record<string, unknown>> {
-    const option = (name: string, description: string, required = false) => ({ type: 3, name, description, required });
+    const localized = (key: ServerTextKey) => ({
+      description: serverText(this.options.locale, key),
+      description_localizations: {
+        'en-US': serverText('en', key),
+        'zh-CN': serverText('zh-CN', key),
+      },
+    });
+    const option = (name: string, key: ServerTextKey, required = false) => ({ type: 3, name, ...localized(key), required });
     return [
-      { name: 'bind', description: '绑定授权码', options: [option('code', '后台生成的授权码', true)] },
-      { name: 'status', description: '查看状态' },
-      { name: 'rules', description: '查看规则' },
-      { name: 'addrule', description: '添加规则', options: [option('keywords', '关键词，逗号或换行分隔', true)] },
-      { name: 'setrule', description: '修改规则', options: [option('id', '规则 ID', true), option('field', '字段', true), option('value', '新值', true)] },
-      { name: 'mute', description: '静音规则', options: [option('id', '规则 ID', true)] },
-      { name: 'unmute', description: '恢复规则', options: [option('id', '规则 ID', true)] },
-      { name: 'delrule', description: '删除规则', options: [option('id', '规则 ID', true)] },
-      { name: 'stats', description: '查看统计', options: [option('range', '例如 7d')] },
-      { name: 'recent', description: '最近推送', options: [option('count', '数量')] },
-      { name: 'grant', description: '授权用户', options: [option('user', '用户 ID', true), option('level', 'owner/admin/viewer', true)] },
-      { name: 'revoke', description: '撤销用户授权', options: [option('user', '用户 ID', true)] },
-      { name: 'help', description: '查看帮助' },
+      { name: 'bind', ...localized('bot.command.bind'), options: [option('code', 'discord.option.authCode', true)] },
+      { name: 'status', ...localized('bot.command.status') },
+      { name: 'rules', ...localized('bot.command.rules') },
+      { name: 'addrule', ...localized('bot.command.addRule'), options: [option('keywords', 'discord.option.keywords', true)] },
+      { name: 'setrule', ...localized('bot.command.setRule'), options: [option('id', 'discord.option.ruleId', true), option('field', 'discord.option.field', true), option('value', 'discord.option.value', true)] },
+      { name: 'mute', ...localized('bot.command.mute'), options: [option('id', 'discord.option.ruleId', true)] },
+      { name: 'unmute', ...localized('bot.command.unmute'), options: [option('id', 'discord.option.ruleId', true)] },
+      { name: 'delrule', ...localized('bot.command.deleteRule'), options: [option('id', 'discord.option.ruleId', true)] },
+      { name: 'stats', ...localized('bot.command.stats'), options: [option('range', 'discord.option.range')] },
+      { name: 'recent', ...localized('bot.command.recent'), options: [option('count', 'discord.option.count')] },
+      { name: 'grant', ...localized('bot.command.grant'), options: [option('user', 'discord.option.userId', true), option('level', 'discord.option.level', true)] },
+      { name: 'revoke', ...localized('bot.command.revoke'), options: [option('user', 'discord.option.userId', true)] },
+      { name: 'help', ...localized('bot.command.help') },
     ];
   }
 
@@ -244,6 +254,7 @@ export class DiscordProvider implements NotificationProvider {
       userName: interaction.user?.username || '',
       actorLevel,
       timeZone: this.options.timeZone,
+      locale: normalizeLocale(interaction.locale, this.options.locale),
     };
   }
 
@@ -265,10 +276,10 @@ export class DiscordProvider implements NotificationProvider {
     return Boolean(permissions?.has?.('Administrator') || permissions?.has?.('ManageGuild'));
   }
 
-  private async bind(interaction: ChatInputCommandInteraction): Promise<string> {
-    if (!this.hasGuildBindPermission(interaction)) return '⛔ 需要 Manage Server 或 Administrator 权限';
+  private async bind(interaction: ChatInputCommandInteraction, locale: SupportedLocale): Promise<string> {
+    if (!this.hasGuildBindPermission(interaction)) return serverText(locale, 'discord.bind.permission');
     const code = normalizeAuthCode(this.option(interaction, 'code'));
-    if (!code) return '用法：/bind code:<授权码>';
+    if (!code) return serverText(locale, 'discord.bind.usage');
     const channel = interaction.channel;
     await this.db.targets.upsertTarget({
       ownerUserId: this.options.ownerUserId,
@@ -291,7 +302,9 @@ export class DiscordProvider implements NotificationProvider {
       userName: interaction.user.username,
       source: 'bot',
     });
-    return result.ok ? '✅ 绑定成功，当前权限：' + result.level : '⚠️ 授权码无效或已过期。请在后台重新生成。';
+    return result.ok
+      ? serverText(locale, 'telegram.bind.successPrivate', { level: result.level })
+      : serverText(locale, 'telegram.bind.invalid');
   }
 
   private async handleInteraction(interaction: Interaction): Promise<void> {
@@ -300,7 +313,7 @@ export class DiscordProvider implements NotificationProvider {
     const writeCommands = new Set(['addrule', 'setrule', 'mute', 'unmute', 'delrule', 'grant', 'revoke']);
     const scope = await this.scopeFor(interaction, writeCommands.has(name));
     let text = '';
-    if (name === 'bind') text = await this.bind(interaction);
+    if (name === 'bind') text = await this.bind(interaction, scope.locale ?? this.options.locale);
     else if (name === 'help') text = await cmdHelpCore(scope);
     else if (name === 'status') text = await cmdStatusCore(this.db, scope);
     else if (name === 'rules') text = (await cmdRulesCore(this.db, scope)).text;
@@ -313,7 +326,7 @@ export class DiscordProvider implements NotificationProvider {
     else if (name === 'recent') text = await cmdRecentCore(this.db, scope, this.option(interaction, 'count'));
     else if (name === 'grant') text = await cmdGrantCore(this.db, scope, `${this.option(interaction, 'user')} ${this.option(interaction, 'level')}`);
     else if (name === 'revoke') text = await cmdRevokeCore(this.db, scope, this.option(interaction, 'user'));
-    else text = '未知命令';
+    else text = serverText(scope.locale, 'command.unknown');
     await interaction.reply({ content: text.slice(0, 2000), ephemeral: name !== 'bind' });
     await this.audit(scope, 'cmd./' + name);
   }
@@ -332,6 +345,7 @@ export function discordProviderFromRow(db: ChatDatabase, row: {
   proxyPassword: string;
   apiBase: string;
   defaultTarget: string;
+  locale: SupportedLocale;
 }, timeZone?: string): DiscordProvider {
   return new DiscordProvider(db, {
     id: row.id,
@@ -343,6 +357,7 @@ export function discordProviderFromRow(db: ChatDatabase, row: {
     apiBase: row.apiBase,
     defaultTarget: row.defaultTarget,
     timeZone,
+    locale: row.locale,
   });
 }
 

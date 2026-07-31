@@ -1,5 +1,7 @@
 import * as XLSX from 'xlsx';
 import type { FastifyReply } from 'fastify';
+import type { SupportedLocale } from '../../i18n/locale.js';
+import { serverText } from '../../i18n/server.js';
 import { formatZonedDateTime } from '../../time.js';
 
 export type ExportFormat = 'csv' | 'xlsx' | 'json';
@@ -26,7 +28,16 @@ export interface BoundedMessageExport {
   truncated: boolean;
 }
 
-const HEADERS = ['消息ID', '时间', '发送者UID', '发送者昵称', '消息类型', '内容'];
+function headers(locale: SupportedLocale): string[] {
+  return [
+    serverText(locale, 'export.messageId'),
+    serverText(locale, 'export.time'),
+    serverText(locale, 'export.senderUid'),
+    serverText(locale, 'export.senderName'),
+    serverText(locale, 'export.messageType'),
+    serverText(locale, 'export.content'),
+  ];
+}
 
 function formatTime(ts: number | null, timeZone: string): string {
   if (ts == null) return '';
@@ -51,7 +62,13 @@ export function exportFilenameBase(groupId: string, from?: string, to?: string):
  * Serialize exported message rows to CSV or XLSX. Pure: no DB / HTTP coupling,
  * so it can be unit-tested and reused by other callers (CLI tools, etc.).
  */
-export function buildMessageExport(rows: ExportRow[], format: ExportFormat, filenameBase: string, timeZone = 'Asia/Shanghai'): ExportArtifact {
+export function buildMessageExport(
+  rows: ExportRow[],
+  format: ExportFormat,
+  filenameBase: string,
+  timeZone = 'Asia/Shanghai',
+  locale: SupportedLocale = 'zh-CN',
+): ExportArtifact {
   if (format === 'json') {
     return {
       contentType: 'application/json; charset=utf-8',
@@ -62,13 +79,13 @@ export function buildMessageExport(rows: ExportRow[], format: ExportFormat, file
 
   if (format === 'xlsx') {
     const sheetData = [
-      HEADERS,
+      headers(locale),
       ...rows.map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid ?? '', r.senderName ?? '', r.messageKind, r.content ?? '']),
     ];
     const ws = XLSX.utils.aoa_to_sheet(sheetData);
     ws['!cols'] = [12, 20, 16, 16, 14, 60].map((w) => ({ wch: w }));
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '消息');
+    XLSX.utils.book_append_sheet(wb, ws, serverText(locale, 'export.sheetName'));
     const body = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
     return {
       contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -77,7 +94,7 @@ export function buildMessageExport(rows: ExportRow[], format: ExportFormat, file
     };
   }
 
-  const header = HEADERS.join(',') + '\n';
+  const header = headers(locale).join(',') + '\n';
   const body = rows
     .map((r) => [r.messageId, formatTime(r.messageTime, timeZone), r.senderUid, r.senderName, r.messageKind, r.content]
       .map(csvEscape).join(','))
@@ -97,8 +114,9 @@ export function sendMessageExport(
   format: ExportFormat,
   filenameBase: string,
   timeZone: string,
+  locale: SupportedLocale,
 ): FastifyReply {
-  const artifact = buildMessageExport(exported.rows, format, filenameBase, timeZone);
+  const artifact = buildMessageExport(exported.rows, format, filenameBase, timeZone, locale);
   reply.header('content-type', artifact.contentType);
   reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`);
   reply.header('x-result-count', String(exported.rows.length));

@@ -207,7 +207,7 @@ test.describe('notification center', () => {
     await expect(overview).toContainText('测试目标 (8258536521)');
     await expect(overview).toContainText('#31 故障告警');
     await expect(overview).toContainText('关键词：故障');
-    await expect(overview).toContainText('消息来源：realtime · latest-poll');
+    await expect(overview).toContainText('消息来源：实时消息 · 最新页轮询');
     await expect(overview).toContainText('账号：全部 · 群组：全部');
   });
 

@@ -1,3 +1,5 @@
+import { translate } from '../i18n';
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required';
 
@@ -15,6 +17,16 @@ export class HttpError extends Error {
     super(`${status} ${detail}`);
     this.name = 'HttpError';
   }
+}
+
+export function localizedError(error: unknown, fallbackKey = 'common.requestFailed'): string {
+  if (error instanceof HttpError) {
+    return translate('common.requestFailedWithStatus', {
+      status: error.status,
+    });
+  }
+  if (error instanceof DOMException && error.name === 'AbortError') return translate('common.requestTimeout');
+  return translate(fallbackKey);
 }
 
 async function withCheckedResponse<T>(

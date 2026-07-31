@@ -2,6 +2,8 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { AuthUser } from '../api/auth';
+import { formatTime } from '../utils/format';
+import { localizedError } from '../utils/api';
 import {
   createApplicationUser,
   listApplicationUsers,
@@ -42,8 +44,8 @@ watch(selected, (user) => {
   error.value = '';
 }, { immediate: true });
 
-function formatTime(epoch: number | null): string {
-  return epoch == null ? t('admin.ui.applicationUsers.never') : new Date(epoch * 1000).toLocaleString();
+function formatOptionalTime(epoch: number | null): string {
+  return epoch == null ? t('admin.ui.applicationUsers.never') : formatTime(epoch);
 }
 
 function roleLabel(role: ApplicationUserRole): string {
@@ -64,7 +66,7 @@ async function load(preferredId?: string): Promise<void> {
     const next = preferredId ?? selectedId.value;
     selectedId.value = users.value.some((user) => user.id === next) ? next : users.value[0]?.id ?? '';
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     loading.value = false;
   }
@@ -87,7 +89,7 @@ async function createUser(): Promise<void> {
     if (created) selectedId.value = created.id;
     feedback.value = t('admin.ui.applicationUsers.created');
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     busy.value = false;
   }
@@ -104,7 +106,7 @@ async function saveUser(): Promise<void> {
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.saved');
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     busy.value = false;
   }
@@ -121,7 +123,7 @@ async function resetPassword(): Promise<void> {
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.passwordReset');
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     busy.value = false;
   }
@@ -137,7 +139,7 @@ async function revokeSessions(): Promise<void> {
     await load(selected.value.id);
     feedback.value = t('admin.ui.applicationUsers.sessionsRevoked');
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    error.value = localizedError(cause);
   } finally {
     busy.value = false;
   }
@@ -197,8 +199,8 @@ onMounted(() => { void load(); });
           <span>{{ $t('admin.ui.applicationUsers.sessions', { count: selected.activeSessionCount }) }}</span>
         </header>
         <div class="metadata">
-          <span>{{ $t('admin.ui.applicationUsers.createdAt') }}：{{ formatTime(selected.createdAt) }}</span>
-          <span>{{ $t('admin.ui.applicationUsers.lastLogin') }}：{{ formatTime(selected.lastLoginAt) }}</span>
+          <span>{{ $t('admin.ui.applicationUsers.createdAt') }}：{{ formatOptionalTime(selected.createdAt) }}</span>
+          <span>{{ $t('admin.ui.applicationUsers.lastLogin') }}：{{ formatOptionalTime(selected.lastLoginAt) }}</span>
         </div>
         <div v-if="editingSelf" class="self-notice">{{ $t('admin.ui.applicationUsers.selfNotice') }}</div>
         <form class="edit-form" @submit.prevent="saveUser">

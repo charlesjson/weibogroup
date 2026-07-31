@@ -4,6 +4,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
+import type { SupportedLocale } from '../i18n/locale.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -565,6 +566,7 @@ export const notificationChannels = pgTable(
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
     ownerUserId: text('owner_user_id').notNull(),
+    locale: text('locale').$type<SupportedLocale>().notNull().default('zh-CN'),
     enabled: integer('enabled').notNull().default(1),
     deletedAt: integer('deleted_at'),
     createdAt: integer('created_at').notNull(),
@@ -576,6 +578,7 @@ export const notificationChannels = pgTable(
     index('idx_notification_channels_owner').on(t.ownerUserId, t.deletedAt, t.platform, t.channelConfigId),
     check('notification_channels_platform_check', sql`${t.platform} in ('telegram', 'discord')`),
     check('notification_channels_enabled_check', sql`${t.enabled} in (0, 1)`),
+    check('notification_channels_locale_check', sql`${t.locale} in ('zh-CN', 'en')`),
     foreignKey({
       columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'notification_channels_owner_user_fk',
     }),

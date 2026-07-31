@@ -14,6 +14,7 @@ import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
 import { jumpToMessage } from '../api/messages';
+import { localizedError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
@@ -122,7 +123,7 @@ async function onReorderGroups(groupIds: string[]): Promise<void> {
     }
     syncToUrl();
   } catch (error) {
-    setHint(t('viewer.groupOrderFailed', { error: error instanceof Error ? error.message : String(error) }));
+    setHint(t('viewer.groupOrderFailed', { error: localizedError(error) }));
   }
 }
 
@@ -214,7 +215,7 @@ async function onJumpToDate(date: string): Promise<void> {
     messageId = await jumpToMessage(params);
   } catch (error) {
     setHint(t('viewer.jumpFailed', {
-      error: error instanceof Error ? error.message : String(error),
+      error: localizedError(error),
     }));
     return;
   }
@@ -263,7 +264,7 @@ function onContextMenuSelect(id: string): void {
   closeContextMenu();
   if (!item || item.disabled) return;
   Promise.resolve(item.action()).catch((error) => {
-    setHint(error instanceof Error ? error.message : String(error));
+    setHint(localizedError(error));
   });
 }
 
@@ -346,7 +347,7 @@ async function loadViewer(): Promise<void> {
   try {
     await initializeViewer();
   } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : String(error);
+    errorMsg.value = localizedError(error);
   }
 }
 

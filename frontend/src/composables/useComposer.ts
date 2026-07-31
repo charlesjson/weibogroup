@@ -1,5 +1,5 @@
 import { ref, onUnmounted } from 'vue';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
 import { translate } from '../i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../types';
 
@@ -32,7 +32,7 @@ export function useComposer() {
       status.value = translate('viewer.sent');
       return true;
     } catch (error) {
-      status.value = translate('viewer.sendFailed', { error: error instanceof Error ? error.message : String(error) });
+      status.value = translate('viewer.sendFailed', { error: localizedError(error) });
       return false;
     } finally {
       sending.value = false;

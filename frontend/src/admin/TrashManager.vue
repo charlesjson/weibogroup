@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { listTrash, purgeTrash, restoreTrash, type MessageKey, type TrashMessage } from '../api/trash';
-import { formatTime } from '../utils/format';
+import { formatNumber, formatTime } from '../utils/format';
+import { localizedError } from '../utils/api';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
 const { t } = useI18n({ useScope: 'global' });
@@ -47,7 +48,7 @@ async function load(): Promise<void> {
   } catch (error) {
     messages.value = [];
     total.value = 0;
-    errorMsg.value = error instanceof Error ? error.message : t('admin.ui.trash.loadFailed');
+    errorMsg.value = localizedError(error, 'admin.ui.trash.loadFailed');
   } finally {
     loading.value = false;
   }
@@ -80,7 +81,7 @@ async function restoreSelected(): Promise<void> {
     await restoreTrash({ keys });
     await load();
   } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : t('admin.ui.trash.restoreFailed');
+    errorMsg.value = localizedError(error, 'admin.ui.trash.restoreFailed');
   } finally {
     busy.value = false;
   }
@@ -94,7 +95,7 @@ async function purgeSelected(): Promise<void> {
     await purgeTrash({ keys });
     await load();
   } catch (error) {
-    errorMsg.value = error instanceof Error ? error.message : t('admin.ui.trash.purgeFailed');
+    errorMsg.value = localizedError(error, 'admin.ui.trash.purgeFailed');
   } finally {
     busy.value = false;
   }
@@ -135,7 +136,7 @@ onMounted(load);
         <h2>{{ $t('admin.ui.trash.title') }}</h2>
         <p>{{ $t('admin.ui.trash.description') }}</p>
       </div>
-      <span class="trash-total">{{ $t('admin.ui.totalItems', { count: total.toLocaleString() }) }}</span>
+      <span class="trash-total">{{ $t('admin.ui.totalItems', { count: formatNumber(total) }) }}</span>
     </header>
 
     <div class="trash-controls admin-form-card">

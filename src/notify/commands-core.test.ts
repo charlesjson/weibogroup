@@ -7,6 +7,7 @@ import {
   cmdAddRuleCore,
   cmdDelRuleCore,
   cmdGrantCore,
+  cmdHelpCore,
   cmdRecentCore,
   cmdRevokeCore,
   cmdRulesCore,
@@ -130,5 +131,15 @@ describe('command-core permission matrix', () => {
     const text = await cmdRecentCore(db, viewer, '1');
     assert.match(text, /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/);
     assert.doesNotMatch(text, /T\d{2}:\d{2}:\d{2}/);
+  });
+
+  test('shared command copy follows the actor locale', async () => {
+    const english = scope('viewer', 'viewer');
+    english.locale = 'en';
+    const help = await cmdHelpCore(english);
+    const rules = await cmdRulesCore(db, english);
+    assert.match(help, /managed by the system/i);
+    assert.match(rules.text, /monitoring rules/i);
+    assert.doesNotMatch(help + rules.text, /[\u3400-\u9fff]/);
   });
 });

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../../types';
 import { listAccountGroups } from '../../api/accounts';
 import { startBackfill } from '../../api/jobs';
+import { localizedError } from '../../utils/api';
 
 defineProps<{ accounts: Account[] }>();
 
@@ -64,7 +65,7 @@ async function start(): Promise<void> {
     message.value = t('admin.ui.backfillStarted');
     emit('started');
   } catch (err) {
-    message.value = err instanceof Error ? err.message : t('admin.ui.startFailed');
+    message.value = localizedError(err, 'admin.ui.startFailed');
     messageIsError.value = true;
   } finally {
     busy.value = false;

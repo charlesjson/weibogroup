@@ -166,7 +166,7 @@ test('distinguishes a date-jump request failure from an empty date', async ({ pa
   await page.getByTitle('跳转到指定日期').fill('2026-07-01');
   await page.getByTitle('跳转到该日期最早消息').click();
 
-  await expect(page.getByText(/跳转失败：.*500 Internal server error/)).toBeVisible();
+  await expect(page.getByText(/跳转失败：.*请求失败.*HTTP 500/)).toBeVisible();
   await expect(page.getByText('该日期没有消息')).toHaveCount(0);
 });
 
@@ -235,9 +235,8 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
   const composer = page.locator('.composer textarea');
   await composer.fill('失败消息');
   await page.getByRole('button', { name: '发送', exact: true }).click();
-  // HttpError keeps "<status> <detail>" as its human-readable message, so the
-  // composer shows "发送失败：500 发送被拒绝" while auth code uses typed status.
-  await expect(page.getByText(/发送失败：.*发送被拒绝/)).toBeVisible();
+  // User-facing errors are localized and do not expose raw backend detail.
+  await expect(page.getByText(/发送失败：.*请求失败.*HTTP 500/)).toBeVisible();
   await expect(page.locator('.composer-reply')).toBeVisible();
   await expect(composer).toHaveValue('失败消息');
   await expect(page.locator('.app-shell')).toBeVisible();

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
 import type { Account, Group } from '../types';
+import { formatNumber } from '../utils/format';
 
 const props = defineProps<{
   accounts: Account[];
@@ -35,7 +36,7 @@ async function load() {
     buckets.value = data.buckets ?? [];
   } catch (err) {
     buckets.value = [];
-    errorMsg.value = err instanceof Error ? err.message : t('admin.ui.statsLoadFailed');
+    errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed');
   } finally {
     loading.value = false;
   }
@@ -158,7 +159,7 @@ const hovered = ref<number | null>(null);
             stroke="var(--color-chart-grid)" stroke-width="1"
           />
           <text :x="ML - 6" :y="yPos(v)" text-anchor="end" dominant-baseline="middle"
-            font-size="10" fill="var(--color-muted)">{{ v.toLocaleString() }}</text>
+            font-size="10" fill="var(--color-muted)">{{ formatNumber(v) }}</text>
         </g>
 
         <!-- Bars -->
@@ -199,13 +200,13 @@ const hovered = ref<number | null>(null);
             :y="barY(displayed[hovered].count) - 19 + 5"
             text-anchor="middle" dominant-baseline="middle"
             font-size="11" fill="var(--color-ink)" font-weight="600"
-          >{{ displayed[hovered].count.toLocaleString() }}</text>
+          >{{ formatNumber(displayed[hovered].count) }}</text>
         </g>
       </svg>
     </div>
 
     <div v-if="displayed.length" class="chart-footer">
-      {{ $t('admin.ui.totalMessagesPeriod', { messages: displayed.reduce((s, b) => s + b.count, 0).toLocaleString(), count: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
+      {{ $t('admin.ui.totalMessagesPeriod', { messages: formatNumber(displayed.reduce((s, b) => s + b.count, 0)), count: displayed.length, unit: period === 'daily' ? $t('admin.ui.days') : period === 'weekly' ? $t('admin.ui.weeks') : $t('admin.ui.months') }) }}
     </div>
   </div>
 </template>

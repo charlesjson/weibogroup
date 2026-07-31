@@ -17,7 +17,8 @@ import AccountSecurity from './AccountSecurity.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
+import { formatNumber, formatTime } from '../utils/format';
 import {
   archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
 } from '../api/accounts';
@@ -181,7 +182,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
     await loadAdminDataOnce();
   } catch (error) {
     if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security') return;
-    errorMsg.value = error instanceof Error ? error.message : String(error);
+    errorMsg.value = localizedError(error);
   }
 }
 
@@ -223,7 +224,7 @@ async function saveSelectedAccount(): Promise<void> {
     selectedAccountId.value = account.accountId;
     accountEditFeedback.value = t('admin.ui.accountSaved');
   } catch (error) {
-    accountEditFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountSaveFailed');
+    accountEditFeedback.value = localizedError(error, 'admin.ui.accountSaveFailed');
     accountEditFailed.value = true;
   } finally {
     accountEditBusy.value = false;
@@ -245,7 +246,7 @@ async function archiveSelectedAccount(): Promise<void> {
     accountLifecycleFeedback.value = t('admin.ui.accountArchived');
   } catch (error) {
     accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountArchiveFailed');
+    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountArchiveFailed');
   } finally {
     accountLifecycleBusy.value = false;
   }
@@ -264,7 +265,7 @@ async function restoreSelectedAccount(): Promise<void> {
     accountLifecycleFeedback.value = t('admin.ui.accountRestored');
   } catch (error) {
     accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountRestoreFailed');
+    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountRestoreFailed');
   } finally {
     accountLifecycleBusy.value = false;
   }
@@ -284,7 +285,7 @@ async function permanentlyDeleteSelectedAccount(): Promise<void> {
     await loadAll();
   } catch (error) {
     accountLifecycleFailed.value = true;
-    accountLifecycleFeedback.value = error instanceof Error ? error.message : t('admin.ui.accountDeleteFailed');
+    accountLifecycleFeedback.value = localizedError(error, 'admin.ui.accountDeleteFailed');
   } finally {
     accountLifecycleBusy.value = false;
   }
@@ -349,15 +350,15 @@ watch(activeTab, (tab) => {
           <span class="stat-lbl">{{ $t('admin.trackedGroups') }}</span>
         </div>
         <div class="stat-chip">
-          <span class="stat-num">{{ stats.totalMessages.toLocaleString() }}</span>
+          <span class="stat-num">{{ formatNumber(stats.totalMessages) }}</span>
           <span class="stat-lbl">{{ $t('admin.messages') }}</span>
         </div>
         <div class="stat-chip">
-          <span class="stat-num">{{ stats.totalMembers.toLocaleString() }}</span>
+          <span class="stat-num">{{ formatNumber(stats.totalMembers) }}</span>
           <span class="stat-lbl">{{ $t('admin.members') }}</span>
         </div>
         <div class="stat-chip">
-          <span class="stat-num">{{ stats.scrapedUsers.toLocaleString() }}</span>
+          <span class="stat-num">{{ formatNumber(stats.scrapedUsers) }}</span>
           <span class="stat-lbl">{{ $t('admin.scrapedUsers') }}</span>
         </div>
       </div>
@@ -493,7 +494,7 @@ watch(activeTab, (tab) => {
 
               <div v-else class="archived-notice admin-form-card">
                 <strong>{{ $t('admin.ui.accountArchivedTitle') }}</strong>
-                <span>{{ $t('admin.ui.accountArchivedAt', { time: new Date(selectedAccount.archivedAt * 1000).toLocaleString() }) }}</span>
+                <span>{{ $t('admin.ui.accountArchivedAt', { time: formatTime(selectedAccount.archivedAt) }) }}</span>
                 <span>{{ $t('admin.ui.accountArchivedHelp') }}</span>
               </div>
 

@@ -7,7 +7,7 @@ const props = defineProps<{
   accounts: Account[];
   groupsByAccount: Map<string, Group[]>;
 }>();
-const { t } = useI18n({ useScope: 'global' });
+const { t, locale } = useI18n({ useScope: 'global' });
 
 const accountId = ref('');
 const groupId = ref('');
@@ -34,6 +34,7 @@ const dateRangeInvalid = computed(() => Boolean(
 
 function buildUrl() {
   const params = new URLSearchParams({ accountId: accountId.value, groupId: groupId.value, format: format.value });
+  params.set('locale', String(locale.value));
   if (fromDate.value) params.set('from', fromDate.value);
   if (toDate.value) params.set('to', toDate.value);
   return `/api/admin/export?${params}`;

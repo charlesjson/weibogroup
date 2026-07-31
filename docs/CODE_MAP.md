@@ -216,7 +216,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `render.ts` | Telegram HTML / Discord 文本模板渲染、转义、截断和时区格式化。 |
 | `auth.ts` | 一次性 auth code、grant 级别比较及 canRead/canWrite/canOwn。 |
 | `commands-core.ts` | Telegram/Discord 共用的 help/status/rules/stats/grant 等命令业务。 |
-| `bot-i18n.ts` | 机器人中英文语言选择和少量命令文案插值。 |
+| `bot-i18n.ts` | 机器人 locale 兼容门面；实际服务端文案集中在 `src/i18n/server.ts`。 |
+| `src/i18n/locale.ts` | 服务端支持的 locale 集合与输入归一化。 |
+| `src/i18n/server.ts` | Bot、通知默认模板和导出表头的中英文服务端文案目录。 |
 | `proxy.ts` | HTTP/SOCKS 代理配置归一化和 undici agent 创建。 |
 | `stats.ts` | 推送成功率、平台/频道聚合和 overview 构造。 |
 
@@ -227,6 +229,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/notify/alert-payload.test.ts` | payload build/parse 与 SQL backfill 生成的结构一致。 |
 | `src/notify/auth.test.ts` | 一次性 code、grant 创建和默认权限。 |
 | `src/notify/bot-i18n.test.ts` | 机器人 locale 选择和文案插值。 |
+| `src/i18n/i18n-contract.test.ts` | Web 语言包键一致性、格式化/错误 locale 和硬编码护栏。 |
+| `src/db/repo/notification-locale.test.ts` | 通知频道 locale 的持久化与更新。 |
 | `src/notify/commands-core.test.ts` | owner/admin/viewer/unauthorized 命令权限矩阵。 |
 | `src/notify/delivery.test.ts` | sent/retry/dead 状态机和 push pump。 |
 | `src/notify/match-event.test.ts` | 规则 fan-out、来源过滤、throttle 和 dead-letter。 |
@@ -431,6 +435,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/i18n/index.ts` | Vue I18n 实例、locale 切换、持久化和非组件翻译 helper。 |
 | `frontend/src/i18n/locales/zh-CN.ts` | 简体中文全部 UI 文案。 |
 | `frontend/src/i18n/locales/en.ts` | 英文全部 UI 文案；新增 key 必须与中文同步。 |
+| `frontend/src/utils/format.ts` | 跟随当前 locale 的日期和数字格式化。 |
+| `frontend/src/utils/api.ts` | HTTP 错误类型、认证事件和不暴露后端原文的本地化错误展示。 |
 | `frontend/src/components/LocaleSwitcher.vue` | 中英文切换控件。 |
 | `frontend/src/auth/AuthGate.vue` | Viewer/Admin 共用的认证门：首次 admin setup、登录、开放注册、Session 恢复、401 返回登录及退出。 |
 
@@ -588,6 +594,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `0020_crawler_governor.sql` | worker heartbeat、crawl command、session/governor/job payload 基础。 |
 | `0021_onboarding_sms_resend.sql` | SMS resend relay。 |
 | `0022_onboarding_manual_verification.sql` | 人工验证码图片/提示/输入 relay。 |
+| `0035_hot_mentallo.sql` | 为统一通知频道增加 `locale`，驱动 Bot 和默认推送文案语言。 |
 | `0023_rule_ingest_sources.sql` | 规则可选 ingest source。 |
 | `0024_group_display_order.sql` | 群显示顺序。 |
 | `0025_remove_nested_fid_assets.sql` | 清理错误保存的嵌套微博 fid 附件。 |

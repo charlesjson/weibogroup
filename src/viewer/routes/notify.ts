@@ -243,6 +243,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
           apiBase: c.apiBase,
           defaultTarget: c.defaultTarget,
           remarks: c.remarks,
+          locale: c.locale,
           createdAt: c.createdAt,
           updatedAt: c.updatedAt,
         })),
@@ -264,6 +265,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         apiRoot: b.apiRoot,
         defaultTarget: b.defaultTarget,
         remarks: b.remarks,
+        locale: b.locale,
         createdAt: b.createdAt,
         updatedAt: b.updatedAt,
       })),
@@ -289,6 +291,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         apiBase: body.apiBase,
         defaultTarget: body.defaultTarget,
         remarks: body.remarks,
+        locale: body.locale,
       });
       if (!result) return { ok: false, error: '渠道创建失败' };
       await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'discord', channelConfigId: result.id, action: 'channel.create' });
@@ -308,6 +311,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       apiRoot: body.apiRoot,
       defaultTarget: body.defaultTarget,
       remarks: body.remarks,
+      locale: body.locale,
     });
     if (!result) return { ok: false, error: '渠道创建失败' };
     await context.db.activity.log({ ownerUserId, kind: 'config', platform: 'telegram', channelConfigId: result.id, action: 'channel.create' });
@@ -335,6 +339,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         apiBase: body.apiBase,
         defaultTarget: body.defaultTarget,
         remarks: body.remarks,
+        locale: body.locale,
       });
       if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Discord 配置不存在' });
       if (body.enabled === false) await context.db.rules.cancelPushJobs('discord', id, ownerUserId);
@@ -356,6 +361,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       apiRoot: body.apiRoot,
       defaultTarget: body.defaultTarget,
       remarks: body.remarks,
+      locale: body.locale,
     });
     if (!updated) return reply.code(404).send({ code: 'CHANNEL_NOT_FOUND', error: 'Telegram 配置不存在' });
     if (body.enabled === false) await context.db.rules.cancelPushJobs('telegram', id, ownerUserId);
@@ -389,6 +395,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         apiBase: config.apiBase,
         defaultTarget: config.defaultTarget,
         timeZone: context.config.timezone,
+        locale: config.locale,
       });
       const result = await provider.validateCredentials();
       return result.ok ? { ok: true } : { ok: false, reason: 'network', error: result.error };

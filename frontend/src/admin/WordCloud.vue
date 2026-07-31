@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson } from '../utils/api';
+import { fetchJson, localizedError } from '../utils/api';
 import type { Account, Group } from '../types';
 
 const props = defineProps<{
@@ -83,7 +83,7 @@ async function load() {
     const data = await fetchJson<{ words: WordEntry[] }>('/api/admin/stats/wordcloud?' + params);
     words.value = data.words ?? [];
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : String(err);
+    errorMsg.value = localizedError(err);
   } finally {
     loading.value = false;
   }

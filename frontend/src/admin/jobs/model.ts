@@ -1,5 +1,6 @@
 // Labels + formatters shared by the history-jobs admin components.
 import type { HistoryJobRuntimeStatus, HistoryJobStatus } from '../../types';
+import { formatTime } from '../../utils/format';
 
 export const STATUS_OPTIONS = [
   { value: 'all', labelKey: 'admin.ui.jobAll' },
@@ -26,9 +27,7 @@ export const ACTIVE_STATUSES = new Set<HistoryJobStatus>(['queued', 'running', '
 
 export function fmtTime(ts: number | undefined | null): string {
   if (!ts) return '—';
-  const d = new Date(ts * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return formatTime(ts);
 }
 
 export function fmtDuration(start: number | undefined, end: number | undefined, nowEpoch: number): string {

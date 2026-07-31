@@ -2,6 +2,7 @@
 // the former 1000-line TelegramConfig.vue so the parsing/formatting rules are
 // unit-testable and shared by the split components.
 import { translate } from '../../i18n';
+import type { AppLocale } from '../../i18n';
 
 export type Platform = 'telegram' | 'discord';
 export type SectionId = 'channels' | 'targets' | 'whitelist' | 'rules' | 'stats';
@@ -17,6 +18,7 @@ export interface ChannelRow {
   apiBase?: string;
   defaultTarget?: string;
   remarks?: string;
+  locale: AppLocale;
 }
 
 export interface TargetRow {
@@ -284,12 +286,6 @@ export function grantScopeLabel(grant: GrantRow): string {
   // Bot /grant stores the id as the name too — treat that as unnamed.
   if (name && name !== grant.userId) return `${name} (${grant.userId})`;
   return translate('admin.ui.telegram.phase1.grantScopeUser', { id: grant.userId });
-}
-
-export function formatTime(epoch: number): string {
-  const d = new Date(epoch * 1000);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function summarize(value: string, emptyText: string): string {

@@ -321,5 +321,5 @@ test('renders the initial API error instead of a blank admin shell', async ({ pa
   await installMockApi(page);
   await page.route('**/api/admin/accounts**', (route) => route.fulfill({ status: 500, json: { error: '账号接口失败' } }));
   await page.goto('/admin.html');
-  await expect(page.getByText('账号接口失败')).toBeVisible();
+  await expect(page.getByText(/请求失败.*HTTP 500/)).toBeVisible();
 });
