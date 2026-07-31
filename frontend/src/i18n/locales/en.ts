@@ -125,6 +125,7 @@ export default {
       aiQuestionPlaceholder: 'Ask about this time range',
       aiQuestionHint: 'Ask about these records; Ctrl / ⌘ + Enter to send',
       aiGenerating: 'Generating…',
+      aiAnalysisProgress: 'Processing conversation chunks: {completed} / {total}',
       aiGenerateSummary: 'Generate summary',
       aiAsking: 'Asking…',
       aiAsk: 'Ask',

@@ -26,6 +26,19 @@ export interface AiCompletionResponse {
   model: string;
 }
 
+export type AiAnalysisJobKind = 'summary' | 'ask';
+export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface AiAnalysisJob extends AiCompletionResponse {
+  id: string;
+  kind: AiAnalysisJobKind;
+  status: AiAnalysisJobStatus;
+  question: string | null;
+  processedChunks: number;
+  totalChunks: number;
+  error: string | null;
+}
+
 interface AiRequestBody {
   accountId: string;
   groupId: string;
@@ -68,8 +81,8 @@ export async function summarizeMessages(
   groupId: string,
   from: string,
   to: string,
-): Promise<AiCompletionResponse> {
-  return fetchJson<AiCompletionResponse>('/api/ui/ai/summary', {
+): Promise<AiAnalysisJob> {
+  return fetchJson<AiAnalysisJob>('/api/ui/ai/summary', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(bodyFor(accountId, groupId, from, to)),
@@ -82,10 +95,14 @@ export async function askAboutMessages(
   from: string,
   to: string,
   question: string,
-): Promise<AiCompletionResponse> {
-  return fetchJson<AiCompletionResponse>('/api/ui/ai/ask', {
+): Promise<AiAnalysisJob> {
+  return fetchJson<AiAnalysisJob>('/api/ui/ai/ask', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(bodyFor(accountId, groupId, from, to, question)),
   });
+}
+
+export async function getAiAnalysisJob(id: string): Promise<AiAnalysisJob> {
+  return fetchJson<AiAnalysisJob>(`/api/ui/ai/jobs/${encodeURIComponent(id)}`);
 }

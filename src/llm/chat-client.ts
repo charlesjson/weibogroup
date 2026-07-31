@@ -46,6 +46,8 @@ export interface OpenAiChatClientOptions {
   model: string;
   timeoutMs: number;
   maxOutputTokens: number;
+  /** Guardrail for model-directed tool loops; defaults to four for generic callers. */
+  maxToolRounds?: number;
   fetch?: typeof fetch;
 }
 
@@ -154,8 +156,8 @@ export class OpenAiChatClient {
     this.fetchFn = options.fetch ?? globalThis.fetch;
   }
 
-  async complete(messages: readonly LlmChatMessage[]): Promise<string> {
-    const response: LlmCompletionResponse = await this.request(messages);
+  async complete(messages: readonly LlmChatMessage[], maxOutputTokens?: number): Promise<string> {
+    const response: LlmCompletionResponse = await this.request(messages, [], maxOutputTokens);
     if (response.toolCalls.length > 0) {
       throw new LlmProviderError('LLM provider requested tools but tool calling was not enabled');
     }
@@ -166,13 +168,15 @@ export class OpenAiChatClient {
     messages: readonly LlmChatMessage[],
     tools: readonly LlmToolDefinition[],
     executeTool: LlmToolExecutor,
+    maxOutputTokens?: number,
   ): Promise<string> {
-    if (tools.length === 0) return this.complete(messages);
+    if (tools.length === 0) return this.complete(messages, maxOutputTokens);
     let conversation: LlmCompletionMessage[] = [...messages];
-    const maxToolRounds: number = 4;
-    for (let round: number = 0; round < maxToolRounds; round += 1) {
-      const response: LlmCompletionResponse = await this.request(conversation, tools);
+    const maxToolRounds: number = this.options.maxToolRounds ?? 4;
+    for (let round: number = 0; round <= maxToolRounds; round += 1) {
+      const response: LlmCompletionResponse = await this.request(conversation, tools, maxOutputTokens);
       if (response.toolCalls.length === 0) return response.content;
+      if (round === maxToolRounds) break;
 
       conversation.push({
         role: 'assistant',
@@ -195,6 +199,7 @@ export class OpenAiChatClient {
   private async request(
     messages: readonly LlmCompletionMessage[],
     tools: readonly LlmToolDefinition[] = [],
+    maxOutputTokens: number = this.options.maxOutputTokens,
   ): Promise<LlmCompletionResponse> {
     if (messages.length === 0) throw new LlmProviderError('chat messages must not be empty');
     const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -204,7 +209,7 @@ export class OpenAiChatClient {
       model: this.options.model,
       messages,
       temperature: 0.2,
-      max_tokens: this.options.maxOutputTokens,
+      max_tokens: maxOutputTokens,
       ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
     };
 

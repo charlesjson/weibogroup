@@ -22,6 +22,7 @@ import { ApiTokensRepo } from './repo/api-tokens.js';
 import { MessageEmbeddingsRepo } from './repo/message-embeddings.js';
 import { AuthRepo } from './repo/auth.js';
 import { LlmSettingsRepo } from './repo/llm-settings.js';
+import { AiAnalysisJobsRepo } from './repo/ai-analysis-jobs.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -74,6 +75,7 @@ export class ChatDatabase {
   readonly heartbeats: HeartbeatsRepo;
   readonly commands: CommandsRepo;
   readonly llmSettings: LlmSettingsRepo;
+  readonly aiAnalysisJobs: AiAnalysisJobsRepo;
 
   private readonly pool: Pool;
 
@@ -101,6 +103,7 @@ export class ChatDatabase {
     this.heartbeats = new HeartbeatsRepo(db);
     this.commands = new CommandsRepo(db);
     this.llmSettings = new LlmSettingsRepo(db);
+    this.aiAnalysisJobs = new AiAnalysisJobsRepo(db);
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {

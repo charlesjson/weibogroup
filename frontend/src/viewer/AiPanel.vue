@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
 import {
   askAboutMessages,
+  getAiAnalysisJob,
   getAiContext,
   summarizeMessages,
+  type AiAnalysisJob,
   type AiCompletionResponse,
   type AiContextResponse,
 } from '../api/ai';
@@ -36,12 +38,14 @@ const contextError: Ref<string> = ref<string>('');
 const summary: Ref<AiCompletionResponse | null> = ref<AiCompletionResponse | null>(null);
 const questions: Ref<AiQuestion[]> = ref<AiQuestion[]>([]);
 const questionText: Ref<string> = ref<string>('');
+const analysisJob: Ref<AiAnalysisJob | null> = ref<AiAnalysisJob | null>(null);
 const summaryLoading: Ref<boolean> = ref<boolean>(false);
 const questionLoading: Ref<boolean> = ref<boolean>(false);
 const contextLoading: Ref<boolean> = ref<boolean>(false);
 let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
+let analysisPollTimer: ReturnType<typeof setTimeout> | undefined;
 const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor } = useAiRange();
 const hasGroup: ComputedRef<boolean> = computed<boolean>(() => Boolean(props.accountId && props.groupId));
 const aiEnabled: ComputedRef<boolean> = computed<boolean>(() => (
@@ -58,9 +62,99 @@ const anyLoading: ComputedRef<boolean> = computed<boolean>(() => (
 ));
 
 function clearResults(): void {
+  clearAnalysisPoll();
+  analysisJob.value = null;
   summary.value = null;
   questions.value = [];
   questionText.value = '';
+}
+
+function clearAnalysisPoll(): void {
+  if (analysisPollTimer !== undefined) clearTimeout(analysisPollTimer);
+  analysisPollTimer = undefined;
+}
+
+function analysisStorageKey(): string | undefined {
+  if (!props.accountId || !props.groupId) return undefined;
+  return `weibogroup:ai-analysis:${props.accountId}:${props.groupId}:${selectedRange.value.from}:${selectedRange.value.to}`;
+}
+
+function rememberAnalysisJob(id: string): void {
+  const key: string | undefined = analysisStorageKey();
+  if (key && typeof window !== 'undefined') window.localStorage.setItem(key, id);
+}
+
+function forgetAnalysisJob(): void {
+  const key: string | undefined = analysisStorageKey();
+  if (key && typeof window !== 'undefined') window.localStorage.removeItem(key);
+}
+
+function finishAnalysis(job: AiAnalysisJob): void {
+  analysisJob.value = job;
+  summaryLoading.value = false;
+  questionLoading.value = false;
+  if (job.status === 'failed') {
+    forgetAnalysisJob();
+    contextError.value = job.error || localizedError(new Error('AI analysis failed'));
+    return;
+  }
+  if (job.status !== 'succeeded' || !job.content || !job.model) return;
+  forgetAnalysisJob();
+  const completion: AiCompletionResponse = {
+    content: job.content,
+    messageCount: job.messageCount,
+    sampledMessageCount: job.sampledMessageCount,
+    usedMessageCount: job.usedMessageCount,
+    truncated: job.truncated,
+    model: job.model,
+  };
+  if (job.kind === 'summary') summary.value = completion;
+  else if (job.question) {
+    questions.value.unshift({
+      question: job.question, answer: completion.content,
+      messageCount: completion.messageCount, usedMessageCount: completion.usedMessageCount,
+      truncated: completion.truncated, createdAt: Date.now(),
+    });
+    questionText.value = '';
+  }
+}
+
+async function pollAnalysis(jobId: string): Promise<void> {
+  try {
+    const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
+    if (analysisJob.value?.id !== jobId) return;
+    analysisJob.value = job;
+    if (job.status === 'queued' || job.status === 'running') {
+      analysisPollTimer = setTimeout((): void => { void pollAnalysis(jobId); }, 700);
+      return;
+    }
+    finishAnalysis(job);
+  } catch (error: unknown) {
+    if (analysisJob.value?.id !== jobId) return;
+    summaryLoading.value = false;
+    questionLoading.value = false;
+    contextError.value = localizedError(error);
+  }
+}
+
+function beginAnalysis(job: AiAnalysisJob): void {
+  clearAnalysisPoll();
+  analysisJob.value = job;
+  rememberAnalysisJob(job.id);
+  analysisPollTimer = setTimeout((): void => { void pollAnalysis(job.id); }, 300);
+}
+
+async function resumeStoredAnalysis(): Promise<void> {
+  const key: string | undefined = analysisStorageKey();
+  const jobId: string | null = key && typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+  if (!jobId) return;
+  try {
+    const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
+    if (job.status === 'queued' || job.status === 'running') beginAnalysis(job);
+    else finishAnalysis(job);
+  } catch {
+    if (key && typeof window !== 'undefined') window.localStorage.removeItem(key);
+  }
 }
 
 async function reloadContext(): Promise<void> {
@@ -83,6 +177,7 @@ async function reloadContext(): Promise<void> {
     );
     if (requestId === contextRequestId) {
       contextData.value = response;
+      await resumeStoredAnalysis();
     }
   } catch (error: unknown) {
     if (requestId === contextRequestId) contextError.value = localizedError(error);
@@ -97,18 +192,19 @@ async function generateSummary(): Promise<void> {
   summaryLoading.value = true;
   contextError.value = '';
   try {
-    const response: AiCompletionResponse = await summarizeMessages(
+    const job: AiAnalysisJob = await summarizeMessages(
       props.accountId,
       props.groupId,
       selectedRange.value.from,
       selectedRange.value.to,
     );
-    if (requestId === summaryRequestId) summary.value = response;
+    if (requestId === summaryRequestId) beginAnalysis(job);
   } catch (error: unknown) {
-    if (requestId === summaryRequestId) contextError.value = localizedError(error);
-  } finally {
-    if (requestId === summaryRequestId) summaryLoading.value = false;
-  }
+    if (requestId === summaryRequestId) {
+      summaryLoading.value = false;
+      contextError.value = localizedError(error);
+    }
+  } finally { /* The background job owns the loading state after submission. */ }
 }
 
 async function askQuestion(): Promise<void> {
@@ -118,29 +214,20 @@ async function askQuestion(): Promise<void> {
   questionLoading.value = true;
   contextError.value = '';
   try {
-    const response: AiCompletionResponse = await askAboutMessages(
+    const job: AiAnalysisJob = await askAboutMessages(
       props.accountId,
       props.groupId,
       selectedRange.value.from,
       selectedRange.value.to,
       normalizedQuestion,
     );
-    if (requestId === questionRequestId) {
-      questions.value.unshift({
-        question: normalizedQuestion,
-        answer: response.content,
-        messageCount: response.messageCount,
-        usedMessageCount: response.usedMessageCount,
-        truncated: response.truncated,
-        createdAt: Date.now(),
-      });
-      questionText.value = '';
-    }
+    if (requestId === questionRequestId) beginAnalysis(job);
   } catch (error: unknown) {
-    if (requestId === questionRequestId) contextError.value = localizedError(error);
-  } finally {
-    if (requestId === questionRequestId) questionLoading.value = false;
-  }
+    if (requestId === questionRequestId) {
+      questionLoading.value = false;
+      contextError.value = localizedError(error);
+    }
+  } finally { /* The background job owns the loading state after submission. */ }
 }
 
 watch(
@@ -148,6 +235,8 @@ watch(
   (): void => { void reloadContext(); },
   { immediate: true },
 );
+
+onBeforeUnmount(clearAnalysisPoll);
 </script>
 
 <template>
@@ -194,6 +283,9 @@ watch(
     <p v-else-if="contextError" class="ai-error">{{ contextError }}</p>
     <p v-else-if="!contextLoading && contextData && contextData.messageCount === 0" class="ai-empty">{{ $t('viewer.aiNoMessages') }}</p>
     <p v-else-if="!contextLoading && !aiEnabled" class="ai-empty">{{ contextData?.enabled ? $t('viewer.aiProviderNotConfigured') : $t('viewer.aiDisabledHelp') }}</p>
+    <p v-if="analysisJob && (analysisJob.status === 'queued' || analysisJob.status === 'running')" class="ai-progress">
+      {{ $t('viewer.aiAnalysisProgress', { completed: analysisJob.processedChunks, total: analysisJob.totalChunks || '…' }) }}
+    </p>
 
     <section v-if="summary || questions.length > 0" class="ai-results">
       <article v-if="summary" class="ai-result ai-summary-result">
@@ -415,7 +507,8 @@ watch(
 
 .ai-warning,
 .ai-error,
-.ai-empty {
+.ai-empty,
+.ai-progress {
   margin: 0 16px 13px;
   color: var(--color-muted);
   font-size: 11px;
@@ -424,6 +517,7 @@ watch(
 
 .ai-warning { color: var(--color-warn); }
 .ai-error { color: var(--color-danger); }
+.ai-progress { color: var(--color-accent); }
 
 .ai-results {
   display: grid;

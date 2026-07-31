@@ -85,6 +85,47 @@ export const llmSettings = pgTable(
   ],
 );
 
+export const aiAnalysisJobs = pgTable(
+  'ai_analysis_jobs',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    fromDate: text('from_date').notNull(),
+    toDate: text('to_date').notNull(),
+    kind: text('kind').notNull(),
+    question: text('question'),
+    status: text('status').notNull().default('queued'),
+    messageCount: integer('message_count').notNull(),
+    sampledMessageCount: integer('sampled_message_count').notNull(),
+    processedChunks: integer('processed_chunks').notNull().default(0),
+    totalChunks: integer('total_chunks').notNull().default(0),
+    usedMessageCount: integer('used_message_count').notNull().default(0),
+    truncated: integer('truncated').notNull().default(0),
+    model: text('model'),
+    content: text('content'),
+    error: text('error'),
+    createdAt: integer('created_at').notNull(),
+    startedAt: integer('started_at'),
+    finishedAt: integer('finished_at'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_ai_analysis_jobs_owner_updated').on(t.ownerUserId, t.updatedAt),
+    index('idx_ai_analysis_jobs_status_created').on(t.status, t.createdAt),
+    check('ai_analysis_jobs_kind_check', sql`${t.kind} in ('summary', 'ask')`),
+    check('ai_analysis_jobs_status_check', sql`${t.status} in ('queued', 'running', 'succeeded', 'failed')`),
+    check('ai_analysis_jobs_truncated_check', sql`${t.truncated} in (0, 1)`),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_analysis_jobs_owner_fk' }),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'ai_analysis_jobs_group_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
 export const userSessions = pgTable(
   'user_sessions',
   {

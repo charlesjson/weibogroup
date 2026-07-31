@@ -281,6 +281,13 @@
       "when": 1790302200005,
       "tag": "0039_slimy_starfox",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1790302200006,
+      "tag": "0040_robust_magik",
+      "breakpoints": true
     }
   ]
 }

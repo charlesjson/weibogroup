@@ -8,9 +8,11 @@ import {
   type ConversationAiTool,
   type ConversationAiInput,
   type ConversationAiResult,
+  type ConversationAiProgress,
   type ConversationSampling,
 } from '../../llm/conversation.js';
 import { LlmProviderError, OpenAiChatClient } from '../../llm/chat-client.js';
+import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import { parseDayRange } from '../services/common.js';
 import { createConversationSearchTool, type ConversationSearchScope } from '../services/ai-search-tool.js';
 import type { ViewerContext } from '../context.js';
@@ -18,8 +20,11 @@ import { requirePrincipal } from '../user-auth.js';
 import { registerContractRoute } from '../contracts/common.js';
 import {
   aiAskContract,
+  aiAnalysisJobContract,
   aiContextContract,
   aiSummaryContract,
+  type AiAnalysisJobParams,
+  type AiAnalysisJobResponse,
   type AiConversationBody,
   type AiContextResponse,
 } from '../contracts/ai.js';
@@ -45,6 +50,7 @@ type ConversationAnalysisOutcome =
 type ConversationOperation = (
   service: ConversationAiService,
   input: ConversationAiInput,
+  reportProgress?: (progress: ConversationAiProgress) => Promise<void>,
 ) => Promise<ConversationAiResult>;
 
 interface ResolvedLlmConfig extends LlmConfig {
@@ -150,6 +156,7 @@ function createConversationAiService(
     model: llmConfig.model,
     timeoutMs: llmConfig.requestTimeoutMs,
     maxOutputTokens: llmConfig.maxOutputTokens,
+    maxToolRounds: 1,
   });
   return new ConversationAiService(client, {
     model: llmConfig.model,
@@ -171,6 +178,7 @@ async function executeConversationAnalysis(
   ownerUserId: string,
   llmConfig: ResolvedLlmConfig,
   operation: ConversationOperation,
+  reportProgress?: (progress: ConversationAiProgress) => Promise<void>,
 ): Promise<ConversationAnalysisOutcome> {
   if (!llmConfig.enabled) {
     return { ok: false, error: { statusCode: 503, body: errorResponse('LLM_DISABLED', 'LLM analysis is not enabled') } };
@@ -210,12 +218,103 @@ async function executeConversationAnalysis(
   try {
     const tools: readonly ConversationAiTool[] = [createConversationSearchTool(loaded.searchScope, context)];
     const service: ConversationAiService = createConversationAiService(llmConfig, tools);
-    const result: ConversationAiResult = await operation(service, loaded.input);
+    const result: ConversationAiResult = await operation(service, loaded.input, reportProgress);
     return { ok: true, response: { ...result, sampledMessageCount: loaded.sampledMessageCount } };
   } catch (error: unknown) {
     return { ok: false, error: providerFailure(error) };
   } finally {
     conversationRequestGate.release();
+  }
+}
+
+function publicAiAnalysisJob(job: AiAnalysisJob): AiAnalysisJobResponse {
+  return {
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    question: job.question,
+    messageCount: job.messageCount,
+    sampledMessageCount: job.sampledMessageCount,
+    processedChunks: job.processedChunks,
+    totalChunks: job.totalChunks,
+    usedMessageCount: job.usedMessageCount,
+    truncated: job.truncated,
+    model: job.model,
+    content: job.content,
+    error: job.error,
+  };
+}
+
+class ConversationAnalysisJobRunner {
+  private readonly activeJobIds: Set<string> = new Set<string>();
+
+  constructor(private readonly context: ViewerContext) {}
+
+  isActive(id: string): boolean {
+    return this.activeJobIds.has(id);
+  }
+
+  start(job: AiAnalysisJob): void {
+    if (this.activeJobIds.has(job.id) || job.status !== 'queued') return;
+    this.activeJobIds.add(job.id);
+    void this.run(job)
+      .catch(async (error: unknown): Promise<void> => {
+        const message: string = error instanceof Error ? error.message : 'The analysis job failed unexpectedly';
+        await this.context.db.aiAnalysisJobs.fail(job.id, message);
+      })
+      .finally((): void => { this.activeJobIds.delete(job.id); });
+  }
+
+  async resume(job: AiAnalysisJob): Promise<void> {
+    if (job.status === 'running' && !this.isActive(job.id)) {
+      const requeued: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.requeueInterrupted(job.id, job.ownerUserId);
+      if (requeued) this.start(requeued);
+      return;
+    }
+    this.start(job);
+  }
+
+  private async run(pending: AiAnalysisJob): Promise<void> {
+    const job: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.claim(pending.id);
+    if (!job) return;
+    const requestBody: AiConversationBody = {
+      accountId: job.accountId,
+      groupId: job.groupId,
+      from: job.fromDate,
+      to: job.toDate,
+      ...(job.question ? { question: job.question } : {}),
+    };
+    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(this.context);
+    const operation: ConversationOperation = job.kind === 'summary'
+      ? (service: ConversationAiService, input: ConversationAiInput, reportProgress) => service.summarize(input, reportProgress)
+      : (service: ConversationAiService, input: ConversationAiInput, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
+    const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis(
+      requestBody,
+      this.context,
+      job.ownerUserId,
+      llmConfig,
+      operation,
+      async (progress: ConversationAiProgress): Promise<void> => {
+        await this.context.db.aiAnalysisJobs.reportProgress(job.id, progress.completedChunks, progress.totalChunks);
+      },
+    );
+    if (!outcome.ok) {
+      if (outcome.error.body.code === 'AI_CONCURRENCY_LIMITED') {
+        const requeued: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.requeueInterrupted(job.id, job.ownerUserId);
+        if (requeued) setTimeout((): void => this.start(requeued), 500);
+        return;
+      }
+      await this.context.db.aiAnalysisJobs.fail(job.id, outcome.error.body.error);
+      return;
+    }
+    const current: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+    await this.context.db.aiAnalysisJobs.succeed(job.id, {
+      content: outcome.response.content,
+      model: outcome.response.model,
+      usedMessageCount: outcome.response.usedMessageCount,
+      truncated: outcome.response.truncated,
+      totalChunks: current?.totalChunks ?? 1,
+    });
   }
 }
 
@@ -236,6 +335,7 @@ class ConversationRequestGate {
 const conversationRequestGate: ConversationRequestGate = new ConversationRequestGate();
 
 export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): void {
+  const jobRunner: ConversationAnalysisJobRunner = new ConversationAnalysisJobRunner(context);
   registerContractRoute<{ Body: AiConversationBody }>(app, aiContextContract, {}, async (request, reply) => {
     const ownerUserId: string = requirePrincipal(request).userId;
     const loaded: LoadedConversation | { error: { statusCode: number; body: { code: string; error: string } } } =
@@ -261,15 +361,18 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
     const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const ownerUserId: string = requirePrincipal(request).userId;
-    const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis(
-      request.body,
-      context,
-      ownerUserId,
-      llmConfig,
-      (service: ConversationAiService, input: ConversationAiInput): Promise<ConversationAiResult> => service.summarize(input),
-    );
-    if (!outcome.ok) return reply.code(outcome.error.statusCode).send(outcome.error.body);
-    return outcome.response;
+    if (!llmConfig.enabled) return reply.code(503).send(errorResponse('LLM_DISABLED', 'LLM analysis is not enabled'));
+    if (!llmConfig.configured) return reply.code(503).send(errorResponse('LLM_PROVIDER_NOT_CONFIGURED', 'The selected LLM provider has no API key configured'));
+    const loaded = await loadConversation(request.body, context, ownerUserId);
+    if ('error' in loaded) return reply.code(loaded.error.statusCode).send(loaded.error.body);
+    if (loaded.input.totalMessageCount === 0) return reply.code(400).send(errorResponse('NO_MESSAGES', 'The selected time range contains no messages'));
+    const job: AiAnalysisJob = await context.db.aiAnalysisJobs.create({
+      ownerUserId, accountId: request.body.accountId, groupId: request.body.groupId,
+      fromDate: request.body.from, toDate: request.body.to, kind: 'summary',
+      messageCount: loaded.input.totalMessageCount, sampledMessageCount: loaded.sampledMessageCount, truncated: loaded.truncated,
+    });
+    jobRunner.start(job);
+    return reply.code(202).send(publicAiAnalysisJob(job));
   });
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiAskContract, {}, async (request, reply) => {
@@ -277,14 +380,26 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     const question: string = request.body.question?.trim() ?? '';
     if (!question) return reply.code(400).send(errorResponse('QUESTION_REQUIRED', 'question is required'));
     const ownerUserId: string = requirePrincipal(request).userId;
-    const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis(
-      request.body,
-      context,
-      ownerUserId,
-      llmConfig,
-      (service: ConversationAiService, input: ConversationAiInput): Promise<ConversationAiResult> => service.ask(input, question),
-    );
-    if (!outcome.ok) return reply.code(outcome.error.statusCode).send(outcome.error.body);
-    return outcome.response;
+    if (!llmConfig.enabled) return reply.code(503).send(errorResponse('LLM_DISABLED', 'LLM analysis is not enabled'));
+    if (!llmConfig.configured) return reply.code(503).send(errorResponse('LLM_PROVIDER_NOT_CONFIGURED', 'The selected LLM provider has no API key configured'));
+    const loaded = await loadConversation(request.body, context, ownerUserId);
+    if ('error' in loaded) return reply.code(loaded.error.statusCode).send(loaded.error.body);
+    if (loaded.input.totalMessageCount === 0) return reply.code(400).send(errorResponse('NO_MESSAGES', 'The selected time range contains no messages'));
+    const job: AiAnalysisJob = await context.db.aiAnalysisJobs.create({
+      ownerUserId, accountId: request.body.accountId, groupId: request.body.groupId,
+      fromDate: request.body.from, toDate: request.body.to, kind: 'ask', question,
+      messageCount: loaded.input.totalMessageCount, sampledMessageCount: loaded.sampledMessageCount, truncated: loaded.truncated,
+    });
+    jobRunner.start(job);
+    return reply.code(202).send(publicAiAnalysisJob(job));
+  });
+
+  registerContractRoute<{ Params: AiAnalysisJobParams }>(app, aiAnalysisJobContract, {}, async (request, reply) => {
+    const ownerUserId: string = requirePrincipal(request).userId;
+    const job: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(request.params.id, ownerUserId);
+    if (!job) return reply.code(404).send(errorResponse('AI_ANALYSIS_JOB_NOT_FOUND', 'The analysis job was not found'));
+    await jobRunner.resume(job);
+    const updated: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(request.params.id, ownerUserId);
+    return publicAiAnalysisJob(updated ?? job);
   });
 }

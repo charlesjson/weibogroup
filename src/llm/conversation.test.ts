@@ -29,27 +29,36 @@ function input(messages: ExportMessageRow[], totalMessageCount: number): Convers
 }
 
 describe('ConversationAiService', () => {
-  test('builds a bounded transcript and reports truncation', async () => {
+  test('splits a long transcript into bounded, fully covered evidence chunks', async () => {
     const completer: RecordingCompleter = new RecordingCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
       model: 'summary-model',
-      maxInputCharacters: 55,
+      maxInputCharacters: 1000,
+      maxChunkCharacters: 55,
     });
     const messages: ExportMessageRow[] = [
       { messageId: '1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '第一条消息', messageKind: 'user' },
       { messageId: '2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '第二条消息，这条会让上下文超出限制', messageKind: 'user' },
     ];
 
+    const progress: Array<{ completedChunks: number; totalChunks: number; stage: string }> = [];
     const result: { content: string; messageCount: number; usedMessageCount: number; truncated: boolean; model: string } =
-      await service.summarize(input(messages, 3));
+      await service.summarize(input(messages, 3), (next): void => { progress.push(next); });
 
     assert.equal(result.content, '模型回答');
     assert.equal(result.messageCount, 3);
     assert.equal(result.truncated, true);
-    assert.ok(result.usedMessageCount < messages.length);
+    assert.equal(result.usedMessageCount, messages.length);
+    assert.ok(completer.calls.length >= 3);
+    assert.deepEqual(progress, [
+      { completedChunks: 1, totalChunks: 2, stage: 'mapping' },
+      { completedChunks: 2, totalChunks: 2, stage: 'mapping' },
+      { completedChunks: 2, totalChunks: 2, stage: 'finalizing' },
+    ]);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /"messageId":"1"/);
+    assert.match(completer.calls[1]?.[1]?.content ?? '', /"messageId":"2"/);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /chat_records_json/);
-    assert.match(completer.calls[0]?.[1]?.content ?? '', /不能视为完整聊天记录/);
+    assert.match(completer.calls[0]?.[1]?.content ?? '', /不代表整个时间范围/);
   });
 
   test('includes the question in a grounded answer prompt', async () => {

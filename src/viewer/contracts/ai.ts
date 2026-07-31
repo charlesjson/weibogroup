@@ -23,6 +23,29 @@ export interface AiContextResponse {
   truncated: boolean;
 }
 
+export type AiAnalysisJobKind = 'summary' | 'ask';
+export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+
+export interface AiAnalysisJobResponse {
+  id: string;
+  kind: AiAnalysisJobKind;
+  status: AiAnalysisJobStatus;
+  question: string | null;
+  messageCount: number;
+  sampledMessageCount: number;
+  processedChunks: number;
+  totalChunks: number;
+  usedMessageCount: number;
+  truncated: boolean;
+  model: string | null;
+  content: string | null;
+  error: string | null;
+}
+
+export interface AiAnalysisJobParams {
+  id: string;
+}
+
 const dayPattern: string = '^\\d{4}-\\d{2}-\\d{2}$';
 
 const aiConversationBodySchema: Record<string, unknown> = {
@@ -57,18 +80,30 @@ const aiContextResponseSchema: Record<string, unknown> = {
   },
 };
 
-const aiCompletionResponseSchema: Record<string, unknown> = {
+const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['content', 'messageCount', 'sampledMessageCount', 'usedMessageCount', 'truncated', 'model'],
+  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'error'],
   properties: {
-    content: { type: 'string' },
+    id: { type: 'string' },
+    kind: { type: 'string', enum: ['summary', 'ask'] },
+    status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
+    question: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     messageCount: { type: 'integer' },
     sampledMessageCount: { type: 'integer' },
+    processedChunks: { type: 'integer' },
+    totalChunks: { type: 'integer' },
     usedMessageCount: { type: 'integer' },
     truncated: { type: 'boolean' },
-    model: { type: 'string' },
+    model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    content: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
+};
+
+const aiJobIdParamsSchema: Record<string, unknown> = {
+  type: 'object', additionalProperties: false, required: ['id'],
+  properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
 };
 
 export const aiContextContract = defineRouteContract({
@@ -92,7 +127,7 @@ export const aiSummaryContract = defineRouteContract({
     hide: true,
     body: aiConversationBodySchema,
     response: {
-      200: aiCompletionResponseSchema,
+      202: aiAnalysisJobResponseSchema,
       400: apiErrorSchema,
       404: apiErrorSchema,
       502: apiErrorSchema,
@@ -109,7 +144,7 @@ export const aiAskContract = defineRouteContract({
     hide: true,
     body: aiConversationBodySchema,
     response: {
-      200: aiCompletionResponseSchema,
+      202: aiAnalysisJobResponseSchema,
       400: apiErrorSchema,
       404: apiErrorSchema,
       502: apiErrorSchema,
@@ -119,4 +154,14 @@ export const aiAskContract = defineRouteContract({
   },
 });
 
-export const aiContracts = [aiContextContract, aiSummaryContract, aiAskContract] as const;
+export const aiAnalysisJobContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/jobs/:id',
+  schema: {
+    hide: true,
+    params: aiJobIdParamsSchema,
+    response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
+  },
+});
+
+export const aiContracts = [aiContextContract, aiSummaryContract, aiAskContract, aiAnalysisJobContract] as const;

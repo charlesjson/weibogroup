@@ -125,6 +125,7 @@ export default {
       aiQuestionPlaceholder: '你的提问',
       aiQuestionHint: '就这个时段的记录提问，Ctrl / ⌘ + Enter 发送',
       aiGenerating: '生成中…',
+      aiAnalysisProgress: '正在分段整理聊天记录：{completed} / {total}',
       aiGenerateSummary: '生成时段总结',
       aiAsking: '提问中…',
       aiAsk: '提问',

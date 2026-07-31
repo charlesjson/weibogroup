@@ -194,9 +194,21 @@ describe('AI conversation routes', () => {
     const summaryResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/summary', headers: { cookie }, payload,
     });
-    assert.equal(summaryResponse.statusCode, 200);
-    assert.equal(summaryResponse.json().content, '测试模型回答');
-    assert.equal(summaryResponse.json().messageCount, 1);
+    assert.equal(summaryResponse.statusCode, 202, summaryResponse.body);
+    const summaryJobId: string = summaryResponse.json().id;
+    let summaryJobResponse: LightMyRequestResponse | undefined;
+    for (let attempt: number = 0; attempt < 30; attempt += 1) {
+      summaryJobResponse = await app.inject({
+        method: 'GET', url: `/api/ui/ai/jobs/${summaryJobId}`, headers: { cookie },
+      });
+      if (summaryJobResponse.json().status === 'succeeded') break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(summaryJobResponse);
+    assert.equal(summaryJobResponse.statusCode, 200, summaryJobResponse.body);
+    assert.equal(summaryJobResponse.json().status, 'succeeded', summaryJobResponse.body);
+    assert.equal(summaryJobResponse.json().content, '测试模型回答');
+    assert.equal(summaryJobResponse.json().messageCount, 1);
     assert.equal(providerRequestCount, 2);
     const initialRequestMessages: unknown[] = providerRequests[0]?.messages as unknown[];
     const continuedRequestMessages: unknown[] = providerRequests[1]?.messages as unknown[];
@@ -210,7 +222,18 @@ describe('AI conversation routes', () => {
       method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
       payload: { ...payload, question: '谁讨论了发布计划？' },
     });
-    assert.equal(questionResponse.statusCode, 200);
-    assert.equal(questionResponse.json().content, '测试模型回答');
+    assert.equal(questionResponse.statusCode, 202, questionResponse.body);
+    const questionJobId: string = questionResponse.json().id;
+    let questionJobResponse: LightMyRequestResponse | undefined;
+    for (let attempt: number = 0; attempt < 30; attempt += 1) {
+      questionJobResponse = await app.inject({
+        method: 'GET', url: `/api/ui/ai/jobs/${questionJobId}`, headers: { cookie },
+      });
+      if (questionJobResponse.json().status === 'succeeded') break;
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(questionJobResponse);
+    assert.equal(questionJobResponse.json().status, 'succeeded', questionJobResponse.body);
+    assert.equal(questionJobResponse.json().content, '测试模型回答');
   });
 });

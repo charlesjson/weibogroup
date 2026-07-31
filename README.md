@@ -236,14 +236,17 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Maximum in-flight AI analysis requests per viewer process. |
 
-During a Viewer summary or question, the server also gives the configured
-OpenAI-compatible model one read-only `search_chat_messages` tool. The model
-can search the selected group and date range by sender or keyword, then use
-the returned message IDs as evidence. Account ownership, group, date range,
-page size, cursor scope, and message-content limits are enforced by the
-server; the model cannot widen the search scope. The standalone MCP adapter
-continues to expose the broader owner-scoped `searchMessages` tool for
-external AI clients.
+Viewer summaries and questions are durable background analysis jobs: the
+browser receives a job ID immediately and polls its persisted progress and
+result. Long records are split into bounded chronological chunks, each chunk
+is distilled, and the distillations are consolidated into the final answer.
+This keeps any single model input bounded and lets an analysis finish even
+when the browser page is refreshed. The final step may make at most one
+read-only `search_chat_messages` call for missing evidence. Account ownership,
+group, date range, page size, cursor scope, and message-content limits are
+enforced by the server; the model cannot widen the search scope. The standalone
+MCP adapter continues to expose the broader owner-scoped `searchMessages` tool
+for external AI clients.
 
 Set `EMBEDDING_API_KEY` for the provider secret; it is intentionally not shown
 in the YAML examples. The provider must expose an OpenAI-compatible
