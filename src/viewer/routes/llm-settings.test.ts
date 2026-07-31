@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { after, before, describe, test } from 'node:test';
 import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
 import type { AppConfig } from '../../config.js';
@@ -9,6 +11,12 @@ import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../
 import type { ViewerContext } from '../context.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerLlmSettingsRoutes } from './llm-settings.js';
+
+interface SavedProfileResponse {
+  id: string;
+  name: string;
+  isActive: boolean;
+}
 
 function testConfig(): AppConfig {
   return {
@@ -32,8 +40,36 @@ describe('LLM settings routes', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
   let cookie: string;
+  let provider: Server;
+  let providerBaseUrl: string;
 
   before(async () => {
+    provider = createServer((request: IncomingMessage, response: ServerResponse): void => {
+      if (request.headers.authorization !== 'Bearer connection-test-key') {
+        response.statusCode = 401;
+        response.end(JSON.stringify({ error: 'invalid key' }));
+        return;
+      }
+      if (request.method === 'GET' && request.url === '/v1/models') {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ data: [{ id: 'model-z' }, { id: 'model-a' }] }));
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/v1/chat/completions') {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }));
+        return;
+      }
+      response.statusCode = 404;
+      response.end();
+    });
+    await new Promise<void>((resolve, reject) => {
+      provider.once('error', reject);
+      provider.listen({ host: '127.0.0.1', port: 0 }, () => resolve());
+    });
+    const address: string | AddressInfo | null = provider.address();
+    if (!address || typeof address === 'string') throw new Error('test provider did not expose an address');
+    providerBaseUrl = `http://127.0.0.1:${address.port}/v1`;
     db = await createTestDatabase();
     await db.auth.register({
       username: 'llm-settings-admin', passwordHash: 'test-only-password-hash', registrationEnabled: false,
@@ -56,6 +92,7 @@ describe('LLM settings routes', () => {
   after(async () => {
     await app.close();
     await db.close();
+    await new Promise<void>((resolve, reject) => provider.close((error: Error | undefined) => error ? reject(error) : resolve()));
   });
 
   test('persists provider settings and never returns API keys', async () => {
@@ -122,5 +159,88 @@ describe('LLM settings routes', () => {
     });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'INVALID_LLM_SETTINGS');
+  });
+
+  test('saves, lists, activates, and deletes named model configurations', async () => {
+    const first: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      payload: {
+        name: '测试配置 A', provider: 'custom', baseUrl: providerBaseUrl, model: 'model-a',
+        apiKey: 'connection-test-key', activate: true,
+      },
+    });
+    assert.equal(first.statusCode, 200, first.body);
+    const firstBody: { savedProfiles: SavedProfileResponse[] } = first.json();
+    const firstProfile: SavedProfileResponse | undefined = firstBody.savedProfiles.find(
+      (profile: SavedProfileResponse): boolean => profile.name === '测试配置 A',
+    );
+    assert.ok(firstProfile);
+    assert.equal(firstProfile.isActive, true);
+    assert.doesNotMatch(first.body, /connection-test-key/);
+
+    const toggled: LightMyRequestResponse = await app.inject({
+      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie }, payload: { enabled: false },
+    });
+    assert.equal(toggled.statusCode, 200, toggled.body);
+    const toggledBody: { savedProfiles: SavedProfileResponse[] } = toggled.json();
+    assert.equal(toggledBody.savedProfiles.find((profile: SavedProfileResponse): boolean => profile.id === firstProfile.id)?.isActive, true);
+
+    const second: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      payload: {
+        name: '测试配置 B', provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat',
+        apiKey: 'second-test-key', activate: false,
+      },
+    });
+    assert.equal(second.statusCode, 200, second.body);
+    const secondBody: { savedProfiles: SavedProfileResponse[] } = second.json();
+    const secondProfile: SavedProfileResponse | undefined = secondBody.savedProfiles.find(
+      (profile: SavedProfileResponse): boolean => profile.name === '测试配置 B',
+    );
+    assert.ok(secondProfile);
+
+    const activated: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: `/api/admin/llm-settings/profiles/${secondProfile.id}/activate`, headers: { cookie },
+    });
+    assert.equal(activated.statusCode, 200, activated.body);
+    const activatedBody: { savedProfiles: SavedProfileResponse[] } = activated.json();
+    assert.equal(activatedBody.savedProfiles.find((profile: SavedProfileResponse): boolean => profile.id === secondProfile.id)?.isActive, true);
+
+    const legacyOverride: LightMyRequestResponse = await app.inject({
+      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+      payload: { provider: 'custom', baseUrl: providerBaseUrl, model: 'legacy-model', apiKey: 'connection-test-key' },
+    });
+    assert.equal(legacyOverride.statusCode, 200, legacyOverride.body);
+    const legacyBody: { savedProfiles: SavedProfileResponse[] } = legacyOverride.json();
+    assert.equal(legacyBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.isActive), false);
+
+    const deleted: LightMyRequestResponse = await app.inject({
+      method: 'DELETE', url: `/api/admin/llm-settings/profiles/${firstProfile.id}`, headers: { cookie },
+    });
+    assert.equal(deleted.statusCode, 200, deleted.body);
+    const deletedBody: { savedProfiles: SavedProfileResponse[] } = deleted.json();
+    assert.equal(deletedBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.id === firstProfile.id), false);
+  });
+
+  test('lists models and tests an OpenAI-compatible connection', async () => {
+    const models: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/models', headers: { cookie },
+      payload: { baseUrl: providerBaseUrl, apiKey: 'connection-test-key' },
+    });
+    assert.equal(models.statusCode, 200, models.body);
+    assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });
+
+    const tested: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
+      payload: { baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
+    });
+    assert.deepEqual(tested.json(), { ok: true, model: 'model-a' });
+
+    const rejected: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
+      payload: { baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
+    });
+    assert.equal(rejected.statusCode, 502);
+    assert.equal(rejected.json().code, 'LLM_CONNECTION_FAILED');
   });
 });

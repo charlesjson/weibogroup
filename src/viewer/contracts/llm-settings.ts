@@ -18,7 +18,18 @@ export interface LlmSettingsResponse {
   baseUrl: string;
   model: string;
   profiles: LlmProfileResponses;
+  savedProfiles: LlmSavedProfileResponse[];
   updatedAt: number;
+}
+
+export interface LlmSavedProfileResponse {
+  id: string;
+  name: string;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  apiKeyConfigured: boolean;
+  isActive: boolean;
 }
 
 export interface UpdateLlmSettingsBody {
@@ -28,6 +39,28 @@ export interface UpdateLlmSettingsBody {
   model?: string;
   /** null clears the selected provider key; an omitted value keeps it unchanged. */
   apiKey?: string | null;
+}
+
+export interface CreateLlmSavedProfileBody {
+  name: string;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  activate?: boolean;
+}
+
+export interface LlmProfileIdParams {
+  id: string;
+}
+
+export interface ListLlmModelsBody {
+  baseUrl: string;
+  apiKey: string;
+}
+
+export interface TestLlmConnectionBody extends ListLlmModelsBody {
+  model: string;
 }
 
 const providerProfileSchema: Record<string, unknown> = {
@@ -51,13 +84,30 @@ const providerProfilesSchema: Record<string, unknown> = {
 const llmSettingsResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['enabled', 'provider', 'baseUrl', 'model', 'profiles', 'updatedAt'],
+  required: ['enabled', 'provider', 'baseUrl', 'model', 'profiles', 'savedProfiles', 'updatedAt'],
   properties: {
     enabled: { type: 'boolean' },
     provider: { type: 'string', enum: providerEnum },
     baseUrl: { type: 'string' },
     model: { type: 'string' },
     profiles: providerProfilesSchema,
+    savedProfiles: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['id', 'name', 'provider', 'baseUrl', 'model', 'apiKeyConfigured', 'isActive'],
+        properties: {
+          id: { type: 'string' },
+          name: { type: 'string' },
+          provider: { type: 'string', enum: providerEnum },
+          baseUrl: { type: 'string' },
+          model: { type: 'string' },
+          apiKeyConfigured: { type: 'boolean' },
+          isActive: { type: 'boolean' },
+        },
+      },
+    },
     updatedAt: { type: 'integer' },
   },
 };
@@ -89,4 +139,104 @@ export const updateLlmSettingsContract = defineRouteContract({
   },
 });
 
-export const llmSettingsContracts = [getLlmSettingsContract, updateLlmSettingsContract] as const;
+const savedProfileBodySchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['name', 'provider', 'baseUrl', 'model', 'apiKey'],
+  properties: {
+    name: { type: 'string', minLength: 1, maxLength: 100 },
+    provider: { type: 'string', enum: providerEnum },
+    baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
+    model: { type: 'string', minLength: 1, maxLength: 200 },
+    apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+    activate: { type: 'boolean' },
+  },
+};
+
+const profileIdParamsSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id'],
+  properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
+};
+
+export const createLlmSavedProfileContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/llm-settings/profiles',
+  schema: { hide: true, body: savedProfileBodySchema, response: { 200: llmSettingsResponseSchema, 400: apiErrorSchema, 403: apiErrorSchema } },
+});
+
+export const activateLlmSavedProfileContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/llm-settings/profiles/:id/activate',
+  schema: { hide: true, params: profileIdParamsSchema, response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema } },
+});
+
+export const deleteLlmSavedProfileContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/admin/llm-settings/profiles/:id',
+  schema: { hide: true, params: profileIdParamsSchema, response: { 200: llmSettingsResponseSchema, 404: apiErrorSchema, 403: apiErrorSchema } },
+});
+
+export const listLlmModelsContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/llm-settings/models',
+  schema: {
+    hide: true,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['baseUrl', 'apiKey'],
+      properties: {
+        baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
+        apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['models'],
+        properties: { models: { type: 'array', items: { type: 'string', maxLength: 200 }, maxItems: 100 } },
+      },
+      400: apiErrorSchema,
+      403: apiErrorSchema,
+      502: apiErrorSchema,
+    },
+  },
+});
+
+export const testLlmConnectionContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/admin/llm-settings/test',
+  schema: {
+    hide: true,
+    body: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['baseUrl', 'apiKey', 'model'],
+      properties: {
+        baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
+        apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+        model: { type: 'string', minLength: 1, maxLength: 200 },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['ok', 'model'],
+        properties: { ok: { type: 'boolean' }, model: { type: 'string' } },
+      },
+      400: apiErrorSchema,
+      403: apiErrorSchema,
+      502: apiErrorSchema,
+    },
+  },
+});
+
+export const llmSettingsContracts = [
+  getLlmSettingsContract,
+  updateLlmSettingsContract,
+  createLlmSavedProfileContract,
+  activateLlmSavedProfileContract,
+  deleteLlmSavedProfileContract,
+  listLlmModelsContract,
+  testLlmConnectionContract,
+] as const;

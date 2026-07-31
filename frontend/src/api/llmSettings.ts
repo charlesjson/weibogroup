@@ -17,7 +17,18 @@ export interface LlmSettingsResponse {
   baseUrl: string;
   model: string;
   profiles: LlmProfiles;
+  savedProfiles: LlmSavedProfile[];
   updatedAt: number;
+}
+
+export interface LlmSavedProfile {
+  id: string;
+  name: string;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  apiKeyConfigured: boolean;
+  isActive: boolean;
 }
 
 export interface UpdateLlmSettingsInput {
@@ -26,6 +37,24 @@ export interface UpdateLlmSettingsInput {
   baseUrl?: string;
   model?: string;
   apiKey?: string | null;
+}
+
+export interface CreateLlmSavedProfileInput {
+  name: string;
+  provider: LlmProvider;
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  activate?: boolean;
+}
+
+export interface ListLlmModelsInput {
+  baseUrl: string;
+  apiKey: string;
+}
+
+export interface TestLlmConnectionInput extends ListLlmModelsInput {
+  model: string;
 }
 
 export async function getLlmSettings(): Promise<LlmSettingsResponse> {
@@ -37,5 +66,32 @@ export async function updateLlmSettings(input: UpdateLlmSettingsInput): Promise<
     method: 'PATCH',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(input),
+  });
+}
+
+export async function createLlmSavedProfile(input: CreateLlmSavedProfileInput): Promise<LlmSettingsResponse> {
+  return fetchJson<LlmSettingsResponse>('/api/admin/llm-settings/profiles', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  });
+}
+
+export async function activateLlmSavedProfile(id: string): Promise<LlmSettingsResponse> {
+  return fetchJson<LlmSettingsResponse>(`/api/admin/llm-settings/profiles/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+}
+
+export async function deleteLlmSavedProfile(id: string): Promise<LlmSettingsResponse> {
+  return fetchJson<LlmSettingsResponse>(`/api/admin/llm-settings/profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listLlmModels(input: ListLlmModelsInput): Promise<string[]> {
+  const response = await fetchJson<{ models: string[] }>('/api/admin/llm-settings/models', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  });
+  return response.models;
+}
+
+export async function testLlmConnection(input: TestLlmConnectionInput): Promise<void> {
+  await fetchJson<{ ok: boolean; model: string }>('/api/admin/llm-settings/test', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
   });
 }

@@ -6,7 +6,6 @@ import {
   summarizeMessages,
   type AiCompletionResponse,
   type AiContextResponse,
-  type AiProvider,
 } from '../api/ai';
 import { localizedError } from '../utils/api';
 import { useAiRange } from '../composables/useAiRange';
@@ -26,14 +25,12 @@ interface AiQuestion {
 }
 
 const props: AiPanelProps = defineProps<AiPanelProps>();
-const providerOptions: readonly AiProvider[] = ['openai', 'deepseek', 'volcengine', 'custom'];
-const providerLabels: Readonly<Record<AiProvider, string>> = {
+const providerLabels: Readonly<Record<AiContextResponse['provider'], string>> = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
   volcengine: '火山 Ark',
   custom: 'Custom',
 };
-const selectedProvider: Ref<AiProvider | null> = ref<AiProvider | null>(null);
 const contextData: Ref<AiContextResponse | null> = ref<AiContextResponse | null>(null);
 const contextError: Ref<string> = ref<string>('');
 const summary: Ref<AiCompletionResponse | null> = ref<AiCompletionResponse | null>(null);
@@ -83,11 +80,9 @@ async function reloadContext(): Promise<void> {
       props.groupId,
       selectedRange.value.from,
       selectedRange.value.to,
-      selectedProvider.value ?? undefined,
     );
     if (requestId === contextRequestId) {
       contextData.value = response;
-      if (selectedProvider.value === null) selectedProvider.value = response.provider;
     }
   } catch (error: unknown) {
     if (requestId === contextRequestId) contextError.value = localizedError(error);
@@ -107,7 +102,6 @@ async function generateSummary(): Promise<void> {
       props.groupId,
       selectedRange.value.from,
       selectedRange.value.to,
-      selectedProvider.value ?? undefined,
     );
     if (requestId === summaryRequestId) summary.value = response;
   } catch (error: unknown) {
@@ -130,7 +124,6 @@ async function askQuestion(): Promise<void> {
       selectedRange.value.from,
       selectedRange.value.to,
       normalizedQuestion,
-      selectedProvider.value ?? undefined,
     );
     if (requestId === questionRequestId) {
       questions.value.unshift({
@@ -151,7 +144,7 @@ async function askQuestion(): Promise<void> {
 }
 
 watch(
-  [() => props.accountId, () => props.groupId, rangeMode, anchorDate, selectedProvider],
+  [() => props.accountId, () => props.groupId, rangeMode, anchorDate],
   (): void => { void reloadContext(); },
   { immediate: true },
 );
@@ -162,9 +155,6 @@ watch(
     <header class="ai-panel-header">
       <div class="ai-panel-title"><span class="ai-badge">AI</span><span>{{ $t('viewer.aiTitle') }}</span></div>
       <div class="ai-settings">
-        <select v-model="selectedProvider" :disabled="!hasGroup || anyLoading" :aria-label="$t('viewer.aiProvider')">
-          <option v-for="provider in providerOptions" :key="provider" :value="provider">{{ providerLabels[provider] }}</option>
-        </select>
         <span v-if="contextData?.model" class="ai-model" :title="contextData.baseUrl">{{ providerLabel }} · {{ contextData.model }}</span>
       </div>
     </header>

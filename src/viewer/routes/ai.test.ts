@@ -136,6 +136,10 @@ describe('AI conversation routes', () => {
       custom: { baseUrl: providerBaseUrl, model: 'test-model', apiKey: 'test-provider-key' },
     };
     await db.llmSettings.upsert({ enabled: true, provider: 'custom', profiles });
+    const savedProfile = await db.llmSettings.createSavedProfile({
+      name: 'AI active profile', provider: 'custom', baseUrl: providerBaseUrl, model: 'saved-test-model', apiKey: 'test-provider-key',
+    });
+    await db.llmSettings.activateSavedProfile(testConfig(providerBaseUrl).llm, savedProfile.id);
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     const config: AppConfig = testConfig(providerBaseUrl);
@@ -172,7 +176,7 @@ describe('AI conversation routes', () => {
       provider: 'custom',
       baseUrl: providerBaseUrl,
       configured: true,
-      model: 'test-model',
+      model: 'saved-test-model',
       groupName: 'AI Test Group',
       from: '2026-07-01',
       to: '2026-07-01',
@@ -181,21 +185,11 @@ describe('AI conversation routes', () => {
       truncated: false,
     });
 
-    const deepseekContext: LightMyRequestResponse = await app.inject({
+    const providerOverride: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/context', headers: { cookie },
       payload: { ...payload, provider: 'deepseek' },
     });
-    assert.equal(deepseekContext.statusCode, 200);
-    assert.equal(deepseekContext.json().baseUrl, 'https://api.deepseek.com');
-    assert.equal(deepseekContext.json().model, 'deepseek-chat');
-
-    const volcengineContext: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/ui/ai/context', headers: { cookie },
-      payload: { ...payload, provider: 'volcengine' },
-    });
-    assert.equal(volcengineContext.statusCode, 200);
-    assert.equal(volcengineContext.json().baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
-    assert.equal(volcengineContext.json().model, 'doubao-seed-2.1-turbo');
+    assert.equal(providerOverride.statusCode, 400);
 
     const summaryResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/summary', headers: { cookie }, payload,

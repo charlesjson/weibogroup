@@ -6,7 +6,6 @@ export interface AiConversationBody {
   groupId: string;
   from: string;
   to: string;
-  provider?: LlmProvider;
   question?: string;
 }
 
@@ -35,7 +34,6 @@ const aiConversationBodySchema: Record<string, unknown> = {
     groupId: { type: 'string', minLength: 1, maxLength: 512 },
     from: { type: 'string', pattern: dayPattern },
     to: { type: 'string', pattern: dayPattern },
-    provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'custom'] },
     question: { type: 'string', minLength: 1, maxLength: 2000 },
   },
 };

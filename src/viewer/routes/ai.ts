@@ -2,7 +2,6 @@ import type { FastifyInstance } from 'fastify';
 import type { ExportMessageRow } from '../../db/repo/messages.js';
 import {
   type LlmConfig,
-  type LlmProvider,
 } from '../../config.js';
 import {
   ConversationAiService,
@@ -123,10 +122,13 @@ async function loadConversation(
   };
 }
 
-async function resolveLlmConfig(context: ViewerContext, requestedProvider?: LlmProvider): Promise<ResolvedLlmConfig> {
+async function resolveLlmConfig(context: ViewerContext): Promise<ResolvedLlmConfig> {
   const stored = await context.db.llmSettings.ensure(context.config.llm);
-  const provider: LlmProvider = requestedProvider ?? stored.provider;
-  const profile = stored.profiles[provider];
+  const activeSavedProfile = stored.activeProfileId
+    ? await context.db.llmSettings.getSavedProfile(stored.activeProfileId)
+    : undefined;
+  const provider = activeSavedProfile?.provider ?? stored.provider;
+  const profile = activeSavedProfile ?? stored.profiles[provider];
   return {
     ...context.config.llm,
     enabled: stored.enabled,
@@ -239,7 +241,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     const loaded: LoadedConversation | { error: { statusCode: number; body: { code: string; error: string } } } =
       await loadConversation(request.body, context, ownerUserId);
     if ('error' in loaded) return reply.code(loaded.error.statusCode).send(loaded.error.body);
-    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context, request.body.provider);
+    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const response: AiContextResponse = {
       enabled: llmConfig.enabled,
       provider: llmConfig.provider,
@@ -257,7 +259,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   });
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiSummaryContract, {}, async (request, reply) => {
-    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context, request.body.provider);
+    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const ownerUserId: string = requirePrincipal(request).userId;
     const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis(
       request.body,
@@ -271,7 +273,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   });
 
   registerContractRoute<{ Body: AiConversationBody }>(app, aiAskContract, {}, async (request, reply) => {
-    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context, request.body.provider);
+    const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
     const question: string = request.body.question?.trim() ?? '';
     if (!question) return reply.code(400).send(errorResponse('QUESTION_REQUIRED', 'question is required'));
     const ownerUserId: string = requirePrincipal(request).userId;

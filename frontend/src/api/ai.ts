@@ -31,7 +31,6 @@ interface AiRequestBody {
   groupId: string;
   from: string;
   to: string;
-  provider?: AiProvider;
   question?: string;
 }
 
@@ -40,7 +39,6 @@ function bodyFor(
   groupId: string,
   from: string,
   to: string,
-  provider?: AiProvider,
   question?: string,
 ): AiRequestBody {
   return {
@@ -48,7 +46,6 @@ function bodyFor(
     groupId,
     from,
     to,
-    ...(provider === undefined ? {} : { provider }),
     ...(question === undefined ? {} : { question }),
   };
 }
@@ -58,12 +55,11 @@ export async function getAiContext(
   groupId: string,
   from: string,
   to: string,
-  provider?: AiProvider,
 ): Promise<AiContextResponse> {
   return fetchJson<AiContextResponse>('/api/ui/ai/context', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(bodyFor(accountId, groupId, from, to, provider)),
+    body: JSON.stringify(bodyFor(accountId, groupId, from, to)),
   });
 }
 
@@ -72,12 +68,11 @@ export async function summarizeMessages(
   groupId: string,
   from: string,
   to: string,
-  provider?: AiProvider,
 ): Promise<AiCompletionResponse> {
   return fetchJson<AiCompletionResponse>('/api/ui/ai/summary', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(bodyFor(accountId, groupId, from, to, provider)),
+    body: JSON.stringify(bodyFor(accountId, groupId, from, to)),
   });
 }
 
@@ -87,11 +82,10 @@ export async function askAboutMessages(
   from: string,
   to: string,
   question: string,
-  provider?: AiProvider,
 ): Promise<AiCompletionResponse> {
   return fetchJson<AiCompletionResponse>('/api/ui/ai/ask', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(bodyFor(accountId, groupId, from, to, provider, question)),
+    body: JSON.stringify(bodyFor(accountId, groupId, from, to, question)),
   });
 }

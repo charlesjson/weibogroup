@@ -49,6 +49,13 @@ export interface OpenAiChatClientOptions {
   fetch?: typeof fetch;
 }
 
+export interface ListLlmModelsOptions {
+  baseUrl: string;
+  apiKey: string;
+  timeoutMs: number;
+  fetch?: typeof fetch;
+}
+
 export class LlmProviderError extends Error {
   constructor(message: string, readonly statusCode?: number) {
     super(message);
@@ -62,6 +69,16 @@ function chatCompletionsEndpoint(baseUrl: string): URL {
   url.pathname = normalizedPath.endsWith('/chat/completions')
     ? normalizedPath
     : `${normalizedPath}/chat/completions`.replace(/^\/+/, '/');
+  return url;
+}
+
+function modelsEndpoint(baseUrl: string): URL {
+  const url: URL = new URL(baseUrl);
+  const normalizedPath: string = url.pathname.replace(/\/+$/, '');
+  const servicePath: string = normalizedPath.endsWith('/chat/completions')
+    ? normalizedPath.slice(0, -'/chat/completions'.length)
+    : normalizedPath;
+  url.pathname = `${servicePath}/models`.replace(/^\/+/, '/');
   return url;
 }
 
@@ -86,6 +103,46 @@ function parseToolCall(value: unknown, index: number): LlmToolCall {
     type: 'function',
     function: { name: name.trim(), arguments: argumentsJson },
   };
+}
+
+export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions): Promise<string[]> {
+  let response: Response;
+  try {
+    response = await (options.fetch ?? globalThis.fetch)(modelsEndpoint(options.baseUrl), {
+      method: 'GET',
+      headers: { authorization: `Bearer ${options.apiKey}` },
+      signal: AbortSignal.timeout(options.timeoutMs),
+    });
+  } catch (error: unknown) {
+    const message: string = error instanceof Error ? error.message : String(error);
+    throw new LlmProviderError(`LLM model listing failed: ${message}`);
+  }
+  const text: string = await response.text();
+  if (!response.ok) {
+    throw new LlmProviderError(`LLM model listing returned HTTP ${response.status}`, response.status);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new LlmProviderError('LLM model listing returned invalid JSON');
+  }
+  if (!isRecord(body) || !Array.isArray(body.data)) {
+    throw new LlmProviderError('LLM model listing returned no models');
+  }
+  const modelIds: string[] = [];
+  const seen: Set<string> = new Set<string>();
+  for (const item of body.data) {
+    const id: unknown = isRecord(item) ? item.id : undefined;
+    if (typeof id !== 'string') continue;
+    const model: string = id.trim();
+    if (!model || model.length > 200 || seen.has(model)) continue;
+    seen.add(model);
+    modelIds.push(model);
+    if (modelIds.length >= 100) break;
+  }
+  if (modelIds.length === 0) throw new LlmProviderError('LLM model listing returned no usable models');
+  return modelIds.sort((left: string, right: string): number => left.localeCompare(right));
 }
 
 export class OpenAiChatClient {

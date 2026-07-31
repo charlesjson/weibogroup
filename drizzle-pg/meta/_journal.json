@@ -267,6 +267,20 @@
       "when": 1790302200003,
       "tag": "0037_blue_kid_colt",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1790302200004,
+      "tag": "0038_bouncy_owl",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1790302200005,
+      "tag": "0039_slimy_starfox",
+      "breakpoints": true
     }
   ]
 }

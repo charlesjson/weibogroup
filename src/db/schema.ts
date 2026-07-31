@@ -47,6 +47,24 @@ export interface LlmProviderProfileRecord {
 
 export type LlmProviderProfilesJson = Partial<Record<LlmProvider, LlmProviderProfileRecord>>;
 
+export const llmSavedProfiles = pgTable(
+  'llm_saved_profiles',
+  {
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    provider: text('provider').notNull(),
+    baseUrl: text('base_url').notNull(),
+    model: text('model').notNull(),
+    apiKey: text('api_key').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_llm_saved_profiles_updated').on(t.updatedAt, t.id),
+    check('llm_saved_profiles_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'custom')`),
+  ],
+);
+
 export const llmSettings = pgTable(
   'llm_settings',
   {
@@ -54,12 +72,16 @@ export const llmSettings = pgTable(
     enabled: integer('enabled').notNull().default(0),
     provider: text('provider').notNull().default('openai'),
     profilesJson: jsonb('profiles_json').$type<LlmProviderProfilesJson>().notNull().default({}),
+    activeProfileId: text('active_profile_id'),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
     check('llm_settings_singleton_check', sql`${t.id} = 1`),
     check('llm_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
     check('llm_settings_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'custom')`),
+    foreignKey({
+      columns: [t.activeProfileId], foreignColumns: [llmSavedProfiles.id], name: 'llm_settings_active_profile_fk',
+    }).onDelete('set null'),
   ],
 );
 

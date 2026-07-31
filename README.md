@@ -255,8 +255,10 @@ never returned by the settings API. For a one-time database bootstrap, the
 matching legacy environment variable can initialize an empty database row
 (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `ARK_API_KEY`; the legacy
 `VOLCENGINE_API_KEY` alias is also accepted) so that the key
-never reaches the browser. After that, change providers from the admin page
-without restarting the container. For example, the supplied test provider
+never reaches the browser. After that, save multiple named configurations,
+switch the active configuration, fetch its OpenAI-compatible model list, or
+run a minimal connection test from the admin page without restarting the
+container. For example, the supplied test provider
 can be used for the initial bootstrap without putting its key in a config file:
 
 ```bash
