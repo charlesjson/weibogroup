@@ -19,5 +19,15 @@
   "redisUrl": "redis://redis:6379",
   "redisChannel": "weibogroup:group-updates",
   "redisConnectTimeoutMs": 2000,
-  "registrationEnabled": true
+  "registrationEnabled": true,
+  "llm": {
+    "enabled": false,
+    "provider": "openai",
+    "baseUrl": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "requestTimeoutMs": 60000,
+    "maxMessages": 2000,
+    "maxInputCharacters": 120000,
+    "maxOutputTokens": 3000
+  }
 }

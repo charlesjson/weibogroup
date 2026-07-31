@@ -6,6 +6,7 @@ import GroupColumn from './GroupColumn.vue';
 import TopBar from './TopBar.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
+import AiPanel from './AiPanel.vue';
 import ContextMenu from './ContextMenu.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroups } from '../composables/useGroups';
@@ -458,6 +459,10 @@ watchEffect(() => { document.title = t('viewer.title'); });
             @sent="onLoadNewer(true)"
           />
         </div>
+        <AiPanel
+          :account-id="activeAccountId"
+          :group-id="activeGroupId"
+        />
       </div>
     </div>
   </div>
@@ -593,7 +598,7 @@ watchEffect(() => { document.title = t('viewer.title'); });
 
 .main-grid {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 248px minmax(0, 1fr) 360px;
   min-height: 0;
 }
 
@@ -612,7 +617,13 @@ watchEffect(() => { document.title = t('viewer.title'); });
     grid-template-columns: 60px minmax(0, 1fr);
   }
   .main-grid {
-    grid-template-columns: 190px minmax(0, 1fr);
+    grid-template-columns: 190px minmax(0, 1fr) 320px;
+  }
+}
+
+@media (max-width: 1180px) and (min-width: 961px) {
+  .main-grid {
+    grid-template-columns: 190px minmax(0, 1fr) 300px;
   }
 }
 

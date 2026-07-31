@@ -190,6 +190,18 @@ semanticSearch:
   maxInputCharacters: 6000
   lexicalWeight: 0.45
   semanticWeight: 0.55
+
+# Optional time-range chat analysis. The provider must implement the
+# OpenAI-compatible POST /chat/completions contract.
+llm:
+  enabled: false
+  provider: openai              # openai | deepseek | volcengine | custom
+  baseUrl: https://api.openai.com/v1
+  model: gpt-4o-mini
+  requestTimeoutMs: 60000
+  maxMessages: 2000
+  maxInputCharacters: 120000
+  maxOutputTokens: 3000
 ```
 
 Accounts and tracked groups are runtime data stored in Postgres. Add accounts
@@ -215,11 +227,41 @@ from the admin UI and enable group tracking there; `accounts` and
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
 | `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
 | `semanticSearch.candidateLimit` | `200` | Maximum lexical/vector candidates fused for one semantic/hybrid query. |
+| `llm.enabled` | `false` | Enables the Viewer AI panel's time-range summaries and questions. `LLM_ENABLED` overrides it. |
+| `llm.provider` | `openai` | Selects a built-in provider preset. DeepSeek and Volcano Engine automatically fill their OpenAI-compatible base URLs unless `llm.baseUrl` or `LLM_BASE_URL` is provided. |
+| `llm.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible chat-completion API base URL; `LLM_BASE_URL` overrides it. |
+| `llm.model` | `gpt-4o-mini` | Chat model used for summaries and questions; `LLM_MODEL` overrides it. |
+| `llm.maxMessages` | `2000` | Maximum chronological messages loaded from one selected time range. |
+| `llm.maxInputCharacters` | `120000` | Maximum transcript characters sent to the provider. |
 
 Set `EMBEDDING_API_KEY` for the provider secret; it is intentionally not shown
 in the YAML examples. The provider must expose an OpenAI-compatible
 `POST /embeddings` response and return exactly 1536 finite, non-zero values per
 input.
+
+Set `LLM_API_KEY` for the configured provider secret. When switching providers
+from the Viewer panel, use the matching server-side variable
+(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `VOLCENGINE_API_KEY`) so that the key
+never reaches the browser. For example, the supplied test provider can be
+enabled at runtime without putting its key in a config file:
+
+```bash
+LLM_ENABLED=true \
+LLM_PROVIDER=custom \
+LLM_BASE_URL=https://code.ch35tnut.com/v1 \
+LLM_MODEL=gpt-5.6-sol \
+LLM_API_KEY='replace-with-provider-key' \
+npm run viewer
+```
+
+Built-in presets use these defaults: DeepSeek → `https://api.deepseek.com`,
+Volcano Engine Ark → `https://ark.cn-beijing.volces.com/api/v3`. Set only
+`LLM_PROVIDER=deepseek` or `LLM_PROVIDER=volcengine` when the preset defaults
+are suitable; set `LLM_BASE_URL` and `LLM_MODEL` to override them.
+
+The Viewer AI panel only sends the selected account/group's collected messages
+to the configured provider. Browser session ownership checks are applied before
+the range is read, and the provider key never reaches the browser.
 
 ### API tokens for AI clients
 

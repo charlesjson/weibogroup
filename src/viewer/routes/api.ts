@@ -15,6 +15,7 @@ import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAuthRoutes } from './auth.js';
 import { registerSemanticSearchRoutes } from './semantic-search.js';
 import { registerApplicationUserRoutes } from './application-users.js';
+import { registerAiRoutes } from './ai.js';
 import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
 
@@ -50,6 +51,7 @@ export async function registerApiRoutes(
   registerApiTokenAuthHook(app, { db: context.db });
   registerAuthRoutes(app, context);
   registerApplicationUserRoutes(app, context);
+  registerAiRoutes(app, context);
   registerApiTokenRoutes(app, context);
   registerSemanticSearchRoutes(app, context);
   registerCrawlerStatusRoutes(app, context);

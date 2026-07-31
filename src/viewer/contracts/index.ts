@@ -2,6 +2,7 @@ import { accountContracts } from './accounts.js';
 import { adminContracts } from './admin.js';
 import { apiTokenContracts } from './api-tokens.js';
 import { applicationUserContracts } from './application-users.js';
+import { aiContracts } from './ai.js';
 import { assetContracts } from './assets.js';
 import { authContracts } from './auth.js';
 import { crawlerStatusContracts } from './crawler-status.js';
@@ -18,6 +19,7 @@ import {
 export const absoluteViewerContracts = [
   ...authContracts,
   ...applicationUserContracts,
+  ...aiContracts,
   ...apiTokenContracts,
   ...semanticSearchContracts,
   ...crawlerStatusContracts,

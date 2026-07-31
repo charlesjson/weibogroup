@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fastify';
 import fastifySwagger from '@fastify/swagger';
 import type { AppConfig } from '../config.js';
 import { apiTokenPrefix, generateApiToken, hashApiToken } from '../api-token.js';
@@ -27,6 +27,10 @@ const config = {
     dimensions: 1536, batchSize: 64, pollIntervalMs: 5000, reconcileLimit: 1000,
     candidateLimit: 200, requestTimeoutMs: 30000, maxInputCharacters: 6000,
     lexicalWeight: 0.45, semanticWeight: 0.55,
+  },
+  llm: {
+    enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
+    requestTimeoutMs: 60000, maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
   },
   governorMode: 'enforce', weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
@@ -119,6 +123,19 @@ describe('external AI and browser UI auth boundaries', () => {
     assert.equal(rejectedWs.json().code, 'WEBSOCKET_ORIGIN_REJECTED');
     const auditAfter = await db.apiTokens.get(BOOTSTRAP_OWNER_ID, apiTokenId);
     assert.equal(auditAfter?.requestCount, auditBefore?.requestCount);
+  });
+
+  test('protects the AI context route with the same browser session boundary', async () => {
+    const payload: Record<string, string> = {
+      accountId: 'boundary-account', groupId: 'boundary-group', from: '2026-07-01', to: '2026-07-01',
+    };
+    const anonymous: LightMyRequestResponse = await app.inject({ method: 'POST', url: '/api/ui/ai/context', payload });
+    assert.equal(anonymous.statusCode, 401);
+    const authorized: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/context', headers: { cookie: sessionCookie }, payload,
+    });
+    assert.equal(authorized.statusCode, 200);
+    assert.equal(authorized.json().enabled, false);
   });
 
   test('keeps browser routes out of the AI OpenAPI document', () => {

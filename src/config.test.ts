@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
-import { loadConfig } from './config.js';
+import { loadConfig, type AppConfig } from './config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
@@ -65,6 +65,46 @@ describe('loadConfig', () => {
       else process.env.EMBEDDING_BASE_URL = previousBaseUrl;
       if (previousModel == null) delete process.env.EMBEDDING_MODEL;
       else process.env.EMBEDDING_MODEL = previousModel;
+    }
+  });
+
+  test('loads disabled LLM settings and environment overrides', () => {
+    const previousEnabled: string | undefined = process.env.LLM_ENABLED;
+    const previousProvider: string | undefined = process.env.LLM_PROVIDER;
+    const previousBaseUrl: string | undefined = process.env.LLM_BASE_URL;
+    const previousModel: string | undefined = process.env.LLM_MODEL;
+    try {
+      delete process.env.LLM_ENABLED;
+      delete process.env.LLM_PROVIDER;
+      delete process.env.LLM_BASE_URL;
+      delete process.env.LLM_MODEL;
+      const defaults: AppConfig = loadConfig(writeConfig({}));
+      assert.equal(defaults.llm.enabled, false);
+      assert.equal(defaults.llm.provider, 'openai');
+      assert.equal(defaults.llm.model, 'gpt-4o-mini');
+      process.env.LLM_PROVIDER = 'deepseek';
+      const deepseek: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      assert.equal(deepseek.llm.provider, 'deepseek');
+      assert.equal(deepseek.llm.baseUrl, 'https://api.deepseek.com');
+      assert.equal(deepseek.llm.model, 'deepseek-v4-flash');
+      process.env.LLM_ENABLED = 'true';
+      process.env.LLM_BASE_URL = 'http://llm.internal/v1';
+      process.env.LLM_MODEL = 'local-chat-model';
+      const config: AppConfig = loadConfig(writeConfig({ llm: { maxMessages: 100 } }));
+      assert.equal(config.llm.enabled, true);
+      assert.equal(config.llm.provider, 'deepseek');
+      assert.equal(config.llm.baseUrl, 'http://llm.internal/v1');
+      assert.equal(config.llm.model, 'local-chat-model');
+      assert.equal(config.llm.maxMessages, 100);
+    } finally {
+      if (previousEnabled == null) delete process.env.LLM_ENABLED;
+      else process.env.LLM_ENABLED = previousEnabled;
+      if (previousProvider == null) delete process.env.LLM_PROVIDER;
+      else process.env.LLM_PROVIDER = previousProvider;
+      if (previousBaseUrl == null) delete process.env.LLM_BASE_URL;
+      else process.env.LLM_BASE_URL = previousBaseUrl;
+      if (previousModel == null) delete process.env.LLM_MODEL;
+      else process.env.LLM_MODEL = previousModel;
     }
   });
 

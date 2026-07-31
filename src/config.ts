@@ -26,6 +26,7 @@ export interface AppConfig {
   /** Allow self-service registrations after the bootstrap administrator has been activated. */
   registrationEnabled: boolean;
   semanticSearch: SemanticSearchConfig;
+  llm: LlmConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
     burst: number;
@@ -54,6 +55,54 @@ export interface SemanticSearchConfig {
   maxInputCharacters: number;
   lexicalWeight: number;
   semanticWeight: number;
+}
+
+export type LlmProvider = 'openai' | 'deepseek' | 'volcengine' | 'custom';
+
+export interface LlmProviderPreset {
+  baseUrl: string;
+  model: string;
+  apiKeyEnv: string;
+}
+
+export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPreset>> = {
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKeyEnv: 'OPENAI_API_KEY',
+  },
+  deepseek: {
+    baseUrl: 'https://api.deepseek.com',
+    model: 'deepseek-v4-flash',
+    apiKeyEnv: 'DEEPSEEK_API_KEY',
+  },
+  volcengine: {
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'doubao-seed-1-6-flash-250715',
+    apiKeyEnv: 'VOLCENGINE_API_KEY',
+  },
+  custom: {
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    apiKeyEnv: 'LLM_API_KEY',
+  },
+};
+
+export function isLlmProvider(value: unknown): value is LlmProvider {
+  return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'custom';
+}
+
+export interface LlmConfig {
+  enabled: boolean;
+  provider: LlmProvider;
+  /** OpenAI-compatible base URL; the client appends /chat/completions. */
+  baseUrl: string;
+  apiKey?: string;
+  model: string;
+  requestTimeoutMs: number;
+  maxMessages: number;
+  maxInputCharacters: number;
+  maxOutputTokens: number;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -85,6 +134,7 @@ export function loadConfig(path?: string): AppConfig {
     accounts?: unknown;
     targetGroups?: unknown;
     semanticSearch?: Partial<SemanticSearchConfig>;
+    llm?: Partial<LlmConfig>;
   };
 
   if (raw.accounts != null || raw.targetGroups != null) {
@@ -130,6 +180,36 @@ export function loadConfig(path?: string): AppConfig {
     lexicalWeight: rawSemanticSearch.lexicalWeight ?? 0.45,
     semanticWeight: rawSemanticSearch.semanticWeight ?? 0.55,
   };
+  const rawLlm: Partial<LlmConfig> = (raw.llm ?? {}) as Partial<LlmConfig>;
+  const rawProvider: unknown = process.env.LLM_PROVIDER ?? rawLlm.provider ?? 'openai';
+  if (!isLlmProvider(rawProvider)) {
+    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, or custom; got ${String(rawProvider)}`);
+  }
+  const provider: LlmProvider = rawProvider;
+  const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
+  const configuredBaseUrl: string | undefined = process.env.LLM_BASE_URL
+    || (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
+  const providerApiKey: string | undefined = process.env[providerPreset.apiKeyEnv];
+  const llmEnabled: boolean = parseBooleanSetting(
+    process.env.LLM_ENABLED !== undefined ? process.env.LLM_ENABLED : rawLlm.enabled,
+    'LLM_ENABLED',
+  ) ?? false;
+  const llm: LlmConfig = {
+    enabled: llmEnabled,
+    provider,
+    baseUrl: configuredBaseUrl || providerPreset.baseUrl,
+    apiKey: (process.env.LLM_API_KEY
+      || providerApiKey
+      || (typeof rawLlm.apiKey === 'string' ? rawLlm.apiKey : '')
+      || undefined)?.trim() || undefined,
+    model: (process.env.LLM_MODEL
+      || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
+      || providerPreset.model).trim(),
+    requestTimeoutMs: Number(process.env.LLM_REQUEST_TIMEOUT_MS ?? rawLlm.requestTimeoutMs ?? 60_000),
+    maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
+    maxInputCharacters: Number(process.env.LLM_MAX_INPUT_CHARACTERS ?? rawLlm.maxInputCharacters ?? 120_000),
+    maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? 3_000),
+  };
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -153,6 +233,7 @@ export function loadConfig(path?: string): AppConfig {
     redisConnectTimeoutMs: raw.redisConnectTimeoutMs ?? 2000,
     registrationEnabled,
     semanticSearch,
+    llm,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {
       burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),
@@ -222,6 +303,29 @@ export function loadConfig(path?: string): AppConfig {
     || result.semanticSearch.lexicalWeight + result.semanticSearch.semanticWeight <= 0
   ) {
     throw new Error('semanticSearch lexicalWeight and semanticWeight must be finite non-negative values with a positive sum');
+  }
+
+  try {
+    const llmUrl: URL = new URL(result.llm.baseUrl);
+    if (llmUrl.protocol !== 'http:' && llmUrl.protocol !== 'https:') throw new Error('unsupported protocol');
+  } catch {
+    throw new Error(`llm.baseUrl must be an HTTP(S) URL, got "${result.llm.baseUrl}"`);
+  }
+  if (!result.llm.model) throw new Error('llm.model must not be blank');
+  const llmValidationRanges: ReadonlyArray<readonly [string, number, number, number]> = [
+    ['requestTimeoutMs', result.llm.requestTimeoutMs, 1000, 120_000],
+    ['maxMessages', result.llm.maxMessages, 1, 20_000],
+    ['maxInputCharacters', result.llm.maxInputCharacters, 1000, 500_000],
+    ['maxOutputTokens', result.llm.maxOutputTokens, 128, 32_000],
+  ];
+  for (const validationRange: readonly [string, number, number, number] of llmValidationRanges) {
+    const name: string = validationRange[0];
+    const value: number = validationRange[1];
+    const min: number = validationRange[2];
+    const max: number = validationRange[3];
+    if (!Number.isInteger(value) || value < min || value > max) {
+      throw new Error(`llm.${name} must be an integer from ${min} to ${max}, got ${value}`);
+    }
   }
 
   // chatUrl must be a valid URL

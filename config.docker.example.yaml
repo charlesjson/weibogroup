@@ -27,3 +27,15 @@ redisConnectTimeoutMs: 2000
 # The first intranet registration automatically becomes the administrator.
 # Later intranet users can self-register unless this is explicitly disabled.
 registrationEnabled: true
+
+# Optional OpenAI-compatible chat model for time-range summaries and questions.
+# Set LLM_ENABLED=true and LLM_API_KEY in the deployment environment to enable it.
+llm:
+  enabled: false
+  provider: openai # openai | deepseek | volcengine | custom
+  baseUrl: https://api.openai.com/v1
+  model: gpt-4o-mini
+  requestTimeoutMs: 60000
+  maxMessages: 2000
+  maxInputCharacters: 120000
+  maxOutputTokens: 3000

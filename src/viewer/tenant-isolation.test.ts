@@ -28,6 +28,10 @@ const config = {
     candidateLimit: 200, requestTimeoutMs: 30_000, maxInputCharacters: 6000,
     lexicalWeight: 0.45, semanticWeight: 0.55,
   },
+  llm: {
+    enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
+    requestTimeoutMs: 60000, maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
+  },
   governorMode: 'enforce', weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
 } as AppConfig;

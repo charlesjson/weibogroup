@@ -835,7 +835,7 @@ export class MessagesRepo {
     return rows[0]?.messageId;
   }
 
-  private async selectExportMessages(opts: SampleMessagesOptions, limit: number): Promise<ExportMessageRow[]> {
+  private exportMessageConditions(opts: SampleMessagesOptions): Array<SQL<unknown> | undefined> {
     const conditions: (SQL<unknown> | undefined)[] = [
       eq(messages.isDeleted, 0),
       this.ownedAccountCondition(messages.accountId, opts.ownerUserId),
@@ -845,6 +845,11 @@ export class MessagesRepo {
     if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
     if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
     if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
+    return conditions;
+  }
+
+  private async selectExportMessages(opts: SampleMessagesOptions, limit: number): Promise<ExportMessageRow[]> {
+    const conditions: Array<SQL<unknown> | undefined> = this.exportMessageConditions(opts);
     const timeOrder = opts.order === 'desc' ? desc(messageTimeOrderExpr) : asc(messageTimeOrderExpr);
     const idOrder = opts.order === 'desc'
       ? sql`${messageIdOrderExpr(messages.messageId)} DESC`
@@ -890,6 +895,16 @@ export class MessagesRepo {
   async sampleMessages(opts: SampleMessagesOptions): Promise<ExportMessageRow[]> {
     const rowLimit = normalizeExportRowLimit(opts.limit);
     return this.selectExportMessages(opts, rowLimit);
+  }
+
+  async countMessages(opts: Omit<SampleMessagesOptions, 'limit' | 'order'>): Promise<number> {
+    const conditions: Array<SQL<unknown> | undefined> = this.exportMessageConditions(opts);
+    const rows: Array<{ count: number }> = await this.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(messages)
+      .where(and(...conditions))
+      .execute();
+    return Number(rows[0]?.count ?? 0);
   }
 
   async exportMessagesResult(opts: ExportMessagesOptions): Promise<{

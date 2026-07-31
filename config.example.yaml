@@ -67,3 +67,16 @@ semanticSearch:
   maxInputCharacters: 6000
   lexicalWeight: 0.45
   semanticWeight: 0.55
+
+# Optional chat-completion model for time-range summaries and questions.
+# The provider must implement the OpenAI-compatible POST /chat/completions contract.
+# Prefer LLM_API_KEY for the secret; LLM_ENABLED must be explicitly enabled.
+llm:
+  enabled: false
+  provider: openai # openai | deepseek | volcengine | custom
+  baseUrl: https://api.openai.com/v1
+  model: gpt-4o-mini
+  requestTimeoutMs: 60000
+  maxMessages: 2000
+  maxInputCharacters: 120000
+  maxOutputTokens: 3000

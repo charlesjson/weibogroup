@@ -44,6 +44,16 @@ const config = {
     lexicalWeight: 0.45,
     semanticWeight: 0.55,
   },
+  llm: {
+    enabled: false,
+    provider: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+    requestTimeoutMs: 60_000,
+    maxMessages: 2000,
+    maxInputCharacters: 120_000,
+    maxOutputTokens: 3000,
+  },
 } as unknown as AppConfig;
 
 function jsonObject(response: { json(): unknown }): Record<string, unknown> {
