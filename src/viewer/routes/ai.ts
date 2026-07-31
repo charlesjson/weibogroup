@@ -122,6 +122,7 @@ async function loadConversation(
       ownerUserId,
       accountId: requestBody.accountId,
       groupId: requestBody.groupId,
+      timezone: context.config.timezone,
       fromTs: range.fromTs,
       toTs: range.toTs,
     },

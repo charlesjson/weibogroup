@@ -241,9 +241,12 @@ result. Long records are split into bounded chronological chunks, each chunk
 is distilled, and the distillations are consolidated into the final answer.
 This keeps any single model input bounded and lets an analysis finish even
 when the browser page is refreshed. The final step may make at most one
-read-only `search_chat_messages` call for missing evidence. Account ownership,
-group, date range, page size, cursor scope, and message-content limits are
-enforced by the server; the model cannot widen the search scope. The standalone
+read-only `search_chat_messages` call for missing evidence. The tool accepts a
+sender, keywords, and optional `from`/`to` dates, so a question may retrieve a
+specific participant's earlier messages in the same owned group. Account
+ownership, group, requested date range, page size, cursor scope, and
+message-content limits are enforced by the server; the model cannot cross into
+another group. The standalone
 MCP adapter continues to expose the broader owner-scoped `searchMessages` tool
 for external AI clients.
 

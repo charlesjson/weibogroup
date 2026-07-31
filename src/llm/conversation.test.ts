@@ -80,6 +80,7 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /谁提出了发布计划/);
     assert.match(prompt, /messageId/);
     assert.match(prompt, /只能依据聊天记录回答/);
+    assert.match(prompt, /必须先调用一次聊天搜索工具/);
   });
 
   test('escapes record delimiters and includes evidence identifiers', async () => {

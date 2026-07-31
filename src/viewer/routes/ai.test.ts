@@ -88,7 +88,7 @@ describe('AI conversation routes', () => {
               content: null,
               tool_calls: [{
                 id: 'search-call-1', type: 'function',
-                function: { name: 'search_chat_messages', arguments: '{"sender":"测试发送人"}' },
+                function: { name: 'search_chat_messages', arguments: '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}' },
               }],
             } }],
           }
@@ -213,8 +213,8 @@ describe('AI conversation routes', () => {
     const continuedRequestMessages: unknown[] = providerRequests[1]?.messages as unknown[];
     assert.ok(Array.isArray(providerRequests[0]?.tools));
     assert.equal((continuedRequestMessages.at(-1) as { role: string }).role, 'tool');
-    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /ai-message-1/);
-    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
+    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
+    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /ai-message-1/);
     assert.equal((initialRequestMessages.at(-1) as { role: string }).role, 'user');
 
     const questionResponse: LightMyRequestResponse = await app.inject({
