@@ -304,7 +304,7 @@ test('validates SMS onboarding and submits the verification code', async ({ page
   await page.getByRole('button', { name: '+ 添加账号' }).click();
   await page.getByRole('button', { name: /短信验证码/ }).click();
   await page.getByRole('button', { name: '发送验证码' }).click();
-  await expect(page.getByText('请输入有效的手机号')).toBeVisible();
+  await expect(page.getByText('请输入有效手机号')).toBeVisible();
   await page.getByPlaceholder('11 位手机号').fill('13800138000');
   await page.getByRole('button', { name: '发送验证码' }).click();
   await expect(page.getByText('请输入短信验证码')).toBeVisible();
