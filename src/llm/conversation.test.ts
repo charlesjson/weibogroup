@@ -59,6 +59,9 @@ describe('ConversationAiService', () => {
     assert.match(completer.calls[1]?.[1]?.content ?? '', /"messageId":"2"/);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /chat_records_json/);
     assert.match(completer.calls[0]?.[1]?.content ?? '', /不代表整个时间范围/);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /核心讨论话题/);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /其他分享与讨论/);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /背景解释/);
   });
 
   test('includes the question in a grounded answer prompt', async () => {

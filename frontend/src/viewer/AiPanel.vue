@@ -288,7 +288,7 @@ onBeforeUnmount(clearAnalysisPoll);
     </p>
 
     <section v-if="summary || questions.length > 0" class="ai-results">
-      <article v-if="summary" class="ai-result ai-summary-result">
+      <article v-if="summary" class="ai-result ai-summary-result ai-daily-report">
         <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ summary.usedMessageCount }} / {{ summary.messageCount }}</small></div>
         <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">{{ summary.content }}</div>

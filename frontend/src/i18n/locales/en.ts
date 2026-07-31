@@ -119,7 +119,7 @@ export default {
       aiNoMessages: 'There are no messages in this range.',
       aiDisabledHelp: 'Enable and select an LLM configuration in the admin console.',
       aiProviderNotConfigured: 'The active LLM configuration has no API key. Complete it in the admin console.',
-      aiSummary: 'Time-range summary',
+      aiSummary: 'Chat digest',
       aiQuestionLabel: 'Your question',
       aiAnswer: 'Answer',
       aiQuestionPlaceholder: 'Ask about this time range',
