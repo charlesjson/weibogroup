@@ -49,7 +49,6 @@ const config = {
     provider: 'openai',
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
-    requestTimeoutMs: 60_000,
     maxMessages: 2000,
     maxInputCharacters: 120_000,
     maxOutputTokens: 3000,

@@ -30,7 +30,7 @@ const config = {
   },
   llm: {
     enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
-    requestTimeoutMs: 60000, maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
+    maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
     requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
   },
   governorMode: 'enforce', weiboRateLimit: { burst: 3, intervalMs: 2000 },

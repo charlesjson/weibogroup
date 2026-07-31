@@ -73,7 +73,6 @@ semanticSearch:
 # The database is initialized from legacy LLM_* environment/config values only
 # when no database row exists.
 llm:
-  requestTimeoutMs: 60000
   maxMessages: 2000
   maxInputCharacters: 120000
   maxOutputTokens: 3000

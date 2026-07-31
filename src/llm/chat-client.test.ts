@@ -20,7 +20,6 @@ describe('OpenAiChatClient', () => {
       baseUrl: 'https://llm.example/v1/',
       apiKey: 'secret',
       model: 'chat-model',
-      timeoutMs: 5000,
       maxOutputTokens: 400,
       fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestUrl = String(input);
@@ -46,7 +45,7 @@ describe('OpenAiChatClient', () => {
 
   test('rejects provider failures and malformed responses', async () => {
     const failingClient: OpenAiChatClient = new OpenAiChatClient({
-      baseUrl: 'https://llm.example/v1', model: 'model', timeoutMs: 5000, maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response('overloaded', { status: 503 }),
     });
     await assert.rejects(
@@ -57,7 +56,7 @@ describe('OpenAiChatClient', () => {
     );
 
     const malformedClient: OpenAiChatClient = new OpenAiChatClient({
-      baseUrl: 'https://llm.example/v1', model: 'model', timeoutMs: 5000, maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
     });
     await assert.rejects(() => malformedClient.complete([{ role: 'user', content: 'hello' }]), LlmProviderError);
@@ -75,7 +74,7 @@ describe('OpenAiChatClient', () => {
       },
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
-      baseUrl: 'https://llm.example/v1', model: 'model', timeoutMs: 5000, maxOutputTokens: 400,
+      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;

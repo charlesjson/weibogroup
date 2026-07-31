@@ -53,7 +53,6 @@ function testConfig(baseUrl: string): AppConfig {
       baseUrl,
       apiKey: 'test-provider-key',
       model: 'test-model',
-      requestTimeoutMs: 5000,
       maxMessages: 2000,
       maxInputCharacters: 120_000,
       maxOutputTokens: 3000,

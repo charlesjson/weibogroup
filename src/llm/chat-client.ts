@@ -44,7 +44,6 @@ export interface OpenAiChatClientOptions {
   baseUrl: string;
   apiKey?: string;
   model: string;
-  timeoutMs: number;
   maxOutputTokens: number;
   /** Guardrail for model-directed tool loops; defaults to four for generic callers. */
   maxToolRounds?: number;
@@ -54,7 +53,6 @@ export interface OpenAiChatClientOptions {
 export interface ListLlmModelsOptions {
   baseUrl: string;
   apiKey: string;
-  timeoutMs: number;
   fetch?: typeof fetch;
 }
 
@@ -113,7 +111,6 @@ export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions):
     response = await (options.fetch ?? globalThis.fetch)(modelsEndpoint(options.baseUrl), {
       method: 'GET',
       headers: { authorization: `Bearer ${options.apiKey}` },
-      signal: AbortSignal.timeout(options.timeoutMs),
     });
   } catch (error: unknown) {
     const message: string = error instanceof Error ? error.message : String(error);
@@ -219,7 +216,6 @@ export class OpenAiChatClient {
         method: 'POST',
         headers,
         body: JSON.stringify(requestBody),
-        signal: AbortSignal.timeout(this.options.timeoutMs),
       });
     } catch (error: unknown) {
       const message: string = error instanceof Error ? error.message : String(error);

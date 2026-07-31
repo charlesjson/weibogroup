@@ -25,7 +25,6 @@ function testConfig(): AppConfig {
       provider: 'openai',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
-      requestTimeoutMs: 5000,
       maxMessages: 2000,
       maxInputCharacters: 120_000,
       maxOutputTokens: 3000,

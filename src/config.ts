@@ -111,7 +111,6 @@ export interface LlmConfig {
   baseUrl: string;
   apiKey?: string;
   model: string;
-  requestTimeoutMs: number;
   maxMessages: number;
   maxInputCharacters: number;
   maxOutputTokens: number;
@@ -220,7 +219,6 @@ export function loadConfig(path?: string): AppConfig {
     model: (process.env.LLM_MODEL
       || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
       || providerPreset.model).trim(),
-    requestTimeoutMs: Number(process.env.LLM_REQUEST_TIMEOUT_MS ?? rawLlm.requestTimeoutMs ?? 60_000),
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
     maxInputCharacters: Number(process.env.LLM_MAX_INPUT_CHARACTERS ?? rawLlm.maxInputCharacters ?? 120_000),
     maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? 3_000),
@@ -331,7 +329,6 @@ export function loadConfig(path?: string): AppConfig {
   }
   if (!result.llm.model) throw new Error('llm.model must not be blank');
   const llmValidationRanges: ReadonlyArray<readonly [string, number, number, number]> = [
-    ['requestTimeoutMs', result.llm.requestTimeoutMs, 1000, 120_000],
     ['maxMessages', result.llm.maxMessages, 1, 20_000],
     ['maxInputCharacters', result.llm.maxInputCharacters, 1000, 500_000],
     ['maxOutputTokens', result.llm.maxOutputTokens, 128, 32_000],

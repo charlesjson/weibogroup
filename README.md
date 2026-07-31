@@ -194,7 +194,6 @@ semanticSearch:
 # Service-level limits for time-range chat analysis. Provider, model, enabled
 # state, and API keys are configured at runtime in Admin → 大模型配置.
 llm:
-  requestTimeoutMs: 60000
   maxMessages: 2000
   maxInputCharacters: 120000
   maxOutputTokens: 3000

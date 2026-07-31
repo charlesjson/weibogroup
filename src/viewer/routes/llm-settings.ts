@@ -237,9 +237,10 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
     const input = connectionInput(request.body);
     if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
     try {
-      return { models: await listOpenAiCompatibleModels({ ...input, timeoutMs: context.config.llm.requestTimeoutMs }) };
-    } catch {
-      return reply.code(502).send({ code: 'LLM_MODEL_LIST_FAILED', error: 'The provider could not list models' });
+      return { models: await listOpenAiCompatibleModels(input) };
+    } catch (error: unknown) {
+      const detail: string = error instanceof Error ? error.message : 'The provider could not list models';
+      return reply.code(502).send({ code: 'LLM_MODEL_LIST_FAILED', error: detail });
     }
   });
 
@@ -253,13 +254,13 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       const client = new OpenAiChatClient({
         ...input,
         model,
-        timeoutMs: context.config.llm.requestTimeoutMs,
         maxOutputTokens: 16,
       });
       await client.complete([{ role: 'user', content: 'Reply with OK.' }]);
       return { ok: true, model };
-    } catch {
-      return reply.code(502).send({ code: 'LLM_CONNECTION_FAILED', error: 'The provider rejected the connection test' });
+    } catch (error: unknown) {
+      const detail: string = error instanceof Error ? error.message : 'The provider rejected the connection test';
+      return reply.code(502).send({ code: 'LLM_CONNECTION_FAILED', error: detail });
     }
   });
 }

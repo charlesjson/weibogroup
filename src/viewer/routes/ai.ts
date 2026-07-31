@@ -154,7 +154,6 @@ function createConversationAiService(
     baseUrl: llmConfig.baseUrl,
     apiKey: llmConfig.apiKey,
     model: llmConfig.model,
-    timeoutMs: llmConfig.requestTimeoutMs,
     maxOutputTokens: llmConfig.maxOutputTokens,
     maxToolRounds: 1,
   });
@@ -166,7 +165,7 @@ function createConversationAiService(
 }
 
 function providerFailure(error: unknown): ConversationError {
-  const detail: string = error instanceof LlmProviderError && error.statusCode === undefined
+  const detail: string = error instanceof LlmProviderError
     ? error.message
     : 'The LLM provider did not return a usable answer';
   return { statusCode: 502, body: errorResponse('LLM_PROVIDER_ERROR', detail) };
