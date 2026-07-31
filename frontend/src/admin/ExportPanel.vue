@@ -2,6 +2,7 @@
 import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
+import AccountGroupFilter from './AccountGroupFilter.vue';
 
 const props = defineProps<{
   accounts: Account[];
@@ -18,11 +19,6 @@ const downloading = ref(false);
 const feedback = ref('');
 const feedbackIsError = ref(false);
 
-const groups = computed(() =>
-  accountId.value ? (props.groupsByAccount.get(accountId.value) ?? []) : [],
-);
-
-watch(() => accountId.value, () => { groupId.value = ''; });
 watch([accountId, groupId, fromDate, toDate, format], () => {
   feedback.value = '';
   feedbackIsError.value = false;
@@ -84,25 +80,19 @@ async function onDownload() {
     <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
 
     <div class="form-grid admin-form-grid">
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
-        <select v-model="accountId" class="form-select admin-control" required>
-          <option value="" disabled>{{ $t('admin.ui.selectAccount') }}</option>
-          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-            {{ a.screenName ?? a.label ?? a.accountId }}
-          </option>
-        </select>
-      </label>
-
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
-        <select v-model="groupId" class="form-select admin-control" :disabled="!accountId" required>
-          <option value="" disabled>{{ $t('admin.ui.selectGroup') }}</option>
-          <option v-for="g in groups" :key="g.groupId" :value="g.groupId">
-            {{ g.name }}
-          </option>
-        </select>
-      </label>
+      <AccountGroupFilter
+        v-model:account-id="accountId"
+        v-model:group-id="groupId"
+        :accounts="accounts"
+        :groups-by-account="groupsByAccount"
+        account-option-label="selectAccount"
+        group-option-label="selectGroup"
+        :account-required="true"
+        :group-required="true"
+        field-class="admin-field"
+        label-class="admin-field-label"
+        control-class="form-select admin-control"
+      />
 
       <label class="admin-field">
         <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>

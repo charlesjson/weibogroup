@@ -5,6 +5,7 @@ import type { Account, Group } from '../types';
 import { listTrash, purgeTrash, restoreTrash, type MessageKey, type TrashMessage } from '../api/trash';
 import { formatNumber, formatTime } from '../utils/format';
 import { localizedError } from '../utils/api';
+import AccountGroupFilter from './AccountGroupFilter.vue';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
 const { t } = useI18n({ useScope: 'global' });
@@ -19,7 +20,6 @@ const errorMsg = ref('');
 const selected = ref<Set<string>>(new Set());
 const PAGE_SIZE = 50;
 
-const groups = computed(() => props.groupsByAccount.get(accountId.value) ?? []);
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)));
 const allPageSelected = computed(() => messages.value.length > 0 && messages.value.every((message) => selected.value.has(keyOf(message))));
 
@@ -123,8 +123,7 @@ async function purgeScope(): Promise<void> {
   }
 }
 
-watch(accountId, () => { groupId.value = ''; page.value = 0; void load(); });
-watch(groupId, () => { page.value = 0; void load(); });
+watch([accountId, groupId], () => { page.value = 0; void load(); });
 onMounted(load);
 </script>
 
@@ -140,22 +139,14 @@ onMounted(load);
     </header>
 
     <div class="trash-controls admin-form-card">
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.account') }}</span>
-        <select v-model="accountId" class="admin-control">
-          <option value="">{{ $t('admin.ui.allAccounts') }}</option>
-          <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
-            {{ account.screenName ?? account.label ?? account.accountId }}
-          </option>
-        </select>
-      </label>
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.group') }}</span>
-        <select v-model="groupId" class="admin-control" :disabled="!accountId">
-          <option value="">{{ $t('admin.ui.allGroups') }}</option>
-          <option v-for="group in groups" :key="group.groupId" :value="group.groupId">{{ group.name }}</option>
-        </select>
-      </label>
+      <AccountGroupFilter
+        v-model:account-id="accountId"
+        v-model:group-id="groupId"
+        :accounts="accounts"
+        :groups-by-account="groupsByAccount"
+        account-field-label="account"
+        group-field-label="group"
+      />
       <button class="admin-btn secondary" type="button" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
       <button class="admin-btn secondary" type="button" :disabled="busy || selected.size === 0" @click="restoreSelected">{{ $t('admin.ui.trash.restoreSelected') }}</button>
       <button class="trash-danger" type="button" :disabled="busy || selected.size === 0" @click="purgeSelected">{{ $t('admin.ui.trash.purgeSelected') }}</button>

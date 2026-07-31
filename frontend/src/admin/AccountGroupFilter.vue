@@ -1,0 +1,105 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
+import type { Account, Group } from '../types';
+
+type OptionLabel = 'allAccounts' | 'selectAccount';
+type GroupOptionLabel = 'allGroups' | 'selectGroup';
+type AccountFieldLabel = 'accountSection' | 'account';
+type GroupFieldLabel = 'groupSection' | 'group';
+
+const props = withDefaults(defineProps<{
+  accounts: Account[];
+  groupsByAccount: Map<string, Group[]>;
+  accountId: string;
+  groupId: string;
+  accountOptionLabel?: OptionLabel;
+  groupOptionLabel?: GroupOptionLabel;
+  accountFieldLabel?: AccountFieldLabel;
+  groupFieldLabel?: GroupFieldLabel;
+  accountRequired?: boolean;
+  groupRequired?: boolean;
+  fieldClass?: string;
+  labelClass?: string;
+  controlClass?: string;
+}>(), {
+  accountOptionLabel: 'allAccounts',
+  groupOptionLabel: 'allGroups',
+  accountFieldLabel: 'accountSection',
+  groupFieldLabel: 'groupSection',
+  accountRequired: false,
+  groupRequired: false,
+  fieldClass: 'admin-field',
+  labelClass: 'admin-field-label',
+  controlClass: 'admin-control',
+});
+
+const emit = defineEmits<{
+  'update:accountId': [value: string];
+  'update:groupId': [value: string];
+}>();
+
+const { t } = useI18n({ useScope: 'global' });
+
+const groups = computed<Group[]>(() => (
+  props.accountId ? (props.groupsByAccount.get(props.accountId) ?? []) : []
+));
+
+function selectAccount(accountId: string): void {
+  emit('update:accountId', accountId);
+  emit('update:groupId', '');
+}
+
+function selectGroup(groupId: string): void {
+  emit('update:groupId', groupId);
+}
+
+function onAccountChange(event: Event): void {
+  const target: EventTarget | null = event.currentTarget;
+  if (target instanceof HTMLSelectElement) selectAccount(target.value);
+}
+
+function onGroupChange(event: Event): void {
+  const target: EventTarget | null = event.currentTarget;
+  if (target instanceof HTMLSelectElement) selectGroup(target.value);
+}
+</script>
+
+<template>
+  <div class="account-group-filter">
+    <label :class="fieldClass">
+      <span :class="labelClass">{{ t(`admin.ui.${accountFieldLabel}`) }}</span>
+      <select
+        :value="accountId"
+        :class="controlClass"
+        :required="accountRequired"
+        @change="onAccountChange"
+      >
+        <option value="" :disabled="accountRequired">{{ t(`admin.ui.${accountOptionLabel}`) }}</option>
+        <option v-for="account in accounts" :key="account.accountId" :value="account.accountId">
+          {{ account.screenName ?? account.label ?? account.accountId }}
+        </option>
+      </select>
+    </label>
+
+    <label :class="fieldClass">
+      <span :class="labelClass">{{ t(`admin.ui.${groupFieldLabel}`) }}</span>
+      <select
+        :value="groupId"
+        :class="controlClass"
+        :disabled="!accountId"
+        :required="groupRequired"
+        @change="onGroupChange"
+      >
+        <option value="" :disabled="groupRequired">{{ t(`admin.ui.${groupOptionLabel}`) }}</option>
+        <option v-for="group in groups" :key="group.groupId" :value="group.groupId">
+          {{ group.name }}
+        </option>
+      </select>
+    </label>
+  </div>
+</template>
+
+<style scoped>
+.account-group-filter { display: contents; }
+</style>

@@ -7,18 +7,13 @@ import {
   type AiCompletionResponse,
   type AiContextResponse,
   type AiProvider,
-  type AiRangeMode,
 } from '../api/ai';
 import { localizedError } from '../utils/api';
+import { useAiRange } from '../composables/useAiRange';
 
 interface AiPanelProps {
   accountId: string | null;
   groupId: string | null;
-}
-
-interface AiRange {
-  from: string;
-  to: string;
 }
 
 interface AiQuestion {
@@ -30,7 +25,6 @@ interface AiQuestion {
 }
 
 const props: AiPanelProps = defineProps<AiPanelProps>();
-const rangeModes: readonly AiRangeMode[] = ['day', 'week', 'month', 'quarter', 'year'];
 const providerOptions: readonly AiProvider[] = ['openai', 'deepseek', 'volcengine', 'custom'];
 const providerLabels: Readonly<Record<AiProvider, string>> = {
   openai: 'OpenAI',
@@ -38,9 +32,7 @@ const providerLabels: Readonly<Record<AiProvider, string>> = {
   volcengine: '火山 Ark',
   custom: 'Custom',
 };
-const rangeMode: Ref<AiRangeMode> = ref<AiRangeMode>('day');
 const selectedProvider: Ref<AiProvider | null> = ref<AiProvider | null>(null);
-const anchorDate: Ref<string> = ref<string>(todayIso());
 const contextData: Ref<AiContextResponse | null> = ref<AiContextResponse | null>(null);
 const contextError: Ref<string> = ref<string>('');
 const summary: Ref<AiCompletionResponse | null> = ref<AiCompletionResponse | null>(null);
@@ -52,55 +44,7 @@ const contextLoading: Ref<boolean> = ref<boolean>(false);
 let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
-
-function todayIso(): string {
-  const now: Date = new Date();
-  return isoDate(now);
-}
-
-function isoDate(date: Date): string {
-  const year: string = String(date.getFullYear()).padStart(4, '0');
-  const month: string = String(date.getMonth() + 1).padStart(2, '0');
-  const day: string = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function anchorAsDate(value: string): Date {
-  const parts: string[] = value.split('-');
-  const year: number = Number(parts[0]);
-  const month: number = Number(parts[1]);
-  const day: number = Number(parts[2]);
-  return new Date(year, month - 1, day);
-}
-
-function rangeFor(mode: AiRangeMode, value: string): AiRange {
-  const anchor: Date = anchorAsDate(value);
-  if (mode === 'day') return { from: isoDate(anchor), to: isoDate(anchor) };
-  if (mode === 'week') {
-    const mondayOffset: number = (anchor.getDay() + 6) % 7;
-    const fromDate: Date = new Date(anchor);
-    fromDate.setDate(anchor.getDate() - mondayOffset);
-    const toDate: Date = new Date(fromDate);
-    toDate.setDate(fromDate.getDate() + 6);
-    return { from: isoDate(fromDate), to: isoDate(toDate) };
-  }
-  if (mode === 'month') {
-    const fromDate: Date = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
-    const toDate: Date = new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0);
-    return { from: isoDate(fromDate), to: isoDate(toDate) };
-  }
-  if (mode === 'quarter') {
-    const quarterStartMonth: number = Math.floor(anchor.getMonth() / 3) * 3;
-    const fromDate: Date = new Date(anchor.getFullYear(), quarterStartMonth, 1);
-    const toDate: Date = new Date(anchor.getFullYear(), quarterStartMonth + 3, 0);
-    return { from: isoDate(fromDate), to: isoDate(toDate) };
-  }
-  const fromDate: Date = new Date(anchor.getFullYear(), 0, 1);
-  const toDate: Date = new Date(anchor.getFullYear(), 12, 0);
-  return { from: isoDate(fromDate), to: isoDate(toDate) };
-}
-
-const selectedRange: ComputedRef<AiRange> = computed<AiRange>(() => rangeFor(rangeMode.value, anchorDate.value));
+const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor } = useAiRange();
 const hasGroup: ComputedRef<boolean> = computed<boolean>(() => Boolean(props.accountId && props.groupId));
 const aiEnabled: ComputedRef<boolean> = computed<boolean>(() => (
   contextData.value?.enabled === true && contextData.value.configured === true
@@ -119,25 +63,6 @@ function clearResults(): void {
   summary.value = null;
   questions.value = [];
   questionText.value = '';
-}
-
-function changeAnchor(offset: number): void {
-  const date: Date = anchorAsDate(anchorDate.value);
-  if (rangeMode.value === 'day') date.setDate(date.getDate() + offset);
-  if (rangeMode.value === 'week') date.setDate(date.getDate() + offset * 7);
-  if (rangeMode.value === 'month') {
-    date.setDate(1);
-    date.setMonth(date.getMonth() + offset);
-  }
-  if (rangeMode.value === 'quarter') {
-    date.setDate(1);
-    date.setMonth(date.getMonth() + offset * 3);
-  }
-  if (rangeMode.value === 'year') {
-    date.setDate(1);
-    date.setFullYear(date.getFullYear() + offset);
-  }
-  anchorDate.value = isoDate(date);
 }
 
 async function reloadContext(): Promise<void> {

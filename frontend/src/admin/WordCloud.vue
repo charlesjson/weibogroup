@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { fetchJson, localizedError } from '../utils/api';
 import type { Account, Group } from '../types';
+import AccountGroupFilter from './AccountGroupFilter.vue';
 
 const props = defineProps<{
   accounts: Account[];
@@ -20,12 +21,6 @@ const words = ref<WordEntry[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-
-const filteredGroups = computed(() =>
-  filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
-);
-
-watch(() => filterAccountId.value, () => { filterGroupId.value = ''; });
 
 const dateRangeInvalid = computed(() => Boolean(
   fromDate.value && toDate.value && toDate.value < fromDate.value,
@@ -94,20 +89,12 @@ async function load() {
   <div class="wordcloud-view">
     <form class="controls admin-form admin-form-card" @submit.prevent="load">
       <div class="control-grid">
-        <label class="admin-field">
-          <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
-          <select v-model="filterAccountId" class="admin-control">
-            <option value="">{{ $t('admin.ui.allAccounts') }}</option>
-            <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">{{ a.screenName || a.label || a.accountId }}</option>
-          </select>
-        </label>
-        <label class="admin-field">
-          <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
-          <select v-model="filterGroupId" class="admin-control" :disabled="!filterAccountId">
-            <option value="">{{ $t('admin.ui.allGroups') }}</option>
-            <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
-          </select>
-        </label>
+        <AccountGroupFilter
+          v-model:account-id="filterAccountId"
+          v-model:group-id="filterGroupId"
+          :accounts="accounts"
+          :groups-by-account="groupsByAccount"
+        />
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
           <input v-model="fromDate" class="admin-control" type="date" :max="toDate || undefined" :aria-invalid="dateRangeInvalid" />

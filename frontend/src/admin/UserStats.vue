@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { fetchJson, localizedError } from '../utils/api';
 import { formatNumber, formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
+import AccountGroupFilter from './AccountGroupFilter.vue';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
 
@@ -21,12 +22,6 @@ const users = ref<UserStat[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-
-const filteredGroups = computed(() =>
-  filterAccountId.value ? (props.groupsByAccount.get(filterAccountId.value) ?? []) : [],
-);
-
-watch(() => filterAccountId.value, () => { filterGroupId.value = ''; });
 
 async function load() {
   if (!filterAccountId.value) { users.value = []; return; }
@@ -55,22 +50,16 @@ function label(name: string | null, uid: string | null): string {
 <template>
   <div class="user-stats">
     <div class="controls admin-form-card">
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.accountSection') }}</span>
-        <select v-model="filterAccountId" class="filter-select admin-control">
-          <option value="">{{ $t('admin.ui.selectAccount') }}</option>
-          <option v-for="a in accounts" :key="a.accountId" :value="a.accountId">
-            {{ a.screenName ?? a.label ?? a.accountId }}
-          </option>
-        </select>
-      </label>
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.groupSection') }}</span>
-        <select v-model="filterGroupId" class="filter-select admin-control" :disabled="!filterAccountId">
-          <option value="">{{ $t('admin.ui.allGroups') }}</option>
-          <option v-for="g in filteredGroups" :key="g.groupId" :value="g.groupId">{{ g.name }}</option>
-        </select>
-      </label>
+      <AccountGroupFilter
+        v-model:account-id="filterAccountId"
+        v-model:group-id="filterGroupId"
+        :accounts="accounts"
+        :groups-by-account="groupsByAccount"
+        account-option-label="selectAccount"
+        field-class="admin-field"
+        label-class="admin-field-label"
+        control-class="filter-select admin-control"
+      />
     </div>
 
     <div v-if="!filterAccountId" class="empty">{{ $t('admin.ui.selectAccountForStats') }}</div>
