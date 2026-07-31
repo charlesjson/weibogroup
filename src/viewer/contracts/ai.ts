@@ -99,6 +99,7 @@ export const aiSummaryContract = defineRouteContract({
       404: apiErrorSchema,
       502: apiErrorSchema,
       503: apiErrorSchema,
+      429: apiErrorSchema,
     },
   },
 });
@@ -115,6 +116,7 @@ export const aiAskContract = defineRouteContract({
       404: apiErrorSchema,
       502: apiErrorSchema,
       503: apiErrorSchema,
+      429: apiErrorSchema,
     },
   },
 });

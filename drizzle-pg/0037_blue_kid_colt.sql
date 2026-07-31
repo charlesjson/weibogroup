@@ -1,0 +1,1 @@
+ALTER TABLE "llm_settings" ADD CONSTRAINT "llm_settings_enabled_check" CHECK ("llm_settings"."enabled" in (0, 1));

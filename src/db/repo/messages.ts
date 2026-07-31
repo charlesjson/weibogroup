@@ -897,6 +897,42 @@ export class MessagesRepo {
     return this.selectExportMessages(opts, rowLimit);
   }
 
+  /**
+   * Return a chronological head/tail sample for a bounded analysis context.
+   * The caller supplies the already-counted total so large ranges do not lose
+   * their newest messages merely because the first page filled the limit.
+   */
+  async sampleMessagesAcrossRange(
+    opts: SampleMessagesOptions,
+    totalMessageCount: number,
+  ): Promise<ExportMessageRow[]> {
+    const rowLimit: number = normalizeExportRowLimit(opts.limit);
+    if (totalMessageCount <= rowLimit) return this.selectExportMessages({ ...opts, order: 'asc' }, rowLimit);
+
+    const headLimit: number = Math.ceil(rowLimit / 2);
+    const tailLimit: number = rowLimit - headLimit;
+    const headOptions: SampleMessagesOptions = { ...opts, order: 'asc' };
+    const tailOptions: SampleMessagesOptions = { ...opts, order: 'desc' };
+    const headPromise: Promise<ExportMessageRow[]> = this.selectExportMessages(headOptions, headLimit);
+    const tailPromise: Promise<ExportMessageRow[]> = tailLimit > 0
+      ? this.selectExportMessages(tailOptions, tailLimit)
+      : Promise.resolve([]);
+    const [head, descendingTail]: [ExportMessageRow[], ExportMessageRow[]] = await Promise.all([
+      headPromise,
+      tailPromise,
+    ]);
+    const rows: ExportMessageRow[] = [];
+    const seenMessageIds: Set<string> = new Set<string>();
+    const append = (message: ExportMessageRow): void => {
+      if (seenMessageIds.has(message.messageId)) return;
+      seenMessageIds.add(message.messageId);
+      rows.push(message);
+    };
+    head.forEach((message: ExportMessageRow): void => append(message));
+    [...descendingTail].reverse().forEach((message: ExportMessageRow): void => append(message));
+    return rows;
+  }
+
   async countMessages(opts: Omit<SampleMessagesOptions, 'limit' | 'order'>): Promise<number> {
     const conditions: Array<SQL<unknown> | undefined> = this.exportMessageConditions(opts);
     const rows: Array<{ count: number }> = await this.db

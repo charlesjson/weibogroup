@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { OpenAiChatClient, LlmProviderError, type LlmChatMessage } from './chat-client.js';
+import {
+  OpenAiChatClient,
+  LlmProviderError,
+  type LlmChatMessage,
+  type LlmToolCall,
+  type LlmToolDefinition,
+} from './chat-client.js';
 
 describe('OpenAiChatClient', () => {
   test('sends an OpenAI-compatible chat completion request', async () => {
@@ -55,5 +61,58 @@ describe('OpenAiChatClient', () => {
       fetch: async (): Promise<Response> => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
     });
     await assert.rejects(() => malformedClient.complete([{ role: 'user', content: 'hello' }]), LlmProviderError);
+  });
+
+  test('executes provider tool calls and resumes with the tool result', async () => {
+    let requestCount: number = 0;
+    const requests: Array<Record<string, unknown>> = [];
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1', model: 'model', timeoutMs: 5000, maxOutputTokens: 400,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        requests.push(body);
+        const responseBody: Record<string, unknown> = requestCount === 1
+          ? {
+            choices: [{ message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'call-1', type: 'function',
+                function: { name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+              }],
+            } }],
+          }
+          : { choices: [{ message: { role: 'assistant', content: '已根据检索结果总结。' } }] };
+        return new Response(JSON.stringify(responseBody), { status: 200 });
+      },
+    });
+
+    const calls: LlmToolCall[] = [];
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: '总结甲的发言' }],
+      [tool],
+      async (call: LlmToolCall): Promise<string> => {
+        calls.push(call);
+        return JSON.stringify({ messages: [{ messageId: 'm-1', senderName: '甲', content: '已完成' }] });
+      },
+    );
+
+    assert.equal(result, '已根据检索结果总结。');
+    assert.equal(requestCount, 2);
+    assert.equal(calls[0]?.function.name, 'search_chat_messages');
+    assert.equal(requests[0]?.tool_choice, 'auto');
+    assert.deepEqual(requests[0]?.tools, [tool]);
+    const secondMessages: unknown[] = requests[1]?.messages as unknown[];
+    assert.equal((secondMessages.at(-1) as { role: string }).role, 'tool');
+    assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
 });

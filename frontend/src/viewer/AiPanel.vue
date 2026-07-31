@@ -21,6 +21,7 @@ interface AiQuestion {
   answer: string;
   messageCount: number;
   usedMessageCount: number;
+  truncated: boolean;
   createdAt: number;
 }
 
@@ -137,6 +138,7 @@ async function askQuestion(): Promise<void> {
         answer: response.content,
         messageCount: response.messageCount,
         usedMessageCount: response.usedMessageCount,
+        truncated: response.truncated,
         createdAt: Date.now(),
       });
       questionText.value = '';
@@ -206,12 +208,14 @@ watch(
     <section v-if="summary || questions.length > 0" class="ai-results">
       <article v-if="summary" class="ai-result ai-summary-result">
         <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ summary.usedMessageCount }} / {{ summary.messageCount }}</small></div>
+        <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">{{ summary.content }}</div>
       </article>
       <article v-for="item in questions" :key="item.createdAt" class="ai-result">
         <div class="ai-question-label">{{ $t('viewer.aiQuestionLabel') }}</div>
         <div class="ai-question">{{ item.question }}</div>
         <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ item.usedMessageCount }} / {{ item.messageCount }}</small></div>
+        <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">{{ item.answer }}</div>
       </article>
     </section>
@@ -465,6 +469,13 @@ watch(
   font-family: var(--font-family-mono);
   font-size: 9px;
   font-weight: 400;
+}
+
+.ai-result-warning {
+  margin: 7px 0 0;
+  color: var(--color-warn);
+  font-size: 10px;
+  line-height: 1.5;
 }
 
 .ai-question-label { justify-content: flex-start; color: var(--color-muted); }

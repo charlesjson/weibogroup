@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fast
 import type { AppConfig } from '../../config.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ChatDatabase } from '../../db/index.js';
+import type { LlmProviderProfiles } from '../../db/repo/llm-settings.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import type { ViewerContext } from '../context.js';
@@ -50,11 +51,15 @@ function testConfig(baseUrl: string): AppConfig {
       enabled: true,
       provider: 'custom',
       baseUrl,
+      apiKey: 'test-provider-key',
       model: 'test-model',
       requestTimeoutMs: 5000,
       maxMessages: 2000,
       maxInputCharacters: 120_000,
       maxOutputTokens: 3000,
+      requestsPerWindow: 10,
+      rateLimitWindowSeconds: 60,
+      maxConcurrentRequests: 2,
     },
     governorMode: 'enforce',
     weiboRateLimit: { burst: 3, intervalMs: 2000 },
@@ -67,14 +72,32 @@ describe('AI conversation routes', () => {
   let app: FastifyInstance;
   let provider: Server;
   let providerBaseUrl: string;
+  let providerRequestCount: number = 0;
+  const providerRequests: Array<Record<string, unknown>> = [];
 
   before(async () => {
-    let providerRequestCount: number = 0;
-    provider = createServer((_request: IncomingMessage, response: ServerResponse): void => {
+    provider = createServer((request: IncomingMessage, response: ServerResponse): void => {
       providerRequestCount += 1;
-      response.statusCode = 200;
-      response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify({ choices: [{ message: { content: '测试模型回答' } }] }));
+      const chunks: Buffer[] = [];
+      request.on('data', (chunk: Buffer): void => { chunks.push(chunk); });
+      request.on('end', (): void => {
+        const body: Record<string, unknown> = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        providerRequests.push(body);
+        const responseBody: Record<string, unknown> = providerRequestCount === 1
+          ? {
+            choices: [{ message: {
+              content: null,
+              tool_calls: [{
+                id: 'search-call-1', type: 'function',
+                function: { name: 'search_chat_messages', arguments: '{"sender":"测试发送人"}' },
+              }],
+            } }],
+          }
+          : { choices: [{ message: { content: '测试模型回答' } }] };
+        response.statusCode = 200;
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify(responseBody));
+      });
     });
     await new Promise<void>((resolve, reject) => {
       provider.once('error', reject);
@@ -82,6 +105,7 @@ describe('AI conversation routes', () => {
     });
     const address: string | AddressInfo | null = provider.address();
     if (!address || typeof address === 'string') throw new Error('test provider did not expose an address');
+    providerBaseUrl = `http://127.0.0.1:${address.port}/v1`;
 
     db = await createTestDatabase();
     await db.auth.register({
@@ -97,9 +121,23 @@ describe('AI conversation routes', () => {
       messageTime, senderUid: 'sender-1', senderName: '测试发送人',
       content: '讨论了发布计划', rawJson: {},
     });
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-message-outside-range',
+      messageTime: messageTime + 24 * 60 * 60, senderUid: 'sender-1', senderName: '测试发送人',
+      content: '这条消息不属于所选日期', rawJson: {},
+    });
+    const profiles: LlmProviderProfiles = {
+      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+      volcengine: {
+        baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+        model: 'doubao-seed-2.1-turbo',
+      },
+      custom: { baseUrl: providerBaseUrl, model: 'test-model', apiKey: 'test-provider-key' },
+    };
+    await db.llmSettings.upsert({ enabled: true, provider: 'custom', profiles });
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
-    providerBaseUrl = `http://127.0.0.1:${address.port}/v1`;
     const config: AppConfig = testConfig(providerBaseUrl);
     const context: ViewerContext = { app, config, db } as unknown as ViewerContext;
     registerUserSessionAuthHook(app, db);
@@ -128,7 +166,7 @@ describe('AI conversation routes', () => {
     const contextResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/context', headers: { cookie }, payload,
     });
-    assert.equal(contextResponse.statusCode, 200);
+    assert.equal(contextResponse.statusCode, 200, contextResponse.body);
     assert.deepEqual(contextResponse.json(), {
       enabled: true,
       provider: 'custom',
@@ -149,7 +187,7 @@ describe('AI conversation routes', () => {
     });
     assert.equal(deepseekContext.statusCode, 200);
     assert.equal(deepseekContext.json().baseUrl, 'https://api.deepseek.com');
-    assert.equal(deepseekContext.json().model, 'deepseek-v4-flash');
+    assert.equal(deepseekContext.json().model, 'deepseek-chat');
 
     const volcengineContext: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/context', headers: { cookie },
@@ -165,6 +203,14 @@ describe('AI conversation routes', () => {
     assert.equal(summaryResponse.statusCode, 200);
     assert.equal(summaryResponse.json().content, '测试模型回答');
     assert.equal(summaryResponse.json().messageCount, 1);
+    assert.equal(providerRequestCount, 2);
+    const initialRequestMessages: unknown[] = providerRequests[0]?.messages as unknown[];
+    const continuedRequestMessages: unknown[] = providerRequests[1]?.messages as unknown[];
+    assert.ok(Array.isArray(providerRequests[0]?.tools));
+    assert.equal((continuedRequestMessages.at(-1) as { role: string }).role, 'tool');
+    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /ai-message-1/);
+    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
+    assert.equal((initialRequestMessages.at(-1) as { role: string }).role, 'user');
 
     const questionResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },

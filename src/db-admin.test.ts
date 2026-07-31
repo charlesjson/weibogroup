@@ -166,6 +166,23 @@ describe('exportMessages', () => {
     assert.equal(rows[0].messageId, '1');
     await db.close();
   });
+
+  test('analysis samples include both the beginning and end of a large range', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await seedMessage(db, { messageId: '1', messageTime: DAY1 + 1 });
+    await seedMessage(db, { messageId: '2', messageTime: DAY1 + 2 });
+    await seedMessage(db, { messageId: '3', messageTime: DAY1 + 3 });
+    await seedMessage(db, { messageId: '4', messageTime: DAY1 + 4 });
+    await seedMessage(db, { messageId: '5', messageTime: DAY1 + 5 });
+
+    const rows: Array<{ messageId: string }> = await db.messages.sampleMessagesAcrossRange(
+      { accountId: 'acc1', groupId: 'g1', limit: 4, order: 'asc' },
+      5,
+    );
+    assert.deepEqual(rows.map((row) => row.messageId), ['1', '2', '4', '5']);
+    await db.close();
+  });
 });
 
 // ---------------------------------------------------------------------------

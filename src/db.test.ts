@@ -169,6 +169,18 @@ describe('listMessages', () => {
     await db.close();
   });
 
+  test('from: prefix supports quoted sender names with spaces', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '600', messageTime: 6000,
+      senderUid: 'u6', senderName: 'Alice Smith', content: 'hello world 6', rawJson: {},
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:"Alice Smith"', limit: 10 });
+    assert.deepEqual(msgs.map((message) => message.messageId), ['600']);
+    await db.close();
+  });
+
   test('search combined from: and text term', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);

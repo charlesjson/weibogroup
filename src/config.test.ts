@@ -108,6 +108,9 @@ describe('loadConfig', () => {
       assert.equal(config.llm.baseUrl, 'http://llm.internal/v1');
       assert.equal(config.llm.model, 'local-chat-model');
       assert.equal(config.llm.maxMessages, 100);
+      assert.equal(config.llm.requestsPerWindow, 10);
+      assert.equal(config.llm.rateLimitWindowSeconds, 60);
+      assert.equal(config.llm.maxConcurrentRequests, 2);
     } finally {
       if (previousEnabled == null) delete process.env.LLM_ENABLED;
       else process.env.LLM_ENABLED = previousEnabled;

@@ -5,6 +5,39 @@ export type LlmMessageRole = 'system' | 'user' | 'assistant';
 export interface LlmChatMessage {
   role: LlmMessageRole;
   content: string;
+  tool_calls?: readonly LlmToolCall[];
+}
+
+export interface LlmToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface LlmToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface LlmToolResultMessage {
+  role: 'tool';
+  content: string;
+  tool_call_id: string;
+}
+
+export type LlmCompletionMessage = LlmChatMessage | LlmToolResultMessage;
+export type LlmToolExecutor = (toolCall: LlmToolCall) => Promise<string>;
+
+export interface LlmCompletionResponse {
+  content: string;
+  toolCalls: LlmToolCall[];
 }
 
 export interface OpenAiChatClientOptions {
@@ -36,6 +69,25 @@ function providerErrorDetail(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+function parseToolCall(value: unknown, index: number): LlmToolCall {
+  if (!isRecord(value) || !isRecord(value.function)) {
+    throw new LlmProviderError('LLM provider returned an invalid tool call');
+  }
+  const name: unknown = value.function.name;
+  const rawArguments: unknown = value.function.arguments;
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new LlmProviderError('LLM provider returned a tool call without a function name');
+  }
+  const argumentsJson: string = typeof rawArguments === 'string'
+    ? rawArguments
+    : JSON.stringify(rawArguments ?? {}) ?? '{}';
+  return {
+    id: typeof value.id === 'string' && value.id.trim() ? value.id : `tool_call_${index + 1}`,
+    type: 'function',
+    function: { name: name.trim(), arguments: argumentsJson },
+  };
+}
+
 export class OpenAiChatClient {
   private readonly endpoint: URL;
   private readonly fetchFn: typeof fetch;
@@ -46,21 +98,65 @@ export class OpenAiChatClient {
   }
 
   async complete(messages: readonly LlmChatMessage[]): Promise<string> {
+    const response: LlmCompletionResponse = await this.request(messages);
+    if (response.toolCalls.length > 0) {
+      throw new LlmProviderError('LLM provider requested tools but tool calling was not enabled');
+    }
+    return response.content;
+  }
+
+  async completeWithTools(
+    messages: readonly LlmChatMessage[],
+    tools: readonly LlmToolDefinition[],
+    executeTool: LlmToolExecutor,
+  ): Promise<string> {
+    if (tools.length === 0) return this.complete(messages);
+    let conversation: LlmCompletionMessage[] = [...messages];
+    const maxToolRounds: number = 4;
+    for (let round: number = 0; round < maxToolRounds; round += 1) {
+      const response: LlmCompletionResponse = await this.request(conversation, tools);
+      if (response.toolCalls.length === 0) return response.content;
+
+      conversation.push({
+        role: 'assistant',
+        content: response.content,
+        tool_calls: response.toolCalls,
+      });
+      for (const toolCall of response.toolCalls) {
+        let toolContent: string;
+        try {
+          toolContent = await executeTool(toolCall);
+        } catch {
+          toolContent = JSON.stringify({ error: 'Tool execution failed' });
+        }
+        conversation.push({ role: 'tool', content: toolContent, tool_call_id: toolCall.id });
+      }
+    }
+    throw new LlmProviderError('LLM provider exceeded the maximum tool-calling rounds');
+  }
+
+  private async request(
+    messages: readonly LlmCompletionMessage[],
+    tools: readonly LlmToolDefinition[] = [],
+  ): Promise<LlmCompletionResponse> {
     if (messages.length === 0) throw new LlmProviderError('chat messages must not be empty');
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (this.options.apiKey) headers.authorization = `Bearer ${this.options.apiKey}`;
+
+    const requestBody: Record<string, unknown> = {
+      model: this.options.model,
+      messages,
+      temperature: 0.2,
+      max_tokens: this.options.maxOutputTokens,
+      ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
+    };
 
     let response: Response;
     try {
       response = await this.fetchFn(this.endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: this.options.model,
-          messages,
-          temperature: 0.2,
-          max_tokens: this.options.maxOutputTokens,
-        }),
+        body: JSON.stringify(requestBody),
         signal: AbortSignal.timeout(this.options.timeoutMs),
       });
     } catch (error: unknown) {
@@ -88,10 +184,17 @@ export class OpenAiChatClient {
     }
     const firstChoice: unknown = body.choices[0];
     const message: unknown = isRecord(firstChoice) ? firstChoice.message : undefined;
-    const content: unknown = isRecord(message) ? message.content : undefined;
-    if (typeof content !== 'string' || !content.trim()) {
+    if (!isRecord(message)) {
+      throw new LlmProviderError('LLM provider returned no chat message');
+    }
+    const content: string = typeof message.content === 'string' ? message.content.trim() : '';
+    const rawToolCalls: unknown = message.tool_calls;
+    const toolCalls: LlmToolCall[] = Array.isArray(rawToolCalls)
+      ? rawToolCalls.map((toolCall: unknown, index: number): LlmToolCall => parseToolCall(toolCall, index))
+      : [];
+    if (!content && toolCalls.length === 0) {
       throw new LlmProviderError('LLM provider returned an empty chat message');
     }
-    return content.trim();
+    return { content, toolCalls };
   }
 }

@@ -68,15 +68,15 @@ semanticSearch:
   lexicalWeight: 0.45
   semanticWeight: 0.55
 
-# Optional chat-completion model for time-range summaries and questions.
-# The provider must implement the OpenAI-compatible POST /chat/completions contract.
-# Prefer LLM_API_KEY for the secret; LLM_ENABLED must be explicitly enabled.
+# Service-level limits for time-range AI analysis. Provider, model, enabled state,
+# and API keys are stored and changed at runtime from Admin → 大模型配置.
+# The database is initialized from legacy LLM_* environment/config values only
+# when no database row exists.
 llm:
-  enabled: false
-  provider: openai # openai | deepseek | volcengine | custom
-  baseUrl: https://api.openai.com/v1
-  model: gpt-4o-mini
   requestTimeoutMs: 60000
   maxMessages: 2000
   maxInputCharacters: 120000
   maxOutputTokens: 3000
+  requestsPerWindow: 10
+  rateLimitWindowSeconds: 60
+  maxConcurrentRequests: 2

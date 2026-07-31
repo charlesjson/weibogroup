@@ -152,7 +152,7 @@ export default {
       tabs: {
         accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
         keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs',
-        trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens',
+        trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings',
       },
       ui: {
         security: {
@@ -258,6 +258,12 @@ export default {
           semanticLoadFailed: 'Failed to load semantic-search status. Try again.',
           semanticRunFailed: 'Failed to run the indexer. Try again.',
           semanticReindexFailed: 'Failed to rebuild the semantic index. Try again.',
+        },
+        llmSettings: {
+          kicker: 'Runtime configuration', title: 'LLM settings', description: 'Provider, model, and API keys are stored in the database and take effect for new analyses immediately; no container restart is required.',
+          liveBadge: 'Live', enabled: 'Enabled', disabled: 'Disabled', provider: 'Provider', baseUrl: 'Base URL', model: 'Model', apiKey: 'API key',
+          keyConfigured: 'Configured (leave blank to keep)', keyHelp: 'API keys are written to the database and never echoed by the API or UI. Switching providers fills its preset Base URL and model.',
+          save: 'Save settings', saving: 'Saving…', saved: 'Settings saved and active immediately', loadFailed: 'Failed to load LLM settings. Try again.', saveFailed: 'Failed to save LLM settings. Try again.',
         },
         trash: {
           kicker: 'Data lifecycle', title: 'Message trash', description: 'Restore or permanently delete messages and attachments.',

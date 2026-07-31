@@ -253,6 +253,20 @@
       "when": 1790302200001,
       "tag": "0035_hot_mentallo",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1790302200002,
+      "tag": "0036_aberrant_venus",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1790302200003,
+      "tag": "0037_blue_kid_colt",
+      "breakpoints": true
     }
   ]
 }

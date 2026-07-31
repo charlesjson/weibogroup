@@ -12,11 +12,16 @@ import type { ParsedSearchQuery } from './types.js';
 // ── Pure utilities (no db dependency) ───────────────────────────────────────
 
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
-  const tokens = raw.match(/"[^"]+"|\S+/g) || [];
+  const tokens: string[] = raw.match(/(?:from:)?"[^"]+"|\S+/g) || [];
   const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [] };
 
   for (const token of tokens) {
-    const normalized = token.replace(/^"|"$/g, '').trim();
+    const quotedSender: RegExpMatchArray | null = token.match(/^from:"([^"]+)"$/i);
+    if (quotedSender) {
+      parsed.senderTerms.push(quotedSender[1]!);
+      continue;
+    }
+    const normalized: string = token.replace(/^"|"$/g, '').trim();
     if (!normalized) continue;
     if (normalized.toLowerCase().startsWith('from:')) {
       const value = normalized.slice(5).trim();

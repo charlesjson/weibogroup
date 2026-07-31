@@ -10,6 +10,7 @@ import { historyContracts } from './history.js';
 import { notifyContracts } from './notify.js';
 import { onboardingContracts } from './onboarding.js';
 import { semanticSearchContracts } from './semantic-search.js';
+import { llmSettingsContracts } from './llm-settings.js';
 import {
   aiV1Contracts,
   resolveQueryRouteContract,
@@ -22,6 +23,7 @@ export const absoluteViewerContracts = [
   ...aiContracts,
   ...apiTokenContracts,
   ...semanticSearchContracts,
+  ...llmSettingsContracts,
   ...crawlerStatusContracts,
   ...accountContracts,
   ...onboardingContracts,

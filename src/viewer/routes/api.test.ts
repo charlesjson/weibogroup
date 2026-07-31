@@ -53,6 +53,9 @@ const config = {
     maxMessages: 2000,
     maxInputCharacters: 120_000,
     maxOutputTokens: 3000,
+    requestsPerWindow: 10,
+    rateLimitWindowSeconds: 60,
+    maxConcurrentRequests: 2,
   },
 } as unknown as AppConfig;
 

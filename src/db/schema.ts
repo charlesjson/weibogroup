@@ -4,6 +4,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
+import type { LlmProvider } from '../config.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
@@ -35,6 +36,30 @@ export const appUsers = pgTable(
     check('app_users_role_check', sql`${t.role} in ('admin', 'user')`),
     check('app_users_status_check', sql`${t.status} in ('pending', 'active', 'disabled')`),
     check('app_users_active_password_check', sql`${t.status} = 'pending' or ${t.passwordHash} is not null`),
+  ],
+);
+
+export interface LlmProviderProfileRecord {
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+}
+
+export type LlmProviderProfilesJson = Partial<Record<LlmProvider, LlmProviderProfileRecord>>;
+
+export const llmSettings = pgTable(
+  'llm_settings',
+  {
+    id: integer('id').primaryKey(),
+    enabled: integer('enabled').notNull().default(0),
+    provider: text('provider').notNull().default('openai'),
+    profilesJson: jsonb('profiles_json').$type<LlmProviderProfilesJson>().notNull().default({}),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    check('llm_settings_singleton_check', sql`${t.id} = 1`),
+    check('llm_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
+    check('llm_settings_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'custom')`),
   ],
 );
 

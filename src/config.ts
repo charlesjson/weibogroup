@@ -96,7 +96,8 @@ export function isLlmProvider(value: unknown): value is LlmProvider {
 
 export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | undefined {
   const environmentNames: readonly string[] = [preset.apiKeyEnv, ...(preset.apiKeyAliases ?? [])];
-  for (const environmentName of environmentNames) {
+  for (let environmentIndex: number = 0; environmentIndex < environmentNames.length; environmentIndex += 1) {
+    const environmentName: string = environmentNames[environmentIndex]!;
     const value: string | undefined = process.env[environmentName]?.trim();
     if (value) return value;
   }
@@ -114,6 +115,9 @@ export interface LlmConfig {
   maxMessages: number;
   maxInputCharacters: number;
   maxOutputTokens: number;
+  requestsPerWindow: number;
+  rateLimitWindowSeconds: number;
+  maxConcurrentRequests: number;
 }
 
 function resolveConfigPath(envPath?: string): string {
@@ -220,6 +224,9 @@ export function loadConfig(path?: string): AppConfig {
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
     maxInputCharacters: Number(process.env.LLM_MAX_INPUT_CHARACTERS ?? rawLlm.maxInputCharacters ?? 120_000),
     maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? 3_000),
+    requestsPerWindow: Number(process.env.LLM_REQUESTS_PER_WINDOW ?? rawLlm.requestsPerWindow ?? 10),
+    rateLimitWindowSeconds: Number(process.env.LLM_RATE_LIMIT_WINDOW_SECONDS ?? rawLlm.rateLimitWindowSeconds ?? 60),
+    maxConcurrentRequests: Number(process.env.LLM_MAX_CONCURRENT_REQUESTS ?? rawLlm.maxConcurrentRequests ?? 2),
   };
 
   const result: AppConfig = {
@@ -328,6 +335,9 @@ export function loadConfig(path?: string): AppConfig {
     ['maxMessages', result.llm.maxMessages, 1, 20_000],
     ['maxInputCharacters', result.llm.maxInputCharacters, 1000, 500_000],
     ['maxOutputTokens', result.llm.maxOutputTokens, 128, 32_000],
+    ['requestsPerWindow', result.llm.requestsPerWindow, 1, 1000],
+    ['rateLimitWindowSeconds', result.llm.rateLimitWindowSeconds, 1, 86_400],
+    ['maxConcurrentRequests', result.llm.maxConcurrentRequests, 1, 32],
   ];
   for (let validationIndex: number = 0; validationIndex < llmValidationRanges.length; validationIndex += 1) {
     const validationRange: readonly [string, number, number, number] = llmValidationRanges[validationIndex]!;

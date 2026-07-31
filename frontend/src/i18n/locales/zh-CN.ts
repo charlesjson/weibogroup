@@ -152,7 +152,7 @@ export default {
       tabs: {
         accounts: '账号管理', applicationUsers: '注册用户', security: '账户安全', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
         keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志',
-        trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token',
+        trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token', llmSettings: '大模型配置',
       },
       ui: {
         security: {
@@ -258,6 +258,12 @@ export default {
           semanticLoadFailed: '加载语义检索状态失败，请重试。',
           semanticRunFailed: '手动执行索引失败，请重试。',
           semanticReindexFailed: '重建语义索引失败，请重试。',
+        },
+        llmSettings: {
+          kicker: '运行时配置', title: '大模型配置', description: '供应商、模型和 API Key 保存在数据库中，保存后立即对新的分析请求生效，无需重启容器。',
+          liveBadge: '即时生效', enabled: '已启用', disabled: '未启用', provider: '供应商', baseUrl: 'Base URL', model: '模型', apiKey: 'API Key',
+          keyConfigured: '已配置（留空保持不变）', keyHelp: 'API Key 只写入数据库，不会在接口或页面中回显；切换供应商会自动填充预置 Base URL 和模型。',
+          save: '保存配置', saving: '保存中…', saved: '配置已保存并立即生效', loadFailed: '加载大模型配置失败，请重试。', saveFailed: '保存大模型配置失败，请重试。',
         },
         trash: {
           kicker: '数据生命周期', title: '消息回收站', description: '恢复或永久删除消息及附件。',

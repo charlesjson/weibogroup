@@ -12,6 +12,7 @@ import JobsLog from './JobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
+import LlmSettings from './LlmSettings.vue';
 import ApplicationUserManager from './ApplicationUserManager.vue';
 import AccountSecurity from './AccountSecurity.vue';
 import TrashManager from './TrashManager.vue';
@@ -32,7 +33,7 @@ const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens';
+type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens' | 'llmSettings';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
@@ -48,6 +49,7 @@ const TAB_PATHS: Record<TabId, string> = {
   trash: '/admin/trash',
   telegram: '/admin/telegram',
   apiTokens: '/admin/api-tokens',
+  llmSettings: '/admin/llm-settings',
 };
 const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
 const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
@@ -66,6 +68,9 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'trash', label: t('admin.tabs.trash') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
   { id: 'apiTokens', label: t('admin.tabs.apiTokens') },
+  ...(props.currentUser.role === 'admin'
+    ? [{ id: 'llmSettings' as const, label: t('admin.tabs.llmSettings') }]
+    : []),
 ]);
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const selectedAccountId = ref('');
@@ -94,7 +99,7 @@ function tabFromPath(pathname: string): TabId {
   const normalized = normalizeAdminPath(pathname);
   if (isAdminRootPath(normalized)) return DEFAULT_TAB;
   const tab = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
-  return tab === 'applicationUsers' && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
+  return (tab === 'applicationUsers' || tab === 'llmSettings') && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
 }
 
 function tabHref(tab: TabId): string {
@@ -181,7 +186,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
   } catch (error) {
-    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security') return;
+    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security' || activeTab.value === 'llmSettings') return;
     errorMsg.value = localizedError(error);
   }
 }
@@ -307,11 +312,11 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 onMounted(async () => {
   const mountedTab = tabFromPath(window.location.pathname);
   const normalizedPath = normalizeAdminPath(window.location.pathname);
-  const administratorTabDenied = normalizedPath === TAB_PATHS.applicationUsers && props.currentUser.role !== 'admin';
+  const administratorTabDenied = (normalizedPath === TAB_PATHS.applicationUsers || normalizedPath === TAB_PATHS.llmSettings) && props.currentUser.role !== 'admin';
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security') {
+  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security' && mountedTab !== 'llmSettings') {
     await loadAdminDataForActiveTab();
   }
 });
@@ -320,7 +325,7 @@ onUnmounted(() => {
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
-  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security') {
+  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security' || tab === 'llmSettings') {
     errorMsg.value = '';
     return;
   }
@@ -553,6 +558,8 @@ watch(activeTab, (tab) => {
         </div>
 
         <ApiTokenManager v-else-if="activeTab === 'apiTokens'" />
+
+        <LlmSettings v-else-if="activeTab === 'llmSettings' && currentUser.role === 'admin'" />
       </main>
     </div>
 
