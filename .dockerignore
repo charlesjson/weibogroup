@@ -1,6 +1,8 @@
 node_modules
 .git
 .claude
+.agents
+.codex
 .weibo-profile
 .weibo-profile-*
 data
@@ -8,7 +10,41 @@ profiles
 captures
 logs
 public
+test-results
 config/config.json
 config/config.yaml
 *.log
 open-weibo.js
+
+# Runtime service images execute src/app/*; tests, test fixtures, and ad-hoc
+# maintenance tools should not be copied by the broad `COPY src ./src` rules.
+**/*.test.ts
+src/db/testing.ts
+src/testing
+src/tools
+
+# Frontend e2e files are only for local/CI Playwright runs, not Vite builds.
+frontend/e2e
+
+# Local reports, planning docs, and generated verification artifacts.
+docs
+scratchpad
+tests
+scripts
+task*.md
+ARCHITECTURE_OPINION.md
+CRAWLER_ARCHITECTURE_REVIEW.md
+REFACTOR_PLAN.md
+design.md
+BUGS.md
+CHANGELOG.md
+CLAUDE.md
+HISTORY_CRAWLER.md
+LOGIN_FLOW.md
+architecture-review-*.html
+codex-review-findings.md
+verify-range-*.json
+config*.example.json
+playwright.config.ts
+drizzle.config.ts
+drizzle-pg/meta/*.tmp

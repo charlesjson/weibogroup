@@ -46,6 +46,11 @@ services:
       context: .
       dockerfile: docker/collector.Dockerfile
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # The in-code shutdown drain allows up to 25 s (SHUTDOWN_TIMEOUT_MS); Docker's
     # default 10 s grace would SIGKILL mid-drain and leave history-job leases to
     # expire instead of being released cleanly.
