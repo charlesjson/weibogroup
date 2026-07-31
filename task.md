@@ -88,6 +88,103 @@ existing API behavior.
 
 ---
 
+# Restore natural-language history search for built-in AI
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Goal
+
+Restore the useful behavior from `04a579f` where a question such as
+“总结一下昨天用户 tombkeeper 的发言” retrieves the previous local calendar
+day, without removing the fail-closed group/range protections added in
+`699b0f3`. The built-in Viewer assistant must translate supported natural
+date expressions into a server-approved range and then use its bounded
+`search_chat_messages` tool to retrieve evidence.
+
+## Background
+
+- `04a579f:src/viewer/services/ai-search-tool.ts` always advertised `from/to`,
+  so the model could translate “昨天” from the prompt's displayed range and
+  search `2026-07-31`.
+- `src/viewer/routes/ai.ts:66-84` in `699b0f3` only recognizes literal
+  `YYYY-MM-DD`; “昨天” therefore selects `selected-range` at `:256-258`.
+- `src/viewer/services/ai-search-tool.ts:94-101` omits `from/to` in that mode
+  and rejects model-supplied date fields, so correct model reasoning cannot
+  reach the previous day's messages.
+- `src/llm/conversation.ts:575` and the Viewer copy currently reinforce the
+  ISO-only restriction.
+- The built-in assistant already supports OpenAI-compatible function calling
+  and queries the same owner-scoped archive as MCP. It does not need to spawn
+  or loop through the external stdio MCP adapter to obtain this evidence.
+
+## Design decisions
+
+1. Resolve relative dates against the selected range's `to` calendar day, in
+   the configured application timezone. This matches the context shown to the
+   model and remains stable across queued-job retries and midnight crossings.
+2. Support unambiguous day expressions (`今天/今日`, `昨天/昨日`, `前天`) plus
+   explicit `YYYY-MM-DD`, `YYYY.M.D`, `YYYY/M/D`, and `YYYY年M月D日` forms.
+   Normalize all approved values to `YYYY-MM-DD`; ambiguous periods such as
+   “最近” or “上次” remain fail-closed.
+3. Keep `ai-search-tool.ts` as the enforcement boundary: model `from/to` must
+   be paired and, when the server resolved a date, remain inside that approved
+   range. Other question phrasing may still use model-resolved dates within the
+   same owned group, with bounded calls/page size/output; summaries never gain
+   this cross-range capability.
+4. Test through `/api/ui/ai/ask`, the user-visible seam. The exact reported
+   phrase must result in a `2026-07-31` tool call and tombkeeper evidence when
+   the selected day is `2026-08-01`.
+5. Keep the external MCP adapter architecture unchanged. The built-in
+   question tool exposes MCP-equivalent history-search capability directly in
+   Viewer; broader use of every MCP catalog operation remains a separate
+   product surface.
+
+## Implementation steps
+
+1. [x] Add a deterministic route regression reproducing the exact “昨天 +
+   tombkeeper” failure and observe it fail on the latest commit.
+2. [x] Add a small, timezone-safe natural-date resolver and wire its approved
+   range into AI job submission/execution and the search-tool prompt.
+3. [x] Cover month/year/leap-day boundaries and update Viewer guidance/docs.
+4. [x] Run focused tests, typecheck, full backend/frontend verification, then
+   perform Standards/Spec review and commit only this task's files.
+
+## Guardrails
+
+- Do not expose cross-range search to summary jobs or cross account/group
+  boundaries; question history search remains bounded to two calls and 50 rows
+  per page.
+- Never let a relative expression cross group/account ownership boundaries.
+- Use calendar-day arithmetic, not `epoch - 86400`, so DST dates remain valid.
+- Preserve the user's commits `0cac465` and `afb6f64` and do not rewrite their
+  configuration/example files.
+- Do not broaden ambiguous phrases silently; explain when a date cannot be
+  resolved.
+
+## Verification
+
+- [x] Exact `/api/ui/ai/ask` regression for “昨天tombkeeper发言总结”,
+  including a provider call that omits `from/to` and relies on the approved
+  server default.
+- [x] Natural-date unit boundaries and an ambiguous-period route escape test.
+- [x] `npm run typecheck`.
+- [x] `npm test` — 671 passed.
+- [x] `npm run build` and `npm run test:frontend` — 60 passed.
+- [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
+- [x] `git diff --check`.
+
+## Review result
+
+- Standards review found that omitting `from/to` after server approval still
+  defaulted to the selected day. Approved ranges are now the execution default,
+  and the exact route regression deliberately has the provider omit both fields.
+- Spec review found that ambiguous phrases such as “最近几天” could still let
+  the model invent a cross-range query. Unsupported/ambiguous expressions now
+  keep the tool on the selected range, reject date arguments, and instruct the
+  model to request a concrete date. Both reviewers report no remaining findings.
+
+---
+
 # Registered-user integrity and security hardening
 
 **Date:** 2026-07-31 · **Branch:** `dev`

@@ -60,12 +60,8 @@ const canUseAi: ComputedRef<boolean> = computed<boolean>(() => (
 const canSummarize: ComputedRef<boolean> = computed<boolean>(() => (
   canUseAi.value && (contextData.value?.messageCount ?? 0) > 0
 ));
-const questionNamesIsoDate: ComputedRef<boolean> = computed<boolean>(() => (
-  /(?:^|[^\d])\d{4}-\d{2}-\d{2}(?!\d)/u.test(questionText.value)
-));
 const canAsk: ComputedRef<boolean> = computed<boolean>(() => (
   canUseAi.value
-    && ((contextData.value?.messageCount ?? 0) > 0 || questionNamesIsoDate.value)
 ));
 const anyLoading: ComputedRef<boolean> = computed<boolean>(() => (
   contextLoading.value || summaryLoading.value || questionLoading.value

@@ -21,12 +21,14 @@ All notable changes to this project are documented here.
   Prompts require message-ID citations, speaker/time attribution, disagreements,
   explicit decisions and actionable commitments without forcing empty topics.
 - **Summary and question search have separate range policy.** Daily summaries
-  cannot leave the selected range. Questions may search another date in the same
-  owned group only when valid `YYYY-MM-DD` dates are explicit; the server rejects
-  one-sided and out-of-approved-range arguments. At most two tool executions are
-  permitted, oversized parallel batches fail before execution, and successful or
-  error tool results share one bounded output budget. Results remain valid JSON
-  with scope, filter, timezone, and local-time metadata.
+  cannot leave the selected range. Questions can interpret natural-language
+  dates such as `昨天` and retrieve same-group history; common relative/explicit
+  forms are normalized, server-bounded, and used by default even if the model
+  omits date fields. Other clear model-resolved dates must remain paired, while
+  ambiguous periods stay in the selected range. At most two tool executions are
+  permitted, oversized parallel batches fail before execution, and successful
+  or error tool results share one bounded output budget. Results remain valid
+  JSON with scope, filter, timezone, and local-time metadata.
 - **MCP clients receive operational evidence rules at initialization.** The
   instructions cover untrusted archive data, crawl gaps, cursor termination,
   partial pagination, semantic fallback, citation verification, batch use, and

@@ -25,13 +25,15 @@ function groupHistoryTool() {
 }
 
 describe('conversation search history policy', () => {
-  test('rejects group-history mode without a server-approved range', () => {
-    assert.throws(
-      () => createConversationSearchTool(scope, unusedContext, {
-        rangeMode: 'group-history',
-      } as unknown as ConversationSearchToolOptions),
-      /allowed history range is required/iu,
-    );
+  test('exposes paired dates for model-resolved question history without a pre-approved range', () => {
+    const tool = createConversationSearchTool(scope, unusedContext, {
+      rangeMode: 'group-history',
+    } as ConversationSearchToolOptions);
+    const properties = tool.definition.function.parameters.properties as Record<string, unknown>;
+
+    assert.ok(properties.from);
+    assert.ok(properties.to);
+    assert.match(tool.definition.function.description, /问题.*日期|question.*date/iu);
   });
 
   test('rejects a one-sided history range requested by the model', async () => {

@@ -19,9 +19,12 @@
   sampling/truncation 和 `nextCursor=null` 语义；工具描述也明确了保守 limit、
   `raw` 类型差异、relevance 排序及 message ID/window 与 pagination cursor 的区别。
 - 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入这 17 个 MCP tools。它现在将
-  日报检索锁在选定范围，只允许包含有效 `YYYY-MM-DD` 的提问扩展到服务端批准的
-  同群日期范围；单边/越界参数会被拒绝。它用合法 NDJSON、按完整转义 envelope
-  计量的派生摘要、固定日报头和 crawl-gap 警告约束证据链。
+  日报检索锁在选定范围；提问可按自然语言时间要求调用 Viewer 内部的
+  MCP-equivalent 同群历史搜索。`昨天/前天` 和常见显式日期会先归一化为批准范围，
+  且模型省略日期参数时仍默认使用该范围；模糊表达锁回选定范围，其他明确的
+  模型解析日期仍须成对且受 owner/group、调用数和页大小限制。它用合法
+  NDJSON、按完整转义 envelope 计量的派生摘要、固定日报头和 crawl-gap
+  警告约束证据链。
 
 ## 1. 接口边界
 

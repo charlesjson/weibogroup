@@ -102,6 +102,10 @@ describe('AI conversation routes', () => {
         const prompt: string = requestMessages.find((message) => message.role === 'user')?.content ?? '';
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
         const shouldSearch: boolean = !hasToolResult && (prompt.includes('中文日报') || prompt.includes('用户问题'));
+        const asksForYesterdayTombkeeper: boolean = prompt.includes('昨天用户tombkeeper');
+        const asksForAmbiguousRecentDays: boolean = prompt.includes('最近几天');
+        const asksForJulySecond: boolean = prompt.includes('2026-07-02 谁讨论')
+          || prompt.includes('请查找 2026-07-02');
         const responseBody: Record<string, unknown> = shouldSearch
           ? {
             choices: [{ message: {
@@ -111,7 +115,13 @@ describe('AI conversation routes', () => {
                 type: 'function',
                 function: {
                   name: 'search_chat_messages',
-                  arguments: '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}',
+                  arguments: asksForYesterdayTombkeeper
+                    ? '{"sender":"tombkeeper"}'
+                    : asksForAmbiguousRecentDays
+                      ? '{"from":"2026-07-31","to":"2026-07-31"}'
+                      : (prompt.includes('中文日报') || asksForJulySecond)
+                        ? '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}'
+                        : '{"sender":"测试发送人"}',
                 },
               }],
             } }],
@@ -148,6 +158,18 @@ describe('AI conversation routes', () => {
       accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-message-outside-range',
       messageTime: messageTime + 24 * 60 * 60, senderUid: 'sender-1', senderName: '测试发送人',
       content: '这条消息不属于所选日期', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-yesterday-tombkeeper',
+      messageTime: Date.parse('2026-07-31T12:00:00+08:00') / 1000,
+      senderUid: 'tombkeeper-uid', senderName: 'tombkeeper',
+      content: '昨天的目标发言', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-selected-august-1',
+      messageTime: Date.parse('2026-08-01T00:05:00+08:00') / 1000,
+      senderUid: 'other-uid', senderName: '其他用户',
+      content: '当前展示时段的无关消息', rawJson: {},
     });
     const profiles: LlmProviderProfiles = {
       openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -255,11 +277,11 @@ describe('AI conversation routes', () => {
     const questionTool = (questionInitialRequest.tools as Array<{
       function: { parameters: { properties: Record<string, unknown> } };
     }>)[0];
-    assert.equal(questionTool?.function.parameters.properties.from, undefined);
-    assert.equal(questionTool?.function.parameters.properties.to, undefined);
+    assert.ok(questionTool?.function.parameters.properties.from);
+    assert.ok(questionTool?.function.parameters.properties.to);
     assert.equal(questionContinuedMessages.at(-1)?.role, 'tool');
     assert.doesNotMatch(questionContinuedMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
-    assert.match(questionContinuedMessages.at(-1)?.content ?? '', /invalid|不允许|failed/iu);
+    assert.match(questionContinuedMessages.at(-1)?.content ?? '', /ai-message-1/u);
 
     const datedQuestionResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
@@ -318,5 +340,96 @@ describe('AI conversation routes', () => {
     assert.equal(providerRequestCount, 8);
     const emptyRangeToolMessages = providerRequests[7]?.messages as Array<{ role: string; content: string }>;
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
+  });
+
+  test('authorizes 昨天 and retrieves the previous local calendar day', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '总结一下昨天用户tombkeeper的发言',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+
+    const initialRequest = providerRequests[providerRequestOffset]!;
+    const tool = (initialRequest.tools as Array<{
+      function: { description: string; parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.ok(tool?.function.parameters.properties.from);
+    assert.ok(tool?.function.parameters.properties.to);
+    assert.match(tool?.function.description ?? '', /2026-07-31 至 2026-07-31/u);
+
+    const continuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    const toolResult = JSON.parse(continuedMessages.at(-1)?.content ?? '{}') as {
+      rangeMode?: string;
+      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
+      appliedFilters?: { sender?: string; from?: string; to?: string };
+      messages?: Array<{ messageId?: string }>;
+    };
+    assert.equal(toolResult.rangeMode, 'group-history');
+    assert.deepEqual(toolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-31T00:00:00+08:00') / 1000,
+      toEpochSeconds: Date.parse('2026-07-31T23:59:59+08:00') / 1000,
+    });
+    assert.deepEqual(toolResult.appliedFilters, {
+      sender: 'tombkeeper', query: null, from: '2026-07-31', to: '2026-07-31',
+      selectedRangeDefaulted: false,
+    });
+    assert.deepEqual(toolResult.messages?.map((message) => message.messageId), [
+      'ai-yesterday-tombkeeper',
+    ]);
+  });
+
+  test('keeps ambiguous relative periods locked to the selected range', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '总结最近几天的发言',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+
+    const initialRequest = providerRequests[providerRequestOffset]!;
+    const tool = (initialRequest.tools as Array<{
+      function: { parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.equal(tool?.function.parameters.properties.from, undefined);
+    assert.equal(tool?.function.parameters.properties.to, undefined);
+
+    const continuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    assert.match(continuedMessages.at(-1)?.content ?? '', /not allowed|不允许|failed/iu);
+    assert.doesNotMatch(continuedMessages.at(-1)?.content ?? '', /ai-yesterday-tombkeeper/u);
   });
 });

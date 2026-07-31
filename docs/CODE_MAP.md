@@ -335,7 +335,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
-| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行，以及日报固定范围与从问题中提取 `YYYY-MM-DD` 的历史问答批准范围。 |
+| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行，以及日报固定范围与自然语言历史问答工具策略。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
@@ -344,7 +344,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `auth.test.ts` | 首位 admin setup、后续注册开关、登录/me/logout/改密、Session 过期、限速、单层代理 IP 防伪和 Cookie 契约。 |
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
-| `ai.test.ts` | 日报固定日期范围、问题显式历史日期检索、工具 schema/结果和后台 job 轮询。 |
+| `ai.test.ts` | 日报固定日期范围、问题显式/相对历史日期检索、工具 schema/结果和后台 job 轮询。 |
 
 ### 9.4 Viewer 服务辅助
 
@@ -355,7 +355,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
-| `src/viewer/services/ai-search-tool.ts` | 内置 AI 的群内证据检索工具；以统一 policy 区分日报固定范围与服务端批准的问答历史范围，拒绝单边/越界日期，绑定 cursor/filter，并返回本地时间和实际筛选元数据。 |
+| `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
+| `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |

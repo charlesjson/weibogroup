@@ -248,17 +248,22 @@ becoming instructions, and lets an analysis finish after a browser refresh.
 
 The final step may execute at most two read-only `search_chat_messages` calls.
 A summary's tool is server-locked to the selected range and does not expose
-`from`/`to`; a question may search another date in the same owned group only
-when the question explicitly supplies valid `YYYY-MM-DD` dates. The server
-limits history searches to the earliest/latest explicit dates and rejects
-one-sided or out-of-range tool arguments. Tool results include the
+`from`/`to`; a question may search another date in the same owned group when
+its natural-language request asks for another time. The server deterministically
+resolves unambiguous expressions such as `昨天`/`前天` and common explicit date
+forms against the selected range end, then constrains the tool to that approved
+range; that approved range is also the default if the model omits `from`/`to`.
+Other clear model-resolved dates must still be paired, while ambiguous wording
+such as `最近几天` stays in the selected range until the user supplies a concrete
+date. Tool results include the
 effective scope, filters, timezone, localized message time, pagination status,
 and bounded content. Account ownership, group, range mode, page size, cursor
 scope, total tool calls (including parallel batches), output budget (including
 errors), and message-content limits are enforced by the server; the model cannot
-cross into another group. The standalone
-MCP adapter continues to expose the broader owner-scoped `searchMessages` tool
-for external AI clients.
+cross into another group. This built-in tool provides MCP-equivalent history
+search directly inside Viewer; it does not spawn the stdio adapter. The
+standalone MCP adapter continues to expose owner-scoped `searchMessages` for
+external AI clients.
 
 Set `EMBEDDING_API_KEY` for the provider secret; it is intentionally not shown
 in the YAML examples. The provider must expose an OpenAI-compatible

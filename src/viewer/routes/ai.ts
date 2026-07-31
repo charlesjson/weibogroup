@@ -16,10 +16,10 @@ import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import { parseDayRange } from '../services/common.js';
 import {
   createConversationSearchTool,
-  type ConversationSearchAllowedHistoryRange,
   type ConversationSearchScope,
   type ConversationSearchToolOptions,
 } from '../services/ai-search-tool.js';
+import { resolveQuestionHistoryRange } from '../services/ai-question-range.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
 import { registerContractRoute } from '../contracts/common.js';
@@ -61,24 +61,6 @@ type ConversationOperation = (
 
 interface ResolvedLlmConfig extends LlmConfig {
   configured: boolean;
-}
-
-function explicitQuestionHistoryRange(
-  question: string | undefined,
-  timezone: string,
-): ConversationSearchAllowedHistoryRange | undefined {
-  if (!question) return undefined;
-  const days: string[] = [];
-  const dayPattern: RegExp = /(?:^|[^\d])(\d{4}-\d{2}-\d{2})(?!\d)/gu;
-  for (const match of question.matchAll(dayPattern)) {
-    const day: string | undefined = match[1];
-    if (!day) continue;
-    const parsed = parseDayRange(day, day, timezone);
-    if (parsed.ok && parsed.fromTs !== undefined && parsed.toTs !== undefined) days.push(day);
-  }
-  if (days.length === 0) return undefined;
-  days.sort();
-  return { from: days[0]!, to: days.at(-1)! };
 }
 
 function errorResponse(code: string, error: string): { code: string; error: string } {
@@ -229,10 +211,10 @@ async function executeConversationAnalysis(
     ownerUserId,
   );
   if ('error' in loaded) return { ok: false, error: loaded.error };
-  const allowedHistoryRange: ConversationSearchAllowedHistoryRange | undefined = kind === 'ask'
-    ? explicitQuestionHistoryRange(requestBody.question, loaded.searchScope.timezone)
+  const questionRange = kind === 'ask'
+    ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, loaded.searchScope.timezone)
     : undefined;
-  if (loaded.input.totalMessageCount === 0 && allowedHistoryRange === undefined) {
+  if (loaded.input.totalMessageCount === 0 && kind === 'summary') {
     return { ok: false, error: { statusCode: 400, body: errorResponse('NO_MESSAGES', 'The selected time range contains no messages') } };
   }
   const rateLimitResult = await context.authRateLimiter?.consume(
@@ -253,9 +235,15 @@ async function executeConversationAnalysis(
     };
   }
   try {
-    const searchOptions: ConversationSearchToolOptions = allowedHistoryRange
-      ? { rangeMode: 'group-history', allowedHistoryRange }
-      : { rangeMode: 'selected-range' };
+    const searchOptions: ConversationSearchToolOptions = kind === 'summary'
+      || questionRange?.kind === 'unsupported'
+      ? { rangeMode: 'selected-range' }
+      : {
+        rangeMode: 'group-history',
+        ...(questionRange?.kind === 'approved'
+          ? { allowedHistoryRange: questionRange.range }
+          : {}),
+      };
     const tools: readonly ConversationAiTool[] = [
       createConversationSearchTool(loaded.searchScope, context, searchOptions),
     ];
@@ -428,11 +416,6 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     if (!llmConfig.configured) return reply.code(503).send(errorResponse('LLM_PROVIDER_NOT_CONFIGURED', 'The selected LLM provider has no API key configured'));
     const loaded = await loadConversation(request.body, context, ownerUserId);
     if ('error' in loaded) return reply.code(loaded.error.statusCode).send(loaded.error.body);
-    if (loaded.input.totalMessageCount === 0
-      && explicitQuestionHistoryRange(question, loaded.input.timezone) === undefined
-    ) {
-      return reply.code(400).send(errorResponse('NO_MESSAGES', 'The selected time range contains no messages'));
-    }
     const job: AiAnalysisJob = await context.db.aiAnalysisJobs.create({
       ownerUserId, accountId: request.body.accountId, groupId: request.body.groupId,
       fromDate: request.body.from, toDate: request.body.to, kind: 'ask', question,
