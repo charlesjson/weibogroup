@@ -8,6 +8,7 @@ import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAuthRoutes } from './auth.js';
 import { hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { MemoryAuthRateLimiter, type AuthRateLimiter } from '../../auth/rate-limiter.js';
+import { loadMarketDataConfig } from '../../market-data/config.js';
 
 function testConfig(registrationEnabled = false): AppConfig {
   return {
@@ -58,6 +59,7 @@ function testConfig(registrationEnabled = false): AppConfig {
       maxResponseBytes: 2 * 1024 * 1024,
       maxQueuedJobsPerUser: 8,
     },
+    marketData: loadMarketDataConfig({}, {}),
     governorMode: 'enforce',
     weiboRateLimit: { burst: 3, intervalMs: 2000 },
     catchupIntervalMsRange: [3000, 8000],

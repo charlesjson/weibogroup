@@ -20,6 +20,7 @@ import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { stageAccountProfileDirectory } from '../../services/account-profile.js';
+import { loadMarketDataConfig } from '../../market-data/config.js';
 
 // Minimal config for a headless API test (no browser / redis).
 const config = {
@@ -59,6 +60,7 @@ const config = {
     maxResponseBytes: 2 * 1024 * 1024,
     maxQueuedJobsPerUser: 8,
   },
+  marketData: loadMarketDataConfig({}, {}),
 } as unknown as AppConfig;
 
 function jsonObject(response: { json(): unknown }): Record<string, unknown> {
@@ -117,6 +119,16 @@ describe('viewer API + OpenAPI', () => {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
       semanticSearch: new SemanticSearchService(db, config.semanticSearch),
+      marketData: {
+        quote: async () => ({
+          source: 'twelvedata', assetType: 'stock', symbol: 'AAPL', instrumentType: 'stock',
+          name: 'Apple Inc.', venue: 'NASDAQ', currency: 'USD', price: 200.5, change: 1,
+          changePercent: 0.5, bid: null, ask: null, volume: 100,
+          asOf: '2026-08-01T12:00:00.000Z', receivedAt: '2026-08-01T12:00:05.000Z',
+          freshness: 'latest-available', isDelayed: true, marketStatus: 'open',
+          note: 'Provider data may be delayed; not investment advice.',
+        }),
+      },
       publicDir: '/tmp', websocketClients: new Set(),
     };
     await registerApiRoutes(app, context, () => {});
@@ -192,11 +204,88 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!paths.includes('/api/v1/messages/search'), 'v1 message search alias removed');
     assert.ok(!paths.includes('/api/v1/users/{senderUid}/messages'), 'v1 sender-message alias removed');
     assert.ok(!paths.includes('/api/v1/analytics/timeseries'), 'v1 analytics timeseries alias removed');
+    assert.ok(paths.includes('/api/v1/market/quote'), 'market quote is documented for MCP clients');
+  });
+
+  test('market quote is a read-only API operation available to MCP clients', async () => {
+    const response = await app.inject({
+      method: 'GET', url: '/api/v1/market/quote?assetType=stock&symbol=AAPL',
+      headers: { authorization: `Bearer ${defaultApiToken}` },
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().symbol, 'AAPL');
+    assert.equal(response.json().price, 200.5);
+    assert.equal(response.json().isDelayed, true);
+    const browserResponse = await app.inject({
+      method: 'GET', url: '/api/ui/market/quote?assetType=stock&symbol=AAPL',
+    });
+    assert.equal(browserResponse.statusCode, 200, browserResponse.body);
+    assert.equal(browserResponse.json().source, 'twelvedata');
+  });
+
+  test('admin market settings persist provider keys but only return masked hints', async () => {
+    const updated = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: {
+        enabled: true,
+        routes: { stock: 'twelvedata', gold: 'twelvedata', future: 'massive', crypto: 'binance' },
+        providers: {
+          twelvedata: { enabled: true, baseUrl: 'https://api.twelvedata.com', apiKey: 'td-secret-key' },
+          massive: { enabled: true, baseUrl: 'https://api.massive.com', apiKey: 'massive-secret-key' },
+          binance: { enabled: true, baseUrl: 'https://api.binance.com' },
+        },
+      },
+    });
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal(updated.json().enabled, true);
+    assert.equal(updated.json().providers.twelvedata.apiKeyConfigured, true);
+    assert.match(updated.json().providers.twelvedata.apiKeyHint, /^td-s…-key$/u);
+    assert.doesNotMatch(updated.body, /td-secret-key|massive-secret-key/u);
+
+    const preserved = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: { providers: { twelvedata: { baseUrl: 'https://api.twelvedata.com' } } },
+    });
+    assert.equal(preserved.statusCode, 200, preserved.body);
+    assert.equal(preserved.json().providers.twelvedata.apiKeyConfigured, true);
+    assert.match(preserved.json().providers.twelvedata.apiKeyHint, /^td-s…-key$/u);
+    assert.doesNotMatch(preserved.body, /td-secret-key/u);
+
+    const invalid = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: { providers: { massive: { baseUrl: 'https://user:password@example.test' } } },
+    });
+    assert.equal(invalid.statusCode, 400, invalid.body);
+    assert.equal(invalid.json().code, 'INVALID_MARKET_DATA_SETTINGS');
+
+    const invalidRoute = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: { routes: { future: 'twelvedata' } },
+    });
+    assert.equal(invalidRoute.statusCode, 400, invalidRoute.body);
+    const afterInvalid = await app.inject({ method: 'GET', url: '/api/admin/market-data-settings' });
+    assert.equal(afterInvalid.statusCode, 200, afterInvalid.body);
+    assert.equal(afterInvalid.json().routes.future, 'massive');
+    assert.match(afterInvalid.json().providers.twelvedata.apiKeyHint, /^td-s…-key$/u);
+
+    const cleared = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: { providers: { twelvedata: { apiKey: null } } },
+    });
+    assert.equal(cleared.statusCode, 200, cleared.body);
+    assert.equal(cleared.json().providers.twelvedata.apiKeyConfigured, false);
+    const afterClearUpdate = await app.inject({
+      method: 'PATCH', url: '/api/admin/market-data-settings',
+      payload: { providers: { twelvedata: { enabled: false } } },
+    });
+    assert.equal(afterClearUpdate.statusCode, 200, afterClearUpdate.body);
+    const afterClear = await app.inject({ method: 'GET', url: '/api/admin/market-data-settings' });
+    assert.equal(afterClear.json().providers.twelvedata.apiKeyConfigured, false);
   });
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 17);
+    assert.equal(catalog.tools.length, 18);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
@@ -331,7 +420,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 17, 'AI OpenAPI tool count stays stable');
+    assert.equal(operations.length, 18, 'AI OpenAPI tool count stays stable');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');

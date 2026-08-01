@@ -23,6 +23,7 @@ import {
   type ConversationSearchToolOptions,
 } from '../services/ai-search-tool.js';
 import { resolveQuestionHistoryRange } from '../services/ai-question-range.js';
+import { createMarketQuoteTool } from '../services/market-data-tool.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
@@ -151,9 +152,10 @@ async function executeConversationAnalysis(
           ? { allowedHistoryRange: questionRange.range }
           : {}),
       };
-    const tools: readonly ConversationAiTool[] = [
+    const tools: ConversationAiTool[] = [
       createConversationSearchTool(loaded.searchScope, context, searchOptions),
     ];
+    if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
     const service: ConversationAiService = createConversationAiService(llmConfig, tools);
     const result: ConversationAiResult = await operation(service, loaded.input, reportProgress);
     return { ok: true, response: { ...result, sampledMessageCount: loaded.sampledMessageCount } };

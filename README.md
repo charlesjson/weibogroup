@@ -203,6 +203,27 @@ llm:
   requestTimeoutMs: 60000
   maxResponseBytes: 2097152
   maxQueuedJobsPerUser: 8
+
+# Optional read-only market quotes for group AI. Provider keys can be entered
+# at runtime in Admin → 市场数据; environment variables are useful for the
+# initial bootstrap and are never returned by the settings API.
+marketData:
+  enabled: false
+  routes:
+    stock: twelvedata
+    gold: twelvedata       # XAU/USD spot; not LBMA or a futures contract
+    future: massive        # contract symbols such as GCZ6 or ESZ6
+    crypto: binance
+  providers:
+    twelvedata:
+      enabled: false
+      baseUrl: https://api.twelvedata.com
+    massive:
+      enabled: false
+      baseUrl: https://api.massive.com
+    binance:
+      enabled: false
+      baseUrl: https://api.binance.com
 ```
 
 Accounts and tracked groups are runtime data stored in Postgres. Add accounts
@@ -240,6 +261,13 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.requestTimeoutMs` | `60000` | Deadline for provider headers and streamed response reads. |
 | `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one OpenAI-compatible provider response. |
 | `llm.maxQueuedJobsPerUser` | `8` | Maximum queued or running analysis jobs retained for one signed-in user; identical active requests are reused. |
+| `marketData.enabled` | `false` | Enables the read-only `market_quote` tool and `/api/v1/market/quote`; the admin setting is persisted in Postgres. `MARKET_DATA_ENABLED` overrides it. |
+| `marketData.routes` | stock/gold → `twelvedata`, future → `massive`, crypto → `binance` | Route each asset class to a compatible provider. Gold is spot `XAU/USD`; futures require an expiring contract symbol. |
+| `marketData.providers.*.baseUrl` | provider default | HTTP(S) provider endpoint. `TWELVE_DATA_BASE_URL`, `MASSIVE_BASE_URL`, and `BINANCE_BASE_URL` override the corresponding values. |
+| `marketData.providers.*.apiKey` | — | Provider credential. Prefer Admin → 市场数据 or `TWELVE_DATA_API_KEY`/`MASSIVE_API_KEY`/`BINANCE_API_KEY`; the settings API only returns a masked hint. |
+| `marketData.requestTimeoutMs` | `5000` | Provider request timeout, bounded to 500–30000 ms. `MARKET_DATA_REQUEST_TIMEOUT_MS` overrides it. |
+| `marketData.maxResponseBytes` | `262144` | Maximum provider response body, bounded to 16 KiB–4 MiB. `MARKET_DATA_MAX_RESPONSE_BYTES` overrides it. |
+| `marketData.cacheTtlMs` | `10000` | In-process quote cache duration, bounded to 0–60000 ms. `MARKET_DATA_CACHE_TTL_MS` overrides it. |
 
 Viewer summaries and questions are durable background analysis jobs: the
 browser receives a job ID immediately and polls its persisted progress and

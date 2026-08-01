@@ -16,6 +16,7 @@ import { createOpenApiOptions } from '../viewer/openapi.js';
 import { connectionLogTarget, databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
+import { MarketDataService } from '../market-data/service.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -34,6 +35,9 @@ export async function startViewer(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
   semanticSearch.start();
+  const marketData = new MarketDataService({
+    getConfig: async () => (await db.marketDataSettings.ensure(config.marketData)).config,
+  });
   const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
 
   rootLogger.info({
@@ -60,6 +64,7 @@ export async function startViewer(): Promise<void> {
     db,
     assetCache,
     semanticSearch,
+    marketData,
     authRateLimiter,
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),

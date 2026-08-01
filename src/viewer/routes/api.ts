@@ -17,6 +17,7 @@ import { registerSemanticSearchRoutes } from './semantic-search.js';
 import { registerApplicationUserRoutes } from './application-users.js';
 import { registerAiRoutes } from './ai.js';
 import { registerLlmSettingsRoutes } from './llm-settings.js';
+import { registerMarketDataRoutes } from './market-data.js';
 import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
 
@@ -54,6 +55,7 @@ export async function registerApiRoutes(
   registerApplicationUserRoutes(app, context);
   registerAiRoutes(app, context);
   registerLlmSettingsRoutes(app, context);
+  registerMarketDataRoutes(app, context);
   registerApiTokenRoutes(app, context);
   registerSemanticSearchRoutes(app, context);
   registerCrawlerStatusRoutes(app, context);

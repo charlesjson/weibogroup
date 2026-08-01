@@ -44,6 +44,7 @@ export function defineRouteContract<const T extends RouteContract>(contract: T):
 export interface ContractRouteOptions {
   readonly attachValidation?: boolean;
   readonly config?: FastifyContextConfig;
+  readonly hide?: boolean;
 }
 
 /** Register a route using the method, path and schema owned by its contract. */
@@ -58,11 +59,12 @@ export function registerContractRoute<RouteGeneric extends RouteGenericInterface
     RouteGeneric
   >,
 ): void {
+  const { hide, ...routeOptions } = options;
   app.route<RouteGeneric>({
-    ...options,
+    ...routeOptions,
     method: contract.method,
     url: contract.path,
-    schema: contract.schema,
+    schema: hide ? { ...contract.schema, hide: true } : contract.schema,
     handler,
   });
 }

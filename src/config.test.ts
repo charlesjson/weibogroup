@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { loadConfig, type AppConfig } from './config.js';
+import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
@@ -128,6 +129,49 @@ describe('loadConfig', () => {
       if (previousVolcengineApiKey == null) delete process.env.VOLCENGINE_API_KEY;
       else process.env.VOLCENGINE_API_KEY = previousVolcengineApiKey;
     }
+  });
+
+  test('loads market data routes and provider API keys without enabling them by default', () => {
+    const previousEnabled = process.env.MARKET_DATA_ENABLED;
+    const previousTwelveDataKey = process.env.TWELVE_DATA_API_KEY;
+    const previousTwelveDataUrl = process.env.TWELVE_DATA_BASE_URL;
+    try {
+      delete process.env.MARKET_DATA_ENABLED;
+      delete process.env.TWELVE_DATA_API_KEY;
+      delete process.env.TWELVE_DATA_BASE_URL;
+      const defaults = loadConfig(writeConfig({}));
+      assert.equal(defaults.marketData.enabled, false);
+      assert.equal(defaults.marketData.routes.future, 'massive');
+      assert.equal(defaults.marketData.routes.crypto, 'binance');
+
+      process.env.MARKET_DATA_ENABLED = 'true';
+      process.env.TWELVE_DATA_API_KEY = 'td-env-key';
+      process.env.TWELVE_DATA_BASE_URL = 'https://market.example.test';
+      const configured = loadConfig(writeConfig({ marketData: { routes: { stock: 'twelvedata' } } }));
+      assert.equal(configured.marketData.enabled, true);
+      assert.equal(configured.marketData.providers.twelvedata.enabled, true);
+      assert.equal(configured.marketData.providers.twelvedata.apiKey, 'td-env-key');
+      assert.equal(configured.marketData.providers.twelvedata.baseUrl, 'https://market.example.test');
+      assert.throws(
+        () => loadConfig(writeConfig({ marketData: { routes: { future: 'twelvedata' } } })),
+        /marketData\.routes\.future/u,
+      );
+    } finally {
+      if (previousEnabled == null) delete process.env.MARKET_DATA_ENABLED;
+      else process.env.MARKET_DATA_ENABLED = previousEnabled;
+      if (previousTwelveDataKey == null) delete process.env.TWELVE_DATA_API_KEY;
+      else process.env.TWELVE_DATA_API_KEY = previousTwelveDataKey;
+      if (previousTwelveDataUrl == null) delete process.env.TWELVE_DATA_BASE_URL;
+      else process.env.TWELVE_DATA_BASE_URL = previousTwelveDataUrl;
+    }
+  });
+
+  test('keeps an explicit stored API key clear even when bootstrap env has a key', () => {
+    const fallback = loadMarketDataConfig({}, { TWELVE_DATA_API_KEY: 'bootstrap-key' });
+    const stored = normalizeStoredMarketDataConfig({
+      providers: { twelvedata: { apiKey: null } },
+    }, fallback);
+    assert.equal(stored.providers.twelvedata.apiKey, null);
   });
 
   test('rejects invalid semantic-search limits and URLs', () => {

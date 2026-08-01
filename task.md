@@ -3412,3 +3412,66 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm run test:frontend` — 60 passed.
 - [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
 - [x] `git diff --check` after final review repairs.
+# Add: market quote tools and provider-backed market data
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Goal
+
+让群聊 AI 在讨论股票、黄金、期货或加密货币时，能够调用只读的
+`market_quote` 工具获取有来源、时间戳和 freshness 的行情，再基于证据解释；
+同时提供管理员可操作的 Provider/API Key 配置和 MCP/OpenAPI 工具注册。
+
+## Background
+
+- `src/viewer/routes/ai.ts:155-159` 已有群聊内部函数工具链，本轮需要把行情能力接入同一
+  bounded tool-round，而不是让模型直接访问任意 URL。
+- `src/viewer/contracts/v1/routes.ts:784-787` 是 AI 可见 OpenAPI/MCP 工具的注册入口；
+  新工具必须拥有严格 query/response schema、唯一 operationId 和只读 `api:read`
+  边界。
+- Provider API Key 属于服务端秘密；后台只显示脱敏提示，留空保存时复用已保存
+  密钥，并支持显式清除。
+- `docs/research/market-data-tools.md:1-20` 记录开源 MCP、Provider 覆盖范围和
+  数据许可边界，用于解释为何实现采用只读的三家 Provider 路由。
+
+## Implementation steps
+
+1. [x] 增加统一的股票、XAU/USD 现货、期货合约和加密货币 quote 类型，以及
+   Twelve Data、Massive、Binance Provider 适配器；限制超时、响应字节、缓存和
+   并发重复请求。
+2. [x] 增加 `market_data_settings` 单例表、迁移和 repository；支持配置文件/环境
+   变量 bootstrap 与后台 PATCH 持久化，并确保非法 PATCH 事务回滚。
+3. [x] 增加 `market_quote` 内置 AI tool、`GET /api/v1/market/quote` 和 OpenAPI
+   operation `marketQuote`，让现有 MCP 自动发现该只读工具。
+4. [x] 增加管理员市场数据设置页、Provider 路由兼容性筛选、API Key 复用/清除、
+   中英文文案和 Playwright mock。
+5. [x] 按官方 Provider 文档修正 Massive Bearer 认证、期货快照字段和保守的
+   freshness 语义；黄金路由固定为 XAU/USD 现货，期货使用带月份的合约符号。
+6. [x] 增加 Provider、tool、AI 群聊证据链、REST/OpenAPI/MCP、配置、后台交互和
+   密钥脱敏回归测试。
+7. [x] 最终运行 `npm run db:check`、`npm run build`、`npm test`、前端 E2E、
+   `git diff --check`，完成 Standards/Spec review 后提交。
+
+## Design decisions / guardrails
+
+- AI 只能读取单个报价；不暴露下单、账户或交易能力，也不把第三方 MCP 的任意
+  工具集合直接接入本项目。
+- `gold` 表示 Twelve Data 的 XAU/USD 现货/OTC 报价；`future` 表示 Massive
+  期货合约，结果明确携带 `instrumentType`、`source`、`asOf`、`receivedAt` 和
+  `freshness`，不把现货、LBMA 基准和期货混称。
+- 兼容路由为 stock→Twelve Data/Massive、gold→Twelve Data、future→Massive、
+  crypto→Twelve Data/Massive/Binance；Provider 认证和数据许可由部署方负责。
+- API Key 存在数据库配置中但不进入响应、审计详情、Provider URL 或模型证据；
+  管理页只显示 masked hint，空白保存复用已有 key，明确点击清除才删除。
+- 出站响应使用共用 bounded fetch；Provider 错误不把上游原文转发给浏览器或 AI。
+
+## Verification
+
+- [x] `npm run db:check` — 43 migrations, latest `0042_brave_nightmare`
+- [x] `npm run typecheck`
+- [x] focused market/config/API/contract/tool tests
+- [x] `npm run build`
+- [x] `npm test` — 712 passed / 0 failed
+- [x] `npm run test:frontend` — 63 passed
+- [x] `git diff --check`
+- [x] independent Standards/Spec review

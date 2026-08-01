@@ -3,7 +3,7 @@
 > 审查日期：2026-07-31；2026-08-01 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 17 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。剩余问题主要是分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 18 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 2026-08-01 follow-up
 
@@ -18,7 +18,9 @@
 - 高风险 response 字段补齐 Unix 秒、crawl gap、semantic fallback、word-cloud
   sampling/truncation 和 `nextCursor=null` 语义；工具描述也明确了保守 limit、
   `raw` 类型差异、relevance 排序及 message ID/window 与 pagination cursor 的区别。
-- 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入这 17 个 MCP tools。它现在将
+- 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入这 18 个 MCP tools；市场报价
+  也有同样的 session-protected `/api/ui/market/quote` 适配器，而群聊 AI 直接在
+  服务端注册 `market_quote`。它现在将
   日报检索锁在选定范围；提问可按自然语言时间要求调用 Viewer 内部的
   MCP-equivalent 同群历史搜索。`昨天/前天` 和常见显式日期会先归一化为批准范围，
   且模型省略日期参数时仍默认使用该范围；模糊表达锁回选定范围，其他明确的
@@ -32,7 +34,7 @@
 
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
-| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 17 个未 `hide` 的只读操作进入 |
+| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 18 个未 `hide` 的只读操作进入 |
 | 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout/change-password 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
 | 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
@@ -59,7 +61,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 `X-Forwarded-For` 不能改写限速所见 IP；WebSocket 还要求 Origin 与代理后的
 请求 origin 一致。
 
-## 2. AI 可见的 17 个操作
+## 2. AI 可见的 18 个操作
 
 | operationId | HTTP | 用途 | 分页/上限 |
 |---|---|---|---|
@@ -80,6 +82,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | 按用户消息量排名 | offset + `nextOffset`，最大 500 |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | 字面量、大小写敏感关键词时序 | daily/weekly/monthly |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | 有界词频样本 | 最多 200 词、20,000 条消息样本 |
+| `marketQuote` | `GET /api/v1/market/quote` | 单个股票、XAU/USD 现货、期货合约或加密货币报价 | 单一 symbol；只读 `api:read` |
 
 推荐模型调用顺序仍然合理：
 
@@ -99,11 +102,13 @@ listAccounts
 - 每个 AI operation 有稳定且唯一的 `operationId`，直接作为 MCP tool name。
 - 所有可见操作有 summary、description、tag、参数说明和非真实示例。
 - query/path/body 均使用严格 JSON Schema，`additionalProperties: false`；未知字段不会被静默忽略并扩大查询。
-- `src/viewer/contracts/contracts.test.ts` 固定检查 17 个 operation、method/path
+- `src/viewer/contracts/contracts.test.ts` 固定检查 18 个 operation、method/path
   和 operationId 唯一、成功 Schema/示例完整，并禁止 route adapter 重新内联
   URL 或 Schema。
 - MCP 在本地再次用相同 schema 验证参数（`src/mcp/openapi-tools.ts:336-408`），不是把任意模型输入直接拼到 URL。
 - 路径 placeholder、`$ref`、参数覆盖、扁平字段碰撞和危险 dot segment 都在 catalog 构建或执行前拒绝。
+- `marketQuote` 只接受一个有界 symbol；gold 只归一到 XAU/USD 现货，future 要求带月份和到期年份的合约符号；Provider/API Key 管理由隐藏 admin API 负责，响应仅返回脱敏 hint。
+- Twelve Data 使用 `Authorization: apikey`，Massive 使用 `Authorization: Bearer`，Binance 只读 ticker 不要求 key；上游错误不会把原文或 key 回显给浏览器/模型。
 
 ### 3.2 分页和作用域基本正确
 
@@ -181,7 +186,7 @@ AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 ow
 - deep backfill、cancel、pause、resume、retry 迁到 `/api/admin/history/jobs/*`。
 - 旧 `/api/history/*` 路径全部移除并由契约测试确认返回 404。
 - 媒体代理从 `/api/assets/proxy` 迁到 `/api/ui/assets/proxy`，旧路径返回 404。
-- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 只注册 17 个只读操作。
+- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 只注册 18 个只读操作。
 
 ## 6. 中优先级改进建议
 
@@ -239,7 +244,7 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 - two-user tenant isolation：覆盖 AI Token、账户/消息/用户、history/onboarding、通知资源、rule source account、matcher 和 WebSocket；
 - MCP HTTP/catalog/server/stdio：通过。
 
-覆盖内容包括 17 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
+覆盖内容包括 18 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
 resource-specific cursor、搜索、semantic fallback、batch、日期/时区、word cloud、
 OpenAPI `$ref`、URL 安全、response deadline/size、initialize instructions 和真实
 stdio MCP 调用。
@@ -257,7 +262,7 @@ stdio MCP 调用。
 
 2026-07-31 经 Nginx HTTPS 入口对当前 Compose 服务执行只读检查：
 
-- `/api/docs/json`：HTTP 200，恰好 17 个 operation；
+- `/api/docs/json`：HTTP 200，恰好 18 个 operation；
 - `/api/v1/accounts` 无 Token：HTTP 401 `API_TOKEN_REQUIRED`；
 - `/health/ready`：HTTP 200 `{"ok":true}`；
 - Viewer `/` 与管理后台 `/admin.html`：HTTP 200。

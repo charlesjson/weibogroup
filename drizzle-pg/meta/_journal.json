@@ -295,6 +295,13 @@
       "when": 1790302200007,
       "tag": "0041_nostalgic_red_shift",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1790302200008,
+      "tag": "0042_brave_nightmare",
+      "breakpoints": true
     }
   ]
 }

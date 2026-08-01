@@ -13,6 +13,7 @@ import { createOpenApiOptions } from './openapi.js';
 import { registerApiRoutes } from './routes/api.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
 import { BOOTSTRAP_OWNER_ID } from '../db/repo/auth.js';
+import { loadMarketDataConfig } from '../market-data/config.js';
 
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p', profilesRootDir: '/tmp',
@@ -34,6 +35,7 @@ const config = {
     requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
     requestTimeoutMs: 60_000, maxResponseBytes: 2 * 1024 * 1024, maxQueuedJobsPerUser: 8,
   },
+  marketData: loadMarketDataConfig({}, {}),
   governorMode: 'enforce', weiboRateLimit: { burst: 3, intervalMs: 2000 },
   catchupIntervalMsRange: [3000, 8000],
 } as AppConfig;

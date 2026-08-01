@@ -256,6 +256,19 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     lastIndexedCount: 64,
     lastError: null,
   };
+  const marketDataSettings = {
+    enabled: false,
+    requestTimeoutMs: 5000,
+    maxResponseBytes: 262144,
+    cacheTtlMs: 10000,
+    routes: { stock: 'twelvedata', gold: 'twelvedata', future: 'massive', crypto: 'binance' },
+    providers: {
+      twelvedata: { enabled: false, baseUrl: 'https://api.twelvedata.com', apiKeyConfigured: false, apiKeyHint: null as string | null },
+      massive: { enabled: false, baseUrl: 'https://api.massive.com', apiKeyConfigured: false, apiKeyHint: null as string | null },
+      binance: { enabled: false, baseUrl: 'https://api.binance.com', apiKeyConfigured: false, apiKeyHint: null as string | null },
+    },
+    updatedAt: 1_700_000_000,
+  };
   await page.addInitScript(() => {
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
@@ -391,6 +404,33 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       semanticStatus.lastIndexedCount = 0;
       semanticStatus.lastError = null;
       return route.fulfill({ json: { reset: 1000, status: semanticStatus } });
+    }
+    if (path === '/api/admin/market-data-settings' && request.method() === 'GET') {
+      return route.fulfill({ json: marketDataSettings });
+    }
+    if (path === '/api/admin/market-data-settings' && request.method() === 'PATCH') {
+      const payload = requestJson(request);
+      if (typeof payload.enabled === 'boolean') marketDataSettings.enabled = payload.enabled;
+      if (payload.routes && typeof payload.routes === 'object') {
+        Object.assign(marketDataSettings.routes, payload.routes);
+      }
+      if (payload.providers && typeof payload.providers === 'object') {
+        for (const provider of ['twelvedata', 'massive', 'binance'] as const) {
+          const patch = (payload.providers as Record<string, Record<string, unknown>>)[provider];
+          if (!patch) continue;
+          const current = marketDataSettings.providers[provider];
+          if (typeof patch.enabled === 'boolean') current.enabled = patch.enabled;
+          if (typeof patch.baseUrl === 'string') current.baseUrl = patch.baseUrl;
+          if (patch.apiKey === null) {
+            current.apiKeyConfigured = false;
+            current.apiKeyHint = null;
+          } else if (typeof patch.apiKey === 'string' && patch.apiKey) {
+            current.apiKeyConfigured = true;
+            current.apiKeyHint = `${patch.apiKey.slice(0, 4)}…${patch.apiKey.slice(-4)}`;
+          }
+        }
+      }
+      return route.fulfill({ json: marketDataSettings });
     }
     const auditTokenMatch = /^\/api\/admin\/api-tokens\/(\d+)\/audit$/.exec(path);
     if (auditTokenMatch && request.method() === 'GET') {

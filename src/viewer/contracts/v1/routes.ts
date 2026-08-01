@@ -24,6 +24,7 @@ import {
   userProfileSchema,
   wordEntrySchema,
 } from './resources.js';
+import { marketQuoteContract } from '../market-data.js';
 
 export type Period = 'daily' | 'weekly' | 'monthly';
 export type QueryRouteBoundary = 'external' | 'browser';
@@ -783,6 +784,7 @@ export const aiV1Contracts = [
   listUserMessageStatsContract,
   getKeywordStatsContract,
   getWordCloudContract,
+  marketQuoteContract,
 ] as const;
 
 export const v1Contracts = [...aiV1Contracts, sendGroupMessageContract] as const;

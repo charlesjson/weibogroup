@@ -6,6 +6,7 @@ import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
 import type { LlmProvider } from '../config.js';
 import type { SupportedLocale } from '../i18n/locale.js';
+import type { MarketDataConfig } from '../market-data/types.js';
 
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
@@ -82,6 +83,20 @@ export const llmSettings = pgTable(
     foreignKey({
       columns: [t.activeProfileId], foreignColumns: [llmSavedProfiles.id], name: 'llm_settings_active_profile_fk',
     }).onDelete('set null'),
+  ],
+);
+
+export const marketDataSettings = pgTable(
+  'market_data_settings',
+  {
+    id: integer('id').primaryKey(),
+    enabled: integer('enabled').notNull().default(0),
+    configJson: jsonb('config_json').$type<MarketDataConfig>().notNull().default({} as MarketDataConfig),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    check('market_data_settings_singleton_check', sql`${t.id} = 1`),
+    check('market_data_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
   ],
 );
 

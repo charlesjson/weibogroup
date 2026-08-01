@@ -110,6 +110,7 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
         { name: 'crawler', description: 'Collection completeness and crawl health' },
         { name: 'keywords', description: 'Literal keyword hit statistics' },
         { name: 'analytics', description: 'Bounded analytical queries with truncation metadata' },
+        { name: 'market', description: 'Read-only stock, gold, futures and cryptocurrency quotes' },
       ],
       components: {
         securitySchemes: {

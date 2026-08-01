@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 import { requireQueryMessagesCount } from './weibo/urls.js';
+import { loadMarketDataConfig } from './market-data/config.js';
+import type { MarketDataConfig } from './market-data/types.js';
 
 export interface AppConfig {
   chatUrl: string;
@@ -27,6 +29,7 @@ export interface AppConfig {
   registrationEnabled: boolean;
   semanticSearch: SemanticSearchConfig;
   llm: LlmConfig;
+  marketData: MarketDataConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
     burst: number;
@@ -159,6 +162,7 @@ export function loadConfig(path?: string): AppConfig {
     targetGroups?: unknown;
     semanticSearch?: Partial<SemanticSearchConfig>;
     llm?: Partial<LlmConfig>;
+    marketData?: unknown;
   };
 
   if (raw.accounts != null || raw.targetGroups != null) {
@@ -239,6 +243,7 @@ export function loadConfig(path?: string): AppConfig {
     maxResponseBytes: Number(process.env.LLM_MAX_RESPONSE_BYTES ?? rawLlm.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES),
     maxQueuedJobsPerUser: Number(process.env.LLM_MAX_QUEUED_JOBS_PER_USER ?? rawLlm.maxQueuedJobsPerUser ?? DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER),
   };
+  const marketData: MarketDataConfig = loadMarketDataConfig(raw.marketData);
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -263,6 +268,7 @@ export function loadConfig(path?: string): AppConfig {
     registrationEnabled,
     semanticSearch,
     llm,
+    marketData,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {
       burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),
