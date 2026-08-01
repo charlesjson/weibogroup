@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
+import {
+  cancelOnboardingSession,
+  createOnboardingSession,
+  getOnboardingSession,
+  resendOnboardingCode,
+  submitOnboardingCode,
+  submitOnboardingVerificationAction,
+} from '../api/admin';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ (e: 'close'): void; (e: 'added', accountId: string): void }>();
@@ -79,7 +87,7 @@ async function startPolling(id: number): Promise<void> {
   stopPolling();
   pollTimer = setInterval(async () => {
     try {
-      const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${id}`);
+      const data = await getOnboardingSession<{ session: Session }>(id);
       session.value = data.session;
       if (data.session.status === 'success' && data.session.accountId) {
         stopPolling();
@@ -97,10 +105,7 @@ async function startPolling(id: number): Promise<void> {
 async function beginQr(): Promise<void> {
   busy.value = true; errorMsg.value = '';
   try {
-    const data = await fetchJson<{ session: Session }>('/api/admin/onboarding', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'qr', label: label.value.trim() }),
-    });
+    const data = await createOnboardingSession<{ session: Session }>({ mode: 'qr', label: label.value.trim() });
     session.value = data.session;
     step.value = 'progress';
     await startPolling(data.session.id);
@@ -115,9 +120,8 @@ async function beginSms(): Promise<void> {
   if (!/^\d{6,20}$/.test(phone.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidPhone'); return; }
   busy.value = true; errorMsg.value = '';
   try {
-    const data = await fetchJson<{ session: Session }>('/api/admin/onboarding', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ mode: 'sms', phone: phone.value.trim(), label: label.value.trim() }),
+    const data = await createOnboardingSession<{ session: Session }>({
+      mode: 'sms', phone: phone.value.trim(), label: label.value.trim(),
     });
     session.value = data.session;
     step.value = 'progress';
@@ -133,10 +137,7 @@ async function submitCode(): Promise<void> {
   if (!session.value || !/^\d{4,8}$/.test(code.value.trim())) { errorMsg.value = t('admin.ui.onboarding.invalidCode'); return; }
   busy.value = true; errorMsg.value = '';
   try {
-    await fetchJson(`/api/admin/onboarding/${session.value.id}/code`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: code.value.trim() }),
-    });
+    await submitOnboardingCode(session.value.id, code.value.trim());
     code.value = '';
   } catch (err) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
@@ -149,9 +150,7 @@ async function resendCode(): Promise<void> {
   if (!session.value || session.value.status !== 'awaiting_code') return;
   busy.value = true; errorMsg.value = '';
   try {
-    const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${session.value.id}/resend-code`, {
-      method: 'POST',
-    });
+    const data = await resendOnboardingCode<{ session: Session }>(session.value.id);
     session.value = data.session;
   } catch (err) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
@@ -175,11 +174,7 @@ async function submitVerificationAction(action: Record<string, unknown>): Promis
   if (!session.value || session.value.status !== 'awaiting_verification') return;
   busy.value = true; errorMsg.value = '';
   try {
-    const data = await fetchJson<{ session: Session }>(`/api/admin/onboarding/${session.value.id}/verification-action`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(action),
-    });
+    const data = await submitOnboardingVerificationAction<{ session: Session }>(session.value.id, action);
     session.value = data.session;
   } catch (err) {
     errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
@@ -255,7 +250,7 @@ function showCodeValidationError(event: Event): void {
 
 async function close(): Promise<void> {
   if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
-    await fetchJson(`/api/admin/onboarding/${session.value.id}/cancel`, { method: 'POST' }).catch(() => undefined);
+    await cancelOnboardingSession(session.value.id).catch(() => undefined);
   }
   reset();
   emit('close');

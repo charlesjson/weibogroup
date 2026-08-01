@@ -2,9 +2,17 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
-import { fetchJson, localizedError } from '../../utils/api';
+import { localizedError } from '../../utils/api';
+import * as notifyApi from '../../api/notify';
 import { formatNumber, formatPercent, formatTime } from '../../utils/format';
 import type { AppLocale } from '../../i18n';
+import type {
+  IngestSource,
+  PermissionLevel,
+  RuleImportRow,
+  RuleInput,
+  RuleMatchType,
+} from '../../api/notify';
 import {
   grantChatLabel,
   grantScopeLabel,
@@ -63,8 +71,8 @@ const grantModalOpen = ref(false);
 const authCodeModalOpen = ref(false);
 const grantChatId = ref('');
 const grantUserId = ref('');
-const grantLevel = ref('viewer');
-const authLevel = ref('admin');
+const grantLevel = ref<PermissionLevel>('viewer');
+const authLevel = ref<PermissionLevel>('admin');
 const authMaxUses = ref(1);
 const authExpiresHours = ref(24);
 const authNote = ref('');
@@ -76,13 +84,13 @@ const editingRuleId = ref<number | null>(null);
 const ruleTargetId = ref<number>(0);
 const ruleName = ref('');
 const ruleKeywords = ref('');
-const ruleMatchType = ref('contains');
+const ruleMatchType = ref<RuleMatchType>('contains');
 const ruleTemplate = ref('');
 const ruleAccounts = ref('');
 const ruleGroups = ref('');
 const ruleSenderUids = ref('');
 const ruleSenderNames = ref('');
-const ruleIngestSources = ref<string[]>(['realtime', 'latest-poll']);
+const ruleIngestSources = ref<IngestSource[]>(['realtime', 'latest-poll']);
 const ruleThrottleSec = ref('');
 const ruleSilentFrom = ref('');
 const ruleSilentTo = ref('');
@@ -134,10 +142,6 @@ const targetNameByChatId = computed(() => {
 
 function grantChatDisplay(grant: GrantRow): string {
   return grantChatLabel(grant, targetNameByChatId.value.get(grant.chatId));
-}
-
-function jsonHeaders(): HeadersInit {
-  return { 'content-type': 'application/json' };
 }
 
 /** Run a mutation: busy-gate the UI, surface failure in the feedback line. */
@@ -335,7 +339,7 @@ function closeAuthCodeModal(): void {
   authCodeModalOpen.value = false;
 }
 
-function rulePayload(): Record<string, unknown> {
+function rulePayload(): RuleInput {
   const pushStrategy: Record<string, unknown> = {};
   const throttleSec = String(ruleThrottleSec.value).trim();
   const maxPerHour = String(ruleMaxPerHour.value).trim();
@@ -362,11 +366,11 @@ function rulePayload(): Record<string, unknown> {
 
 async function loadChannels(): Promise<void> {
   const [telegramData, discordData] = await Promise.all([
-    fetchJson<{ channels: ChannelRow[] }>('/api/admin/channels?platform=telegram'),
-    fetchJson<{ channels: ChannelRow[] }>('/api/admin/channels?platform=discord'),
+    notifyApi.listChannels('telegram'),
+    notifyApi.listChannels('discord'),
   ]);
-  telegramChannels.value = telegramData.channels ?? [];
-  discordChannels.value = discordData.channels ?? [];
+  telegramChannels.value = telegramData;
+  discordChannels.value = discordData;
   // Keep the <select> honest: its v-model must always match a real channel id
   // (or 0 when the list is empty), otherwise it renders blank.
   if (!currentChannels.value.some((row) => row.id === selectedChannelId.value)) {
@@ -384,19 +388,19 @@ async function loadScopedData(): Promise<void> {
     return;
   }
   const [targetData, grantData, ruleData, authCodeData, logData] = await Promise.all([
-    fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ grants: GrantRow[] }>(`/api/admin/whitelist?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ rules: RuleRow[] }>(`/api/admin/rules?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ codes: AuthCodeRow[] }>('/api/admin/auth-codes'),
-    fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?platform=${selectedPlatform.value}&limit=50`),
+    notifyApi.listTargets(selectedPlatform.value, channel.id),
+    notifyApi.listGrants(selectedPlatform.value, channel.id),
+    notifyApi.listRules(selectedPlatform.value, channel.id),
+    notifyApi.listAuthCodes(),
+    notifyApi.listActivityLogs({ platform: selectedPlatform.value, limit: 50 }),
   ]);
-  targets.value = targetData.targets ?? [];
-  grants.value = grantData.grants ?? [];
-  rules.value = ruleData.rules ?? [];
+  targets.value = targetData;
+  grants.value = grantData;
+  rules.value = ruleData;
   const visibleRuleIds = new Set(rules.value.map((rule) => rule.id));
   selectedRuleIds.value = selectedRuleIds.value.filter((id) => visibleRuleIds.has(id));
-  authCodes.value = authCodeData.codes ?? [];
-  logs.value = (logData.logs ?? []).filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
+  authCodes.value = authCodeData;
+  logs.value = logData.filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
   if (!ruleTargetId.value && targets.value[0]) ruleTargetId.value = targets.value[0].id;
 }
 
@@ -404,19 +408,19 @@ async function loadStats(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel) return;
   const [overview, chats, rulesData, keywords, activity] = await Promise.all([
-    fetchJson<{ totals: OverviewTotals; channels: ChannelOverviewRow[]; failures: Array<{ id: number; targetChat: string; status: string; lastError: string; updatedAt: number }> }>(`/api/admin/stats/overview?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-chat?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-rule?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-keyword?platform=${selectedPlatform.value}&channelId=${channel.id}`),
-    fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?limit=100`),
+    notifyApi.getStatsOverview(selectedPlatform.value, channel.id),
+    notifyApi.getStatsBuckets('chat', selectedPlatform.value, channel.id),
+    notifyApi.getStatsBuckets('rule', selectedPlatform.value, channel.id),
+    notifyApi.getStatsBuckets('keyword', selectedPlatform.value, channel.id),
+    notifyApi.listActivityLogs({ limit: 100 }),
   ]);
   overviewTotals.value = overview.totals;
   channelOverview.value = overview.channels;
-  chatStats.value = chats.buckets ?? [];
-  ruleStats.value = rulesData.buckets ?? [];
-  keywordStats.value = keywords.buckets ?? [];
-  failures.value = overview.failures ?? [];
-  logs.value = (activity.logs ?? []).filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
+  chatStats.value = chats;
+  ruleStats.value = rulesData;
+  keywordStats.value = keywords;
+  failures.value = overview.failures;
+  logs.value = activity.filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
 }
 
 async function guardedLoad(loader: () => Promise<void>): Promise<void> {
@@ -457,10 +461,7 @@ async function saveChannel(): Promise<void> {
   if (!editingChannelId.value && !channelToken.value.trim()) return;
   const editingId = editingChannelId.value;
   const ok = await run(async () => {
-    await fetchJson(editingId ? `/api/admin/channels/${selectedPlatform.value}/${editingId}` : '/api/admin/channels', {
-      method: editingId ? 'PATCH' : 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({
+    await notifyApi.saveChannel(editingId, {
         platform: selectedPlatform.value,
         label: channelLabel.value.trim(),
         botToken: channelToken.value.trim() || undefined,
@@ -470,7 +471,6 @@ async function saveChannel(): Promise<void> {
         defaultTarget: channelDefaultTarget.value.trim(),
         remarks: channelRemarks.value.trim(),
         locale: channelLocale.value,
-      }),
     });
     await loadChannels();
     await loadScopedData();
@@ -499,11 +499,7 @@ function openEditChannel(channel: ChannelRow): void {
 
 async function toggleChannel(channel: ChannelRow): Promise<void> {
   await run(async () => {
-    await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, {
-      method: 'PATCH',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ enabled: channel.enabled !== 1 }),
-    });
+    await notifyApi.updateChannel(channel.platform, channel.id, { enabled: channel.enabled !== 1 });
     await loadChannels();
   });
 }
@@ -511,7 +507,7 @@ async function toggleChannel(channel: ChannelRow): Promise<void> {
 async function deleteChannel(channel: ChannelRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteChannel', { label: channel.label }))) return;
   await run(async () => {
-    await fetchJson(`/api/admin/channels/${channel.platform}/${channel.id}`, { method: 'DELETE' });
+    await notifyApi.deleteChannel(channel.platform, channel.id);
     if (editingChannelId.value === channel.id) resetChannelForm();
     if (selectedChannelId.value === channel.id) selectedChannelId.value = 0;
     await loadChannels();
@@ -523,7 +519,7 @@ async function testChannel(channel: ChannelRow): Promise<void> {
   const key = `${channel.platform}:${channel.id}`;
   channelTestState.value = { ...channelTestState.value, [key]: { message: t('admin.ui.telegram.phase1.testing'), tone: 'pending' } };
   try {
-    const result = await fetchJson<{ ok: boolean }>(`/api/admin/channels/${channel.platform}/${channel.id}/test`, { method: 'POST' });
+    const result = await notifyApi.testChannel(channel.platform, channel.id);
     channelTestState.value = {
       ...channelTestState.value,
       [key]: { message: result.ok ? t('admin.ui.telegram.phase1.testOk') : t('admin.ui.telegram.phase1.testFailedShort'), tone: result.ok ? 'ok' : 'error' },
@@ -537,17 +533,9 @@ async function addTargetsFromInput(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel || !targetInput.value.trim()) return;
   const ok = await run(async () => {
-    const parsed = await fetchJson<{ targets: string[] }>('/api/admin/targets/parse', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ platform: selectedPlatform.value, lines: normalizeList(targetInput.value) }),
-    });
-    for (const chatId of parsed.targets ?? []) {
-      await fetchJson('/api/admin/targets', {
-        method: 'POST',
-        headers: jsonHeaders(),
-        body: JSON.stringify({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' }),
-      });
+    const parsed = await notifyApi.parseTargets(selectedPlatform.value, normalizeList(targetInput.value));
+    for (const chatId of parsed) {
+      await notifyApi.createTarget({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' });
     }
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
@@ -559,11 +547,7 @@ async function addTargetsFromInput(): Promise<void> {
 
 async function toggleTarget(target: TargetRow): Promise<void> {
   await run(async () => {
-    await fetchJson(`/api/admin/targets/${target.id}`, {
-      method: 'PATCH',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ enabled: target.enabled !== 1 }),
-    });
+    await notifyApi.updateTarget(target.id, { enabled: target.enabled !== 1 });
     await loadScopedData();
   });
 }
@@ -571,7 +555,7 @@ async function toggleTarget(target: TargetRow): Promise<void> {
 async function deleteTarget(target: TargetRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteTarget', { chat: target.chatId }))) return;
   await run(async () => {
-    await fetchJson(`/api/admin/targets/${target.id}`, { method: 'DELETE' });
+    await notifyApi.deleteTarget(target.id);
     await loadScopedData();
   });
 }
@@ -580,16 +564,12 @@ async function addGrant(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel || !grantChatId.value.trim()) return;
   const ok = await run(async () => {
-    await fetchJson('/api/admin/whitelist', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({
+    await notifyApi.createGrant({
         platform: selectedPlatform.value,
         channelConfigId: channel.id,
         chatId: grantChatId.value.trim(),
         userId: grantUserId.value.trim(),
         level: grantLevel.value,
-      }),
     });
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
@@ -600,24 +580,21 @@ async function addGrant(): Promise<void> {
   }
 }
 
+function isPermissionLevel(value: string): value is PermissionLevel {
+  return value === 'owner' || value === 'admin' || value === 'viewer';
+}
+
 async function updateGrantLevel(grant: GrantRow, level: string): Promise<void> {
+  if (!isPermissionLevel(level)) return;
   await run(async () => {
-    await fetchJson(`/api/admin/whitelist/${grant.id}`, {
-      method: 'PATCH',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ level }),
-    });
+    await notifyApi.updateGrant(grant.id, { level });
     await loadScopedData();
   });
 }
 
 async function toggleGrant(grant: GrantRow): Promise<void> {
   await run(async () => {
-    await fetchJson(`/api/admin/whitelist/${grant.id}`, {
-      method: 'PATCH',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ enabled: grant.enabled !== 1 }),
-    });
+    await notifyApi.updateGrant(grant.id, { enabled: grant.enabled !== 1 });
     await loadScopedData();
   });
 }
@@ -625,28 +602,24 @@ async function toggleGrant(grant: GrantRow): Promise<void> {
 async function deleteGrant(grant: GrantRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grantChatDisplay(grant) }))) return;
   await run(async () => {
-    await fetchJson(`/api/admin/whitelist/${grant.id}`, { method: 'DELETE' });
+    await notifyApi.deleteGrant(grant.id);
     await loadScopedData();
   });
 }
 
 async function showGrantOverview(grant: GrantRow): Promise<void> {
   await run(async () => {
-    whitelistOverview.value = await fetchJson(`/api/admin/whitelist/${grant.id}/overview`);
+    whitelistOverview.value = await notifyApi.getGrantOverview(grant.id);
   });
 }
 
 async function createAuthCode(): Promise<void> {
   const ok = await run(async () => {
-    const result = await fetchJson<{ code: string }>('/api/admin/auth-codes', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({
+    const result = await notifyApi.createAuthCode({
         level: authLevel.value,
         maxUses: Math.max(1, Number(authMaxUses.value || 1)),
         expiresAt: Math.floor(Date.now() / 1000) + Math.max(1, Number(authExpiresHours.value || 24)) * 3600,
         note: authNote.value,
-      }),
     });
     authCode.value = result.code;
     await loadScopedData();
@@ -657,7 +630,7 @@ async function createAuthCode(): Promise<void> {
 async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmRevokeCode', { id: code.id }))) return;
   await run(async () => {
-    await fetchJson(`/api/admin/auth-codes/${code.id}`, { method: 'DELETE' });
+    await notifyApi.revokeAuthCode(code.id);
     await loadScopedData();
   });
 }
@@ -666,11 +639,7 @@ async function saveRule(): Promise<void> {
   const payload = rulePayload();
   if (!payload.targetId) return;
   const ok = await run(async () => {
-    await fetchJson(editingRuleId.value ? `/api/admin/rules/${editingRuleId.value}` : '/api/admin/rules', {
-      method: editingRuleId.value ? 'PATCH' : 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify(payload),
-    });
+    await notifyApi.saveRule(editingRuleId.value, payload);
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
@@ -704,11 +673,7 @@ function openEditRule(rule: RuleRow): void {
 
 async function toggleRule(rule: RuleRow): Promise<void> {
   await run(async () => {
-    await fetchJson(`/api/admin/rules/${rule.id}`, {
-      method: 'PATCH',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ enabled: rule.enabled !== 1 }),
-    });
+    await notifyApi.updateRule(rule.id, { enabled: rule.enabled !== 1 });
     await loadScopedData();
   });
 }
@@ -717,7 +682,7 @@ async function deleteRule(rule: RuleRow): Promise<void> {
   const name = rule.name || rule.keywords.join('、');
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name }))) return;
   await run(async () => {
-    await fetchJson(`/api/admin/rules/${rule.id}`, { method: 'DELETE' });
+    await notifyApi.deleteRule(rule.id);
     await loadScopedData();
   });
 }
@@ -727,22 +692,26 @@ async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void
   if (action === 'delete'
     && !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))) return;
   const ok = await run(async () => {
-    await fetchJson('/api/admin/rules/batch', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ action, ids: selectedRuleIds.value }),
-    });
+    await notifyApi.batchRules(action, selectedRuleIds.value);
     await loadScopedData();
   });
   if (ok) selectedRuleIds.value = [];
 }
 
-function buildImportRows(): Array<Record<string, unknown>> {
+function buildImportRows(): RuleImportRow[] {
   const channel = selectedChannel.value;
   if (!channel) return [];
   if (importInput.value.trim().startsWith('[')) {
-    const parsed = JSON.parse(importInput.value) as Array<Record<string, unknown>>;
-    return parsed.map((row) => ({ platform: selectedPlatform.value, channelConfigId: channel.id, ...row }));
+    const parsed: unknown = JSON.parse(importInput.value);
+    if (!Array.isArray(parsed)) throw new Error('导入 JSON 必须是数组');
+    if (parsed.some((row: unknown) => typeof row !== 'object' || row === null || Array.isArray(row))) {
+      throw new Error('导入 JSON 数组中的每一项必须是对象');
+    }
+    return parsed.map((row: unknown) => ({
+      platform: selectedPlatform.value,
+      channelConfigId: channel.id,
+      ...(row as Record<string, unknown>),
+    } as RuleImportRow));
   }
   return importInput.value
     .split('\n')
@@ -757,24 +726,14 @@ function buildImportRows(): Array<Record<string, unknown>> {
 async function previewImport(): Promise<void> {
   await run(async () => {
     const rows = buildImportRows();
-    const result = await fetchJson<{ results: ImportPreviewRow[] }>('/api/admin/rules/import', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ rows }),
-    });
-    importPreview.value = result.results ?? [];
+    importPreview.value = (await notifyApi.importRules(rows)).results ?? [];
   });
 }
 
 async function applyImport(): Promise<void> {
   const ok = await run(async () => {
     const rows = buildImportRows();
-    const result = await fetchJson<{ results: ImportPreviewRow[] }>('/api/admin/rules/import', {
-      method: 'POST',
-      headers: jsonHeaders(),
-      body: JSON.stringify({ rows, apply: true }),
-    });
-    importPreview.value = result.results ?? [];
+    importPreview.value = (await notifyApi.importRules(rows, true)).results ?? [];
     await loadScopedData();
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {

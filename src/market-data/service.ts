@@ -48,6 +48,17 @@ interface CacheEntry {
   value: MarketQuote;
 }
 
+interface MarketQuoteAdapterContext {
+  provider: MarketDataProviderConfig;
+  config: MarketDataConfig;
+  input: MarketQuoteRequest;
+  symbol: string;
+  receivedAt: string;
+  fetchImpl: typeof fetch;
+}
+
+type MarketQuoteAdapter = (context: MarketQuoteAdapterContext) => Promise<MarketQuote>;
+
 const MAX_MARKET_DATA_CACHE_ENTRIES = 512;
 
 interface RawRecord {
@@ -230,13 +241,9 @@ function twelveDataSymbol(assetType: MarketDataAssetType, symbol: string): strin
 }
 
 async function twelveDataQuote(
-  provider: MarketDataProviderConfig,
-  config: MarketDataConfig,
-  input: MarketQuoteRequest,
-  symbol: string,
-  receivedAt: string,
-  fetchImpl: typeof fetch,
+  context: MarketQuoteAdapterContext,
 ): Promise<MarketQuote> {
+  const { provider, config, input, symbol, receivedAt, fetchImpl } = context;
   if (input.assetType === 'future') throw new MarketDataError('MARKET_DATA_UNSUPPORTED', 'Twelve Data is not configured as a futures provider', 400);
   const url = providerUrl(provider.baseUrl, 'quote', { symbol: twelveDataSymbol(input.assetType, symbol) });
   const body: unknown = await fetchJson(url, { authorization: `apikey ${provider.apiKey ?? ''}` }, config, fetchImpl);
@@ -273,13 +280,9 @@ function massiveSymbol(assetType: MarketDataAssetType, symbol: string): string {
 }
 
 async function massiveQuote(
-  provider: MarketDataProviderConfig,
-  config: MarketDataConfig,
-  input: MarketQuoteRequest,
-  symbol: string,
-  receivedAt: string,
-  fetchImpl: typeof fetch,
+  context: MarketQuoteAdapterContext,
 ): Promise<MarketQuote> {
+  const { provider, config, input, symbol, receivedAt, fetchImpl } = context;
   const isFuture: boolean = input.assetType === 'future';
   const providerSymbol: string = isFuture ? symbol : massiveSymbol(input.assetType, symbol);
   const url = providerUrl(provider.baseUrl, isFuture ? 'futures/v1/snapshot' : 'v3/snapshot', {
@@ -333,13 +336,9 @@ function binanceSymbol(symbol: string): string {
 }
 
 async function binanceQuote(
-  provider: MarketDataProviderConfig,
-  config: MarketDataConfig,
-  input: MarketQuoteRequest,
-  symbol: string,
-  receivedAt: string,
-  fetchImpl: typeof fetch,
+  context: MarketQuoteAdapterContext,
 ): Promise<MarketQuote> {
+  const { provider, config, input, symbol, receivedAt, fetchImpl } = context;
   if (input.assetType !== 'crypto') throw new MarketDataError('MARKET_DATA_UNSUPPORTED', 'Binance provider supports crypto assets only', 400);
   const providerSymbol: string = binanceSymbol(symbol);
   const url = providerUrl(provider.baseUrl, 'api/v3/ticker/24hr', { symbol: providerSymbol });
@@ -373,6 +372,12 @@ async function binanceQuote(
     note: '行情来自 Binance 现货 24 小时快照，价格不是投资建议或任何其他交易所的可成交报价。',
   });
 }
+
+const MARKET_QUOTE_ADAPTERS: Readonly<Record<MarketDataProvider, MarketQuoteAdapter>> = {
+  twelvedata: twelveDataQuote,
+  massive: massiveQuote,
+  binance: binanceQuote,
+};
 
 export class MarketDataService implements MarketQuoteProvider {
   private readonly cache: Map<string, CacheEntry> = new Map();
@@ -416,11 +421,9 @@ export class MarketDataService implements MarketQuoteProvider {
     const existing = this.inFlight.get(cacheKey);
     if (existing) return existing;
     const receivedAt: string = this.now().toISOString();
-    const request: Promise<MarketQuote> = (providerName === 'twelvedata'
-      ? twelveDataQuote(provider, config, input, symbol, receivedAt, this.fetchImpl)
-      : providerName === 'massive'
-        ? massiveQuote(provider, config, input, symbol, receivedAt, this.fetchImpl)
-      : binanceQuote(provider, config, input, symbol, receivedAt, this.fetchImpl))
+    const request: Promise<MarketQuote> = MARKET_QUOTE_ADAPTERS[providerName]({
+      provider, config, input, symbol, receivedAt, fetchImpl: this.fetchImpl,
+    })
       .then((value: MarketQuote): MarketQuote => {
         this.pruneCache(this.now().getTime());
         this.cache.set(cacheKey, { expiresAt: this.now().getTime() + Math.max(0, config.cacheTtlMs), value });

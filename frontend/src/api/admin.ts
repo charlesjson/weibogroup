@@ -1,5 +1,5 @@
 // Typed client for admin analytics, keyword alerts, and account onboarding.
-import { fetchJson } from '../utils/api';
+import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
 
 // ── Analytics ────────────────────────────────────────────────────────────────
 // Bucket/row shapes vary per view; the view supplies its row type.
@@ -18,6 +18,27 @@ export async function statsUsers<T>(params: URLSearchParams): Promise<T[]> {
 
 export async function statsWordCloud<T>(params: URLSearchParams): Promise<T[]> {
   return (await fetchJson<{ words: T[] }>(`/api/admin/stats/wordcloud?${params}`)).words ?? [];
+}
+
+export interface ExportMessagesInput {
+  accountId: string;
+  groupId: string;
+  format: 'csv' | 'xlsx' | 'json';
+  locale: string;
+  from?: string;
+  to?: string;
+}
+
+export async function exportMessages(input: ExportMessagesInput): Promise<BlobResponse> {
+  const params = new URLSearchParams({
+    accountId: input.accountId,
+    groupId: input.groupId,
+    format: input.format,
+    locale: input.locale,
+  });
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  return fetchBlob(`/api/admin/export?${params}`);
 }
 
 // ── Keyword alerts ───────────────────────────────────────────────────────────
@@ -63,6 +84,16 @@ export async function getOnboardingSession<T>(id: number): Promise<T> {
 
 export async function submitOnboardingCode(id: number, code: string): Promise<void> {
   await fetchJson(`/api/admin/onboarding/${id}/code`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ code }) });
+}
+
+export async function resendOnboardingCode<T>(id: number): Promise<T> {
+  return fetchJson<T>(`/api/admin/onboarding/${id}/resend-code`, { method: 'POST' });
+}
+
+export async function submitOnboardingVerificationAction<T>(id: number, action: Record<string, unknown>): Promise<T> {
+  return fetchJson<T>(`/api/admin/onboarding/${id}/verification-action`, {
+    method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(action),
+  });
 }
 
 export async function cancelOnboardingSession(id: number): Promise<void> {

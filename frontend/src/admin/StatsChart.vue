@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, onMounted } from 'vue';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
+import { statsTimeseries } from '../api/admin';
 import type { Account, Group } from '../types';
 import { formatNumber } from '../utils/format';
 import AccountGroupFilter from './AccountGroupFilter.vue';
@@ -28,8 +29,7 @@ async function load() {
     const params = new URLSearchParams({ period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
-    const data = await fetchJson<{ buckets: TimeSeriesBucket[] }>(`/api/admin/stats/timeseries?${params}`);
-    buckets.value = data.buckets ?? [];
+    buckets.value = await statsTimeseries<TimeSeriesBucket>(params);
   } catch (err) {
     buckets.value = [];
     errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed');

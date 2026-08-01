@@ -1,5 +1,6 @@
 import { ref, onUnmounted } from 'vue';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
+import { sendGroupMessage } from '../api/messages';
 import { translate } from '../i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../types';
 
@@ -23,11 +24,7 @@ export function useComposer() {
     sending.value = true;
     status.value = translate('viewer.sending');
     try {
-      await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content }),
-      });
+      await sendGroupMessage(accountId, groupId, content);
       value.value = '';
       status.value = translate('viewer.sent');
       return true;

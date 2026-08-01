@@ -133,6 +133,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `src/market-data/types.ts` | 资产类别、兼容 Provider 路由、统一 quote/freshness 类型和后台配置 patch 类型。 |
+| `src/market-data/request.ts` | REST 与 LLM `market_quote` 共用的请求 schema、字段校验和输入解析 seam。 |
 | `src/market-data/config.ts` | 环境/YAML 配置解析、Base URL 校验、兼容路由合并和存储配置的密钥清除语义。 |
 | `src/market-data/service.ts` | Twelve Data/Massive/Binance 只读报价适配、统一字段映射、Bearer/header 认证、bounded fetch、缓存和 single-flight。 |
 | `src/market-data/service.test.ts` | 股票、XAU/USD 现货、期货合约、加密货币、字段/认证、缓存和 fail-closed 回归。 |
@@ -342,7 +343,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `auth.ts` | `/api/auth/status|register|login|me|logout|change-password`；首注册原子激活 admin，注册/登录限速，登录使用 dummy hash 降低用户名时序差异，并在签发 Session 前事务性复核 password hash。 |
 | `application-users.ts` | admin-only 注册用户管理：列表/创建、用户名/角色/状态修改、密码重置、全 Session 撤销和安全审计；事务内复核 active admin，禁止自我变更和零管理员状态。 |
 | `v1.ts` | 以 `external`/`browser` 边界模式注册查询 handler：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；声明来自 `contracts/v1/routes.ts`。 |
-| `market-data.ts` | 管理员市场 Provider 配置及 `/api/v1`、隐藏 `/api/ui` 的只读 `marketQuote` handler；领域合并和校验委托给 `src/market-data/config.ts`。 |
+| `market-data.ts` | 管理员市场 Provider 配置及 `/api/v1`、隐藏 `/api/ui` 的只读 `marketQuote` handler；领域合并和校验委托给 `src/market-data/config.ts`，REST/LLM 请求均经过 `src/market-data/request.ts`。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
 | `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序；创建与 onboarding 共用 UID lease，删除使用 owner row lock + 可恢复 Profile tombstone。 |
 | `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除。 |
@@ -360,6 +361,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
 | `ai.test.ts` | 日报固定日期范围、问题显式/相对历史日期检索、工具 schema/结果和后台 job 轮询。 |
 | `services/market-data-tool.test.ts` | `market_quote` 严格输入、统一 quote 输出和结构化错误。 |
+| `services/common.test.ts` | account/group scope 的跨字段校验和稳定错误码。 |
 
 ### 9.4 Viewer 服务辅助
 
@@ -382,7 +384,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/services/verification-action.ts` | 解析 onboarding 人工验证的 click/drag 坐标动作，拒绝隐式数值转换。 |
 | `src/services/wordcloud.ts` | 对有界消息样本分词、停用词过滤、计数和 truncation metadata。 |
 
-对应测试：共享的 `src/services/account-profile.test.ts`，以及本目录的
+对应测试：共享的 `src/services/account-profile.test.ts`、`src/market-data/request.test.ts`，以及本目录的
 `export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、
 `weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
 代理 SSRF/大小限制和 viewer→collector command 行为。
@@ -415,6 +417,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/utils/random.ts` | 小型随机整数 helper。 |
 | `src/utils/connection-string.ts` | 日志中的数据库/连接 URL 去凭据和 query。 |
 | `src/utils/error-summary.ts` | 抽取最深层数据库错误、结构化日志字段和持久化错误长度上限。 |
+| `src/utils/account-group-scope.ts` | 账户/群组跨字段作用域不变量的无 HTTP 依赖解析器。 |
 | `src/testing/fake-weibo.ts` | scripted gateway、原始消息 fixture、deferred、publisher/logger stub。 |
 
 测试文件：`connection-string.test.ts`、`error-summary.test.ts`、`message-id.test.ts`、`navigation.test.ts` 覆盖对应边界。
@@ -477,7 +480,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
 | `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
 | `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
-| `admin.ts` | 管理分析、旧关键词提醒兼容接口和 onboarding。 |
+| `admin.ts` | 管理分析、导出、旧关键词提醒兼容接口和 onboarding。 |
+| `notify.ts` | 通知中心 channel/target/grant/rule/stats/import 的 typed HTTP adapter；页面不直接拼通知 endpoint。 |
+| `notify-types.ts` | 通知 API 的平台、实体和写入 payload wire types；与 Telegram 页面模型解耦，避免 API 层反向依赖 UI。 |
 | `apiTokens.ts` | API Token 管理和审计类型/调用。 |
 | `semanticSearch.ts` | 语义索引状态、run/reindex。 |
 | `marketData.ts` | 市场数据设置读取/保存、兼容资产路由和 Provider/API Key hint 类型。 |
@@ -550,7 +555,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
-| `frontend/src/utils/api.ts` | `fetchJson`/`fetchVoid` 与带结构化 status/code 的 `HttpError`，统一非 2xx 错误处理。 |
+| `frontend/src/utils/api.ts` | `fetchJson`/`fetchBlob`/`fetchVoid` 与带结构化 status/code 的 `HttpError`，统一非 2xx 错误处理。 |
 | `frontend/src/utils/assets.ts` | 决定附件/头像是否走受 session 保护的 `/api/ui/assets/proxy`，并构建 fid/proxy URL。 |
 | `frontend/src/utils/format.ts` | 时间和头像 fallback 格式化。 |
 | `frontend/src/utils/messageReply.ts` | 从消息生成回复目标、引用前缀和剩余草稿长度。 |

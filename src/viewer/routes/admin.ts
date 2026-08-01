@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { registerContractRoute } from '../contracts/common.js';
 import { rootLogger } from '../../logger.js';
-import { parseDayRange } from '../services/common.js';
+import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { exportFilenameBase, sendMessageExport } from '../services/export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
@@ -64,9 +64,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   registerContractRoute<{ Querystring: AdminStatsScopeQuery }>(app, getAdminUserStatsContract, {}, async (request, reply) => {
     const { accountId, groupId } = request.query;
-    if (groupId && !accountId) {
-      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
-    }
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
     if (!accountId) return { users: [] };
     return { users: await context.db.messages.getUserMessageStats(accountId, groupId, {
       ownerUserId: requirePrincipal(request).userId,
@@ -75,9 +74,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   registerContractRoute<{ Querystring: AdminTimeSeriesQuery }>(app, getAdminTimeSeriesContract, {}, async (request, reply) => {
     const { period = 'daily', accountId, groupId } = request.query;
-    if (groupId && !accountId) {
-      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
-    }
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
     const p: TimeSeriesPeriod = timeSeriesPeriod(period);
     return { buckets: await context.db.messages.getMessageTimeSeries(
       p, accountId, groupId, {
@@ -89,9 +87,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   registerContractRoute<{ Querystring: AdminKeywordStatsQuery }>(app, getAdminKeywordStatsContract, {}, async (request, reply) => {
     const { keyword, period = 'daily', accountId, groupId } = request.query;
-    if (groupId && !accountId) {
-      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
-    }
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
     const normalizedKeyword = keyword?.trim() ?? '';
     if (!normalizedKeyword) {
       return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword must not be blank' });
@@ -105,9 +102,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   registerContractRoute<{ Querystring: AdminWordCloudQuery }>(app, getAdminWordCloudContract, {}, async (request, reply) => {
     const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
-    if (groupId && !accountId) {
-      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
-    }
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     return buildWordCloudResult(context.db, {
@@ -160,9 +156,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   registerContractRoute<{ Querystring: AdminTrashQuery }>(app, listTrashMessagesContract, {}, async (request, reply) => {
     const { accountId, groupId, limit = 50, offset = 0 } = request.query;
-    if (groupId && !accountId) {
-      return reply.code(400).send({ code: 'ACCOUNT_ID_REQUIRED', error: 'accountId is required when groupId is provided' });
-    }
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
     const result = await context.db.messages.listDeletedMessages({
       accountId, groupId, limit, offset, ownerUserId: requirePrincipal(request).userId,
     });

@@ -2,7 +2,8 @@
 import { ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
+import { statsUsers } from '../api/admin';
 import { formatNumber, formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AccountGroupFilter from './AccountGroupFilter.vue';
@@ -30,8 +31,7 @@ async function load() {
   try {
     const params = new URLSearchParams({ accountId: filterAccountId.value });
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
-    const data = await fetchJson<{ users: UserStat[] }>(`/api/admin/stats/users?${params}`);
-    users.value = data.users ?? [];
+    users.value = await statsUsers<UserStat>(params);
   } catch (err) {
     users.value = [];
     errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');

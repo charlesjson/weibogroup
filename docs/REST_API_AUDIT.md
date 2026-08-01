@@ -7,6 +7,12 @@
 
 ## 2026-08-01 follow-up
 
+- 查询 scope 公共 parser 的错误结果现在统一映射为 `{code,error}`；不会把内部的
+  `ok:false` 判别字段泄漏到声明为 `additionalProperties:false` 的 REST error
+  envelope。REST 行情 handler 也复用 `market-data/request.ts` 的 canonical parser，
+  与内置 `market_quote` 工具保持同一输入边界。
+- 通知中心 API 的写入/import payload 类型移入 `frontend/src/api/notify-types.ts`；
+  `notify.ts` 不再依赖 `admin/telegram/model.ts`，页面模型只 re-export 兼容类型。
 - `listAccounts`、`listGroups`、`searchMessages` 不再复用错误的 message
   cursor 说明/示例；三者的 opaque envelope、来源工具和终止语义分别声明。
 - MCP initialize instructions 现在把消息、群名和工具结果定义为不可信证据，并

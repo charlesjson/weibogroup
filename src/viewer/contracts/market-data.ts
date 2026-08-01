@@ -5,6 +5,11 @@ import {
   type MarketDataProvider,
   type MarketDataSettingsPatch,
 } from '../../market-data/types.js';
+import {
+  MARKET_QUOTE_SYMBOL_PATTERN,
+  marketQuoteRequestPropertiesSchema,
+  marketQuoteRequestSchema,
+} from '../../market-data/request.js';
 import { apiErrorSchema, defineAiRouteContract, defineRouteContract } from './common.js';
 
 export type { MarketDataProviderPatch } from '../../market-data/types.js';
@@ -132,10 +137,11 @@ export const marketQuoteContract = defineAiRouteContract('marketQuote', {
     summary: 'Get a read-only market quote',
     description: 'Returns one bounded quote for a stock, spot gold, futures contract, or cryptocurrency. The response always includes source, timestamps, and freshness; it is not an investment recommendation or an execution price.',
     querystring: {
-      type: 'object', additionalProperties: false, required: ['assetType', 'symbol'],
+      ...marketQuoteRequestSchema,
       properties: {
+        ...marketQuoteRequestPropertiesSchema,
         assetType: { type: 'string', enum: assetTypeEnum, description: 'Asset class: stock, gold (spot XAU/USD when routed to Twelve Data), future, or crypto.' },
-        symbol: { type: 'string', minLength: 1, maxLength: 64, pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]*$', description: 'Provider symbol. Examples: AAPL, XAU/USD, GCZ6, BTCUSDT.' },
+        symbol: { type: 'string', minLength: 1, maxLength: 64, pattern: MARKET_QUOTE_SYMBOL_PATTERN, description: 'Provider symbol. Examples: AAPL, XAU/USD, GCZ6, BTCUSDT.' },
       },
     },
     response: {

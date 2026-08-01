@@ -3,6 +3,8 @@ import { ref, computed, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
+import { exportMessages } from '../api/admin';
+import { localizedError } from '../utils/api';
 
 const props = defineProps<{
   accounts: Account[];
@@ -28,14 +30,6 @@ const dateRangeInvalid = computed(() => Boolean(
   fromDate.value && toDate.value && toDate.value < fromDate.value,
 ));
 
-function buildUrl() {
-  const params = new URLSearchParams({ accountId: accountId.value, groupId: groupId.value, format: format.value });
-  params.set('locale', String(locale.value));
-  if (fromDate.value) params.set('from', fromDate.value);
-  if (toDate.value) params.set('to', toDate.value);
-  return `/api/admin/export?${params}`;
-}
-
 async function onDownload() {
   if (!accountId.value || !groupId.value) {
     feedback.value = t('admin.ui.exportRequired');
@@ -51,23 +45,25 @@ async function onDownload() {
   feedbackIsError.value = false;
   downloading.value = true;
   try {
-    const res = await fetch(buildUrl());
-    if (!res.ok) {
-      feedback.value = t('admin.ui.downloadFailed', { status: res.status });
-      feedbackIsError.value = true;
-      return;
-    }
-    const blob = await res.blob();
+    const result = await exportMessages({
+      accountId: accountId.value,
+      groupId: groupId.value,
+      format: format.value,
+      locale: String(locale.value),
+      from: fromDate.value || undefined,
+      to: toDate.value || undefined,
+    });
+    const blob = result.blob;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    const disp = res.headers.get('content-disposition') ?? '';
+    const disp = result.contentDisposition ?? '';
     const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
     a.download = match ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, '')) : `export.${format.value}`;
     a.click();
     URL.revokeObjectURL(a.href);
     feedback.value = t('admin.ui.exportSuccess');
-  } catch {
-    feedback.value = t('admin.ui.networkError');
+  } catch (error) {
+    feedback.value = localizedError(error, 'admin.ui.downloadFailed');
     feedbackIsError.value = true;
   } finally {
     downloading.value = false;

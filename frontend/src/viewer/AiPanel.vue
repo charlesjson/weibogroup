@@ -152,7 +152,7 @@ async function pollAnalysis(jobId: string): Promise<void> {
     finishAnalysis(displayedJob);
   } catch (error: unknown) {
     if (analysisJob.value?.id !== jobId) return;
-    analysisPollError.value = localizedError(error, 'aiErrorPolling');
+    analysisPollError.value = localizedError(error, 'viewer.aiErrorPolling');
   }
 }
 

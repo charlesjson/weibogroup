@@ -6,6 +6,7 @@ import {
   type MarketDataProviderConfig,
 } from '../../market-data/types.js';
 import { mergeMarketDataSettings } from '../../market-data/config.js';
+import { MarketQuoteRequestError, parseMarketQuoteRequest } from '../../market-data/request.js';
 import { MarketDataError, MarketDataService, type MarketQuoteProvider } from '../../market-data/service.js';
 import type { ViewerContext } from '../context.js';
 import { isAdministrator, requirePrincipal } from '../user-auth.js';
@@ -74,8 +75,17 @@ async function handleMarketQuote(
   query: MarketQuoteQuery,
   reply: FastifyReply,
 ): Promise<unknown> {
+  let normalizedQuery: MarketQuoteQuery;
   try {
-    return await marketDataService(context).quote(query);
+    normalizedQuery = parseMarketQuoteRequest(query);
+  } catch (error: unknown) {
+    if (error instanceof MarketQuoteRequestError) {
+      return reply.code(400).send(createApiError('MARKET_DATA_INVALID_INPUT', error.message));
+    }
+    throw error;
+  }
+  try {
+    return await marketDataService(context).quote(normalizedQuery);
   } catch (error: unknown) {
     const failure = quoteFailure(error);
     return reply.code(failure.statusCode).send(failure.body);

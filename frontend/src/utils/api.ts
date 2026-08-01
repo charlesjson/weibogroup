@@ -89,6 +89,19 @@ export async function fetchJson<T = unknown>(url: string, options?: ApiRequestIn
   return withCheckedResponse(url, options, (response) => response.json() as Promise<T>);
 }
 
+export interface BlobResponse {
+  blob: Blob;
+  contentDisposition: string | null;
+}
+
+/** Sends a request whose successful response is a download rather than JSON. */
+export async function fetchBlob(url: string, options?: ApiRequestInit): Promise<BlobResponse> {
+  return withCheckedResponse(url, options, async (response) => ({
+    blob: await response.blob(),
+    contentDisposition: response.headers.get('content-disposition'),
+  }));
+}
+
 /** Sends a request whose successful response intentionally has no JSON body. */
 export async function fetchVoid(url: string, options?: ApiRequestInit): Promise<void> {
   await withCheckedResponse(url, options, () => undefined);

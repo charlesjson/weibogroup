@@ -19,10 +19,11 @@ import AccountSecurity from './AccountSecurity.vue';
 import TrashManager from './TrashManager.vue';
 import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
 import {
-  archiveAccount, listAccountGroups, listManagedAccounts, permanentlyDeleteAccount, restoreAccount,
+  archiveAccount, deleteAccountMessages, getAdminStats, listAccountGroups, listManagedAccounts,
+  permanentlyDeleteAccount, restoreAccount, setGroupTracked, updateAccount,
 } from '../api/accounts';
 import type { Account, Group, AdminStats, ManagedAccount } from '../types';
 import type { AuthUser } from '../api/auth';
@@ -166,7 +167,7 @@ async function loadGroups(account: Account): Promise<void> {
 async function loadAll(): Promise<void> {
   const [accountData, statsData] = await Promise.all([
     listManagedAccounts('all'),
-    fetchJson<AdminStats>('/api/admin/stats'),
+    getAdminStats(),
   ]);
   accounts.value = accountData;
   stats.value = statsData;
@@ -204,11 +205,7 @@ async function onAccountAdded(accountId: string): Promise<void> {
 }
 
 async function onSetTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
-  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}`, {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ tracked }),
-  });
+  await setGroupTracked(accountId, groupId, tracked);
   const account = accounts.value.find((a) => a.accountId === accountId);
   if (account) await loadGroups(account);
   groupsByAccount.value = new Map(groupsByAccount.value);
@@ -221,14 +218,10 @@ async function saveSelectedAccount(): Promise<void> {
   accountEditFeedback.value = '';
   accountEditFailed.value = false;
   try {
-    await fetchJson(`/api/admin/accounts/${encodeURIComponent(account.accountId)}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        label: accountEditLabel.value.trim(),
-        profileDir: accountEditProfileDir.value.trim() || account.profileDir,
-        enabled: accountEditEnabled.value,
-      }),
+    await updateAccount(account.accountId, {
+      label: accountEditLabel.value.trim(),
+      profileDir: accountEditProfileDir.value.trim() || account.profileDir,
+      enabled: accountEditEnabled.value,
     });
     await loadAll();
     selectedAccountId.value = account.accountId;
@@ -307,10 +300,7 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
     ? (groupsByAccount.value.get(accountId)?.find((g) => g.groupId === groupId)?.name ?? groupId)
     : (account?.screenName ?? account?.label ?? accountId);
   if (!confirm(t('admin.confirmDelete', { label }))) return;
-  const deletePath = groupId
-    ? `/api/admin/accounts/${encodeURIComponent(accountId)}/messages?groupId=${encodeURIComponent(groupId)}`
-    : `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;
-  await fetchJson(deletePath, { method: 'DELETE' });
+  await deleteAccountMessages(accountId, groupId);
   await loadAll();
 }
 

@@ -1543,6 +1543,7 @@ describe('viewer API + OpenAPI', () => {
     const response = await app.inject({ method: 'GET', url: '/api/v1/users?groupId=group-without-account' });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
+    assert.equal(response.json().ok, undefined, 'error responses must match the public {code,error} envelope');
   });
 
   test('group-member total counts only profiles that the endpoint can return', async () => {
@@ -1622,6 +1623,7 @@ describe('viewer API + OpenAPI', () => {
       const response = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
       assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED', url);
+      assert.equal(response.json().ok, undefined, url);
     }
   });
 
@@ -1763,6 +1765,7 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'ACCOUNT_ID_REQUIRED');
+    assert.equal(response.json().ok, undefined);
   });
 
   test('GET /api/v1/analytics/user-messages exposes deterministic pagination', async () => {

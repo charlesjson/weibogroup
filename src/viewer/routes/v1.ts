@@ -8,7 +8,7 @@ import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
 import type { ViewerContext } from '../context.js';
 import {
-  compactMessages, parseDayRange, withActiveFlag,
+  compactMessages, parseAccountGroupScope, parseDayRange, withActiveFlag,
 } from '../services/common.js';
 import { sendGroupTextMessage } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -234,13 +234,6 @@ function decodeGroupCursor(rawCursor: string | undefined, accountId?: string): G
   };
 }
 
-function accountGroupScopeError(accountId?: string, groupId?: string): ReturnType<typeof apiError> | undefined {
-  if (groupId && !accountId) {
-    return apiError('ACCOUNT_ID_REQUIRED', 'accountId is required when groupId is provided');
-  }
-  return undefined;
-}
-
 function parseMessagePageQuery(
   query: MessageListQuery,
   range: { fromTs?: number; toTs?: number },
@@ -368,9 +361,10 @@ export function registerQueryRoutes(
 
   registerContractRoute<{ Querystring: UserListQuery }>(app, resolveQueryRouteContract(boundary, listUsersContract), {}, async (request, reply) => {
     const { accountId, groupId, limit = 200, offset = 0 } = request.query;
-    if (groupId && !accountId) {
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) {
       reply.code(400);
-      return apiError('ACCOUNT_ID_REQUIRED', 'accountId is required when groupId is provided');
+      return apiError(scope.code, scope.error);
     }
     const opts = { accountId, groupId, ownerUserId: requirePrincipal(request).userId };
     const users = await db.users.listUserProfiles({
@@ -423,10 +417,10 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('SEARCH_QUERY_REQUIRED', 'q is required for semantic and hybrid searchMode');
     }
-    const scopeError = accountGroupScopeError(query.accountId, query.groupId);
-    if (scopeError) {
+    const scope = parseAccountGroupScope(query.accountId, query.groupId);
+    if (!scope.ok) {
       reply.code(400);
-      return scopeError;
+      return apiError(scope.code, scope.error);
     }
     const range = parseDayRange(query.from, query.to, context.config.timezone);
     if (!range.ok) {
@@ -552,10 +546,10 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
     }
-    const scopeError = accountGroupScopeError(accountId, groupId);
-    if (scopeError) {
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) {
       reply.code(400);
-      return scopeError;
+      return apiError(scope.code, scope.error);
     }
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) {
@@ -605,10 +599,10 @@ export function registerQueryRoutes(
 
   registerContractRoute<{ Querystring: KeywordStatsQuery }>(app, resolveQueryRouteContract(boundary, getKeywordStatsContract), {}, async (request, reply) => {
     const { keyword, period, accountId, groupId } = request.query;
-    const scopeError = accountGroupScopeError(accountId, groupId);
-    if (scopeError) {
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) {
       reply.code(400);
-      return scopeError;
+      return apiError(scope.code, scope.error);
     }
     const normalizedKeyword = keyword?.trim() ?? '';
     if (!normalizedKeyword) {
@@ -628,10 +622,10 @@ export function registerQueryRoutes(
     attachValidation: true,
 }, async (request, reply) => {
     const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
-    const scopeError = accountGroupScopeError(accountId, groupId);
-    if (scopeError) {
+    const scope = parseAccountGroupScope(accountId, groupId);
+    if (!scope.ok) {
       reply.code(400);
-      return scopeError;
+      return apiError(scope.code, scope.error);
     }
     if (!accountId || !groupId) {
       reply.code(400);

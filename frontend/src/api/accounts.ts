@@ -57,6 +57,17 @@ export async function getAdminStats(): Promise<AdminStats> {
   return fetchJson<AdminStats>('/api/admin/stats');
 }
 
+export async function updateAccount(
+  accountId: string,
+  patch: { label: string; profileDir: string; enabled: boolean },
+): Promise<void> {
+  await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
 export async function setGroupTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
   await fetchJson(`/api/admin/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}`, {
     method: 'PATCH',

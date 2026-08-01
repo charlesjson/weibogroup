@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { fetchJson, localizedError } from '../utils/api';
+import { localizedError } from '../utils/api';
+import { statsWordCloud } from '../api/admin';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 
@@ -75,8 +76,7 @@ async function load() {
     if (fromDate.value) params.set('from', fromDate.value);
     if (toDate.value) params.set('to', toDate.value);
     params.set('limit', String(wordLimit.value));
-    const data = await fetchJson<{ words: WordEntry[] }>('/api/admin/stats/wordcloud?' + params);
-    words.value = data.words ?? [];
+    words.value = await statsWordCloud<WordEntry>(params);
   } catch (err) {
     errorMsg.value = localizedError(err);
   } finally {

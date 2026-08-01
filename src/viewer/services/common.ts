@@ -1,5 +1,7 @@
 import type { ViewerContext } from '../context.js';
 import { dayEndEpoch, dayStartEpoch } from '../../time.js';
+export { parseAccountGroupScope } from '../../utils/account-group-scope.js';
+export type { AccountGroupScopeResult } from '../../utils/account-group-scope.js';
 
 export { parseLimit, parseSafeInt, compactMessages } from '../../utils/helpers.js';
 export { dayStartEpoch, dayEndEpoch };

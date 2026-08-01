@@ -6,6 +6,7 @@
  */
 import { Segment, useDefault } from 'segmentit';
 import type { ChatDatabase } from '../db/index.js';
+import { parseAccountGroupScope } from '../utils/account-group-scope.js';
 
 // ── Segmenter singleton ────────────────────────────────────────────────────────
 
@@ -79,9 +80,8 @@ export async function buildWordCloudResult(
   db: ChatDatabase,
   opts: WordCloudQuery,
 ): Promise<WordCloudResult> {
-  if (opts.groupId && !opts.accountId) {
-    throw new Error('accountId is required when groupId is provided');
-  }
+  const scope = parseAccountGroupScope(opts.accountId, opts.groupId);
+  if (!scope.ok) throw new Error(scope.error);
 
   // Frequency counting is order-independent, so sample the most recent messages within the
   // range. This bounds memory/segmentation work regardless of how busy the group is.
