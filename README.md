@@ -200,6 +200,9 @@ llm:
   requestsPerWindow: 10
   rateLimitWindowSeconds: 60
   maxConcurrentRequests: 2
+  requestTimeoutMs: 60000
+  maxResponseBytes: 2097152
+  maxQueuedJobsPerUser: 8
 ```
 
 Accounts and tracked groups are runtime data stored in Postgres. Add accounts
@@ -234,6 +237,9 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Maximum in-flight AI analysis requests per viewer process. |
+| `llm.requestTimeoutMs` | `60000` | Deadline for provider headers and streamed response reads. |
+| `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one OpenAI-compatible provider response. |
+| `llm.maxQueuedJobsPerUser` | `8` | Maximum queued or running analysis jobs retained for one signed-in user; identical active requests are reused. |
 
 Viewer summaries and questions are durable background analysis jobs: the
 browser receives a job ID immediately and polls its persisted progress and
@@ -270,8 +276,10 @@ in the YAML examples. The provider must expose an OpenAI-compatible
 `POST /embeddings` response and return exactly 1536 finite, non-zero values per
 input.
 
-Set API keys in **Admin → 大模型配置**; they are stored in the database and
-never returned by the settings API. For a one-time database bootstrap, the
+Set API keys in **Admin → 大模型配置**; they are stored in the database, while
+the settings API returns only a masked hint. Leave the field blank to reuse the
+server-side key when fetching models, testing, or saving another model choice.
+For a one-time database bootstrap, the
 matching legacy environment variable can initialize an empty database row
 (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `ARK_API_KEY`; the legacy
 `VOLCENGINE_API_KEY` alias is also accepted) so that the key

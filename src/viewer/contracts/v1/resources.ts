@@ -85,7 +85,7 @@ export const searchExecutionSchema = {
   additionalProperties: false,
   required: [
     'requestedMode', 'appliedMode', 'semanticApplied', 'fallbackReason',
-    'embeddingModel', 'candidateLimit', 'semanticCandidateCount',
+    'embeddingModel', 'candidateLimit', 'semanticCandidateCount', 'candidateSetTruncated',
   ],
   properties: {
     requestedMode: { type: 'string', enum: ['lexical', 'semantic', 'hybrid'], description: 'Search mode requested by the caller.' },
@@ -101,6 +101,10 @@ export const searchExecutionSchema = {
     embeddingModel: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     candidateLimit: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
     semanticCandidateCount: { type: 'integer', minimum: 0 },
+    candidateSetTruncated: {
+      type: 'boolean',
+      description: 'True when semantic or hybrid ranking was limited to a bounded candidate window; false does not prove archive completeness when indexing has gaps.',
+    },
   },
 } as const;
 

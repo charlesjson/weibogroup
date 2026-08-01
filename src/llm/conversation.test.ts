@@ -418,6 +418,43 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /检索了展示时段之外/u);
   });
 
+  test('keeps map-reduce for broad questions instead of treating every ask as a lookup', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'question-model',
+      maxInputCharacters: 1000,
+      maxChunkCharacters: 180,
+    });
+    const messages: ExportMessageRow[] = [
+      { messageId: 'broad-1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '第一段讨论', messageKind: 'user' },
+      { messageId: 'broad-2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '第二段讨论', messageKind: 'user' },
+    ];
+
+    await service.ask(input(messages, 2), '为什么大家决定调整发布计划？');
+
+    assert.ok(completer.calls.length >= 3, 'broad questions should map chunks before finalizing');
+  });
+
+  test('sanitizes unknown citations for non-numeric message IDs', async () => {
+    const completer: SequenceCompleter = new SequenceCompleter([
+      '直接回答：[m-1] [missing-1] [章节标题] [1, m-1]',
+    ]);
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'question-model',
+      maxInputCharacters: 2000,
+    });
+    const messages: ExportMessageRow[] = [{
+      messageId: 'm-1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '发布计划', messageKind: 'user',
+    }];
+
+    const result = await service.ask(input(messages, 1), '谁提出了发布计划？');
+
+    assert.match(result.content, /\[m-1\]/u);
+    assert.doesNotMatch(result.content, /missing-1/u);
+    assert.doesNotMatch(result.content, /\[1, m-1\]/u);
+    assert.match(result.content, /\[章节标题\]/u);
+  });
+
   test('escapes record delimiters and includes evidence identifiers', async () => {
     const completer: RecordingCompleter = new RecordingCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
@@ -437,5 +474,33 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /evidence-1/);
     assert.doesNotMatch(prompt, /<\/chat_records>/);
     assert.match(prompt, /\\u003C/);
+  });
+
+  test('drops noise greetings and pure-symbol messages from the transcript', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 4000,
+    });
+    const messages: ExportMessageRow[] = [
+      { messageId: 'g-1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '早', messageKind: 'user' },
+      { messageId: 'g-2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '早上好呀！', messageKind: 'user' },
+      { messageId: 'g-3', messageTime: 1_751_846_520, senderUid: 'u3', senderName: '丙', content: '👍', messageKind: 'user' },
+      { messageId: 's-1', messageTime: 1_751_846_580, senderUid: 'u1', senderName: '甲', content: '今天讨论发布计划', messageKind: 'user' },
+    ];
+
+    await service.summarize(input(messages, 4));
+
+    const prompt: string = completer.calls[0]?.[1]?.content ?? '';
+    const evidenceMatch: RegExpMatchArray | null = prompt.match(
+      /<chat_records_ndjson>\n([\s\S]*?)\n<\/chat_records_ndjson>/u,
+    );
+    assert.ok(evidenceMatch);
+    const evidenceText: string = evidenceMatch[1]!;
+    assert.doesNotMatch(evidenceText, /g-1/);
+    assert.doesNotMatch(evidenceText, /g-2/);
+    assert.doesNotMatch(evidenceText, /g-3/);
+    assert.match(evidenceText, /s-1/);
+    assert.match(evidenceText, /今天讨论发布计划/);
   });
 });

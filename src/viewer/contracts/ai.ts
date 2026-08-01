@@ -29,6 +29,8 @@ export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
 export interface AiAnalysisJobResponse {
   id: string;
+  /** Present on POST submission responses; GET exposes the durable job state only. */
+  reused?: boolean;
   kind: AiAnalysisJobKind;
   status: AiAnalysisJobStatus;
   question: string | null;
@@ -40,6 +42,7 @@ export interface AiAnalysisJobResponse {
   truncated: boolean;
   model: string | null;
   content: string | null;
+  errorCode: string | null;
   error: string | null;
 }
 
@@ -85,9 +88,10 @@ const aiContextResponseSchema: Record<string, unknown> = {
 const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'error'],
+  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'errorCode', 'error'],
   properties: {
     id: { type: 'string' },
+    reused: { type: 'boolean' },
     kind: { type: 'string', enum: ['summary', 'ask'] },
     status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
     question: { anyOf: [{ type: 'string' }, { type: 'null' }] },
@@ -99,6 +103,7 @@ const aiAnalysisJobResponseSchema: Record<string, unknown> = {
     truncated: { type: 'boolean' },
     model: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     content: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    errorCode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
 };

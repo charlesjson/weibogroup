@@ -117,7 +117,17 @@ export interface LlmConfig {
   requestsPerWindow: number;
   rateLimitWindowSeconds: number;
   maxConcurrentRequests: number;
+  /** Maximum time allowed for an LLM request, including streamed body reads. */
+  requestTimeoutMs: number;
+  /** Maximum bytes buffered from one OpenAI-compatible provider response. */
+  maxResponseBytes: number;
+  /** Maximum queued or running analysis jobs retained for one application user. */
+  maxQueuedJobsPerUser: number;
 }
+
+export const DEFAULT_LLM_REQUEST_TIMEOUT_MS = 60_000 as const;
+export const DEFAULT_LLM_MAX_RESPONSE_BYTES = 2_097_152 as const;
+export const DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER = 8 as const;
 
 function resolveConfigPath(envPath?: string): string {
   if (envPath && existsSync(envPath)) return envPath;
@@ -225,6 +235,9 @@ export function loadConfig(path?: string): AppConfig {
     requestsPerWindow: Number(process.env.LLM_REQUESTS_PER_WINDOW ?? rawLlm.requestsPerWindow ?? 10),
     rateLimitWindowSeconds: Number(process.env.LLM_RATE_LIMIT_WINDOW_SECONDS ?? rawLlm.rateLimitWindowSeconds ?? 60),
     maxConcurrentRequests: Number(process.env.LLM_MAX_CONCURRENT_REQUESTS ?? rawLlm.maxConcurrentRequests ?? 2),
+    requestTimeoutMs: Number(process.env.LLM_REQUEST_TIMEOUT_MS ?? rawLlm.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS),
+    maxResponseBytes: Number(process.env.LLM_MAX_RESPONSE_BYTES ?? rawLlm.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES),
+    maxQueuedJobsPerUser: Number(process.env.LLM_MAX_QUEUED_JOBS_PER_USER ?? rawLlm.maxQueuedJobsPerUser ?? DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER),
   };
 
   const result: AppConfig = {
@@ -335,6 +348,9 @@ export function loadConfig(path?: string): AppConfig {
     ['requestsPerWindow', result.llm.requestsPerWindow, 1, 1000],
     ['rateLimitWindowSeconds', result.llm.rateLimitWindowSeconds, 1, 86_400],
     ['maxConcurrentRequests', result.llm.maxConcurrentRequests, 1, 32],
+    ['requestTimeoutMs', result.llm.requestTimeoutMs, 1000, 300_000],
+    ['maxResponseBytes', result.llm.maxResponseBytes, 64 * 1024, 64 * 1024 * 1024],
+    ['maxQueuedJobsPerUser', result.llm.maxQueuedJobsPerUser, 1, 128],
   ];
   for (let validationIndex: number = 0; validationIndex < llmValidationRanges.length; validationIndex += 1) {
     const validationRange: readonly [string, number, number, number] = llmValidationRanges[validationIndex]!;

@@ -25,6 +25,9 @@
     "maxOutputTokens": 3000,
     "requestsPerWindow": 10,
     "rateLimitWindowSeconds": 60,
-    "maxConcurrentRequests": 2
+    "maxConcurrentRequests": 2,
+    "requestTimeoutMs": 60000,
+    "maxResponseBytes": 2097152,
+    "maxQueuedJobsPerUser": 8
   }
 }

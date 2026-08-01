@@ -7,10 +7,14 @@ import type {
   LlmSettingsMutation,
   LlmSettingsRecord,
 } from '../../db/repo/llm-settings.js';
-import { listOpenAiCompatibleModels, OpenAiChatClient } from '../../llm/chat-client.js';
+import {
+  listOpenAiCompatibleModels,
+  llmTransportErrorCode,
+  OpenAiChatClient,
+} from '../../llm/chat-client.js';
 import { isAdministrator, requirePrincipal } from '../user-auth.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   getLlmSettingsContract,
   createLlmSavedProfileContract,
@@ -46,27 +50,55 @@ function validateHttpUrl(value: string): string | undefined {
   }
 }
 
+function maskApiKey(apiKey: string | undefined): string | null {
+  const value: string = apiKey?.trim() ?? '';
+  if (!value) return null;
+  if (value.length <= 8) return `${value.slice(0, 2)}…${value.slice(-2)}`;
+  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function providerRouteFailure(
+  error: unknown,
+  fallbackCode: string,
+  fallbackMessage: string,
+): { statusCode: 502 | 504; body: { code: string; error: string } } {
+  const detail: string = error instanceof Error ? error.message : fallbackMessage;
+  const transportCode = llmTransportErrorCode(error);
+  const code: string = transportCode === 'LLM_PROVIDER_TIMEOUT'
+    || transportCode === 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
+    ? transportCode
+    : fallbackCode;
+  return {
+    statusCode: code === 'LLM_PROVIDER_TIMEOUT' ? 504 : 502,
+    body: createApiError(code, detail),
+  };
+}
+
 function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly LlmSavedProfile[]): LlmSettingsResponse {
   const profiles: LlmProfileResponses = {
     openai: {
       baseUrl: settings.profiles.openai.baseUrl,
       model: settings.profiles.openai.model,
       apiKeyConfigured: Boolean(settings.profiles.openai.apiKey),
+      apiKeyHint: maskApiKey(settings.profiles.openai.apiKey),
     },
     deepseek: {
       baseUrl: settings.profiles.deepseek.baseUrl,
       model: settings.profiles.deepseek.model,
       apiKeyConfigured: Boolean(settings.profiles.deepseek.apiKey),
+      apiKeyHint: maskApiKey(settings.profiles.deepseek.apiKey),
     },
     volcengine: {
       baseUrl: settings.profiles.volcengine.baseUrl,
       model: settings.profiles.volcengine.model,
       apiKeyConfigured: Boolean(settings.profiles.volcengine.apiKey),
+      apiKeyHint: maskApiKey(settings.profiles.volcengine.apiKey),
     },
     custom: {
       baseUrl: settings.profiles.custom.baseUrl,
       model: settings.profiles.custom.model,
       apiKeyConfigured: Boolean(settings.profiles.custom.apiKey),
+      apiKeyHint: maskApiKey(settings.profiles.custom.apiKey),
     },
   };
   const activeSavedProfile: LlmSavedProfile | undefined = savedProfiles.find(
@@ -81,6 +113,7 @@ function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly Llm
       baseUrl: profile.baseUrl,
       model: profile.model,
       apiKeyConfigured: Boolean(profile.apiKey),
+      apiKeyHint: maskApiKey(profile.apiKey),
       isActive: profile.id === settings.activeProfileId,
     }),
   );
@@ -134,21 +167,49 @@ function updateProfiles(
   };
 }
 
-interface LlmConnectionInput {
-  baseUrl: string;
-  apiKey: string;
+async function storedApiKey(
+  context: ViewerContext,
+  baseUrl: string,
+  profileId?: string,
+): Promise<string | undefined> {
+  if (profileId) {
+    const savedProfile = await context.db.llmSettings.getSavedProfile(profileId);
+    if (savedProfile && validateHttpUrl(savedProfile.baseUrl) === baseUrl) return savedProfile.apiKey;
+  }
+  const settings = await context.db.llmSettings.ensure(context.config.llm);
+  const activeSavedProfile = settings.activeProfileId
+    ? await context.db.llmSettings.getSavedProfile(settings.activeProfileId)
+    : undefined;
+  const candidates = [
+    ...(activeSavedProfile ? [activeSavedProfile] : []),
+    ...Object.values(settings.profiles),
+  ];
+  const matched = candidates.find((profile): boolean => validateHttpUrl(profile.baseUrl) === baseUrl);
+  return matched && 'apiKey' in matched ? matched.apiKey : undefined;
 }
 
-function connectionInput(body: LlmConnectionInput): { baseUrl: string; apiKey: string } | { error: string } {
+interface LlmCredentialInput {
+  baseUrl: string;
+  apiKey?: string;
+  profileId?: string;
+}
+
+async function connectionInput(
+  context: ViewerContext,
+  body: LlmCredentialInput,
+): Promise<{ baseUrl: string; apiKey: string } | { error: string }> {
   const baseUrl: string | undefined = validateHttpUrl(body.baseUrl.trim());
-  const apiKey: string = body.apiKey.trim();
+  const apiKey: string = body.apiKey?.trim() || (baseUrl ? await storedApiKey(context, baseUrl, body.profileId) ?? '' : '');
   if (!baseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
-  if (!apiKey) return { error: 'apiKey must not be blank' };
+  if (!apiKey) return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
   return { baseUrl, apiKey };
 }
 
-function saveProfileInput(body: CreateLlmSavedProfileBody): CreateLlmSavedProfileInput | { error: string } {
-  const connection = connectionInput(body);
+async function saveProfileInput(
+  context: ViewerContext,
+  body: CreateLlmSavedProfileBody,
+): Promise<CreateLlmSavedProfileInput | { error: string }> {
+  const connection = await connectionInput(context, body);
   const name: string = body.name.trim();
   const model: string = body.model.trim();
   if ('error' in connection) return connection;
@@ -182,7 +243,7 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
 
   registerContractRoute<{ Body: CreateLlmSavedProfileBody }>(app, createLlmSavedProfileContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
-    const input = saveProfileInput(request.body);
+    const input = await saveProfileInput(context, request.body);
     if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
     const created = await context.db.llmSettings.createAndActivateSavedProfile(
       context.config.llm,
@@ -234,19 +295,25 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
 
   registerContractRoute<{ Body: ListLlmModelsBody }>(app, listLlmModelsContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
-    const input = connectionInput(request.body);
+    const input = await connectionInput(context, request.body);
     if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
     try {
-      return { models: await listOpenAiCompatibleModels(input) };
+      return {
+        models: await listOpenAiCompatibleModels({
+          ...input,
+          requestTimeoutMs: context.config.llm.requestTimeoutMs,
+          maxResponseBytes: context.config.llm.maxResponseBytes,
+        }),
+      };
     } catch (error: unknown) {
-      const detail: string = error instanceof Error ? error.message : 'The provider could not list models';
-      return reply.code(502).send({ code: 'LLM_MODEL_LIST_FAILED', error: detail });
+      const failure = providerRouteFailure(error, 'LLM_MODEL_LIST_FAILED', 'The provider could not list models');
+      return reply.code(failure.statusCode).send(failure.body);
     }
   });
 
   registerContractRoute<{ Body: TestLlmConnectionBody }>(app, testLlmConnectionContract, {}, async (request, reply) => {
     if (!requireAdministrator(request, reply)) return reply;
-    const input = connectionInput(request.body);
+    const input = await connectionInput(context, request.body);
     const model: string = request.body.model.trim();
     if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
     if (!model) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: 'model must not be blank' });
@@ -255,12 +322,14 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
         ...input,
         model,
         maxOutputTokens: 16,
+        requestTimeoutMs: context.config.llm.requestTimeoutMs,
+        maxResponseBytes: context.config.llm.maxResponseBytes,
       });
       await client.complete([{ role: 'user', content: 'Reply with OK.' }]);
       return { ok: true, model };
     } catch (error: unknown) {
-      const detail: string = error instanceof Error ? error.message : 'The provider rejected the connection test';
-      return reply.code(502).send({ code: 'LLM_CONNECTION_FAILED', error: detail });
+      const failure = providerRouteFailure(error, 'LLM_CONNECTION_FAILED', 'The provider rejected the connection test');
+      return reply.code(failure.statusCode).send(failure.body);
     }
   });
 }

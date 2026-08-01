@@ -432,7 +432,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
   method: 'GET', path: '/messages',
   schema: {
     tags: ['messages'], summary: 'List/search messages with cursor pagination',
-    description: 'Search archived messages after discovering accountId/groupId with listAccounts/listGroups. Check hasOpenGap before completeness-sensitive summaries. Prefer limit 100 or less and raw=0; use order=asc with sort=time for chronological summaries. Reuse identical filters, searchMode, sort and order with nextCursor until null only when full pagination is needed. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search applied or fell back to lexical ranking.',
+    description: 'Search archived messages after discovering accountId/groupId with listAccounts/listGroups. Check hasOpenGap before completeness-sensitive summaries. Prefer limit 100 or less and raw=0; use order=asc with sort=time for chronological summaries. Reuse identical filters, searchMode, sort and order with nextCursor until null only when full pagination is needed. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search applied or fell back to lexical ranking and whether the bounded candidate window was truncated; candidate results are discovery evidence, not proof of full archive coverage.',
     querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
     response: { 200: messagePageSchema, 400: apiErrorSchema, 503: apiErrorSchema },
   },
@@ -446,6 +446,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
       search: {
         requestedMode: 'lexical', appliedMode: 'lexical', semanticApplied: false,
         fallbackReason: null, embeddingModel: null, candidateLimit: null, semanticCandidateCount: 0,
+        candidateSetTruncated: false,
       },
     },
     errors: {

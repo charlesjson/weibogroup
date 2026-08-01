@@ -32,9 +32,11 @@ registrationEnabled: true
 # model, enabled state, and API keys from Admin → 大模型配置 after startup.
 llm:
   requestTimeoutMs: 60000
+  maxResponseBytes: 2097152
   maxMessages: 2000
   maxInputCharacters: 120000
   maxOutputTokens: 3000
   requestsPerWindow: 10
   rateLimitWindowSeconds: 60
   maxConcurrentRequests: 2
+  maxQueuedJobsPerUser: 8

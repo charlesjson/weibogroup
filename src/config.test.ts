@@ -111,6 +111,9 @@ describe('loadConfig', () => {
       assert.equal(config.llm.requestsPerWindow, 10);
       assert.equal(config.llm.rateLimitWindowSeconds, 60);
       assert.equal(config.llm.maxConcurrentRequests, 2);
+      assert.equal(config.llm.requestTimeoutMs, 60_000);
+      assert.equal(config.llm.maxResponseBytes, 2_097_152);
+      assert.equal(config.llm.maxQueuedJobsPerUser, 8);
     } finally {
       if (previousEnabled == null) delete process.env.LLM_ENABLED;
       else process.env.LLM_ENABLED = previousEnabled;
@@ -139,6 +142,21 @@ describe('loadConfig', () => {
     assert.throws(
       () => loadConfig(writeConfig({ semanticSearch: { lexicalWeight: 0, semanticWeight: 0 } })),
       /lexicalWeight and semanticWeight/,
+    );
+  });
+
+  test('rejects unsafe LLM resource limits', () => {
+    assert.throws(
+      () => loadConfig(writeConfig({ llm: { requestTimeoutMs: 500 } })),
+      /llm\.requestTimeoutMs/,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ llm: { maxResponseBytes: 1024 } })),
+      /llm\.maxResponseBytes/,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ llm: { maxQueuedJobsPerUser: 0 } })),
+      /llm\.maxQueuedJobsPerUser/,
     );
   });
 

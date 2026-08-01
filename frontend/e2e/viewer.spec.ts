@@ -241,3 +241,102 @@ test('shows request failures and remains usable at a mobile viewport', async ({ 
   await expect(composer).toHaveValue('失败消息');
   await expect(page.locator('.app-shell')).toBeVisible();
 });
+
+test('keeps AI job errors recoverable and separates retry from status polling', async ({ page }) => {
+  let summaryAttempts = 0;
+  let secondJobPolls = 0;
+  await page.route('**/api/ui/ai/context', (route) => route.fulfill({
+    json: {
+      enabled: true,
+      provider: 'custom',
+      baseUrl: 'https://provider.test/v1',
+      configured: true,
+      model: 'test-model',
+      groupName: '产品群',
+      from: '2026-07-01',
+      to: '2026-07-01',
+      messageCount: 4,
+      sampledMessageCount: 4,
+      truncated: false,
+      openGapCount: 0,
+    },
+  }));
+  await page.route('**/api/ui/ai/summary', (route) => {
+    summaryAttempts += 1;
+    return route.fulfill({
+      status: 202,
+      json: {
+        id: summaryAttempts === 1 ? 'ai-failed-job' : 'ai-retry-job',
+        reused: false,
+        kind: 'summary',
+        status: 'queued',
+        question: null,
+        messageCount: 4,
+        sampledMessageCount: 4,
+        processedChunks: 0,
+        totalChunks: 0,
+        usedMessageCount: 0,
+        truncated: false,
+        model: null,
+        content: null,
+        error: null,
+      },
+    });
+  });
+  await page.route('**/api/ui/ai/jobs/ai-failed-job', (route) => route.fulfill({
+    json: {
+      id: 'ai-failed-job',
+      reused: false,
+      kind: 'summary',
+      status: 'failed',
+      question: null,
+      messageCount: 4,
+      sampledMessageCount: 4,
+      processedChunks: 0,
+      totalChunks: 1,
+      usedMessageCount: 0,
+      truncated: false,
+      model: null,
+      content: null,
+      errorCode: 'LLM_PROVIDER_TIMEOUT',
+      error: 'provider unavailable',
+    },
+  }));
+  await page.route('**/api/ui/ai/jobs/ai-retry-job', (route) => {
+    secondJobPolls += 1;
+    const succeeded = secondJobPolls > 1;
+    return route.fulfill({
+      json: {
+        id: 'ai-retry-job',
+        reused: false,
+        kind: 'summary',
+        status: succeeded ? 'succeeded' : 'running',
+        question: null,
+        messageCount: 4,
+        sampledMessageCount: 4,
+        processedChunks: succeeded ? 1 : 0,
+        totalChunks: 1,
+        usedMessageCount: succeeded ? 4 : 0,
+        truncated: false,
+        model: succeeded ? 'test-model' : null,
+        content: succeeded ? '可恢复的群聊总结' : null,
+        error: null,
+      },
+    });
+  });
+  await page.reload();
+  await page.waitForLoadState('networkidle');
+
+  const summaryButton = page.getByRole('button', { name: '生成时段总结' });
+  await expect(summaryButton).toBeEnabled();
+  await summaryButton.click();
+  await expect(page.getByRole('button', { name: '重试分析' })).toBeVisible();
+  await expect(page.getByText('大模型服务响应超时，请稍后重试或缩小请求范围。')).toBeVisible();
+
+  await page.getByRole('button', { name: '重试分析' }).click();
+  await expect.poll(() => summaryAttempts).toBe(2);
+  await expect(page.getByText('正在分段整理聊天记录：0 / 1')).toBeVisible();
+  await expect(page.getByText('分析完成。')).toBeVisible();
+  await expect(page.getByText('可恢复的群聊总结')).toBeVisible();
+  expect(secondJobPolls).toBeGreaterThanOrEqual(2);
+});

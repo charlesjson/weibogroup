@@ -1,3 +1,8 @@
+import {
+  DEFAULT_LLM_MAX_RESPONSE_BYTES,
+  DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+} from '../config.js';
+import { boundedFetch, BoundedFetchError } from '../http/bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
 
 export type LlmMessageRole = 'system' | 'user' | 'assistant';
@@ -40,6 +45,8 @@ export interface LlmCompletionResponse {
   toolCalls: LlmToolCall[];
 }
 
+const PARTIAL_EVIDENCE_NOTICE: string = '工具调用已达到上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
+
 export interface OpenAiChatClientOptions {
   baseUrl: string;
   apiKey?: string;
@@ -49,20 +56,53 @@ export interface OpenAiChatClientOptions {
   maxToolRounds?: number;
   /** Guardrail across all rounds, including calls returned together in one provider response. */
   maxToolCallsTotal?: number;
+  /** Maximum time spent waiting for headers or reading the response body. */
+  requestTimeoutMs?: number;
+  /** Maximum response body size accepted from the provider. */
+  maxResponseBytes?: number;
   fetch?: typeof fetch;
 }
 
 export interface ListLlmModelsOptions {
   baseUrl: string;
   apiKey: string;
+  requestTimeoutMs?: number;
+  maxResponseBytes?: number;
   fetch?: typeof fetch;
 }
 
+export type LlmProviderErrorCode =
+  | 'LLM_PROVIDER_ERROR'
+  | 'LLM_PROVIDER_TIMEOUT'
+  | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
+  | 'LLM_PROVIDER_REQUEST_FAILED'
+  | 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+
 export class LlmProviderError extends Error {
-  constructor(message: string, readonly statusCode?: number) {
+  constructor(
+    message: string,
+    readonly statusCode?: number,
+    readonly code: LlmProviderErrorCode = 'LLM_PROVIDER_ERROR',
+  ) {
     super(message);
     this.name = 'LlmProviderError';
   }
+}
+
+export type LlmTransportErrorCode =
+  | 'LLM_PROVIDER_TIMEOUT'
+  | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
+  | 'LLM_PROVIDER_REQUEST_FAILED'
+  | 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+
+export function llmTransportErrorCode(error: unknown): LlmTransportErrorCode | undefined {
+  if (!(error instanceof LlmProviderError)) return undefined;
+  return error.code === 'LLM_PROVIDER_TIMEOUT'
+    || error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
+    || error.code === 'LLM_PROVIDER_REQUEST_FAILED'
+    || error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+    ? error.code
+    : undefined;
 }
 
 function chatCompletionsEndpoint(baseUrl: string): URL {
@@ -88,6 +128,39 @@ function providerErrorDetail(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 300);
 }
 
+function boundedFetchFailure(error: unknown, operation: string): LlmProviderError {
+  if (error instanceof BoundedFetchError) {
+    if (error.kind === 'timeout') {
+      return new LlmProviderError(
+        `LLM ${operation} timed out`,
+        504,
+        'LLM_PROVIDER_TIMEOUT',
+      );
+    }
+    if (error.kind === 'response_too_large') {
+      return new LlmProviderError(
+        `LLM ${operation} response exceeded ${error.limit ?? 'the configured'} byte limit`,
+        502,
+        'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+      );
+    }
+    if (error.kind === 'request_failed') {
+      return new LlmProviderError(
+        `LLM ${operation} request failed before a response was received`,
+        undefined,
+        'LLM_PROVIDER_REQUEST_FAILED',
+      );
+    }
+    return new LlmProviderError(
+      `LLM ${operation} response could not be read`,
+      error.status,
+      'LLM_PROVIDER_RESPONSE_READ_FAILED',
+    );
+  }
+  const message: string = error instanceof Error ? error.message : String(error);
+  return new LlmProviderError(`LLM ${operation} request failed: ${message}`);
+}
+
 function parseToolCall(value: unknown, index: number): LlmToolCall {
   if (!isRecord(value) || !isRecord(value.function)) {
     throw new LlmProviderError('LLM provider returned an invalid tool call');
@@ -109,16 +182,23 @@ function parseToolCall(value: unknown, index: number): LlmToolCall {
 
 export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions): Promise<string[]> {
   let response: Response;
+  let text: string;
   try {
-    response = await (options.fetch ?? globalThis.fetch)(modelsEndpoint(options.baseUrl), {
-      method: 'GET',
-      headers: { authorization: `Bearer ${options.apiKey}` },
-    });
+    ({ response, responseText: text } = await boundedFetch(
+      modelsEndpoint(options.baseUrl),
+      {
+        method: 'GET',
+        headers: { authorization: `Bearer ${options.apiKey}` },
+      },
+      {
+        timeoutMs: options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+        maxResponseBytes: options.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
+        fetch: options.fetch,
+      },
+    ));
   } catch (error: unknown) {
-    const message: string = error instanceof Error ? error.message : String(error);
-    throw new LlmProviderError(`LLM model listing failed: ${message}`);
+    throw boundedFetchFailure(error, 'model listing');
   }
-  const text: string = await response.text();
   if (!response.ok) {
     throw new LlmProviderError(`LLM model listing returned HTTP ${response.status}`, response.status);
   }
@@ -181,9 +261,11 @@ export class OpenAiChatClient {
       const response: LlmCompletionResponse = await this.request(conversation, tools, maxOutputTokens);
       if (response.toolCalls.length === 0) return response.content;
       if (completedToolCalls + response.toolCalls.length > maxToolCallsTotal) {
-        throw new LlmProviderError('LLM provider exceeded the total tool-call limit');
+        return this.degradeAfterToolLimit(conversation, maxOutputTokens, response.content);
       }
-      if (round === maxToolRounds) break;
+      if (round === maxToolRounds) {
+        return this.degradeAfterToolLimit(conversation, maxOutputTokens, response.content);
+      }
 
       conversation.push({
         role: 'assistant',
@@ -201,13 +283,57 @@ export class OpenAiChatClient {
         conversation.push({ role: 'tool', content: toolContent, tool_call_id: toolCall.id });
       }
     }
-    throw new LlmProviderError('LLM provider exceeded the maximum tool-calling rounds');
+    return this.degradeAfterToolLimit(conversation, maxOutputTokens, '');
+  }
+
+  private async degradeAfterToolLimit(
+    conversation: readonly LlmCompletionMessage[],
+    maxOutputTokens: number | undefined,
+    lastContent: string,
+  ): Promise<string> {
+    if (lastContent.trim()) return lastContent;
+    const finalMessages: LlmCompletionMessage[] = [
+      ...conversation,
+      {
+        role: 'user',
+        content: '已达到工具调用上限。请基于已检索到的证据直接回答；证据不足时明确说明"无法从当前记录确定"。',
+      },
+    ];
+    try {
+      const response: LlmCompletionResponse = await this.request(finalMessages, [], maxOutputTokens);
+      return response.content.trim() ? response.content : PARTIAL_EVIDENCE_NOTICE;
+    } catch {
+      // Tool exhaustion is a bounded degradation path. If the provider also
+      // refuses the final no-tool request, keep the job answerable and make
+      // the loss of completeness explicit instead of surfacing another 502.
+      return PARTIAL_EVIDENCE_NOTICE;
+    }
   }
 
   private async request(
     messages: readonly LlmCompletionMessage[],
     tools: readonly LlmToolDefinition[] = [],
     maxOutputTokens: number = this.options.maxOutputTokens,
+  ): Promise<LlmCompletionResponse> {
+    const maxAttempts: number = 3;
+    let tokenBudget: number = maxOutputTokens;
+    for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
+      const response: LlmCompletionResponse = await this.requestOnce(messages, tools, tokenBudget);
+      if (response.content !== '' || response.toolCalls.length > 0) return response;
+      if (attempt === maxAttempts) {
+        throw new LlmProviderError('LLM provider returned an empty chat message');
+      }
+      // Reasoning models can spend the whole budget on reasoning_content and
+      // then return empty content with no tool calls; give them more room.
+      tokenBudget = Math.min(32_768, Math.ceil(tokenBudget * 2));
+    }
+    throw new LlmProviderError('LLM provider returned an empty chat message');
+  }
+
+  private async requestOnce(
+    messages: readonly LlmCompletionMessage[],
+    tools: readonly LlmToolDefinition[],
+    maxOutputTokens: number,
   ): Promise<LlmCompletionResponse> {
     if (messages.length === 0) throw new LlmProviderError('chat messages must not be empty');
     const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -222,18 +348,25 @@ export class OpenAiChatClient {
     };
 
     let response: Response;
+    let text: string;
     try {
-      response = await this.fetchFn(this.endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(requestBody),
-      });
+      ({ response, responseText: text } = await boundedFetch(
+        this.endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(requestBody),
+        },
+        {
+          timeoutMs: this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+          maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
+          fetch: this.fetchFn,
+        },
+      ));
     } catch (error: unknown) {
-      const message: string = error instanceof Error ? error.message : String(error);
-      throw new LlmProviderError(`LLM request failed: ${message}`);
+      throw boundedFetchFailure(error, 'chat completion');
     }
 
-    const text: string = await response.text();
     if (!response.ok) {
       const detail: string = providerErrorDetail(text);
       throw new LlmProviderError(
@@ -262,7 +395,7 @@ export class OpenAiChatClient {
       ? rawToolCalls.map((toolCall: unknown, index: number): LlmToolCall => parseToolCall(toolCall, index))
       : [];
     if (!content && toolCalls.length === 0) {
-      throw new LlmProviderError('LLM provider returned an empty chat message');
+      return { content: '', toolCalls };
     }
     return { content, toolCalls };
   }

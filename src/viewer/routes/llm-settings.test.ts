@@ -31,6 +31,9 @@ function testConfig(): AppConfig {
       requestsPerWindow: 10,
       rateLimitWindowSeconds: 60,
       maxConcurrentRequests: 2,
+      requestTimeoutMs: 60_000,
+      maxResponseBytes: 2 * 1024 * 1024,
+      maxQueuedJobsPerUser: 8,
     },
   } as AppConfig;
 }
@@ -116,6 +119,7 @@ describe('LLM settings routes', () => {
     assert.equal(update.json().provider, 'deepseek');
     assert.equal(update.json().baseUrl, 'https://api.deepseek.com');
     assert.equal(update.json().profiles.deepseek.apiKeyConfigured, true);
+    assert.match(update.json().profiles.deepseek.apiKeyHint, /^secr…/u);
     assert.doesNotMatch(JSON.stringify(update.json()), /secret-that-must-not-be-returned/);
 
     const reloaded: LightMyRequestResponse = await app.inject({
@@ -123,6 +127,7 @@ describe('LLM settings routes', () => {
     });
     assert.equal(reloaded.json().model, 'deepseek-chat');
     assert.equal(reloaded.json().profiles.deepseek.apiKeyConfigured, true);
+    assert.match(reloaded.json().profiles.deepseek.apiKeyHint, /^secr…/u);
   });
 
   test('serializes concurrent provider updates without losing either profile', async () => {
@@ -224,7 +229,7 @@ describe('LLM settings routes', () => {
   test('lists models and tests an OpenAI-compatible connection', async () => {
     const models: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/models', headers: { cookie },
-      payload: { baseUrl: providerBaseUrl, apiKey: 'connection-test-key' },
+      payload: { baseUrl: providerBaseUrl },
     });
     assert.equal(models.statusCode, 200, models.body);
     assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });

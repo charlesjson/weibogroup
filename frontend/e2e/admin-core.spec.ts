@@ -183,6 +183,56 @@ test('shows semantic index coverage and supports run and rebuild controls', asyn
   await expect(page.getByText('0.0%', { exact: true })).toBeVisible();
 });
 
+test('fetches selectable LLM models and reuses a saved API key when saving', async ({ page }) => {
+  await installMockApi(page);
+  const profileId = '11111111-1111-4111-8111-111111111111';
+  const settings = {
+    enabled: true,
+    provider: 'custom',
+    baseUrl: 'https://provider.test/v1',
+    model: 'old-model',
+    profiles: {
+      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKeyConfigured: false, apiKeyHint: null },
+      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: false, apiKeyHint: null },
+      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao', apiKeyConfigured: false, apiKeyHint: null },
+      custom: { baseUrl: 'https://provider.test/v1', model: 'old-model', apiKeyConfigured: true, apiKeyHint: 'sk-t…1234' },
+    },
+    savedProfiles: [{
+      id: profileId, name: '测试配置', provider: 'custom', baseUrl: 'https://provider.test/v1', model: 'old-model',
+      apiKeyConfigured: true, apiKeyHint: 'sk-t…1234', isActive: true,
+    }],
+    updatedAt: 1_700_000_000,
+  };
+  let modelsRequest: Record<string, unknown> | undefined;
+  let saveRequest: Record<string, unknown> | undefined;
+  await page.route('**/api/admin/llm-settings', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ json: settings })
+    : route.continue());
+  await page.route('**/api/admin/llm-settings/models', (route) => {
+    modelsRequest = requestJson(route.request());
+    return route.fulfill({ json: { models: ['model-a', 'model-b'] } });
+  });
+  await page.route('**/api/admin/llm-settings/profiles', (route) => {
+    saveRequest = requestJson(route.request());
+    return route.fulfill({ json: { ...settings, model: 'model-b', savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }] } });
+  });
+
+  await assertMountedWithoutErrors(page, '/admin.html');
+  await page.getByRole('tab', { name: '大模型配置' }).click();
+  await page.locator('.profile-main').filter({ hasText: '测试配置' }).click();
+  await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
+  await page.getByRole('button', { name: '获取模型' }).click();
+  await expect(page.getByLabel('选择已获取的模型', { exact: true })).toBeVisible();
+  await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-b');
+  await expect(page.locator('.llm-field').filter({ hasText: '模型' }).locator('input')).toHaveValue('model-b');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect.poll(() => saveRequest).toBeTruthy();
+  expect(modelsRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId });
+  expect(saveRequest).toMatchObject({ name: '测试配置', model: 'model-b', profileId });
+  expect(saveRequest).not.toHaveProperty('apiKey');
+  await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
+});
+
 test('opens token management directly without loading unrelated account data', async ({ page }) => {
   await installMockApi(page);
   await page.addInitScript(() => window.history.replaceState({}, '', '/admin/api-tokens'));

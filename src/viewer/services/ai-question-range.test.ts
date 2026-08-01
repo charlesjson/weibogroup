@@ -29,6 +29,66 @@ describe('resolveQuestionHistoryRange', () => {
     );
   });
 
+  test('resolves N天内 windows ending at the reference day', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结五天内用户tombkeeper发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结三天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-30', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结10天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-23', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('一天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-08-01', to: '2026-08-01' } },
+    );
+  });
+
+  test('resolves N天前 to the single calendar day', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结七天前的群内发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-25', to: '2026-07-25' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('5天前发生了什么', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-27', to: '2026-07-27' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('十一天前的讨论', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-21', to: '2026-07-21' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('二十天前', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-12', to: '2026-07-12' } },
+    );
+  });
+
+  test('merges relative windows with other approved days', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('比较前天和三天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-30', to: '2026-08-01' } },
+    );
+  });
+
+  test('keeps unbounded or invalid window counts fail-closed or unresolved', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结三十二天前的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结最近五天的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结上次和五天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
+    );
+  });
+
   test('normalizes common explicit date forms and merges their approved range', () => {
     assert.deepEqual(
       resolveQuestionHistoryRange(
@@ -40,18 +100,44 @@ describe('resolveQuestionHistoryRange', () => {
     );
   });
 
-  test('keeps ambiguous or invalid dates fail-closed', () => {
-    assert.deepEqual(
-      resolveQuestionHistoryRange('总结最近几天的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'unsupported' },
-    );
+  test('keeps only invalid explicit dates fail-closed', () => {
     assert.deepEqual(
       resolveQuestionHistoryRange('总结 2026-02-30 的发言', '2026-08-01', 'Asia/Shanghai'),
       { kind: 'unsupported' },
     );
+  });
+
+  test('leaves calendar periods, recent periods, and anaphoric phrases for model resolution', () => {
     assert.deepEqual(
-      resolveQuestionHistoryRange('总结上次和 2026-07-31 之前的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'unsupported' },
+      resolveQuestionHistoryRange('总结上周的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结上个月的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结那天的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结上次和 2026-07-31 的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-31', to: '2026-07-31' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('Summarize last week', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+  });
+
+  test('leaves recent-period phrases for model resolution', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结最近几天用户tombkeeper的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结前几天和五天内的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
     );
   });
 

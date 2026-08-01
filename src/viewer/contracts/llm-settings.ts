@@ -8,6 +8,7 @@ export interface LlmProfileResponse {
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
+  apiKeyHint: string | null;
 }
 
 export type LlmProfileResponses = Record<LlmProvider, LlmProfileResponse>;
@@ -29,6 +30,7 @@ export interface LlmSavedProfileResponse {
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
+  apiKeyHint: string | null;
   isActive: boolean;
 }
 
@@ -46,7 +48,8 @@ export interface CreateLlmSavedProfileBody {
   provider: LlmProvider;
   baseUrl: string;
   model: string;
-  apiKey: string;
+  apiKey?: string;
+  profileId?: string;
   activate?: boolean;
 }
 
@@ -56,7 +59,8 @@ export interface LlmProfileIdParams {
 
 export interface ListLlmModelsBody {
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string;
+  profileId?: string;
 }
 
 export interface TestLlmConnectionBody extends ListLlmModelsBody {
@@ -66,11 +70,12 @@ export interface TestLlmConnectionBody extends ListLlmModelsBody {
 const providerProfileSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['baseUrl', 'model', 'apiKeyConfigured'],
+  required: ['baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint'],
   properties: {
     baseUrl: { type: 'string' },
     model: { type: 'string' },
     apiKeyConfigured: { type: 'boolean' },
+    apiKeyHint: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
 };
 
@@ -96,7 +101,7 @@ const llmSettingsResponseSchema: Record<string, unknown> = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'name', 'provider', 'baseUrl', 'model', 'apiKeyConfigured', 'isActive'],
+        required: ['id', 'name', 'provider', 'baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint', 'isActive'],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
@@ -104,6 +109,7 @@ const llmSettingsResponseSchema: Record<string, unknown> = {
           baseUrl: { type: 'string' },
           model: { type: 'string' },
           apiKeyConfigured: { type: 'boolean' },
+          apiKeyHint: { anyOf: [{ type: 'string' }, { type: 'null' }] },
           isActive: { type: 'boolean' },
         },
       },
@@ -142,13 +148,14 @@ export const updateLlmSettingsContract = defineRouteContract({
 const savedProfileBodySchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['name', 'provider', 'baseUrl', 'model', 'apiKey'],
+  required: ['name', 'provider', 'baseUrl', 'model'],
   properties: {
     name: { type: 'string', minLength: 1, maxLength: 100 },
     provider: { type: 'string', enum: providerEnum },
     baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
     model: { type: 'string', minLength: 1, maxLength: 200 },
     apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+    profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
     activate: { type: 'boolean' },
   },
 };
@@ -186,10 +193,11 @@ export const listLlmModelsContract = defineRouteContract({
     body: {
       type: 'object',
       additionalProperties: false,
-      required: ['baseUrl', 'apiKey'],
+      required: ['baseUrl'],
       properties: {
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+        profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
       },
     },
     response: {
@@ -212,10 +220,11 @@ export const testLlmConnectionContract = defineRouteContract({
     body: {
       type: 'object',
       additionalProperties: false,
-      required: ['baseUrl', 'apiKey', 'model'],
+      required: ['baseUrl', 'model'],
       properties: {
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
+        profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
         model: { type: 'string', minLength: 1, maxLength: 200 },
       },
     },

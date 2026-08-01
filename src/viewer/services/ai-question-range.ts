@@ -13,8 +13,25 @@ export type QuestionHistoryRangeResolution =
 const SEPARATED_DATE_PATTERN: RegExp = /(?:^|[^\d])(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?!\d)/gu;
 const CHINESE_DATE_PATTERN: RegExp = /(?:^|[^\d])(\d{4})年(\d{1,2})月(\d{1,2})日?(?!\d)/gu;
 const RELATIVE_DAY_PATTERN: RegExp = /前天|昨天|昨日|今天|今日/gu;
-const UNSUPPORTED_CHINESE_TIME_PATTERN: RegExp = /最近|近期|近来|上次|那天|前几天|这几天|几天前|几日前|过去(?:几|\d+)?天|此前|之前|此后|以后|之后|以来|上周|本周|这周|上个月|本月|今年|去年/u;
-const UNSUPPORTED_ENGLISH_TIME_PATTERN: RegExp = /\b(?:recently|recent|last time|the other day|a few days|several days|before|after|since|last week|this week|last month|this month|last year|this year)\b/iu;
+const RELATIVE_DAY_WINDOW_PATTERN: RegExp = /([0-9]{1,2}|[一二两三四五六七八九十]{1,3})天(?:内|前)/gu;
+const CHINESE_NUMERAL_VALUE: Readonly<Record<string, number>> = {
+  一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
+};
+
+const MAX_RELATIVE_WINDOW_DAYS: number = 31;
+
+function chineseNumeralToNumber(raw: string): number | undefined {
+  const normalized: string = raw.replace(/^十/u, '一十');
+  const match: RegExpExecArray | null = /^([一二两三四五六七八九])?十([一二三四五六七八九])?$/u.exec(normalized);
+  if (match) {
+    const tens: number = match[1] ? CHINESE_NUMERAL_VALUE[match[1]]! : 1;
+    const ones: number = match[2] ? CHINESE_NUMERAL_VALUE[match[2]]! : 0;
+    const value: number = tens * 10 + ones;
+    return value >= 1 && value <= MAX_RELATIVE_WINDOW_DAYS ? value : undefined;
+  }
+  const value: number = CHINESE_NUMERAL_VALUE[raw] ?? NaN;
+  return Number.isInteger(value) && value >= 1 && value <= MAX_RELATIVE_WINDOW_DAYS ? value : undefined;
+}
 
 function normalizedDay(year: string, month: string, day: string): string {
   return `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`;
@@ -64,11 +81,6 @@ function collectExplicitDays(
   return invalid;
 }
 
-function hasUnsupportedTimeExpression(question: string): boolean {
-  return UNSUPPORTED_CHINESE_TIME_PATTERN.test(question)
-    || UNSUPPORTED_ENGLISH_TIME_PATTERN.test(question);
-}
-
 function collectRelativeDays(
   question: string,
   referenceDay: string,
@@ -94,6 +106,31 @@ function collectRelativeDays(
   }
 }
 
+function collectRelativeDayWindows(
+  question: string,
+  referenceDay: string,
+  timezone: string,
+  days: Set<string>,
+): void {
+  for (const match of question.matchAll(RELATIVE_DAY_WINDOW_PATTERN)) {
+    const rawCount: string = match[1]!;
+    const count: number | undefined = /^\d{1,2}$/u.test(rawCount)
+      ? Number(rawCount)
+      : chineseNumeralToNumber(rawCount);
+    if (count === undefined || count < 1 || count > MAX_RELATIVE_WINDOW_DAYS) continue;
+    if (match[0].endsWith('前')) {
+      const resolved: string | undefined = shiftedCalendarDay(referenceDay, -count, timezone);
+      if (resolved) days.add(resolved);
+      continue;
+    }
+    const windowStart: string | undefined = shiftedCalendarDay(referenceDay, -(count - 1), timezone);
+    if (windowStart) {
+      days.add(windowStart);
+      days.add(referenceDay);
+    }
+  }
+}
+
 /** Resolve question dates or choose the fail-closed/model-resolved search policy. */
 export function resolveQuestionHistoryRange(
   question: string | undefined,
@@ -104,7 +141,8 @@ export function resolveQuestionHistoryRange(
   const days: Set<string> = new Set<string>();
   const hasInvalidExplicitDay: boolean = collectExplicitDays(question, timezone, days);
   collectRelativeDays(question, referenceDay, timezone, days);
-  if (hasUnsupportedTimeExpression(question) || hasInvalidExplicitDay) {
+  collectRelativeDayWindows(question, referenceDay, timezone, days);
+  if (hasInvalidExplicitDay) {
     return { kind: 'unsupported' };
   }
   if (days.size === 0) return { kind: 'model-resolved' };

@@ -103,6 +103,15 @@ export const apiErrorSchema = {
   },
 } as const;
 
+export interface ApiErrorBody {
+  code: string;
+  error: string;
+}
+
+export function createApiError(code: string, error: string): ApiErrorBody {
+  return { code, error };
+}
+
 export const positiveIntegerIdParamsSchema = {
   type: 'object',
   additionalProperties: false,

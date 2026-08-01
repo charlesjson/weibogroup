@@ -24,6 +24,8 @@ const enabled: Ref<boolean> = ref<boolean>(false);
 const baseUrl: Ref<string> = ref<string>('');
 const model: Ref<string> = ref<string>('');
 const apiKey: Ref<string> = ref<string>('');
+const apiKeyHint: Ref<string | null> = ref<string | null>(null);
+const selectedProfileId: Ref<string | null> = ref<string | null>(null);
 const activateAfterSave: Ref<boolean> = ref<boolean>(true);
 const modelOptions: Ref<string[]> = ref<string[]>([]);
 const loading: Ref<boolean> = ref<boolean>(true);
@@ -37,9 +39,26 @@ const providerLabels: Readonly<Record<LlmProvider, string>> = {
   openai: 'OpenAI', deepseek: 'DeepSeek', volcengine: '火山 Ark', custom: 'Custom',
 };
 
-function applySettings(response: LlmSettingsResponse): void {
+function maskApiKey(value: string): string {
+  if (value.length <= 8) return `${value.slice(0, 2)}…${value.slice(-2)}`;
+  return `${value.slice(0, 4)}…${value.slice(-4)}`;
+}
+
+function applySettings(response: LlmSettingsResponse, syncForm = true): void {
   settings.value = response;
   enabled.value = response.enabled;
+  if (!syncForm) return;
+  const activeProfile: LlmSavedProfile | undefined = response.savedProfiles.find(
+    (profile: LlmSavedProfile): boolean => profile.isActive,
+  );
+  const currentProfile = activeProfile ?? response.profiles[response.provider];
+  selectedProfileId.value = activeProfile?.id ?? null;
+  provider.value = activeProfile?.provider ?? response.provider;
+  baseUrl.value = activeProfile?.baseUrl ?? response.baseUrl;
+  model.value = activeProfile?.model ?? response.model;
+  apiKey.value = '';
+  apiKeyHint.value = activeProfile?.apiKeyHint ?? currentProfile.apiKeyHint;
+  modelOptions.value = [];
 }
 
 function applyProviderPreset(nextProvider: LlmProvider): void {
@@ -48,6 +67,10 @@ function applyProviderPreset(nextProvider: LlmProvider): void {
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;
   apiKey.value = '';
+  selectedProfileId.value = settings.value?.savedProfiles.find(
+    (savedProfile: LlmSavedProfile): boolean => savedProfile.provider === nextProvider && savedProfile.isActive,
+  )?.id ?? null;
+  apiKeyHint.value = profile.apiKeyHint;
   modelOptions.value = [];
 }
 
@@ -57,6 +80,8 @@ function selectSavedProfile(profile: LlmSavedProfile): void {
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;
   apiKey.value = '';
+  selectedProfileId.value = profile.id;
+  apiKeyHint.value = profile.apiKeyHint;
   modelOptions.value = [];
   feedback.value = profile.apiKeyConfigured
     ? t('admin.ui.llmSettings.keyConfigured')
@@ -69,9 +94,6 @@ async function load(): Promise<void> {
   try {
     const response: LlmSettingsResponse = await getLlmSettings();
     applySettings(response);
-    provider.value = response.provider;
-    baseUrl.value = response.baseUrl;
-    model.value = response.model;
   } catch (error: unknown) {
     errorMessage.value = localizedError(error, 'admin.ui.llmSettings.loadFailed');
   } finally {
@@ -82,7 +104,7 @@ async function load(): Promise<void> {
 async function saveEnabled(): Promise<void> {
   errorMessage.value = '';
   try {
-    applySettings(await updateLlmSettings({ enabled: enabled.value }));
+    applySettings(await updateLlmSettings({ enabled: enabled.value }), false);
   } catch (error: unknown) {
     errorMessage.value = localizedError(error, 'admin.ui.llmSettings.saveFailed');
   }
@@ -93,16 +115,25 @@ async function saveProfile(): Promise<void> {
   errorMessage.value = '';
   feedback.value = '';
   try {
+    const enteredApiKey: string = apiKey.value.trim();
     const response: LlmSettingsResponse = await createLlmSavedProfile({
       name: name.value.trim(),
       provider: provider.value,
       baseUrl: baseUrl.value.trim(),
       model: model.value.trim(),
-      apiKey: apiKey.value.trim(),
+      ...(enteredApiKey ? { apiKey: enteredApiKey } : {}),
+      ...(selectedProfileId.value ? { profileId: selectedProfileId.value } : {}),
       activate: activateAfterSave.value,
     });
-    applySettings(response);
+    applySettings(response, false);
     apiKey.value = '';
+    const savedProfile: LlmSavedProfile | undefined = response.savedProfiles.find(
+      (profile: LlmSavedProfile): boolean => profile.name === name.value.trim()
+        && profile.provider === provider.value
+        && profile.model === model.value.trim(),
+    );
+    apiKeyHint.value = savedProfile?.apiKeyHint ?? (enteredApiKey ? maskApiKey(enteredApiKey) : apiKeyHint.value);
+    if (savedProfile) selectedProfileId.value = savedProfile.id;
     feedback.value = t('admin.ui.llmSettings.profileSaved');
   } catch (error: unknown) {
     errorMessage.value = localizedError(error, 'admin.ui.llmSettings.saveFailed');
@@ -142,7 +173,11 @@ async function fetchModels(): Promise<void> {
   errorMessage.value = '';
   feedback.value = '';
   try {
-    modelOptions.value = await listLlmModels({ baseUrl: baseUrl.value.trim(), apiKey: apiKey.value.trim() });
+    modelOptions.value = await listLlmModels({
+      baseUrl: baseUrl.value.trim(),
+      ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
+      ...(selectedProfileId.value ? { profileId: selectedProfileId.value } : {}),
+    });
     if (modelOptions.value.length === 1) model.value = modelOptions.value[0]!;
     feedback.value = t('admin.ui.llmSettings.modelsLoaded', { count: modelOptions.value.length });
   } catch (error: unknown) {
@@ -158,7 +193,10 @@ async function testConnection(): Promise<void> {
   feedback.value = '';
   try {
     await testLlmConnection({
-      baseUrl: baseUrl.value.trim(), apiKey: apiKey.value.trim(), model: model.value.trim(),
+      baseUrl: baseUrl.value.trim(),
+      ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
+      ...(selectedProfileId.value ? { profileId: selectedProfileId.value } : {}),
+      model: model.value.trim(),
     });
     feedback.value = t('admin.ui.llmSettings.connectionSucceeded');
   } catch (error: unknown) {
@@ -229,13 +267,22 @@ onMounted((): void => { void load(); });
           </label>
           <label class="llm-field">
             <span>{{ $t('admin.ui.llmSettings.model') }}</span>
-            <input v-model="model" list="llm-model-options" type="text" autocomplete="off" spellcheck="false" />
+            <div class="llm-model-control">
+              <input v-model="model" list="llm-model-options" type="text" autocomplete="off" spellcheck="false" />
+              <select v-if="modelOptions.length > 0" v-model="model" :aria-label="$t('admin.ui.llmSettings.chooseFetchedModel')">
+                <option value="">{{ $t('admin.ui.llmSettings.chooseFetchedModel') }}</option>
+                <option v-for="option in modelOptions" :key="option" :value="option">{{ option }}</option>
+              </select>
+            </div>
             <datalist id="llm-model-options"><option v-for="option in modelOptions" :key="option" :value="option" /></datalist>
           </label>
           <label class="llm-field">
             <span>{{ $t('admin.ui.llmSettings.apiKey') }}</span>
-            <input v-model="apiKey" type="password" autocomplete="new-password" :placeholder="$t('admin.ui.llmSettings.keyNeededForCheck')" />
+            <input v-model="apiKey" type="password" autocomplete="new-password" :placeholder="apiKeyHint ? $t('admin.ui.llmSettings.keyStoredPlaceholder', { hint: apiKeyHint }) : $t('admin.ui.llmSettings.keyNeededForCheck')" />
           </label>
+          <p v-if="apiKeyHint" class="llm-key-status" role="status">
+            {{ $t('admin.ui.llmSettings.keyStored', { hint: apiKeyHint }) }}
+          </p>
           <p class="llm-help">{{ $t('admin.ui.llmSettings.keyHelp') }}</p>
           <label class="llm-toggle">
             <input v-model="activateAfterSave" type="checkbox" />
@@ -284,7 +331,10 @@ onMounted((): void => { void load(); });
 .llm-form { max-width: 760px; }
 .llm-field { display: grid; gap: 6px; color: var(--color-muted); font-size: 11px; }
 .llm-field input, .llm-field select { width: 100%; padding: 10px 11px; border: 1px solid var(--color-line); border-radius: 5px; background: var(--color-surface); color: var(--color-ink); font: inherit; }
+.llm-model-control { display: grid; gap: 6px; }
+.llm-model-control select { color: var(--color-ink); }
 .llm-help { margin: -5px 0 0; }
+.llm-key-status { margin: -5px 0 0; color: var(--color-accent); font-family: var(--font-family-mono); font-size: 10px; }
 .llm-inline-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .llm-save { justify-self: start; padding: 10px 18px; border: 0; border-radius: 5px; background: var(--color-accent); color: white; font-size: 12px; cursor: pointer; }
 button:disabled { opacity: .55; cursor: wait; }

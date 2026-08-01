@@ -9,7 +9,7 @@ import {
   type AiCompletionResponse,
   type AiContextResponse,
 } from '../api/ai';
-import { localizedError } from '../utils/api';
+import { localizedAiError, localizedAiErrorCode, localizedError } from '../utils/api';
 import { useAiRange } from '../composables/useAiRange';
 
 interface AiPanelProps {
@@ -42,6 +42,9 @@ const analysisJob: Ref<AiAnalysisJob | null> = ref<AiAnalysisJob | null>(null);
 const summaryLoading: Ref<boolean> = ref<boolean>(false);
 const questionLoading: Ref<boolean> = ref<boolean>(false);
 const contextLoading: Ref<boolean> = ref<boolean>(false);
+const analysisError: Ref<string> = ref<string>('');
+const analysisPollError: Ref<string> = ref<string>('');
+const analysisReused: Ref<boolean> = ref<boolean>(false);
 let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
@@ -63,13 +66,19 @@ const canSummarize: ComputedRef<boolean> = computed<boolean>(() => (
 const canAsk: ComputedRef<boolean> = computed<boolean>(() => (
   canUseAi.value
 ));
+const analysisActive: ComputedRef<boolean> = computed<boolean>(() => (
+  analysisJob.value?.status === 'queued' || analysisJob.value?.status === 'running'
+));
 const anyLoading: ComputedRef<boolean> = computed<boolean>(() => (
-  contextLoading.value || summaryLoading.value || questionLoading.value
+  contextLoading.value || summaryLoading.value || questionLoading.value || analysisActive.value
 ));
 
 function clearResults(): void {
   clearAnalysisPoll();
   analysisJob.value = null;
+  analysisError.value = '';
+  analysisPollError.value = '';
+  analysisReused.value = false;
   summary.value = null;
   questions.value = [];
   questionText.value = '';
@@ -99,13 +108,15 @@ function finishAnalysis(job: AiAnalysisJob): void {
   analysisJob.value = job;
   summaryLoading.value = false;
   questionLoading.value = false;
+  analysisPollError.value = '';
   if (job.status === 'failed') {
     forgetAnalysisJob();
-    contextError.value = job.error || localizedError(new Error('AI analysis failed'));
+    analysisError.value = localizedAiErrorCode(job.errorCode);
     return;
   }
   if (job.status !== 'succeeded' || !job.content || !job.model) return;
   forgetAnalysisJob();
+  analysisError.value = '';
   const completion: AiCompletionResponse = {
     content: job.content,
     messageCount: job.messageCount,
@@ -126,28 +137,46 @@ function finishAnalysis(job: AiAnalysisJob): void {
 }
 
 async function pollAnalysis(jobId: string): Promise<void> {
+  analysisPollError.value = '';
   try {
     const job: AiAnalysisJob = await getAiAnalysisJob(jobId);
     if (analysisJob.value?.id !== jobId) return;
-    analysisJob.value = job;
-    if (job.status === 'queued' || job.status === 'running') {
+    const displayedJob: AiAnalysisJob = analysisReused.value && job.reused !== true
+      ? { ...job, reused: true }
+      : job;
+    analysisJob.value = displayedJob;
+    if (displayedJob.status === 'queued' || displayedJob.status === 'running') {
       analysisPollTimer = setTimeout((): void => { void pollAnalysis(jobId); }, 700);
       return;
     }
-    finishAnalysis(job);
+    finishAnalysis(displayedJob);
   } catch (error: unknown) {
     if (analysisJob.value?.id !== jobId) return;
-    summaryLoading.value = false;
-    questionLoading.value = false;
-    contextError.value = localizedError(error);
+    analysisPollError.value = localizedError(error, 'aiErrorPolling');
   }
 }
 
 function beginAnalysis(job: AiAnalysisJob): void {
   clearAnalysisPoll();
   analysisJob.value = job;
+  analysisReused.value = job.reused === true;
+  analysisError.value = '';
+  analysisPollError.value = '';
+  const active: boolean = job.status === 'queued' || job.status === 'running';
+  summaryLoading.value = active && job.kind === 'summary';
+  questionLoading.value = active && job.kind === 'ask';
   rememberAnalysisJob(job.id);
-  analysisPollTimer = setTimeout((): void => { void pollAnalysis(job.id); }, 300);
+  if (active) {
+    analysisPollTimer = setTimeout((): void => { void pollAnalysis(job.id); }, 300);
+  } else {
+    finishAnalysis(job);
+  }
+}
+
+function retryAnalysisPoll(): void {
+  const jobId: string | undefined = analysisJob.value?.id;
+  if (!jobId || !analysisActive.value) return;
+  void pollAnalysis(jobId);
 }
 
 async function resumeStoredAnalysis(): Promise<void> {
@@ -186,7 +215,7 @@ async function reloadContext(): Promise<void> {
       await resumeStoredAnalysis();
     }
   } catch (error: unknown) {
-    if (requestId === contextRequestId) contextError.value = localizedError(error);
+    if (requestId === contextRequestId) contextError.value = localizedAiError(error);
   } finally {
     if (requestId === contextRequestId) contextLoading.value = false;
   }
@@ -196,7 +225,8 @@ async function generateSummary(): Promise<void> {
   if (!props.accountId || !props.groupId || !canSummarize.value) return;
   const requestId: number = ++summaryRequestId;
   summaryLoading.value = true;
-  contextError.value = '';
+  analysisError.value = '';
+  analysisPollError.value = '';
   try {
     const job: AiAnalysisJob = await summarizeMessages(
       props.accountId,
@@ -208,17 +238,21 @@ async function generateSummary(): Promise<void> {
   } catch (error: unknown) {
     if (requestId === summaryRequestId) {
       summaryLoading.value = false;
-      contextError.value = localizedError(error);
+      analysisError.value = localizedAiError(error);
     }
   } finally { /* The background job owns the loading state after submission. */ }
 }
 
-async function askQuestion(): Promise<void> {
-  const normalizedQuestion: string = questionText.value.trim();
-  if (!props.accountId || !props.groupId || !canAsk.value || !normalizedQuestion) return;
+function askQuestion(): void {
+  void submitQuestion(questionText.value.trim());
+}
+
+async function submitQuestion(normalizedQuestion: string): Promise<void> {
+  if (!props.accountId || !props.groupId || !canAsk.value || !normalizedQuestion || anyLoading.value) return;
   const requestId: number = ++questionRequestId;
   questionLoading.value = true;
-  contextError.value = '';
+  analysisError.value = '';
+  analysisPollError.value = '';
   try {
     const job: AiAnalysisJob = await askAboutMessages(
       props.accountId,
@@ -231,9 +265,25 @@ async function askQuestion(): Promise<void> {
   } catch (error: unknown) {
     if (requestId === questionRequestId) {
       questionLoading.value = false;
-      contextError.value = localizedError(error);
+      analysisError.value = localizedAiError(error);
     }
   } finally { /* The background job owns the loading state after submission. */ }
+}
+
+function retryAnalysis(): void {
+  const job: AiAnalysisJob | null = analysisJob.value;
+  if (!job || job.status !== 'failed') return;
+  if (job.kind === 'summary') {
+    void generateSummary();
+    return;
+  }
+  const question: string = job.question?.trim() || questionText.value.trim();
+  if (!question) {
+    analysisError.value = localizedAiError(new Error('QUESTION_REQUIRED'));
+    return;
+  }
+  questionText.value = question;
+  void submitQuestion(question);
 }
 
 watch(
@@ -246,7 +296,7 @@ onBeforeUnmount(clearAnalysisPoll);
 </script>
 
 <template>
-  <aside class="ai-panel">
+  <aside class="ai-panel" :aria-busy="anyLoading">
     <header class="ai-panel-header">
       <div class="ai-panel-title"><span class="ai-badge">AI</span><span>{{ $t('viewer.aiTitle') }}</span></div>
       <div class="ai-settings">
@@ -289,11 +339,33 @@ onBeforeUnmount(clearAnalysisPoll);
     </section>
 
     <p v-if="!hasGroup" class="ai-empty">{{ $t('viewer.aiSelectGroup') }}</p>
-    <p v-else-if="contextError" class="ai-error">{{ contextError }}</p>
-    <p v-else-if="!contextLoading && contextData && contextData.messageCount === 0" class="ai-empty">{{ $t('viewer.aiNoMessages') }}</p>
-    <p v-else-if="!contextLoading && !aiEnabled" class="ai-empty">{{ contextData?.enabled ? $t('viewer.aiProviderNotConfigured') : $t('viewer.aiDisabledHelp') }}</p>
-    <p v-if="analysisJob && (analysisJob.status === 'queued' || analysisJob.status === 'running')" class="ai-progress">
-      {{ $t('viewer.aiAnalysisProgress', { completed: analysisJob.processedChunks, total: analysisJob.totalChunks || '…' }) }}
+    <div v-else-if="contextError" class="ai-error-block" role="alert">
+      <p class="ai-error">{{ contextError }}</p>
+      <button type="button" class="ai-inline-button" @click="reloadContext">{{ $t('viewer.aiRetryContext') }}</button>
+    </div>
+    <div v-if="analysisError" class="ai-error-block" role="alert">
+      <p class="ai-error">{{ analysisError }}</p>
+      <p class="ai-error-hint">{{ $t('viewer.aiErrorRetryHint') }}</p>
+      <button v-if="analysisJob?.status === 'failed'" type="button" class="ai-inline-button" @click="retryAnalysis">
+        {{ $t('viewer.aiRetryAnalysis') }}
+      </button>
+    </div>
+    <div v-if="analysisPollError" class="ai-error-block" role="alert">
+      <p class="ai-error">{{ analysisPollError }}</p>
+      <button type="button" class="ai-inline-button" @click="retryAnalysisPoll">{{ $t('viewer.aiRetryStatus') }}</button>
+    </div>
+    <p v-if="!contextError && !analysisError && !analysisPollError && !contextLoading && contextData && contextData.messageCount === 0" class="ai-empty">{{ $t('viewer.aiNoMessages') }}</p>
+    <p v-if="!contextError && !analysisError && !analysisPollError && !contextLoading && !aiEnabled" class="ai-empty">{{ contextData?.enabled ? $t('viewer.aiProviderNotConfigured') : $t('viewer.aiDisabledHelp') }}</p>
+    <p v-if="analysisJob && analysisActive" class="ai-progress" aria-live="polite">
+      <span v-if="analysisJob.status === 'queued'">{{ $t('viewer.aiAnalysisQueued') }}</span>
+      <span v-else>{{ $t('viewer.aiAnalysisProgress', { completed: analysisJob.processedChunks, total: analysisJob.totalChunks || '…' }) }}</span>
+      <span v-if="analysisReused"> · {{ $t('viewer.aiAnalysisReused') }}</span>
+    </p>
+    <p v-if="analysisJob?.status === 'succeeded'" class="ai-success" role="status">
+      {{ $t('viewer.aiAnalysisComplete') }}
+    </p>
+    <p v-if="analysisReused && analysisJob?.status === 'succeeded'" class="ai-notice" role="status">
+      {{ $t('viewer.aiAnalysisReused') }}
     </p>
 
     <section v-if="summary || questions.length > 0" class="ai-results">
@@ -319,18 +391,19 @@ onBeforeUnmount(clearAnalysisPoll);
         rows="3"
         :placeholder="$t('viewer.aiQuestionHint')"
         :disabled="!canUseAi || anyLoading"
+        aria-describedby="ai-question-hint"
         @keydown.ctrl.enter.prevent="askQuestion"
         @keydown.meta.enter.prevent="askQuestion"
       />
       <div class="ai-actions">
         <button class="ai-summary-button" type="button" :disabled="!canSummarize || anyLoading" @click="generateSummary">
-          ✨ {{ summaryLoading ? $t('viewer.aiGenerating') : $t('viewer.aiGenerateSummary') }}
+          ✨ {{ summaryLoading ? (analysisJob?.status === 'queued' ? $t('viewer.aiAnalysisQueued') : (analysisJob ? $t('viewer.aiGenerating') : $t('viewer.aiSubmitting'))) : $t('viewer.aiGenerateSummary') }}
         </button>
         <button class="ai-ask-button" type="button" :disabled="!canAsk || anyLoading || !questionText.trim()" @click="askQuestion">
-          {{ questionLoading ? $t('viewer.aiAsking') : $t('viewer.aiAsk') }}
+          {{ questionLoading ? (analysisJob?.status === 'queued' ? $t('viewer.aiAnalysisQueued') : (analysisJob ? $t('viewer.aiAsking') : $t('viewer.aiSubmitting'))) : $t('viewer.aiAsk') }}
         </button>
       </div>
-      <p class="ai-footnote">{{ $t('viewer.aiFootnote') }}</p>
+      <p id="ai-question-hint" class="ai-footnote">{{ $t('viewer.aiFootnote') }}</p>
     </section>
   </aside>
 </template>
@@ -526,7 +599,39 @@ onBeforeUnmount(clearAnalysisPoll);
 
 .ai-warning { color: var(--color-warn); }
 .ai-error { color: var(--color-danger); }
+.ai-error-hint { color: var(--color-muted); font-size: 0.85em; }
 .ai-progress { color: var(--color-accent); }
+.ai-success { color: var(--color-success, var(--color-accent)); }
+
+.ai-error-block {
+  margin: 0 16px 13px;
+}
+
+.ai-error-block .ai-error,
+.ai-error-block .ai-error-hint {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.ai-inline-button {
+  border: 1px solid var(--color-line);
+  border-radius: 5px;
+  padding: 5px 8px;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 10px;
+}
+
+.ai-inline-button:hover {
+  border-color: var(--color-accent);
+}
+
+.ai-notice {
+  margin: 0 16px 13px;
+  color: var(--color-muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
 
 .ai-results {
   display: grid;

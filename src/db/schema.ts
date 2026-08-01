@@ -105,6 +105,7 @@ export const aiAnalysisJobs = pgTable(
     truncated: integer('truncated').notNull().default(0),
     model: text('model'),
     content: text('content'),
+    errorCode: text('error_code'),
     error: text('error'),
     createdAt: integer('created_at').notNull(),
     startedAt: integer('started_at'),

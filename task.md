@@ -1,3 +1,195 @@
+# Fix: high-priority MCP/AI review findings
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Goal
+
+修复审查中标记为高优先级的 AI/MCP 可靠性和资源安全问题，保持现有
+Viewer/MCP 合同和用户工作区改动不变，并用回归测试证明分页、任务提交和
+LLM 出站请求在异常条件下仍有明确边界。
+
+## Background
+
+- `src/viewer/services/ai-search-tool.ts:224` 解码游标时丢弃语义排序字段，导致
+  semantic/hybrid 第二页无法复现上一页的排序上下文。
+- `src/semantic-search/service.ts:406` 只在有限候选集内判断 `hasMore`，而内置
+  AI 工具 `src/viewer/services/ai-search-tool.ts:313` 丢弃执行元数据并固定声明
+  chronological ordering，可能把候选集误报为完整归档。
+- `src/viewer/routes/ai.ts:217` 在限流/并发闸门前加载、统计并采样会话，POST
+  可重复创建大量排队任务；`src/db/repo/ai-analysis-jobs.ts:82` 没有每用户
+  队列上限或重复任务约束。
+- `src/llm/chat-client.ts:110,263` 的模型列表和聊天请求没有超时或响应体上限，
+  provider 卡住或返回超大 body 会长期占用 AI 任务资源。
+
+## Implementation steps
+
+1. [x] 扩展并严格校验 semantic/hybrid cursor，保持 relevance、searchMode、
+   embeddingModel 和查询范围完整；为候选集截断增加明确的执行元数据。
+2. [x] 让 AI 搜索工具透传执行元数据并声明真实排序/完整性；补充 semantic、
+   hybrid fallback 和跨页回归测试。
+3. [x] 将 AI 提交阶段的限流、每用户排队/运行上限和相同请求去重前置到昂贵的
+   `loadConversation()` 之前，并保证 worker 在取得并发槽前不扫描完整会话。
+4. [x] 为模型列表、聊天 completion 和连接测试共享 bounded fetch：增加可配置
+   超时、响应体大小限制，并把超时/超大响应映射为稳定的 provider 错误。
+5. [x] 运行 focused tests、typecheck、完整测试、build、diff-check，按
+   `code-review` skill 做独立复核后提交当前分支。
+6. [x] 优化 AiPanel 的 queued/running/succeeded/failed 反馈、任务复用提示、
+   轮询失败重查、终态失败重试和无障碍状态播报，并补充 Playwright 回归场景。
+7. [x] 优化大模型配置的模型下拉选择、已保存 API Key 脱敏提示与服务端复用，
+   修复 `common.delete`，并以稳定 errorCode 持久化异步任务失败原因。
+
+## Design decisions / guardrails
+
+- semantic/hybrid 仍是 bounded discovery result；只有 lexical chronological
+  分页可被声明为可继续的完整归档。候选集耗尽不等同于全量归档耗尽。
+- 游标采用不透明 token，但解码必须拒绝缺字段、越界数字、模式/模型/范围不匹配，
+  避免静默从第一页重启或跨查询复用。
+- 任务限制使用数据库查询而非仅进程内集合，避免多请求/多实例绕过；去重只复用
+  相同 owner、账号、群组、日期、类型和问题的 queued/running job；队列满时在
+  消息计数前快速拒绝，跨实例仅允许超过 stale threshold 的 running job 重排队。
+- 不改变现有用户可见 API 合同之外的业务语义；候选集完整性元数据沿已有
+  search execution contract 以 additive 字段对外暴露，AI 分析任务的复用标记
+  也以 additive 字段返回；资源上限和错误码保持稳定、可测试。
+- 不使用破坏性 git 操作，不覆盖工作区已有用户修改。
+
+## Verification
+
+- [x] semantic/hybrid cursor round-trip and invalid cursor tests.
+- [x] AI tool metadata/order/completeness tests.
+- [x] AI submit rate/concurrency/duplicate/queue-limit tests.
+- [x] LLM timeout/response-limit tests for chat and model listing.
+- [x] `npm run typecheck`
+- [ ] `npm test` — 当前 sandbox 中整套测试同时初始化数据库时触发 PostgreSQL 连接 `EPERM`；逐文件/关键回归测试通过。
+- [x] `npm run build`
+- [x] `npm run test:frontend`（62 passed）
+- [x] `npm run db:check`
+- [x] `git diff --check`
+
+# Fix: eight AI quality improvements
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Implementation steps
+
+1. [x] ① Built-in search tool: support semantic/hybrid by routing through
+   `context.semanticSearch.searchMessages` when a `query` is present; keep
+   lexical for sender-only/date-only.
+2. [x] ② Tool-round exhaustion: return last assistant content (or a bounded
+   "partial evidence" notice) instead of throwing; the model gets to answer
+   with whatever evidence it has.
+3. [x] ③ Ask fast path: when `chunks.length > 1` but the question looks simple
+   (sender + date), skip map-reduce and pass a bounded raw transcript directly.
+4. [x] ④ Citation validation: collect known messageIds from transcript + tool
+   results; strip unknown [messageId] citations from final content.
+5. [x] ⑤ Reasoning-model detection by model name pattern; raise map/maxOutput
+   budgets for reasoning models instead of blind retry-doubling.
+6. [x] ⑥ Job-level soft retry: retry once on transient provider errors before
+   failing the job.
+7. [x] ⑦ Merge the duplicated range-guidance text between tool description and
+   ask prompt.
+8. [x] ⑧ AiPanel: map server error codes to friendly i18n messages; add retry
+   suggestion on failure.
+9. [x] typecheck, test (682 backend + 60 frontend), build, diff-check.
+# Fix: natural-language relative ranges and reasoning-model empty replies
+
+**Date:** 2026-08-01 · **Branch:** `dev`
+
+## Goal
+
+On the latest `dev` commit, questions like "总结五天内用户tombkeeper发言" or
+"总结七天前的群内发言" either fail with `LLM provider returned an empty chat
+message` / `LLM provider exceeded the maximum tool-calling rounds`, or search
+only the selected single day. Restore the `04a579f` behavior where the built-in
+assistant resolves the natural-language range and the sender, searches the
+group archive, and answers with evidence.
+
+## Background (file:line anchors)
+
+- The active provider is a reasoning model (`deepseek-v4-flash`); its replies
+  carry `reasoning_content` and can consume the whole `max_tokens` budget in
+  reasoning, then return `content: ""`, `finish_reason: "length"` with no
+  `tool_calls` — `src/llm/chat-client.ts:264-266` turns that into a hard error.
+- Reproduced live: map-phase digest calls with `max_tokens=800`
+  (`src/llm/conversation.ts:460`, default/cap 800) returned
+  `{"finish_reason":"length","content":"","reasoning_tokens":800}`.
+- "五天内" / "七天前" are not recognized by
+  `src/viewer/services/ai-question-range.ts:21-29` (only 今天/昨天/前天,
+  explicit dates, and fail-closed ambiguous periods), so the search tool is
+  created in `model-resolved` mode with no server-approved range
+  (`src/viewer/routes/ai.ts:238-246`). The model then either loops tool calls
+  (rounds guard at `src/llm/chat-client.ts:186`) or defaults to the selected
+  single day (`src/viewer/services/ai-search-tool.ts:186-193`).
+
+## Implementation steps
+
+1. [x] Extend `resolveQuestionHistoryRange` to approve "N天内" (window of N
+   calendar days ending at the reference day) and "N天前" (the single calendar
+   day N days before the reference day), N in Arabic digits or Chinese numerals
+   (一–三十一, 两), capped at 31; keep genuinely ambiguous phrases fail-closed.
+2. [x] Harden `OpenAiChatClient.request` against reasoning-budget exhaustion:
+   when the provider returns empty content with no tool calls, retry (max 3
+   attempts total) doubling `max_tokens`, then throw the existing error.
+3. [x] Raise the map-phase digest budget default/cap from 800 to 2000 tokens so
+   reasoning models finish digests on the first attempt.
+4. [x] Move all natural-language time expressions (最近/近期/前几天/上次/那天/
+   之前/上周/本月/今年… and their English equivalents) from fail-closed to
+   model-resolved, and strengthen the ask prompt + tool description so a
+   question that names a time range forces the model to fill paired from/to
+   dates computed from the displayed range end (user decision: let the AI
+   decide; it must ask for a concrete date rather than guess for anaphoric
+   phrases like 上次/那天). Only invalid explicit dates stay fail-closed.
+5. [x] Unit + route regressions: "总结五天内用户tombkeeper发言" approves
+   2026-07-28..2026-08-01 and the tool result covers the window;
+   "总结七天前的群内发言" approves 2026-07-25; "总结最近几天用户tombkeeper的发言"
+   exposes paired dates for model resolution; invalid explicit dates stay
+   fail-closed; empty-reply retry tests.
+6. [x] Drop noise greetings (早/早上好/晚安/hello/你好) and pure symbol/emoji
+   messages from the AI transcript evidence; keep counts and the truncation
+   flag honest so dropping noise is not reported as incomplete evidence.
+7. [x] `npm run typecheck`, `npm test`, `npm run build`, `git diff --check`.
+
+## Design decisions
+
+- Approved "N天内" range is `[referenceDay - (N-1), referenceDay]` (inclusive,
+  calendar-day arithmetic in the configured timezone, consistent with the
+  昨天/前天 resolution).
+- "N天前" resolves to the exact single day `referenceDay - N`, so
+  "七天前的群内发言" summarizes only that day.
+- The retry lives inside `request()` so both `complete` and `completeWithTools`
+  rounds benefit; it never re-executes a tool because tool results are appended
+  only after a non-empty round returns.
+- Chinese numeral parsing supports 一–十, 两, 十一–十九, 二十–三十一; anything
+  outside the bounded set (e.g. 三十二天前, 每天) stays model-resolved or
+  fail-closed rather than guessing.
+- Recent-period and calendar-period phrases are model-resolved by user decision:
+  the model chooses the window length and must emit paired from/to; live checks
+  against deepseek-v4-flash confirmed the strengthened wording produces dated
+  searches (`总结最近几天用户tombkeeper发言` → from=2026-07-29, to=2026-08-01;
+  `总结上周tombkeeper发言` → 2026-07-25..2026-07-31; `总结上个月大家的发言` →
+  2026-07-01..2026-07-31) instead of omitting dates, and anaphoric phrases
+  (上次/之前) stay conservative rather than guessing a range.
+
+## Guardrails
+
+- Summary jobs keep the selected-range-only tool (`src/viewer/routes/ai.ts:238-240`
+  unchanged); approved cross-day ranges apply only to `ask` jobs.
+- No cross-account/group scope changes; ownership predicates untouched.
+- Empty-response retry stays bounded (3 attempts, `max_tokens` capped at
+  32768) so a broken provider cannot loop forever.
+- Do not touch the user's PDF/PNG/example/config files.
+
+## Verification
+
+- [x] Repro script against the live provider showed `finish_reason:length,
+  content:""` for `max_tokens=800` and a good final answer when the model had
+  room; after the fix the same map call returns content.
+- [x] `npm run typecheck`
+- [x] `npm test`
+- [x] `npm run build`
+- [x] `git diff --check`
+
+---
+
 # Centralize Viewer REST contracts
 
 **Date:** 2026-07-31 · **Branch:** `dev`
@@ -3220,5 +3412,3 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm run test:frontend` — 60 passed.
 - [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
 - [x] `git diff --check` after final review repairs.
-
----

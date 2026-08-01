@@ -288,6 +288,13 @@
       "when": 1790302200006,
       "tag": "0040_robust_magik",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1790302200007,
+      "tag": "0041_nostalgic_red_shift",
+      "breakpoints": true
     }
   ]
 }

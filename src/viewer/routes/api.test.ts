@@ -55,6 +55,9 @@ const config = {
     requestsPerWindow: 10,
     rateLimitWindowSeconds: 60,
     maxConcurrentRequests: 2,
+    requestTimeoutMs: 60_000,
+    maxResponseBytes: 2 * 1024 * 1024,
+    maxQueuedJobsPerUser: 8,
   },
 } as unknown as AppConfig;
 
@@ -724,6 +727,7 @@ describe('viewer API + OpenAPI', () => {
       embeddingModel: null,
       candidateLimit: null,
       semanticCandidateCount: 0,
+      candidateSetTruncated: false,
     });
   });
 
@@ -781,6 +785,7 @@ describe('viewer API + OpenAPI', () => {
         embeddingModel: 'api-test-embedding-model',
         candidateLimit: 20,
         semanticCandidateCount: 2,
+        candidateSetTruncated: false,
       });
       assert.equal(first.json().messages[0].search.mode, 'semantic');
       assert.equal(first.json().messages[0].search.lexicalScore, null);

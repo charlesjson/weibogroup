@@ -19,6 +19,31 @@ export class HttpError extends Error {
   }
 }
 
+const AI_ERROR_KEYS: Readonly<Record<string, string>> = {
+  LLM_PROVIDER_ERROR: 'viewer.aiErrorProvider',
+  LLM_PROVIDER_TIMEOUT: 'viewer.aiErrorProviderTimeout',
+  LLM_PROVIDER_RESPONSE_TOO_LARGE: 'viewer.aiErrorProviderResponseTooLarge',
+  LLM_PROVIDER_REQUEST_FAILED: 'viewer.aiErrorProvider',
+  LLM_PROVIDER_RESPONSE_READ_FAILED: 'viewer.aiErrorProvider',
+  LLM_DISABLED: 'viewer.aiErrorDisabled',
+  LLM_PROVIDER_NOT_CONFIGURED: 'viewer.aiErrorNotConfigured',
+  AI_RATE_LIMITED: 'viewer.aiErrorRateLimited',
+  AI_CONCURRENCY_LIMITED: 'viewer.aiErrorConcurrency',
+  AI_QUEUE_LIMITED: 'viewer.aiErrorQueue',
+  NO_MESSAGES: 'viewer.aiErrorNoMessages',
+  QUESTION_REQUIRED: 'viewer.aiErrorQuestionRequired',
+};
+
+export function localizedAiError(error: unknown): string {
+  if (error instanceof HttpError && error.code) return localizedAiErrorCode(error.code);
+  return localizedError(error, 'viewer.aiErrorGeneric');
+}
+
+export function localizedAiErrorCode(code: string | null | undefined): string {
+  const key: string | undefined = code ? AI_ERROR_KEYS[code] : undefined;
+  return key ? translate(key) : translate('viewer.aiErrorGeneric');
+}
+
 export function localizedError(error: unknown, fallbackKey = 'common.requestFailed'): string {
   if (error instanceof HttpError) {
     return translate('common.requestFailedWithStatus', {

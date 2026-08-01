@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  listOpenAiCompatibleModels,
   OpenAiChatClient,
   LlmProviderError,
   type LlmChatMessage,
@@ -115,7 +116,7 @@ describe('OpenAiChatClient', () => {
     assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
 
-  test('rejects a parallel tool-call batch before it can exceed the total call budget', async () => {
+  test('degrades to a final answer instead of throwing when the total call budget is exceeded', async () => {
     const tool: LlmToolDefinition = {
       type: 'function',
       function: {
@@ -124,37 +125,167 @@ describe('OpenAiChatClient', () => {
         parameters: { type: 'object', additionalProperties: false, properties: {} },
       },
     };
+    let requestCount: number = 0;
     let executionCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
       maxToolCallsTotal: 2,
+      fetch: async (): Promise<Response> => {
+        requestCount += 1;
+        const responseBody: Record<string, unknown> = requestCount === 1
+          ? {
+            choices: [{ message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [1, 2, 3].map((index: number) => ({
+                id: `call-${index}`,
+                type: 'function',
+                function: { name: 'search_chat_messages', arguments: '{}' },
+              })),
+            } }],
+          }
+          : { choices: [{ message: { role: 'assistant', content: '基于已有证据的回答' } }] };
+        return new Response(JSON.stringify(responseBody), { status: 200 });
+      },
+    });
+
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: '检索' }],
+      [tool],
+      async (): Promise<string> => {
+        executionCount += 1;
+        return '{}';
+      },
+    );
+
+    assert.equal(result, '基于已有证据的回答');
+    assert.equal(executionCount, 0);
+    assert.ok(requestCount >= 2, 'a degradation final call is made without tools');
+  });
+
+  test('returns a bounded partial-evidence notice when degradation also gets no answer', async () => {
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      maxToolRounds: 0,
+      maxToolCallsTotal: 1,
       fetch: async (): Promise<Response> => new Response(JSON.stringify({
         choices: [{ message: {
           role: 'assistant',
-          content: null,
-          tool_calls: [1, 2, 3].map((index: number) => ({
-            id: `call-${index}`,
-            type: 'function',
+          content: '',
+          tool_calls: [{
+            id: 'call-1', type: 'function',
             function: { name: 'search_chat_messages', arguments: '{}' },
-          })),
+          }],
         } }],
       }), { status: 200 }),
     });
 
-    await assert.rejects(
-      () => client.completeWithTools(
-        [{ role: 'user', content: '检索' }],
-        [tool],
-        async (): Promise<string> => {
-          executionCount += 1;
-          return '{}';
-        },
-      ),
-      (error: unknown) => error instanceof LlmProviderError
-        && /total tool-call limit/u.test(error.message),
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: '检索' }],
+      [tool],
+      async (): Promise<string> => '{}',
     );
-    assert.equal(executionCount, 0);
+
+    assert.match(result, /工具调用已达到上限/u);
+  });
+
+  test('retries with a larger budget when the provider returns empty content without tool calls', async () => {
+    let requestCount: number = 0;
+    const tokenBudgets: number[] = [];
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        tokenBudgets.push(body.max_tokens as number);
+        return new Response(JSON.stringify(
+          requestCount < 3
+            ? { choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }] }
+            : { choices: [{ message: { role: 'assistant', content: '最终回答', finish_reason: 'stop' } }] },
+        ), { status: 200 });
+      },
+    });
+
+    const result: string = await client.complete([{ role: 'user', content: '总结' }]);
+
+    assert.equal(result, '最终回答');
+    assert.equal(requestCount, 3);
+    assert.deepEqual(tokenBudgets, [400, 800, 1600]);
+  });
+
+  test('still rejects empty content when every retry is empty', async () => {
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      fetch: async (): Promise<Response> => new Response(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }],
+      }), { status: 200 }),
+    });
+
+    await assert.rejects(
+      () => client.complete([{ role: 'user', content: '总结' }]),
+      (error: unknown) => error instanceof LlmProviderError
+        && /empty chat message/u.test(error.message),
+    );
+  });
+
+  test('maps chat timeouts and oversized responses to stable provider errors', async () => {
+    const hangingClient: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      requestTimeoutMs: 20,
+      // Deliberately ignore AbortSignal: the shared adapter must still reject
+      // the caller at the configured deadline.
+      fetch: async (): Promise<Response> => await new Promise<Response>(() => undefined),
+    });
+    await assert.rejects(
+      () => hangingClient.complete([{ role: 'user', content: 'hello' }]),
+      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_TIMEOUT',
+    );
+
+    const oversizedClient: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      maxResponseBytes: 10,
+      fetch: async (): Promise<Response> => new Response('0123456789abc', {
+        status: 200,
+        headers: { 'content-length': '13' },
+      }),
+    });
+    await assert.rejects(
+      () => oversizedClient.complete([{ role: 'user', content: 'hello' }]),
+      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+    );
+  });
+
+  test('bounds model-list responses with the same transport module', async () => {
+    await assert.rejects(
+      () => listOpenAiCompatibleModels({
+        baseUrl: 'https://llm.example/v1',
+        apiKey: 'secret',
+        requestTimeoutMs: 20,
+        maxResponseBytes: 10,
+        fetch: async (): Promise<Response> => new Response('{"data":[]}', {
+          status: 200,
+          headers: { 'content-length': '12' },
+        }),
+      }),
+      (error: unknown) => error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+    );
   });
 });

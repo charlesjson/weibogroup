@@ -30,6 +30,8 @@ export interface SearchExecutionMetadata {
   embeddingModel: string | null;
   candidateLimit: number | null;
   semanticCandidateCount: number;
+  /** True when the ranked result is bounded by the candidate window. */
+  candidateSetTruncated: boolean;
 }
 
 export interface SemanticSearchStatus {
@@ -351,6 +353,7 @@ export class SemanticSearchService {
         embeddingModel: null,
         candidateLimit: null,
         semanticCandidateCount: 0,
+        candidateSetTruncated: false,
       },
     };
   }
@@ -404,6 +407,10 @@ export class SemanticSearchService {
     }
 
     const candidateLimit = Math.max(this.config.candidateLimit, Math.min(query.limit + 1, 1000));
+    // Fetch one look-ahead row so an exact candidate limit can be distinguished
+    // from a candidate set that was cut off by the configured bound. The extra
+    // row is never exposed as a guarantee of full-archive pagination.
+    const candidateFetchLimit = candidateLimit + 1;
     let semanticCandidates: SemanticCandidate[];
     let lexicalCandidates: LexicalMessageCandidate[];
     try {
@@ -418,10 +425,10 @@ export class SemanticSearchService {
           toTs: query.toTs,
           model: this.config.model,
           embedding,
-          limit: candidateLimit,
+          limit: candidateFetchLimit,
         }),
         requestedMode === 'hybrid'
-          ? this.db.messages.listLexicalSearchCandidates(query, candidateLimit)
+          ? this.db.messages.listLexicalSearchCandidates(query, candidateFetchLimit)
           : Promise.resolve([]),
       ]);
     } catch (error) {
@@ -435,9 +442,13 @@ export class SemanticSearchService {
       return this.fallbackLexical(query, requestedMode, 'index_empty');
     }
 
+    const candidateSetTruncated: boolean = semanticCandidates.length > candidateLimit
+      || lexicalCandidates.length > candidateLimit;
+    const boundedSemanticCandidates: SemanticCandidate[] = semanticCandidates.slice(0, candidateLimit);
+    const boundedLexicalCandidates: LexicalMessageCandidate[] = lexicalCandidates.slice(0, candidateLimit);
     const ranked = combineCandidates(
-      lexicalCandidates,
-      semanticCandidates,
+      boundedLexicalCandidates,
+      boundedSemanticCandidates,
       requestedMode,
       this.config,
     );
@@ -488,7 +499,8 @@ export class SemanticSearchService {
         fallbackReason: null,
         embeddingModel: this.config.model,
         candidateLimit,
-        semanticCandidateCount: semanticCandidates.length,
+        semanticCandidateCount: boundedSemanticCandidates.length,
+        candidateSetTruncated,
       },
     };
   }

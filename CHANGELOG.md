@@ -37,6 +37,26 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **AI search pagination and completeness metadata are now honest.** Built-in
+  semantic/hybrid cursors retain relevance, mode, and embedding-model state;
+  keyword results disclose relevance ordering, fallback details, candidate
+  limits, and candidate-window truncation instead of implying full archive
+  coverage.
+- **AI submissions are admitted before expensive work.** Rate limiting and
+  per-user queued/running budgets happen before sampling, identical active
+  requests are reused atomically, and workers acquire the concurrency slot
+  before loading a full conversation.
+- **LLM provider calls are bounded.** Chat, model-list, and connection-test
+  requests share the HTTP bounded-fetch module with configurable timeouts and
+  response-size limits, returning stable timeout/oversize error codes.
+- **AI analysis feedback is recoverable.** The Viewer distinguishes submission,
+  queued, running, completed, and failed states; reused jobs are identified,
+  polling can be retried without resubmitting, and failed jobs expose an
+  explicit retry action with localized provider errors.
+- **LLM settings are easier to operate.** Fetched models can be selected from
+  an explicit list, saved API keys show a masked hint and are reused server-side
+  when the field is left blank, and saved-profile deletion now has localized UI text.
+
 - **Discovery cursor examples now match their actual resource envelopes.**
   `listAccounts`, `listGroups`, and `searchMessages` have distinct cursor
   descriptions/examples, and the message example's encoded filter key matches
@@ -50,6 +70,55 @@ All notable changes to this project are documented here.
   data as evidence.
 - **Sender filters match unscripted UIDs directly.** `from:<sender>` can find a
   message by `senderUid` even when no scraped user-profile row exists.
+- **Natural-language day windows are server-approved for questions.**
+  `N天内` (inclusive window ending at the selected range end) and `N天前` (the
+  single calendar day) are now resolved by the application for `N` up to 31 in
+  Arabic digits or Chinese numerals (`五天内` → the last five days), so the
+  search tool's approved range covers the full window and the model no longer
+  loops or falls back to the selected single day. All other natural-language
+  time expressions (`最近几天`, `前几天`, `上周`, `上个月`, `今年`, `之前`, `上次`,
+  `last week`, …) are left to the model, which must translate a named time range
+  into paired `from/to` dates computed from the displayed range end and must ask
+  for a concrete date instead of guessing when an expression such as `上次` or
+  `那天` depends on unavailable context. Only invalid explicit dates remain
+  fail-closed.
+- **Reasoning models no longer fail with empty replies on token exhaustion.**
+  When a provider returns empty content without tool calls (for example a
+  reasoning model spending its whole `max_tokens` budget on `reasoning_content`
+  with `finish_reason: length`), the client retries with a doubled budget up to
+  three attempts before reporting an error, and the chunk-digest mapping budget
+  was raised from 800 to 2000 tokens so intermediate digests complete on the
+  first attempt.
+- **Noise greetings are excluded from AI evidence.** Standalone greetings such
+  as `早`, `早上好`, `早安`, `晚上好`, `hi`/`hello`, `你好`, and pure
+  symbol/emoji messages are dropped from the transcript sent to the model, so
+  summaries no longer pad with non-substantive chatter; counts and the
+  "incomplete evidence" flag are adjusted so dropping noise is not reported as
+  data loss.
+- **Built-in AI search now supports semantic and hybrid retrieval.** When the
+  model supplies a keyword query, the tool routes through the semantic-search
+  service with `hybrid` mode and `relevance` sort; sender-only and date-only
+  queries stay lexical and chronological.
+- **Tool-round exhaustion degrades gracefully.** When the model hits the
+  tool-call limit, the client makes one final tool-free completion so the model
+  answers with whatever evidence it already gathered, instead of throwing a
+  hard error.
+- **Simple questions skip map-reduce.** Sender+date lookup questions no longer
+  run the per-chunk digest pipeline; the bounded raw transcript is sent
+  directly, saving latency and tokens for targeted queries.
+- **Citation validation.** After the model produces its answer, `[messageId]`
+  citations are checked against the known message IDs from the transcript and
+  tool results; unknown citations are replaced with `[引用待核实]`.
+- **Reasoning-model-aware budgets.** Models matching the reasoning pattern
+  (deepseek-reasoner, o1/o3, qwq, thinking variants) get higher map-phase
+  (4000) and final (6000+) token budgets, avoiding empty-reply retries for
+  models that spend tokens on `reasoning_content`.
+- **Job-level soft retry.** Transient provider errors (`LLM_PROVIDER_ERROR`,
+  `AI_RATE_LIMITED`) trigger one automatic retry before the job is marked
+  failed.
+- **Friendlier AI failure messages.** Server error codes are mapped to
+  bilingual i18n messages with a "narrow your question" hint shown alongside
+  the error.
 
 ## [2026-07-31]
 

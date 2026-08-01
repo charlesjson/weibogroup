@@ -1,6 +1,6 @@
 # 代码地图（未来阅读入口）
 
-> 最后更新：2026-07-31，基于当前工作树源码。
+> 最后更新：2026-08-01，基于当前工作树源码。
 >
 > 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
 
@@ -58,6 +58,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索边界、抓取 page size 和联系人同步周期。 |
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
+| `src/http/bounded-fetch.ts` | OpenAI-compatible/MCP 出站请求共用的深模块：统一 header/body deadline、流式响应字节上限和稳定传输错误分类。 |
 | `src/api-token.ts` | AI API Token 的格式、生成、哈希、前缀、scope/status 解析及状态计算。 |
 | `src/auth/password.ts` | Application User 用户名 normalize/校验以及异步 scrypt 密码 hash/校验。 |
 | `src/auth/password.test.ts` | 用户名规则、随机 salt、密码验证和长度边界。 |
@@ -113,6 +114,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/channel-lifecycle.ts` | Telegram/Discord 共用的 channel parent 注册、启停与归档；归档在调用方事务内取消可运行 job 并删除 live rule/target/grant 图。 |
 | `src/db/repo/activity.ts` | 管理活动日志写入、过滤列表和保留期清理。 |
 | `src/db/repo/keywords.ts` | 对消息内容做字面量关键词时序统计。 |
+| `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、owner-scoped 状态迁移，以及带事务 advisory lock 的活动任务去重和每用户队列上限。 |
 
 对应测试：
 
@@ -357,6 +359,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
+| `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
+| `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
@@ -374,12 +378,12 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和统一的工具成功/错误输出预算。 |
-| `src/llm/chat-client.ts` | OpenAI-compatible chat completion、模型列表，以及同时限制 round 与总调用数（含并行 batch）的 tool-call 协议。 |
+| `src/llm/chat-client.ts` | OpenAI-compatible chat completion、模型列表，以及同时限制 round 与总调用数（含并行 batch）的 tool-call 协议；复用公共 bounded-fetch 的超时/响应体上限。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | provider 请求、错误响应、tool-call continuation 和超额并行 batch 拒绝。 |
 | `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |
 | `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并生成 structuredContent 或稳定 MCP error。 |
-| `src/mcp/bounded-fetch.ts` | header + streamed body 共用 deadline；按 Content-Length 和实际字节数限制响应。 |
+| `src/mcp/bounded-fetch.ts` | 兼容转出层；实际 header + streamed body deadline 和 Content-Length/实际字节限制位于 `src/http/bounded-fetch.ts`，供 MCP 与 LLM 共用。 |
 | `src/mcp/server.ts` | MCP 配置解析、同源 OpenAPI Token 策略、catalog/工具注册、证据与完整性 instructions 和 stdio 生命周期。 |
 | `src/mcp/openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
 | `src/mcp/http-tools.test.ts` | 参数映射、Bearer、body、错误码、output schema drift、dot segment、超时和响应大小。 |

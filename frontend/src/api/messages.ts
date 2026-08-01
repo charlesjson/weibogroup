@@ -18,6 +18,7 @@ export interface SearchExecutionMetadata {
   embeddingModel: string | null;
   candidateLimit: number | null;
   semanticCandidateCount: number;
+  candidateSetTruncated: boolean;
 }
 
 export interface MessagePage<T extends Message = Message> {

@@ -1,0 +1,127 @@
+import type { LlmConfig } from '../../config.js';
+import type {
+  AiAnalysisJob,
+  AiAnalysisKind,
+  CreateAiAnalysisJobInput,
+} from '../../db/repo/ai-analysis-jobs.js';
+import type { ViewerContext } from '../context.js';
+import type { AiConversationBody } from '../contracts/ai.js';
+import { createApiError } from '../contracts/common.js';
+import {
+  inspectAiConversation,
+  type AiConversationError,
+} from './ai-analysis-conversation.js';
+
+export interface AiSubmissionLlmConfig extends LlmConfig {
+  configured: boolean;
+}
+
+export type AiAnalysisSubmissionError = AiConversationError;
+
+export type AiAnalysisSubmissionResult =
+  | { ok: true; job: AiAnalysisJob; reused: boolean }
+  | { ok: false; error: AiAnalysisSubmissionError };
+
+export interface SubmitAiAnalysisJobOptions {
+  body: AiConversationBody;
+  ownerUserId: string;
+  kind: AiAnalysisKind;
+  question?: string;
+  context: ViewerContext;
+  llmConfig: AiSubmissionLlmConfig;
+  startJob: (job: AiAnalysisJob) => void;
+}
+
+export function aiAvailabilityError(
+  llmConfig: Pick<AiSubmissionLlmConfig, 'enabled' | 'configured'>,
+): AiConversationError | undefined {
+  if (!llmConfig.enabled) {
+    return { statusCode: 503, body: createApiError('LLM_DISABLED', 'LLM analysis is not enabled') };
+  }
+  if (!llmConfig.configured) {
+    return {
+      statusCode: 503,
+      body: createApiError('LLM_PROVIDER_NOT_CONFIGURED', 'The selected LLM provider has no API key configured'),
+    };
+  }
+  return undefined;
+}
+
+/**
+ * Cheap admission module shared by summary and question submission. It only
+ * validates the scope and counts messages; the full sample is loaded by the
+ * worker after it has acquired the global LLM concurrency slot.
+ */
+export async function submitAiAnalysisJob(
+  options: SubmitAiAnalysisJobOptions,
+): Promise<AiAnalysisSubmissionResult> {
+  const { body, context, kind, llmConfig, ownerUserId } = options;
+  const availabilityError: AiConversationError | undefined = aiAvailabilityError(llmConfig);
+  if (availabilityError) return { ok: false, error: availabilityError };
+
+  const identity = {
+    ownerUserId,
+    accountId: body.accountId,
+    groupId: body.groupId,
+    fromDate: body.from,
+    toDate: body.to,
+    kind,
+    question: kind === 'ask' ? (options.question ?? null) : null,
+  } as const;
+  const existing: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.findActive(identity);
+  if (existing) {
+    options.startJob(existing);
+    return { ok: true, job: existing, reused: true };
+  }
+
+  if (!await context.db.aiAnalysisJobs.hasAvailableSlot(ownerUserId, llmConfig.maxQueuedJobsPerUser)) {
+    return {
+      ok: false,
+      error: {
+        statusCode: 429,
+        body: createApiError('AI_QUEUE_LIMITED', 'Too many queued AI analysis jobs; try again later'),
+      },
+    };
+  }
+
+  const rateLimitResult = await context.authRateLimiter?.consume(
+    `ai-analysis:${ownerUserId}`,
+    llmConfig.requestsPerWindow,
+    llmConfig.rateLimitWindowSeconds,
+  );
+  if (rateLimitResult && !rateLimitResult.allowed) {
+    return {
+      ok: false,
+      error: { statusCode: 429, body: createApiError('AI_RATE_LIMITED', 'Too many AI analysis requests; try again later') },
+    };
+  }
+
+  const inspection = await inspectAiConversation(body, context, ownerUserId);
+  if ('error' in inspection) return { ok: false, error: inspection.error };
+  const messageCount: number = inspection.totalMessageCount;
+  if (messageCount === 0 && kind === 'summary') {
+    return {
+      ok: false,
+      error: { statusCode: 400, body: createApiError('NO_MESSAGES', 'The selected time range contains no messages') },
+    };
+  }
+
+  const input: CreateAiAnalysisJobInput = {
+    ...identity,
+    messageCount,
+    sampledMessageCount: Math.min(messageCount, context.config.llm.maxMessages),
+    truncated: messageCount > context.config.llm.maxMessages,
+  };
+  const created = await context.db.aiAnalysisJobs.createOrReuse(input, llmConfig.maxQueuedJobsPerUser);
+  if ('limited' in created) {
+    return {
+      ok: false,
+      error: {
+        statusCode: 429,
+        body: createApiError('AI_QUEUE_LIMITED', 'Too many queued AI analysis jobs; try again later'),
+      },
+    };
+  }
+  options.startJob(created.job);
+  return { ok: true, job: created.job, reused: created.reused };
+}

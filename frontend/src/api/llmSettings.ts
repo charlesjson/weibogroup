@@ -7,6 +7,7 @@ export interface LlmProfileResponse {
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
+  apiKeyHint: string | null;
 }
 
 export type LlmProfiles = Record<LlmProvider, LlmProfileResponse>;
@@ -28,6 +29,7 @@ export interface LlmSavedProfile {
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
+  apiKeyHint: string | null;
   isActive: boolean;
 }
 
@@ -44,13 +46,15 @@ export interface CreateLlmSavedProfileInput {
   provider: LlmProvider;
   baseUrl: string;
   model: string;
-  apiKey: string;
+  apiKey?: string;
+  profileId?: string;
   activate?: boolean;
 }
 
 export interface ListLlmModelsInput {
   baseUrl: string;
-  apiKey: string;
+  apiKey?: string;
+  profileId?: string;
 }
 
 export interface TestLlmConnectionInput extends ListLlmModelsInput {

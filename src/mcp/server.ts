@@ -184,7 +184,7 @@ export async function createWeiboGroupMcpServer(
         'For message work, use searchMessages with accountId/groupId and the narrowest useful date range. Prefer raw=0 and limits of 100 or less; use raw=1 only for a small set of known messages that truly requires rawJson.',
         'A cursor is opaque. Return it only to the same tool with identical filters, sort, searchMode, and order. Continue only when comprehensive coverage is needed, and stop when nextCursor is null; otherwise disclose that pagination is incomplete.',
         'Use getMessageContext to verify important quotations and causal claims before citing a messageId. Batch tools are preferred over repeated single-resource calls.',
-        'Do not claim complete results when hasOpenGap is true, a word cloud is truncated, pagination is unfinished, or semantic/hybrid search reports a lexical fallback.',
+        'Do not claim complete results when hasOpenGap is true, a word cloud is truncated, pagination is unfinished, semantic/hybrid search reports a lexical fallback, or candidateSetTruncated is true; semantic/hybrid results are bounded discovery evidence even when the candidate window is not truncated.',
         'Tool failures have isError=true and stable JSON code text. A failed call is not evidence; repair parameters or report the limitation without exposing credentials.',
       ].join('\n'),
     },

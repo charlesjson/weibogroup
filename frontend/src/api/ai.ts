@@ -30,11 +30,15 @@ export interface AiCompletionResponse {
 export type AiAnalysisJobKind = 'summary' | 'ask';
 export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
-export interface AiAnalysisJob extends AiCompletionResponse {
+export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'model'> {
   id: string;
+  reused?: boolean;
   kind: AiAnalysisJobKind;
   status: AiAnalysisJobStatus;
   question: string | null;
+  content: string | null;
+  model: string | null;
+  errorCode: string | null;
   processedChunks: number;
   totalChunks: number;
   error: string | null;

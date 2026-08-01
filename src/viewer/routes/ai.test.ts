@@ -6,6 +6,7 @@ import Fastify, { type FastifyInstance, type LightMyRequestResponse } from 'fast
 import type { AppConfig } from '../../config.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ChatDatabase } from '../../db/index.js';
+import type { MessagePageQuery } from '../../db/types.js';
 import type { LlmProviderProfiles } from '../../db/repo/llm-settings.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
@@ -59,6 +60,9 @@ function testConfig(baseUrl: string): AppConfig {
       requestsPerWindow: 10,
       rateLimitWindowSeconds: 60,
       maxConcurrentRequests: 2,
+      requestTimeoutMs: 60_000,
+      maxResponseBytes: 2 * 1024 * 1024,
+      maxQueuedJobsPerUser: 8,
     },
     governorMode: 'enforce',
     weiboRateLimit: { burst: 3, intervalMs: 2000 },
@@ -103,7 +107,10 @@ describe('AI conversation routes', () => {
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
         const shouldSearch: boolean = !hasToolResult && (prompt.includes('中文日报') || prompt.includes('用户问题'));
         const asksForYesterdayTombkeeper: boolean = prompt.includes('昨天用户tombkeeper');
-        const asksForAmbiguousRecentDays: boolean = prompt.includes('最近几天');
+        const asksForFiveDayTombkeeper: boolean = prompt.includes('五天内用户tombkeeper');
+        const asksForSevenDaysAgo: boolean = prompt.includes('七天前的群内发言');
+        const asksForRecentDays: boolean = prompt.includes('最近几天用户tombkeeper');
+        const asksForInvalidDate: boolean = prompt.includes('2026-02-30');
         const asksForJulySecond: boolean = prompt.includes('2026-07-02 谁讨论')
           || prompt.includes('请查找 2026-07-02');
         const responseBody: Record<string, unknown> = shouldSearch
@@ -117,11 +124,17 @@ describe('AI conversation routes', () => {
                   name: 'search_chat_messages',
                   arguments: asksForYesterdayTombkeeper
                     ? '{"sender":"tombkeeper"}'
-                    : asksForAmbiguousRecentDays
-                      ? '{"from":"2026-07-31","to":"2026-07-31"}'
-                      : (prompt.includes('中文日报') || asksForJulySecond)
-                        ? '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}'
-                        : '{"sender":"测试发送人"}',
+                    : asksForFiveDayTombkeeper
+                      ? '{"sender":"tombkeeper"}'
+                      : asksForSevenDaysAgo
+                        ? '{"from":"2026-07-25","to":"2026-07-25"}'
+                        : asksForRecentDays
+                          ? '{"sender":"tombkeeper","from":"2026-07-29","to":"2026-08-01"}'
+                          : asksForInvalidDate
+                            ? '{"from":"2026-07-31","to":"2026-07-31"}'
+                            : (prompt.includes('中文日报') || asksForJulySecond)
+                              ? '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}'
+                              : '{"sender":"测试发送人"}',
                 },
               }],
             } }],
@@ -166,6 +179,18 @@ describe('AI conversation routes', () => {
       content: '昨天的目标发言', rawJson: {},
     });
     await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-window-tombkeeper',
+      messageTime: Date.parse('2026-07-28T12:00:00+08:00') / 1000,
+      senderUid: 'tombkeeper-uid', senderName: 'tombkeeper',
+      content: '五天窗口内的发言', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-seven-days-ago',
+      messageTime: Date.parse('2026-07-25T12:00:00+08:00') / 1000,
+      senderUid: 'tombkeeper-uid', senderName: 'tombkeeper',
+      content: '七天前的发言', rawJson: {},
+    });
+    await db.messages.upsertMessage({
       accountId: 'ai-account', groupId: 'ai-group', messageId: 'ai-selected-august-1',
       messageTime: Date.parse('2026-08-01T00:05:00+08:00') / 1000,
       senderUid: 'other-uid', senderName: '其他用户',
@@ -188,7 +213,15 @@ describe('AI conversation routes', () => {
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false } } });
     const config: AppConfig = testConfig(providerBaseUrl);
-    const context: ViewerContext = { app, config, db } as unknown as ViewerContext;
+    const context: ViewerContext = {
+      app, config, db,
+      semanticSearch: {
+        searchMessages: async (pageQuery: MessagePageQuery) => ({
+          page: await db.messages.listMessagesPage(pageQuery),
+          execution: null,
+        }),
+      },
+    } as unknown as ViewerContext;
     registerUserSessionAuthHook(app, db);
     registerAiRoutes(app, context);
     await app.ready();
@@ -396,7 +429,100 @@ describe('AI conversation routes', () => {
     ]);
   });
 
-  test('keeps ambiguous relative periods locked to the selected range', async () => {
+  test('approves 五天内 windows and 七天前 days for question history search', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const fiveDayResponse: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '总结五天内用户tombkeeper发言',
+      },
+    });
+    assert.equal(fiveDayResponse.statusCode, 202, fiveDayResponse.body);
+    const fiveDayJob: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, fiveDayResponse.json().id);
+    assert.equal(fiveDayJob.json().status, 'succeeded', fiveDayJob.body);
+
+    const fiveDayInitialRequest = providerRequests[providerRequestOffset]!;
+    const fiveDayTool = (fiveDayInitialRequest.tools as Array<{
+      function: { description: string; parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.ok(fiveDayTool?.function.parameters.properties.from);
+    assert.ok(fiveDayTool?.function.parameters.properties.to);
+    assert.match(fiveDayTool?.function.description ?? '', /2026-07-28 至 2026-08-01/u);
+
+    const fiveDayContinuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    const fiveDayToolResult = JSON.parse(fiveDayContinuedMessages.at(-1)?.content ?? '{}') as {
+      rangeMode?: string;
+      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
+      appliedFilters?: { sender?: string; from?: string; to?: string };
+      messages?: Array<{ messageId?: string }>;
+    };
+    assert.equal(fiveDayToolResult.rangeMode, 'group-history');
+    assert.deepEqual(fiveDayToolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-28T00:00:00+08:00') / 1000,
+      toEpochSeconds: Date.parse('2026-08-01T23:59:59+08:00') / 1000,
+    });
+    assert.deepEqual(fiveDayToolResult.appliedFilters, {
+      sender: 'tombkeeper', query: null, from: '2026-07-28', to: '2026-08-01',
+      selectedRangeDefaulted: false,
+    });
+    assert.deepEqual(fiveDayToolResult.messages?.map((message) => message.messageId).sort(), [
+      'ai-window-tombkeeper',
+      'ai-yesterday-tombkeeper',
+    ]);
+
+    const sevenDaysAgoResponse: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '总结七天前的群内发言',
+      },
+    });
+    assert.equal(sevenDaysAgoResponse.statusCode, 202, sevenDaysAgoResponse.body);
+    const sevenDaysAgoJob: LightMyRequestResponse = await waitForAnalysisJob(
+      app,
+      cookie,
+      sevenDaysAgoResponse.json().id,
+    );
+    assert.equal(sevenDaysAgoJob.json().status, 'succeeded', sevenDaysAgoJob.body);
+
+    const sevenDaysInitialRequest = providerRequests[providerRequestOffset + 2]!;
+    const sevenDaysTool = (sevenDaysInitialRequest.tools as Array<{
+      function: { description: string };
+    }>)[0];
+    assert.match(sevenDaysTool?.function.description ?? '', /2026-07-25 至 2026-07-25/u);
+
+    const sevenDaysContinuedMessages = providerRequests[providerRequestOffset + 3]?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    const sevenDaysToolResult = JSON.parse(sevenDaysContinuedMessages.at(-1)?.content ?? '{}') as {
+      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
+      messages?: Array<{ messageId?: string }>;
+    };
+    assert.deepEqual(sevenDaysToolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-25T00:00:00+08:00') / 1000,
+      toEpochSeconds: Date.parse('2026-07-25T23:59:59+08:00') / 1000,
+    });
+    assert.deepEqual(sevenDaysToolResult.messages?.map((message) => message.messageId), [
+      'ai-seven-days-ago',
+    ]);
+  });
+
+  test('lets the model resolve recent-period questions with paired dates', async () => {
     const sessionToken: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
@@ -411,7 +537,58 @@ describe('AI conversation routes', () => {
       payload: {
         accountId: 'ai-account', groupId: 'ai-group',
         from: '2026-08-01', to: '2026-08-01',
-        question: '总结最近几天的发言',
+        question: '总结最近几天用户tombkeeper的发言',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+
+    const initialRequest = providerRequests[providerRequestOffset]!;
+    const tool = (initialRequest.tools as Array<{
+      function: { parameters: { properties: Record<string, unknown> } };
+    }>)[0];
+    assert.ok(tool?.function.parameters.properties.from);
+    assert.ok(tool?.function.parameters.properties.to);
+
+    const continuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
+      role: string;
+      content: string;
+    }>;
+    const toolResult = JSON.parse(continuedMessages.at(-1)?.content ?? '{}') as {
+      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
+      appliedFilters?: { from?: string; to?: string };
+      messages?: Array<{ messageId?: string }>;
+    };
+    assert.deepEqual(toolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-29T00:00:00+08:00') / 1000,
+      toEpochSeconds: Date.parse('2026-08-01T23:59:59+08:00') / 1000,
+    });
+    assert.deepEqual(toolResult.appliedFilters, {
+      sender: 'tombkeeper', query: null, from: '2026-07-29', to: '2026-08-01',
+      selectedRangeDefaulted: false,
+    });
+    assert.deepEqual(toolResult.messages?.map((message) => message.messageId), [
+      'ai-yesterday-tombkeeper',
+    ]);
+  });
+
+  test('keeps invalid explicit dates locked to the selected range', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '请查找 2026-02-30 的发布计划。',
       },
     });
     assert.equal(response.statusCode, 202, response.body);

@@ -141,4 +141,44 @@ describe('SemanticSearchService', () => {
       await db.close();
     }
   });
+
+  test('reports when semantic ranking is limited to a bounded candidate window', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'bounded-account',
+        profileDir: '/tmp/bounded-account',
+      });
+      await db.groups.upsertGroup('bounded-account', 'bounded-group', 'Bounded Group');
+      for (let index = 0; index < 21; index += 1) {
+        await db.messages.upsertMessage({
+          accountId: 'bounded-account',
+          groupId: 'bounded-group',
+          messageId: `bounded-${index}`,
+          messageTime: 100 + index,
+          content: `concept message ${index}`,
+          rawJson: {},
+        });
+      }
+      const service = new SemanticSearchService(db, { ...config, batchSize: 32 }, new DeterministicProvider());
+      assert.equal(await service.runIndexBatch(), 21);
+
+      const result = await service.searchMessages({
+        accountId: 'bounded-account',
+        groupId: 'bounded-group',
+        search: 'concept',
+        sort: 'relevance',
+        searchMode: 'semantic',
+        order: 'desc',
+        limit: 1,
+      }, 'semantic');
+      assert.equal(result.execution?.candidateLimit, 20);
+      assert.equal(result.execution?.semanticCandidateCount, 20);
+      assert.equal(result.execution?.candidateSetTruncated, true);
+      assert.equal(typeof result.page.nextCursor, 'object');
+    } finally {
+      await db.close();
+    }
+  });
 });

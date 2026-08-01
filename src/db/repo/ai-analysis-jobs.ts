@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiAnalysisJobs } from '../schema.js';
@@ -25,6 +25,7 @@ export interface AiAnalysisJob {
   truncated: boolean;
   model: string | null;
   content: string | null;
+  errorCode: string | null;
   error: string | null;
   createdAt: number;
   startedAt: number | null;
@@ -39,11 +40,25 @@ export interface CreateAiAnalysisJobInput {
   fromDate: string;
   toDate: string;
   kind: AiAnalysisKind;
-  question?: string;
+  question?: string | null;
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
 }
+
+export interface AiAnalysisJobIdentity {
+  ownerUserId: string;
+  accountId: string;
+  groupId: string;
+  fromDate: string;
+  toDate: string;
+  kind: AiAnalysisKind;
+  question?: string | null;
+}
+
+export type CreateAiAnalysisJobResult =
+  | { job: AiAnalysisJob; reused: boolean }
+  | { limited: true };
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -68,6 +83,7 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     truncated: row.truncated === 1,
     model: row.model,
     content: row.content,
+    errorCode: row.errorCode,
     error: row.error,
     createdAt: row.createdAt,
     startedAt: row.startedAt,
@@ -90,11 +106,96 @@ export class AiAnalysisJobsRepo {
       totalChunks: 0,
       usedMessageCount: 0,
       truncated: input.truncated ? 1 : 0,
+      errorCode: null,
       createdAt: now,
       updatedAt: now,
     };
     await this.db.insert(aiAnalysisJobs).values(row).execute();
-    return fromRow({ ...row, startedAt: null, finishedAt: null, model: null, content: null, error: null });
+    return fromRow({ ...row, startedAt: null, finishedAt: null, model: null, content: null, errorCode: null, error: null });
+  }
+
+  private identityConditions(input: AiAnalysisJobIdentity): SQL<unknown>[] {
+    return [
+      eq(aiAnalysisJobs.ownerUserId, input.ownerUserId),
+      eq(aiAnalysisJobs.accountId, input.accountId),
+      eq(aiAnalysisJobs.groupId, input.groupId),
+      eq(aiAnalysisJobs.fromDate, input.fromDate),
+      eq(aiAnalysisJobs.toDate, input.toDate),
+      eq(aiAnalysisJobs.kind, input.kind),
+      input.question == null ? isNull(aiAnalysisJobs.question) : eq(aiAnalysisJobs.question, input.question),
+      inArray(aiAnalysisJobs.status, ['queued', 'running']),
+    ];
+  }
+
+  async findActive(input: AiAnalysisJobIdentity): Promise<AiAnalysisJob | undefined> {
+    const rows = await this.db.select().from(aiAnalysisJobs)
+      .where(and(...this.identityConditions(input)))
+      .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
+      .limit(1);
+    return rows[0] ? fromRow(rows[0]) : undefined;
+  }
+
+  /** Fast preflight used before range/message counting; createOrReuse remains the atomic guard. */
+  async hasAvailableSlot(ownerUserId: string, maxActiveJobs: number): Promise<boolean> {
+    if (!Number.isSafeInteger(maxActiveJobs) || maxActiveJobs < 1) return false;
+    const rows = await this.db.select({ id: aiAnalysisJobs.id }).from(aiAnalysisJobs)
+      .where(and(
+        eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+        inArray(aiAnalysisJobs.status, ['queued', 'running']),
+      ))
+      .limit(maxActiveJobs);
+    return rows.length < maxActiveJobs;
+  }
+
+  /**
+   * Atomically deduplicate a request and enforce the per-owner active-job
+   * budget. The advisory lock is transaction-scoped, so concurrent viewer
+   * processes cannot both observe free queue capacity for the same owner.
+   */
+  async createOrReuse(
+    input: CreateAiAnalysisJobInput,
+    maxActiveJobs: number,
+  ): Promise<CreateAiAnalysisJobResult> {
+    if (!Number.isSafeInteger(maxActiveJobs) || maxActiveJobs < 1) {
+      throw new Error('maxActiveJobs must be a positive safe integer');
+    }
+    const identity: AiAnalysisJobIdentity = input;
+    return this.db.transaction(async (tx): Promise<CreateAiAnalysisJobResult> => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:ai-analysis:${input.ownerUserId}`}))`);
+      const existingRows = await tx.select().from(aiAnalysisJobs)
+        .where(and(...this.identityConditions(identity)))
+        .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
+        .limit(1);
+      const existing = existingRows[0];
+      if (existing) return { job: fromRow(existing), reused: true };
+      const activeRows = await tx.select().from(aiAnalysisJobs)
+        .where(and(
+          eq(aiAnalysisJobs.ownerUserId, input.ownerUserId),
+          inArray(aiAnalysisJobs.status, ['queued', 'running']),
+        ))
+        .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
+        .limit(maxActiveJobs + 1);
+      if (activeRows.length >= maxActiveJobs) return { limited: true };
+
+      const now: number = nowSeconds();
+      const row = {
+        id: randomUUID(),
+        ...input,
+        question: input.question ?? null,
+        status: 'queued' as const,
+        processedChunks: 0,
+        totalChunks: 0,
+        usedMessageCount: 0,
+        truncated: input.truncated ? 1 : 0,
+        errorCode: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const inserted = await tx.insert(aiAnalysisJobs).values(row).returning();
+      const created = inserted[0];
+      if (!created) throw new Error('failed to create AI analysis job');
+      return { job: fromRow(created), reused: false };
+    });
   }
 
   async getForOwner(id: string, ownerUserId: string): Promise<AiAnalysisJob | undefined> {
@@ -106,7 +207,7 @@ export class AiAnalysisJobsRepo {
   async claim(id: string): Promise<AiAnalysisJob | undefined> {
     const now: number = nowSeconds();
     const rows = await this.db.update(aiAnalysisJobs)
-      .set({ status: 'running', startedAt: now, updatedAt: now, error: null })
+      .set({ status: 'running', startedAt: now, updatedAt: now, errorCode: null, error: null })
       .where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.status, 'queued')))
       .returning();
     return rows[0] ? fromRow(rows[0]) : undefined;
@@ -114,11 +215,24 @@ export class AiAnalysisJobsRepo {
 
   async requeueInterrupted(id: string, ownerUserId: string): Promise<AiAnalysisJob | undefined> {
     const rows = await this.db.update(aiAnalysisJobs)
-      .set({ status: 'queued', startedAt: null, updatedAt: nowSeconds(), error: null })
+      .set({ status: 'queued', startedAt: null, updatedAt: nowSeconds(), errorCode: null, error: null })
       .where(and(
         eq(aiAnalysisJobs.id, id),
         eq(aiAnalysisJobs.ownerUserId, ownerUserId),
         eq(aiAnalysisJobs.status, 'running'),
+      ))
+      .returning();
+    return rows[0] ? fromRow(rows[0]) : undefined;
+  }
+
+  async requeueStale(id: string, ownerUserId: string, staleBefore: number): Promise<AiAnalysisJob | undefined> {
+    const rows = await this.db.update(aiAnalysisJobs)
+      .set({ status: 'queued', startedAt: null, updatedAt: nowSeconds(), errorCode: null, error: null })
+      .where(and(
+        eq(aiAnalysisJobs.id, id),
+        eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+        eq(aiAnalysisJobs.status, 'running'),
+        sql`${aiAnalysisJobs.updatedAt} < ${staleBefore}`,
       ))
       .returning();
     return rows[0] ? fromRow(rows[0]) : undefined;
@@ -135,16 +249,17 @@ export class AiAnalysisJobsRepo {
     const now: number = nowSeconds();
     await this.db.update(aiAnalysisJobs).set({
       status: 'succeeded', content: output.content, model: output.model,
+      errorCode: null, error: null,
       usedMessageCount: output.usedMessageCount, truncated: output.truncated ? 1 : 0,
       processedChunks: output.totalChunks, totalChunks: output.totalChunks,
       finishedAt: now, updatedAt: now,
     }).where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.status, 'running'))).execute();
   }
 
-  async fail(id: string, error: string): Promise<void> {
+  async fail(id: string, errorCode: string, error: string): Promise<void> {
     const now: number = nowSeconds();
     await this.db.update(aiAnalysisJobs).set({
-      status: 'failed', error: error.slice(0, 500), finishedAt: now, updatedAt: now,
+      status: 'failed', errorCode: errorCode.slice(0, 100), error: error.slice(0, 500), finishedAt: now, updatedAt: now,
     }).where(and(eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.status, 'running'))).execute();
   }
 }
