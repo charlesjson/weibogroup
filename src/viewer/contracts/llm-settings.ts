@@ -170,7 +170,7 @@ const profileIdParamsSchema: Record<string, unknown> = {
 export const createLlmSavedProfileContract = defineRouteContract({
   method: 'POST',
   path: '/api/admin/llm-settings/profiles',
-  schema: { hide: true, body: savedProfileBodySchema, response: { 200: llmSettingsResponseSchema, 400: apiErrorSchema, 403: apiErrorSchema } },
+  schema: { hide: true, body: savedProfileBodySchema, response: { 200: llmSettingsResponseSchema, 400: apiErrorSchema, 403: apiErrorSchema, 404: apiErrorSchema } },
 });
 
 export const activateLlmSavedProfileContract = defineRouteContract({

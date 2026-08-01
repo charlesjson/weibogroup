@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { LLM_PROVIDER_PRESETS, type LlmProvider } from '../../config.js';
 import type {
-  CreateLlmSavedProfileInput,
+  SaveLlmSavedProfileInput,
   LlmSavedProfile,
   LlmProviderProfiles,
   LlmSettingsMutation,
@@ -208,14 +208,14 @@ async function connectionInput(
 async function saveProfileInput(
   context: ViewerContext,
   body: CreateLlmSavedProfileBody,
-): Promise<CreateLlmSavedProfileInput | { error: string }> {
+): Promise<SaveLlmSavedProfileInput | { error: string }> {
   const connection = await connectionInput(context, body);
   const name: string = body.name.trim();
   const model: string = body.model.trim();
   if ('error' in connection) return connection;
   if (!name) return { error: 'name must not be blank' };
   if (!model) return { error: 'model must not be blank' };
-  return { name, provider: body.provider, model, ...connection };
+  return { profileId: body.profileId, name, provider: body.provider, model, ...connection };
 }
 
 export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -245,17 +245,18 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
     if (!requireAdministrator(request, reply)) return reply;
     const input = await saveProfileInput(context, request.body);
     if ('error' in input) return reply.code(400).send({ code: 'INVALID_LLM_SETTINGS', error: input.error });
-    const created = await context.db.llmSettings.createAndActivateSavedProfile(
+    const saved = await context.db.llmSettings.saveAndActivateSavedProfile(
       context.config.llm,
       input,
       request.body.activate === true,
     );
-    const savedProfile: LlmSavedProfile = created.profile;
-    const settings: LlmSettingsRecord = created.settings;
+    if (!saved) return reply.code(404).send({ code: 'LLM_PROFILE_NOT_FOUND', error: 'The saved profile was not found' });
+    const savedProfile: LlmSavedProfile = saved.profile;
+    const settings: LlmSettingsRecord = saved.settings;
     const actor = requirePrincipal(request);
     await context.db.auth.recordSecurityEvent({
       actorUserId: actor.userId,
-      action: 'llm.profile.create',
+      action: request.body.profileId ? 'llm.profile.update' : 'llm.profile.create',
       detailJson: { profileId: savedProfile.id, provider: savedProfile.provider, activated: request.body.activate === true },
     });
     return loadPublicSettings(context, settings);

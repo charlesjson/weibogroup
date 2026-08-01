@@ -219,6 +219,7 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
 
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('tab', { name: '大模型配置' }).click();
+  await expect(page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input')).toHaveValue('测试配置');
   await page.locator('.profile-main').filter({ hasText: '测试配置' }).click();
   await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
   await page.getByRole('button', { name: '获取模型' }).click();
@@ -231,6 +232,17 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   expect(saveRequest).toMatchObject({ name: '测试配置', model: 'model-b', profileId });
   expect(saveRequest).not.toHaveProperty('apiKey');
   await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
+
+  modelsRequest = undefined;
+  saveRequest = undefined;
+  await page.locator('.llm-field').filter({ hasText: '供应商' }).locator('select').selectOption('deepseek');
+  await page.getByRole('button', { name: '获取模型' }).click();
+  await expect.poll(() => modelsRequest).toBeTruthy();
+  expect(modelsRequest).toMatchObject({ baseUrl: 'https://api.deepseek.com', profileId });
+  await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-a');
+  await page.getByRole('button', { name: '保存配置' }).click();
+  await expect.poll(() => saveRequest).toBeTruthy();
+  expect(saveRequest).toMatchObject({ provider: 'deepseek', profileId });
 });
 
 test('opens token management directly without loading unrelated account data', async ({ page }) => {

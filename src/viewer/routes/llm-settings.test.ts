@@ -15,6 +15,8 @@ import { registerLlmSettingsRoutes } from './llm-settings.js';
 interface SavedProfileResponse {
   id: string;
   name: string;
+  model: string;
+  apiKeyConfigured: boolean;
   isActive: boolean;
 }
 
@@ -182,6 +184,24 @@ describe('LLM settings routes', () => {
     assert.equal(firstProfile.isActive, true);
     assert.doesNotMatch(first.body, /connection-test-key/);
 
+    const edited: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      payload: {
+        profileId: firstProfile.id, name: '测试配置 A', provider: 'custom', baseUrl: providerBaseUrl,
+        model: 'model-a-edited', activate: true,
+      },
+    });
+    assert.equal(edited.statusCode, 200, edited.body);
+    const editedBody: { savedProfiles: SavedProfileResponse[] } = edited.json();
+    assert.equal(editedBody.savedProfiles.length, 1);
+    const editedProfile: SavedProfileResponse | undefined = editedBody.savedProfiles[0];
+    assert.ok(editedProfile);
+    assert.equal(editedProfile.id, firstProfile.id);
+    assert.equal(editedProfile.name, '测试配置 A');
+    assert.equal(editedProfile.model, 'model-a-edited');
+    assert.equal(editedProfile.apiKeyConfigured, true);
+    assert.equal(editedProfile.isActive, true);
+
     const toggled: LightMyRequestResponse = await app.inject({
       method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie }, payload: { enabled: false },
     });
@@ -224,6 +244,16 @@ describe('LLM settings routes', () => {
     assert.equal(deleted.statusCode, 200, deleted.body);
     const deletedBody: { savedProfiles: SavedProfileResponse[] } = deleted.json();
     assert.equal(deletedBody.savedProfiles.some((profile: SavedProfileResponse): boolean => profile.id === firstProfile.id), false);
+
+    const missingEdit: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
+      payload: {
+        profileId: '22222222-2222-4222-8222-222222222222', name: '不存在的配置', provider: 'custom',
+        baseUrl: providerBaseUrl, model: 'missing-model', apiKey: 'connection-test-key', activate: true,
+      },
+    });
+    assert.equal(missingEdit.statusCode, 404, missingEdit.body);
+    assert.equal(missingEdit.json().code, 'LLM_PROFILE_NOT_FOUND');
   });
 
   test('lists models and tests an OpenAI-compatible connection', async () => {

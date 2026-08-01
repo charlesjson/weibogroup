@@ -53,6 +53,7 @@ function applySettings(response: LlmSettingsResponse, syncForm = true): void {
   );
   const currentProfile = activeProfile ?? response.profiles[response.provider];
   selectedProfileId.value = activeProfile?.id ?? null;
+  name.value = activeProfile?.name ?? '';
   provider.value = activeProfile?.provider ?? response.provider;
   baseUrl.value = activeProfile?.baseUrl ?? response.baseUrl;
   model.value = activeProfile?.model ?? response.model;
@@ -64,13 +65,21 @@ function applySettings(response: LlmSettingsResponse, syncForm = true): void {
 function applyProviderPreset(nextProvider: LlmProvider): void {
   const profile = settings.value?.profiles[nextProvider];
   if (!profile) return;
+  const editingProfileId: string | null = selectedProfileId.value;
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;
   apiKey.value = '';
-  selectedProfileId.value = settings.value?.savedProfiles.find(
-    (savedProfile: LlmSavedProfile): boolean => savedProfile.provider === nextProvider && savedProfile.isActive,
-  )?.id ?? null;
-  apiKeyHint.value = profile.apiKeyHint;
+  if (!editingProfileId) {
+    selectedProfileId.value = settings.value?.savedProfiles.find(
+      (savedProfile: LlmSavedProfile): boolean => savedProfile.provider === nextProvider && savedProfile.isActive,
+    )?.id ?? null;
+  }
+  const selectedProfile: LlmSavedProfile | undefined = settings.value?.savedProfiles.find(
+    (savedProfile: LlmSavedProfile): boolean => savedProfile.id === selectedProfileId.value,
+  );
+  apiKeyHint.value = selectedProfile?.baseUrl === profile.baseUrl
+    ? selectedProfile.apiKeyHint
+    : profile.apiKeyHint;
   modelOptions.value = [];
 }
 

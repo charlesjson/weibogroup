@@ -45,12 +45,34 @@ export interface LlmSavedProfile {
   updatedAt: number;
 }
 
-export interface CreateLlmSavedProfileInput {
+export interface SaveLlmSavedProfileInput {
+  profileId?: string;
   name: string;
   provider: LlmProvider;
   baseUrl: string;
   model: string;
   apiKey: string;
+}
+
+type SavedProfileValues = Pick<LlmSavedProfile, 'name' | 'provider' | 'baseUrl' | 'model' | 'apiKey'>;
+
+function savedProfileValues(input: SaveLlmSavedProfileInput): SavedProfileValues {
+  return {
+    name: input.name,
+    provider: input.provider,
+    baseUrl: input.baseUrl,
+    model: input.model,
+    apiKey: input.apiKey,
+  };
+}
+
+function newSavedProfile(input: SaveLlmSavedProfileInput, now: number): LlmSavedProfile {
+  return {
+    id: randomUUID(),
+    ...savedProfileValues(input),
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 function profileFromPreset(provider: LlmProvider): LlmProviderProfile {
@@ -171,9 +193,9 @@ export class LlmSettingsRepo {
     return row ? this.savedProfileFromRow(row) : undefined;
   }
 
-  async createSavedProfile(input: CreateLlmSavedProfileInput): Promise<LlmSavedProfile> {
+  async createSavedProfile(input: SaveLlmSavedProfileInput): Promise<LlmSavedProfile> {
     const now: number = Math.floor(Date.now() / 1000);
-    const saved: LlmSavedProfile = { id: randomUUID(), ...input, createdAt: now, updatedAt: now };
+    const saved: LlmSavedProfile = newSavedProfile(input, now);
     await this.db
       .insert(llmSavedProfiles)
       .values(saved)
@@ -181,16 +203,14 @@ export class LlmSettingsRepo {
     return saved;
   }
 
-  async createAndActivateSavedProfile(
+  async saveAndActivateSavedProfile(
     fallback: LlmConfig,
-    input: CreateLlmSavedProfileInput,
+    input: SaveLlmSavedProfileInput,
     activate: boolean,
-  ): Promise<{ profile: LlmSavedProfile; settings: LlmSettingsRecord }> {
+  ): Promise<{ profile: LlmSavedProfile; settings: LlmSettingsRecord } | undefined> {
     await this.ensure(fallback);
     return this.db.transaction(async (tx) => {
       const now: number = Math.floor(Date.now() / 1000);
-      const profile: LlmSavedProfile = { id: randomUUID(), ...input, createdAt: now, updatedAt: now };
-      await tx.insert(llmSavedProfiles).values(profile).execute();
       const settingRows = await tx
         .select()
         .from(llmSettings)
@@ -200,6 +220,38 @@ export class LlmSettingsRepo {
       const settingRow = settingRows[0];
       if (!settingRow) throw new Error('LLM settings row could not be initialized');
       const current: LlmSettingsRecord = this.recordFromRow(settingRow);
+      let profile: LlmSavedProfile;
+      if (input.profileId) {
+        const profileRows = await tx
+          .select()
+          .from(llmSavedProfiles)
+          .where(eq(llmSavedProfiles.id, input.profileId))
+          .limit(1)
+          .for('update');
+        const profileRow = profileRows[0];
+        if (!profileRow) return undefined;
+        const existing: LlmSavedProfile = this.savedProfileFromRow(profileRow);
+        profile = {
+          ...existing,
+          ...savedProfileValues(input),
+          updatedAt: now,
+        };
+        await tx
+          .update(llmSavedProfiles)
+          .set({
+            name: profile.name,
+            provider: profile.provider,
+            baseUrl: profile.baseUrl,
+            model: profile.model,
+            apiKey: profile.apiKey,
+            updatedAt: profile.updatedAt,
+          })
+          .where(eq(llmSavedProfiles.id, profile.id))
+          .execute();
+      } else {
+        profile = newSavedProfile(input, now);
+        await tx.insert(llmSavedProfiles).values(profile).execute();
+      }
       if (!activate) return { profile, settings: current };
       await tx
         .update(llmSettings)
