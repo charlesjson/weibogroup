@@ -150,4 +150,56 @@ describe('AiSummaryScheduleScheduler', () => {
       await db.close();
     }
   });
+
+  test('resumes a submitted digest job left queued by a Viewer restart', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'resume-summary-account',
+        profileDir: '/tmp/resume-summary-account',
+      });
+      await db.groups.upsertGroup('resume-summary-account', 'resume-summary-group', 'Resume summary group');
+      const schedule = await db.aiSummarySchedules.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'resume-summary-account',
+        groupId: 'resume-summary-group',
+        timeZone: 'Asia/Shanghai',
+        scheduledTime: '00:10',
+        nextRunDate: '2099-01-01',
+      });
+      const now = Math.floor(Date.parse('2026-08-02T00:10:00+08:00') / 1000);
+      const run = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, now);
+      assert.ok(run);
+      const job = await db.aiAnalysisJobs.create({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: schedule.accountId,
+        groupId: schedule.groupId,
+        fromDate: run.summaryDate,
+        toDate: run.summaryDate,
+        kind: 'summary',
+        messageCount: 1,
+        sampledMessageCount: 1,
+        truncated: false,
+      });
+      assert.ok(await db.aiSummarySchedules.claimRunnableRun(run.id, now));
+      await db.aiSummarySchedules.markRunSubmitted(run.id, job.id, now);
+
+      const resumed: Array<{ jobId: string; ownerUserId: string }> = [];
+      const scheduler = new AiSummaryScheduleScheduler({
+        db,
+        submit: async () => ({ kind: 'skipped' as const }),
+        resumeSubmittedJob: async (jobId, ownerUserId) => {
+          resumed.push({ jobId, ownerUserId });
+          await db.aiAnalysisJobs.claim(jobId);
+        },
+      });
+      await scheduler.tick(now);
+      await scheduler.tick(now);
+
+      assert.deepEqual(resumed, [{ jobId: job.id, ownerUserId: BOOTSTRAP_OWNER_ID }]);
+    } finally {
+      await db.close();
+    }
+  });
 });

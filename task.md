@@ -8,10 +8,10 @@
 
 ## Background
 
-- `src/viewer/routes/ai.ts` 与 `src/viewer/services/ai-analysis-submission.ts` 已有所有权隔离、消息采样、LLM 调用和持久化 AI 分析任务，定时总结应复用这些边界而非另建一套 LLM 管道。
-- `src/db/repo/ai-analysis-jobs.ts` 已有 summary job 的幂等、队列限制和状态持久化，但尚无“何时自动创建 job”的 durable schedule。
-- `src/app/viewer.ts` 是当前部署中始终运行的 Viewer 入口；调度器需可在重启后 catch up，且不能因多个 Viewer 实例重复生成同一日任务。
-- `frontend/src/admin/` 已有管理页与 LLM 设置，适合作为定时总结任务的配置入口。
+- `src/viewer/routes/ai.ts:138` 与 `src/viewer/services/ai-analysis-submission.ts:59` 已有所有权隔离、消息采样、LLM 调用和持久化 AI 分析任务，定时总结应复用这些边界而非另建一套 LLM 管道。
+- `src/db/repo/ai-analysis-jobs.ts:127` 已有 summary job 的幂等、队列限制和状态持久化，但尚无“何时自动创建 job”的 durable schedule。
+- `src/app/viewer.ts:4` 是当前部署中始终运行的 Viewer 入口；调度器需可在重启后 catch up，且不能因多个 Viewer 实例重复生成同一日任务。
+- `frontend/src/viewer/AiPanel.vue:269` 已经按当前账号/群展示 AI 操作，适合作为定时总结任务的配置入口；`frontend/src/admin/LlmSettings.vue:20` 管理提供商配置。
 - OpenCode Go 官方文档列出 OpenAI-compatible 的 chat-completions API 为
   `https://opencode.ai/zen/go/v1/chat/completions`，模型列表为
   `https://opencode.ai/zen/go/v1/models`；模板应保存 base URL
@@ -27,7 +27,7 @@
 4. [x] 增加管理 UI：选择已同步群、配置时间/时区/提示词、管理任务和最近结果，明确展示默认“每日 00:10 总结前一天”。
 5. [x] 将 OpenCode Go 增加为 LLM provider 模板，预填 OpenAI-compatible base URL 和 chat-completions 兼容默认模型；覆盖保存、模型读取、连接测试和前端选择。
 6. [x] 覆盖时区/跨日、幂等、重启补跑、禁用、所有权和 API/UI 回归；运行 typecheck、相关测试、完整测试、build、db check 和 diff check。
-7. [ ] 按 `code-review` skill 对改动做 Standards/Spec 复核，修复确定问题并提交任务相关文件。
+7. [x] 按 `code-review` skill 对改动做 Standards/Spec 复核，修复确定问题并提交任务相关文件。
 
 ## Design decisions / guardrails
 

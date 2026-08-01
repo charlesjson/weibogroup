@@ -18,6 +18,8 @@ export type ScheduledSummarySubmissionResult =
 export interface AiSummaryScheduleSchedulerOptions {
   db: ChatDatabase;
   submit: (schedule: AiSummarySchedule, summaryDate: string) => Promise<ScheduledSummarySubmissionResult>;
+  /** Restarts an AI job that survived schedule submission but lost its runner. */
+  resumeSubmittedJob?: (jobId: string, ownerUserId: string, now: number) => Promise<void>;
 }
 
 function isDue(schedule: AiSummarySchedule, now: number): boolean {
@@ -67,6 +69,19 @@ export class AiSummaryScheduleScheduler {
       // leases and avoiding one skewed Viewer process advancing a daily date.
       const now: number = atEpochSeconds ?? await this.options.db.groups.currentEpoch();
       await this.options.db.aiSummarySchedules.requeueStaleRuns(now - STALE_RUN_SECONDS, now);
+      if (this.options.resumeSubmittedJob) {
+        const jobs = await this.options.db.aiSummarySchedules.listRecoverableSubmittedJobs(
+          now - STALE_RUN_SECONDS,
+          MAX_RUNNABLE_RUNS_PER_TICK,
+        );
+        for (const job of jobs) {
+          try {
+            await this.options.resumeSubmittedJob(job.jobId, job.ownerUserId, now);
+          } catch (error: unknown) {
+            rootLogger.warn({ err: error instanceof Error ? error.message : String(error), jobId: job.jobId }, 'AI summary job resume failed');
+          }
+        }
+      }
       const schedules = await this.options.db.aiSummarySchedules.listEnabled();
       for (const schedule of schedules) {
         if (!isDue(schedule, now)) continue;

@@ -42,8 +42,9 @@ export async function inspectAiConversation(
   requestBody: AiConversationBody,
   context: ViewerContext,
   ownerUserId: string,
+  timeZone: string = context.config.timezone,
 ): Promise<AiConversationInspection | { error: AiConversationError }> {
-  const range = parseDayRange(requestBody.from, requestBody.to, context.config.timezone);
+  const range = parseDayRange(requestBody.from, requestBody.to, timeZone);
   if (!range.ok) {
     return { error: { statusCode: 400, body: createApiError(range.code, range.error) } };
   }
@@ -72,8 +73,9 @@ export async function loadAiConversation(
   requestBody: AiConversationBody,
   context: ViewerContext,
   ownerUserId: string,
+  timeZone: string = context.config.timezone,
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
-  const inspection = await inspectAiConversation(requestBody, context, ownerUserId);
+  const inspection = await inspectAiConversation(requestBody, context, ownerUserId, timeZone);
   if ('error' in inspection) return inspection;
   const [gapCounts, messages]: [Array<{ groupId: string; openGapCount: number }>, ExportMessageRow[]] = await Promise.all([
     context.db.groups.getOpenGapCounts(requestBody.accountId, ownerUserId),
@@ -92,7 +94,7 @@ export async function loadAiConversation(
       groupName: inspection.group.name,
       fromDate: requestBody.from,
       toDate: requestBody.to,
-      timezone: context.config.timezone,
+      timezone: timeZone,
       openGapCount,
       totalMessageCount: inspection.totalMessageCount,
       messages,
@@ -104,7 +106,7 @@ export async function loadAiConversation(
       ownerUserId,
       accountId: requestBody.accountId,
       groupId: requestBody.groupId,
-      timezone: context.config.timezone,
+      timezone: timeZone,
       fromTs: inspection.fromTs,
       toTs: inspection.toTs,
     },

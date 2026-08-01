@@ -29,6 +29,8 @@ export interface SubmitAiAnalysisJobOptions {
   question?: string;
   /** Optional format/focus instruction for summary jobs created by schedules. */
   summaryPrompt?: string | null;
+  /** IANA time zone that owns summary-job calendar-day boundaries. */
+  timeZone?: string;
   context: ViewerContext;
   llmConfig: AiSubmissionLlmConfig;
   startJob: (job: AiAnalysisJob) => void;
@@ -61,6 +63,9 @@ export async function submitAiAnalysisJob(
   const availabilityError: AiConversationError | undefined = aiAvailabilityError(llmConfig);
   if (availabilityError) return { ok: false, error: availabilityError };
 
+  const summaryTimeZone: string | undefined = kind === 'summary'
+    ? options.timeZone?.trim() || undefined
+    : undefined;
   const identity = {
     ownerUserId,
     accountId: body.accountId,
@@ -70,6 +75,7 @@ export async function submitAiAnalysisJob(
     kind,
     question: kind === 'ask' ? (options.question ?? null) : null,
     summaryPrompt: kind === 'summary' ? (options.summaryPrompt?.trim() || null) : null,
+    timeZone: summaryTimeZone ?? null,
   } as const;
   const existing: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.findActive(identity);
   if (existing) {
@@ -99,7 +105,12 @@ export async function submitAiAnalysisJob(
     };
   }
 
-  const inspection = await inspectAiConversation(body, context, ownerUserId);
+  const inspection = await inspectAiConversation(
+    body,
+    context,
+    ownerUserId,
+    summaryTimeZone ?? context.config.timezone,
+  );
   if ('error' in inspection) return { ok: false, error: inspection.error };
   const messageCount: number = inspection.totalMessageCount;
   if (messageCount === 0 && kind === 'summary') {

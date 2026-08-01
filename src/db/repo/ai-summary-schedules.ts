@@ -1,7 +1,7 @@
-import { and, asc, desc, eq, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { accounts, aiSummaryScheduleRuns, aiSummarySchedules, groups } from '../schema.js';
+import { accounts, aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules, groups } from '../schema.js';
 import type * as schema from '../schema.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
 
@@ -64,6 +64,11 @@ export interface UpdateAiSummaryScheduleInput {
 export interface RunnableAiSummaryScheduleRun {
   schedule: AiSummarySchedule;
   run: AiSummaryScheduleRun;
+}
+
+export interface RecoverableAiSummaryScheduleJob {
+  jobId: string;
+  ownerUserId: string;
 }
 
 function nowSeconds(): number {
@@ -336,6 +341,35 @@ export class AiSummarySchedulesRepo {
       lt(aiSummaryScheduleRuns.updatedAt, staleBefore),
     )).returning({ id: aiSummaryScheduleRuns.id });
     return rows.length;
+  }
+
+  /**
+   * Returns schedule-owned jobs that were submitted before a Viewer restart
+   * but never reached a terminal state. Job-level claims make recovery safe
+   * when more than one Viewer observes the same row.
+   */
+  async listRecoverableSubmittedJobs(staleBefore: number, limit: number): Promise<RecoverableAiSummaryScheduleJob[]> {
+    const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
+    const rows = await this.db.select({
+      jobId: aiAnalysisJobs.id,
+      ownerUserId: aiAnalysisJobs.ownerUserId,
+    }).from(aiSummaryScheduleRuns)
+      .innerJoin(aiAnalysisJobs, eq(aiSummaryScheduleRuns.jobId, aiAnalysisJobs.id))
+      .where(and(
+        eq(aiSummaryScheduleRuns.status, 'submitted'),
+        or(
+          eq(aiAnalysisJobs.status, 'queued'),
+          and(eq(aiAnalysisJobs.status, 'running'), lt(aiAnalysisJobs.updatedAt, staleBefore)),
+        ),
+      ))
+      .orderBy(asc(aiSummaryScheduleRuns.updatedAt), asc(aiSummaryScheduleRuns.id))
+      .limit(safeLimit);
+    const seen = new Set<string>();
+    return rows.filter((row): boolean => {
+      if (seen.has(row.jobId)) return false;
+      seen.add(row.jobId);
+      return true;
+    });
   }
 
   async cancelPendingRuns(scheduleId: string, now: number): Promise<void> {

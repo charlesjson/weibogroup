@@ -141,6 +141,7 @@ async function executeConversationAnalysis(
   ownerUserId: string,
   llmConfig: ResolvedLlmConfig,
   kind: AiAnalysisJobKind,
+  timeZone: string,
   operation: ConversationOperation,
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>,
 ): Promise<ConversationAnalysisOutcome> {
@@ -160,6 +161,7 @@ async function executeConversationAnalysis(
       requestBody,
       context,
       ownerUserId,
+      timeZone,
     );
     if ('error' in loaded) return { ok: false, error: loaded.error };
     const questionRange = kind === 'ask'
@@ -283,9 +285,9 @@ class ConversationAnalysisJobRunner {
       .finally((): void => { this.activeJobIds.delete(job.id); });
   }
 
-  async resume(job: AiAnalysisJob): Promise<void> {
+  async resume(job: AiAnalysisJob, nowEpochSeconds?: number): Promise<void> {
     if (job.status === 'running' && !this.isActive(job.id)) {
-      const staleBefore: number = Math.floor(Date.now() / 1000) - AI_JOB_STALE_AFTER_SECONDS;
+      const staleBefore: number = (nowEpochSeconds ?? Math.floor(Date.now() / 1000)) - AI_JOB_STALE_AFTER_SECONDS;
       const requeued: AiAnalysisJob | undefined = await this.context.db.aiAnalysisJobs.requeueStale(
         job.id,
         job.ownerUserId,
@@ -327,6 +329,7 @@ class ConversationAnalysisJobRunner {
       job.ownerUserId,
       llmConfig,
       job.kind,
+      job.timeZone ?? this.context.config.timezone,
       operation,
       async (progress: ConversationAiProgress): Promise<void> => {
         aiLog.debug({ completedChunks: progress.completedChunks, totalChunks: progress.totalChunks, stage: progress.stage }, 'ai progress');
@@ -401,6 +404,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
         ownerUserId: schedule.ownerUserId,
         kind: 'summary',
         summaryPrompt: schedule.prompt,
+        timeZone: schedule.timeZone,
         context,
         llmConfig,
         startJob: (job: AiAnalysisJob): void => jobRunner.start(job),
@@ -416,6 +420,10 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
           ? 60
           : 300,
       };
+    },
+    resumeSubmittedJob: async (jobId: string, ownerUserId: string, now: number): Promise<void> => {
+      const job: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.getForOwner(jobId, ownerUserId);
+      if (job) await jobRunner.resume(job, now);
     },
   });
   scheduleScheduler.start();

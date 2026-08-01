@@ -71,6 +71,7 @@ describe('AI analysis submission module', () => {
         body,
         ownerUserId: BOOTSTRAP_OWNER_ID,
         kind: 'summary',
+        timeZone: 'Asia/Shanghai',
         context,
         llmConfig,
         startJob: () => { started += 1; },
@@ -79,12 +80,14 @@ describe('AI analysis submission module', () => {
       if (!first.ok) throw new Error('first submission was rejected');
       assert.equal(first.job.messageCount, 1);
       assert.equal(first.job.sampledMessageCount, 1);
+      assert.equal(first.job.timeZone, 'Asia/Shanghai');
       assert.equal(sampled, false);
 
       const duplicate = await submitAiAnalysisJob({
         body,
         ownerUserId: BOOTSTRAP_OWNER_ID,
         kind: 'summary',
+        timeZone: 'Asia/Shanghai',
         context,
         llmConfig,
         startJob: () => { started += 1; },

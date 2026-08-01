@@ -113,6 +113,8 @@ export const aiAnalysisJobs = pgTable(
     question: text('question'),
     /** Optional user-supplied focus/format instruction for a summary job. */
     summaryPrompt: text('summary_prompt'),
+    /** IANA zone used to resolve this job's persisted calendar-day range. */
+    timeZone: text('time_zone'),
     status: text('status').notNull().default('queued'),
     messageCount: integer('message_count').notNull(),
     sampledMessageCount: integer('sampled_message_count').notNull(),

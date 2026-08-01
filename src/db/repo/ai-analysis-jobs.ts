@@ -17,6 +17,7 @@ export interface AiAnalysisJob {
   kind: AiAnalysisKind;
   question: string | null;
   summaryPrompt: string | null;
+  timeZone: string | null;
   status: AiAnalysisJobStatus;
   messageCount: number;
   sampledMessageCount: number;
@@ -43,6 +44,7 @@ export interface CreateAiAnalysisJobInput {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  timeZone?: string | null;
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
@@ -57,6 +59,7 @@ export interface AiAnalysisJobIdentity {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  timeZone?: string | null;
 }
 
 export type CreateAiAnalysisJobResult =
@@ -78,6 +81,7 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     kind: row.kind as AiAnalysisKind,
     question: row.question,
     summaryPrompt: row.summaryPrompt,
+    timeZone: row.timeZone,
     status: row.status as AiAnalysisJobStatus,
     messageCount: row.messageCount,
     sampledMessageCount: row.sampledMessageCount,
@@ -106,6 +110,7 @@ export class AiAnalysisJobsRepo {
       ...input,
       question: input.question ?? null,
       summaryPrompt: input.summaryPrompt ?? null,
+      timeZone: input.timeZone ?? null,
       status: 'queued' as const,
       processedChunks: 0,
       totalChunks: 0,
@@ -129,6 +134,7 @@ export class AiAnalysisJobsRepo {
       eq(aiAnalysisJobs.kind, input.kind),
       input.question == null ? isNull(aiAnalysisJobs.question) : eq(aiAnalysisJobs.question, input.question),
       input.summaryPrompt == null ? isNull(aiAnalysisJobs.summaryPrompt) : eq(aiAnalysisJobs.summaryPrompt, input.summaryPrompt),
+      input.timeZone == null ? isNull(aiAnalysisJobs.timeZone) : eq(aiAnalysisJobs.timeZone, input.timeZone),
       inArray(aiAnalysisJobs.status, ['queued', 'running']),
     ];
   }
@@ -189,6 +195,7 @@ export class AiAnalysisJobsRepo {
         ...input,
         question: input.question ?? null,
         summaryPrompt: input.summaryPrompt ?? null,
+        timeZone: input.timeZone ?? null,
         status: 'queued' as const,
         processedChunks: 0,
         totalChunks: 0,
