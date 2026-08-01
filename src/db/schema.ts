@@ -62,7 +62,7 @@ export const llmSavedProfiles = pgTable(
   },
   (t) => [
     index('idx_llm_saved_profiles_updated').on(t.updatedAt, t.id),
-    check('llm_saved_profiles_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'custom')`),
+    check('llm_saved_profiles_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`),
   ],
 );
 
@@ -79,7 +79,7 @@ export const llmSettings = pgTable(
   (t) => [
     check('llm_settings_singleton_check', sql`${t.id} = 1`),
     check('llm_settings_enabled_check', sql`${t.enabled} in (0, 1)`),
-    check('llm_settings_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'custom')`),
+    check('llm_settings_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`),
     foreignKey({
       columns: [t.activeProfileId], foreignColumns: [llmSavedProfiles.id], name: 'llm_settings_active_profile_fk',
     }).onDelete('set null'),
@@ -111,6 +111,8 @@ export const aiAnalysisJobs = pgTable(
     toDate: text('to_date').notNull(),
     kind: text('kind').notNull(),
     question: text('question'),
+    /** Optional user-supplied focus/format instruction for a summary job. */
+    summaryPrompt: text('summary_prompt'),
     status: text('status').notNull().default('queued'),
     messageCount: integer('message_count').notNull(),
     sampledMessageCount: integer('sampled_message_count').notNull(),
@@ -139,6 +141,67 @@ export const aiAnalysisJobs = pgTable(
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'ai_analysis_jobs_group_fk',
     }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
+export const aiSummarySchedules = pgTable(
+  'ai_summary_schedules',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    enabled: integer('enabled').notNull().default(1),
+    timeZone: text('time_zone').notNull(),
+    scheduledTime: text('scheduled_time').notNull().default('00:10'),
+    prompt: text('prompt'),
+    /** Local calendar day on which the next daily trigger should run. */
+    nextRunDate: text('next_run_date').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    index('idx_ai_summary_schedules_owner_updated').on(t.ownerUserId, t.updatedAt, t.id),
+    index('idx_ai_summary_schedules_due').on(t.enabled, t.nextRunDate),
+    check('ai_summary_schedules_enabled_check', sql`${t.enabled} in (0, 1)`),
+    check('ai_summary_schedules_time_check', sql`${t.scheduledTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_summary_schedules_owner_fk' }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'ai_summary_schedules_group_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
+export const aiSummaryScheduleRuns = pgTable(
+  'ai_summary_schedule_runs',
+  {
+    id: text('id').primaryKey(),
+    scheduleId: text('schedule_id').notNull(),
+    /** Local calendar date on which this schedule was due to run. */
+    runDate: text('run_date').notNull(),
+    /** Complete local calendar day summarized by this run. */
+    summaryDate: text('summary_date').notNull(),
+    status: text('status').notNull().default('pending'),
+    jobId: text('job_id'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: integer('next_attempt_at').notNull().default(0),
+    error: text('error'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_ai_summary_schedule_runs_schedule_date').on(t.scheduleId, t.runDate),
+    index('idx_ai_summary_schedule_runs_runnable').on(t.status, t.nextAttemptAt, t.createdAt),
+    index('idx_ai_summary_schedule_runs_schedule_date').on(t.scheduleId, t.runDate),
+    check('ai_summary_schedule_runs_status_check', sql`${t.status} in ('pending', 'running', 'submitted', 'skipped', 'cancelled')`),
+    foreignKey({
+      columns: [t.scheduleId], foreignColumns: [aiSummarySchedules.id], name: 'ai_summary_schedule_runs_schedule_fk',
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.jobId], foreignColumns: [aiAnalysisJobs.id], name: 'ai_summary_schedule_runs_job_fk',
+    }).onDelete('set null'),
   ],
 );
 

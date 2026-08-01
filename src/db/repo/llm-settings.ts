@@ -12,7 +12,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type * as schema from '../schema.js';
 
 const LLM_SETTINGS_ID: number = 1;
-const LLM_PROVIDERS: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'custom'];
+const LLM_PROVIDERS: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'];
 
 export type LlmProviderProfile = LlmProviderProfileRecord;
 export type LlmProviderProfiles = Record<LlmProvider, LlmProviderProfile>;

@@ -1,3 +1,56 @@
+# Feature: configurable AI group-message summaries
+
+**Date:** 2026-08-02 · **Branch:** `dev`
+
+## Goal
+
+新增持久化的群聊 AI 总结定时任务。默认可创建“每天 00:10（应用时区）总结前一天群发言”的任务；用户可在管理界面按账号/群、执行时间、时区和总结提示词创建、启停、编辑和删除任务，并查看每次生成的 AI 总结。
+
+## Background
+
+- `src/viewer/routes/ai.ts` 与 `src/viewer/services/ai-analysis-submission.ts` 已有所有权隔离、消息采样、LLM 调用和持久化 AI 分析任务，定时总结应复用这些边界而非另建一套 LLM 管道。
+- `src/db/repo/ai-analysis-jobs.ts` 已有 summary job 的幂等、队列限制和状态持久化，但尚无“何时自动创建 job”的 durable schedule。
+- `src/app/viewer.ts` 是当前部署中始终运行的 Viewer 入口；调度器需可在重启后 catch up，且不能因多个 Viewer 实例重复生成同一日任务。
+- `frontend/src/admin/` 已有管理页与 LLM 设置，适合作为定时总结任务的配置入口。
+- OpenCode Go 官方文档列出 OpenAI-compatible 的 chat-completions API 为
+  `https://opencode.ai/zen/go/v1/chat/completions`，模型列表为
+  `https://opencode.ai/zen/go/v1/models`；模板应保存 base URL
+  `https://opencode.ai/zen/go/v1`，并默认选用该接口兼容的
+  `deepseek-v4-flash`，不能把 Anthropic `/messages` 或 Responses-only 模型伪装成
+  OpenAI chat-completions。
+
+## Implementation steps
+
+1. [x] 定义 schedule 的领域模型和数据库迁移：owner、账号/群、启用状态、IANA 时区、每日 HH:mm、可选提示词、上次成功/尝试的逻辑日期；用唯一约束和事务锁保证同一 schedule/date 不会重复入队。
+2. [x] 抽取现有 AI summary job 的可复用提交/执行服务，新增单实例/多实例安全的 scheduler：按任务本地日期计算到期窗口，默认 `00:10` 生成前一天的 summary job，服务重启后补跑遗漏日期，并遵循 LLM/用户队列限制。
+3. [x] 增加 owner-scoped REST contract/routes：列出、创建、更新、删除、启停和手动触发 schedule；所有输入严格校验，默认时间为 `00:10`，日期范围始终为任务运行日的前一个本地自然日。
+4. [x] 增加管理 UI：选择已同步群、配置时间/时区/提示词、管理任务和最近结果，明确展示默认“每日 00:10 总结前一天”。
+5. [x] 将 OpenCode Go 增加为 LLM provider 模板，预填 OpenAI-compatible base URL 和 chat-completions 兼容默认模型；覆盖保存、模型读取、连接测试和前端选择。
+6. [x] 覆盖时区/跨日、幂等、重启补跑、禁用、所有权和 API/UI 回归；运行 typecheck、相关测试、完整测试、build、db check 和 diff check。
+7. [ ] 按 `code-review` skill 对改动做 Standards/Spec 复核，修复确定问题并提交任务相关文件。
+
+## Design decisions / guardrails
+
+- “每天 00:10”解释为 schedule 自己的 IANA 时区中的本地时间；创建时若未指定则使用应用配置时区。默认日期范围是前一个完整本地自然日，不使用滚动 24 小时。
+- 调度只创建既有 `summary` job，不把 LLM key 或输出复制进 schedule；所有 summary 输出继续走现有 owner-scoped job 权限模型。
+- 任务触发是 durable 的：数据库记录逻辑日期，事务/advisory lock 防止多实例、重试或 restart 产生重复总结。
+- 未配置或禁用 LLM 时不伪造成功；保持任务待下次正常 tick 重试并记录可观察状态。任务绝不跨账号、跨群或跨用户读取消息。
+- 保留当前手动 AI 总结和问答 API 合同；新接口与表为 additive。不要修改用户的 PDF、PNG、示例配置或不相关的已有工作区变更。
+
+## Verification
+
+- Public test seams (inferred from the requested user workflow): (1) browser-session schedule API for create/list/edit/enable/delete, (2) scheduler service boundary that turns a due local execution time into exactly one owner-scoped AI job, and (3) the Viewer AI panel's schedule controls. Time is injected at the scheduler boundary and the existing test database is used rather than mocking repositories.
+- [x] repo/service unit tests for schedule due calculation, dedupe and catch-up.
+- [x] route and ownership tests.
+- [x] frontend component/API tests or Playwright regression where appropriate.
+- [x] `npm run typecheck`
+- [x] focused tests and `npm test`
+- [x] `npm run build`
+- [x] `npm run db:check`
+- [x] `git diff --check`
+
+---
+
 # Fix: high-priority MCP/AI review findings
 
 **Date:** 2026-08-01 · **Branch:** `dev`

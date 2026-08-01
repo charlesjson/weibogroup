@@ -302,6 +302,34 @@
       "when": 1790302200008,
       "tag": "0042_brave_nightmare",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1790302200009,
+      "tag": "0043_early_trish_tilby",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1790302200010,
+      "tag": "0044_violet_stick",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1790302200011,
+      "tag": "0045_chief_infant_terrible",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1790302200012,
+      "tag": "0046_tearful_frightful_four",
+      "breakpoints": true
     }
   ]
 }

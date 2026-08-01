@@ -309,8 +309,8 @@ the settings API returns only a masked hint. Leave the field blank to reuse the
 server-side key when fetching models, testing, or saving another model choice.
 For a one-time database bootstrap, the
 matching legacy environment variable can initialize an empty database row
-(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, or `ARK_API_KEY`; the legacy
-`VOLCENGINE_API_KEY` alias is also accepted) so that the key
+(`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ARK_API_KEY`, or
+`OPENCODE_GO_API_KEY`; the legacy `VOLCENGINE_API_KEY` alias is also accepted) so that the key
 never reaches the browser. After that, save multiple named configurations,
 switch the active configuration, fetch its OpenAI-compatible model list, or
 run a minimal connection test from the admin page without restarting the
@@ -328,12 +328,25 @@ npm run viewer
 
 Built-in presets use these defaults: DeepSeek → `https://api.deepseek.com`,
 Volcano Engine Ark Coding → `https://ark.cn-beijing.volces.com/api/coding/v3`
-with model `doubao-seed-2.1-turbo`; the admin page pre-fills these values when
-you select a provider.
+with model `doubao-seed-2.1-turbo`, and OpenCode Go →
+`https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. OpenCode Go uses the
+OpenAI-compatible chat-completions endpoint; fetch its current model list from
+the admin page before choosing a different model. The admin page pre-fills all
+of these values when you select a provider.
 
 The Viewer AI panel only sends the selected account/group's collected messages
 to the configured provider. Browser session ownership checks are applied before
 the range is read, and the provider key never reaches the browser.
+
+The same panel can create durable daily AI digest tasks per group. A new task
+defaults to **00:10** in the application time zone and summarizes the preceding
+complete local calendar day. Each task may use another IANA time zone, its own
+daily time, and an optional focus prompt. The Viewer stores logical run dates
+in PostgreSQL, so a restart safely catches up and concurrent Viewer instances
+cannot create duplicate summaries for one task/day. Recent submitted and
+skipped runs remain visible alongside the task. An enabled task can also run
+the previous day's digest immediately; repeated manual triggers on the same
+local day reuse the same durable run.
 
 ### API tokens for AI clients
 

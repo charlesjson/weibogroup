@@ -76,6 +76,7 @@ describe('loadConfig', () => {
     const previousModel: string | undefined = process.env.LLM_MODEL;
     const previousArkApiKey: string | undefined = process.env.ARK_API_KEY;
     const previousVolcengineApiKey: string | undefined = process.env.VOLCENGINE_API_KEY;
+    const previousOpenCodeGoApiKey: string | undefined = process.env.OPENCODE_GO_API_KEY;
     try {
       delete process.env.LLM_ENABLED;
       delete process.env.LLM_PROVIDER;
@@ -99,6 +100,13 @@ describe('loadConfig', () => {
       assert.equal(volcengine.llm.baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
       assert.equal(volcengine.llm.model, 'doubao-seed-2.1-turbo');
       assert.equal(volcengine.llm.apiKey, 'ark-test-key');
+      process.env.LLM_PROVIDER = 'opencodego';
+      process.env.OPENCODE_GO_API_KEY = 'opencode-go-test-key';
+      const opencodego: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      assert.equal(opencodego.llm.provider, 'opencodego');
+      assert.equal(opencodego.llm.baseUrl, 'https://opencode.ai/zen/go/v1');
+      assert.equal(opencodego.llm.model, 'deepseek-v4-flash');
+      assert.equal(opencodego.llm.apiKey, 'opencode-go-test-key');
       process.env.LLM_PROVIDER = 'deepseek';
       process.env.LLM_ENABLED = 'true';
       process.env.LLM_BASE_URL = 'http://llm.internal/v1';
@@ -128,6 +136,8 @@ describe('loadConfig', () => {
       else process.env.ARK_API_KEY = previousArkApiKey;
       if (previousVolcengineApiKey == null) delete process.env.VOLCENGINE_API_KEY;
       else process.env.VOLCENGINE_API_KEY = previousVolcengineApiKey;
+      if (previousOpenCodeGoApiKey == null) delete process.env.OPENCODE_GO_API_KEY;
+      else process.env.OPENCODE_GO_API_KEY = previousOpenCodeGoApiKey;
     }
   });
 

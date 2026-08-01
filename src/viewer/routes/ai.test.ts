@@ -15,6 +15,7 @@ import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAiRoutes } from './ai.js';
 import { loadMarketDataConfig } from '../../market-data/config.js';
 import type { MarketQuoteProvider } from '../../market-data/service.js';
+import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
 
 function testConfig(baseUrl: string): AppConfig {
   return {
@@ -219,6 +220,7 @@ describe('AI conversation routes', () => {
         baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
         model: 'doubao-seed-2.1-turbo',
       },
+      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
       custom: { baseUrl: providerBaseUrl, model: 'test-model', apiKey: 'test-provider-key' },
     };
     await db.llmSettings.upsert({ enabled: true, provider: 'custom', profiles });
@@ -399,6 +401,127 @@ describe('AI conversation routes', () => {
     assert.equal(providerRequestCount, 8);
     const emptyRangeToolMessages = providerRequests[7]?.messages as Array<{ role: string; content: string }>;
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
+  });
+
+  test('creates a daily AI summary schedule with the 00:10 default', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: '/api/ui/ai/schedules',
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+      payload: {
+        accountId: 'ai-account',
+        groupId: 'ai-group',
+        prompt: '请重点列出明确的待办与负责人。',
+      },
+    });
+
+    assert.equal(response.statusCode, 201, response.body);
+    const schedule = response.json() as Record<string, unknown>;
+    assert.equal(schedule.accountId, 'ai-account');
+    assert.equal(schedule.groupId, 'ai-group');
+    assert.equal(schedule.enabled, true);
+    assert.equal(schedule.time, '00:10');
+    assert.equal(schedule.timezone, 'Asia/Shanghai');
+    assert.equal(schedule.prompt, '请重点列出明确的待办与负责人。');
+
+    const list: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/ui/ai/schedules?accountId=ai-account&groupId=ai-group',
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(list.statusCode, 200, list.body);
+    assert.equal(list.json().schedules.length, 1);
+    assert.equal(list.json().schedules[0].id, schedule.id);
+
+    const manuallyTriggered: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/ui/ai/schedules/${schedule.id}/trigger`,
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(manuallyTriggered.statusCode, 202, manuallyTriggered.body);
+    const expectedSummaryDate = addCalendarDays(
+      localScheduleClock(await db.groups.currentEpoch(), 'Asia/Shanghai').date,
+      -1,
+    );
+    assert.equal(manuallyTriggered.json().summaryDate, expectedSummaryDate);
+
+    const duplicateManualTrigger: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/ui/ai/schedules/${schedule.id}/trigger`,
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(duplicateManualTrigger.statusCode, 202, duplicateManualTrigger.body);
+    assert.equal(duplicateManualTrigger.json().id, manuallyTriggered.json().id);
+    assert.equal((await db.aiSummarySchedules.listRunsForOwner(String(schedule.id), BOOTSTRAP_OWNER_ID, 10)).length, 1);
+
+    const updated: LightMyRequestResponse = await app.inject({
+      method: 'PATCH',
+      url: `/api/ui/ai/schedules/${schedule.id}`,
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+      payload: { enabled: false, time: '07:30', timezone: 'Asia/Tokyo', prompt: null },
+    });
+    assert.equal(updated.statusCode, 200, updated.body);
+    assert.equal(updated.json().enabled, false);
+    assert.equal(updated.json().time, '07:30');
+    assert.equal(updated.json().timezone, 'Asia/Tokyo');
+    assert.equal(updated.json().prompt, null);
+
+    const disabledTrigger: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/ui/ai/schedules/${schedule.id}/trigger`,
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(disabledTrigger.statusCode, 409, disabledTrigger.body);
+
+    const deleted: LightMyRequestResponse = await app.inject({
+      method: 'DELETE',
+      url: `/api/ui/ai/schedules/${schedule.id}`,
+      headers: { cookie: `${USER_SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(deleted.statusCode, 204, deleted.body);
+  });
+
+  test('keeps scheduled digest runs owner-scoped', async () => {
+    const schedule = await db.aiSummarySchedules.create({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'ai-account',
+      groupId: 'ai-group',
+      timeZone: 'Asia/Shanghai',
+      scheduledTime: '00:10',
+      nextRunDate: '2099-01-01',
+    });
+    const otherUser = await db.auth.register({
+      username: 'other-ai-schedule-owner',
+      passwordHash: 'test-only-password-hash',
+      registrationEnabled: true,
+    });
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: otherUser.id,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
+
+    const trigger: LightMyRequestResponse = await app.inject({
+      method: 'POST',
+      url: `/api/ui/ai/schedules/${schedule.id}/trigger`,
+      headers: { cookie },
+    });
+    assert.equal(trigger.statusCode, 404, trigger.body);
+
+    const runs: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: `/api/ui/ai/schedules/${schedule.id}/runs`,
+      headers: { cookie },
+    });
+    assert.equal(runs.statusCode, 404, runs.body);
   });
 
   test('registers market_quote and feeds a stock quote back into a group explanation', async () => {

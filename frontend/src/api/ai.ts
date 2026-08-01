@@ -1,7 +1,7 @@
-import { fetchJson } from '../utils/api';
+import { fetchJson, fetchVoid } from '../utils/api';
 
 export type AiRangeMode = 'day' | 'week' | 'month' | 'quarter' | 'year';
-export type AiProvider = 'openai' | 'deepseek' | 'volcengine' | 'custom';
+export type AiProvider = 'openai' | 'deepseek' | 'volcengine' | 'opencodego' | 'custom';
 
 export interface AiContextResponse {
   enabled: boolean;
@@ -42,6 +42,46 @@ export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'm
   processedChunks: number;
   totalChunks: number;
   error: string | null;
+}
+
+export interface AiSummarySchedule {
+  id: string;
+  accountId: string;
+  groupId: string;
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  prompt: string | null;
+  nextRunDate: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type AiSummaryScheduleRunStatus = 'pending' | 'running' | 'submitted' | 'skipped' | 'cancelled';
+
+export interface AiSummaryScheduleRun {
+  id: string;
+  runDate: string;
+  summaryDate: string;
+  status: AiSummaryScheduleRunStatus;
+  attempts: number;
+  error: string | null;
+  job: AiAnalysisJob | null;
+}
+
+export interface CreateAiSummaryScheduleInput {
+  accountId: string;
+  groupId: string;
+  time?: string;
+  timezone?: string;
+  prompt?: string;
+}
+
+export interface UpdateAiSummaryScheduleInput {
+  enabled?: boolean;
+  time?: string;
+  timezone?: string;
+  prompt?: string | null;
 }
 
 interface AiRequestBody {
@@ -110,4 +150,46 @@ export async function askAboutMessages(
 
 export async function getAiAnalysisJob(id: string): Promise<AiAnalysisJob> {
   return fetchJson<AiAnalysisJob>(`/api/ui/ai/jobs/${encodeURIComponent(id)}`);
+}
+
+export async function createAiSummarySchedule(input: CreateAiSummaryScheduleInput): Promise<AiSummarySchedule> {
+  return fetchJson<AiSummarySchedule>('/api/ui/ai/schedules', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function listAiSummarySchedules(accountId: string, groupId: string): Promise<AiSummarySchedule[]> {
+  const query = new URLSearchParams({ accountId, groupId });
+  const response = await fetchJson<{ schedules: AiSummarySchedule[] }>(`/api/ui/ai/schedules?${query.toString()}`);
+  return response.schedules;
+}
+
+export async function updateAiSummarySchedule(
+  id: string,
+  input: UpdateAiSummaryScheduleInput,
+): Promise<AiSummarySchedule> {
+  return fetchJson<AiSummarySchedule>(`/api/ui/ai/schedules/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+}
+
+export async function triggerAiSummarySchedule(id: string): Promise<AiSummaryScheduleRun> {
+  return fetchJson<AiSummaryScheduleRun>(`/api/ui/ai/schedules/${encodeURIComponent(id)}/trigger`, {
+    method: 'POST',
+  });
+}
+
+export async function deleteAiSummarySchedule(id: string): Promise<void> {
+  await fetchVoid(`/api/ui/ai/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function listAiSummaryScheduleRuns(id: string, limit = 5): Promise<AiSummaryScheduleRun[]> {
+  const response = await fetchJson<{ runs: AiSummaryScheduleRun[] }>(
+    `/api/ui/ai/schedules/${encodeURIComponent(id)}/runs?limit=${encodeURIComponent(String(limit))}`,
+  );
+  return response.runs;
 }

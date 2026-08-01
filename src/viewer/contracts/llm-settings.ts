@@ -1,7 +1,7 @@
 import type { LlmProvider } from '../../config.js';
 import { apiErrorSchema, defineRouteContract } from './common.js';
 
-const providers: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'custom'];
+const providers: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'];
 const providerEnum: string[] = [...providers];
 
 export interface LlmProfileResponse {

@@ -94,6 +94,12 @@ function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly Llm
       apiKeyConfigured: Boolean(settings.profiles.volcengine.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.volcengine.apiKey),
     },
+    opencodego: {
+      baseUrl: settings.profiles.opencodego.baseUrl,
+      model: settings.profiles.opencodego.model,
+      apiKeyConfigured: Boolean(settings.profiles.opencodego.apiKey),
+      apiKeyHint: maskApiKey(settings.profiles.opencodego.apiKey),
+    },
     custom: {
       baseUrl: settings.profiles.custom.baseUrl,
       model: settings.profiles.custom.model,

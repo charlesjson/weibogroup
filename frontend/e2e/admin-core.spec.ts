@@ -195,6 +195,7 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
       openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKeyConfigured: false, apiKeyHint: null },
       deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: false, apiKeyHint: null },
       volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao', apiKeyConfigured: false, apiKeyHint: null },
+      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash', apiKeyConfigured: false, apiKeyHint: null },
       custom: { baseUrl: 'https://provider.test/v1', model: 'old-model', apiKeyConfigured: true, apiKeyHint: 'sk-t…1234' },
     },
     savedProfiles: [{

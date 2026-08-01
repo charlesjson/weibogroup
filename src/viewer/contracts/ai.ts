@@ -50,6 +50,61 @@ export interface AiAnalysisJobParams {
   id: string;
 }
 
+export interface CreateAiSummaryScheduleBody {
+  accountId: string;
+  groupId: string;
+  /** Daily local wall-clock time, defaulting to 00:10. */
+  time?: string;
+  /** IANA time zone, defaulting to the application time zone. */
+  timezone?: string;
+  /** Optional user instruction appended to this schedule's summary prompt. */
+  prompt?: string;
+}
+
+export interface AiSummaryScheduleResponse {
+  id: string;
+  accountId: string;
+  groupId: string;
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  prompt: string | null;
+  nextRunDate: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiSummaryScheduleQuery {
+  accountId?: string;
+  groupId?: string;
+}
+
+export interface UpdateAiSummaryScheduleBody {
+  enabled?: boolean;
+  time?: string;
+  timezone?: string;
+  /** null or whitespace clears a previously configured custom focus. */
+  prompt?: string | null;
+}
+
+export interface AiSummaryScheduleParams {
+  id: string;
+}
+
+export interface AiSummaryScheduleRunsQuery {
+  limit?: number;
+}
+
+export interface AiSummaryScheduleRunResponse {
+  id: string;
+  runDate: string;
+  summaryDate: string;
+  status: 'pending' | 'running' | 'submitted' | 'skipped' | 'cancelled';
+  attempts: number;
+  error: string | null;
+  job: AiAnalysisJobResponse | null;
+}
+
 const dayPattern: string = '^\\d{4}-\\d{2}-\\d{2}$';
 
 const aiConversationBodySchema: Record<string, unknown> = {
@@ -71,7 +126,7 @@ const aiContextResponseSchema: Record<string, unknown> = {
   required: ['enabled', 'provider', 'baseUrl', 'configured', 'model', 'groupName', 'from', 'to', 'messageCount', 'sampledMessageCount', 'truncated', 'openGapCount'],
   properties: {
     enabled: { type: 'boolean' },
-    provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'custom'] },
+    provider: { type: 'string', enum: ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] },
     baseUrl: { type: 'string' },
     configured: { type: 'boolean' },
     model: { type: 'string' },
@@ -111,6 +166,69 @@ const aiAnalysisJobResponseSchema: Record<string, unknown> = {
 const aiJobIdParamsSchema: Record<string, unknown> = {
   type: 'object', additionalProperties: false, required: ['id'],
   properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
+};
+
+const aiSummaryScheduleResponseSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'accountId', 'groupId', 'enabled', 'time', 'timezone', 'prompt', 'nextRunDate', 'createdAt', 'updatedAt'],
+  properties: {
+    id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
+    accountId: { type: 'string' },
+    groupId: { type: 'string' },
+    enabled: { type: 'boolean' },
+    time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+    timezone: { type: 'string' },
+    prompt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    nextRunDate: { type: 'string', pattern: dayPattern },
+    createdAt: { type: 'integer' },
+    updatedAt: { type: 'integer' },
+  },
+};
+
+const createAiSummaryScheduleBodySchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['accountId', 'groupId'],
+  properties: {
+    accountId: { type: 'string', minLength: 1, maxLength: 512 },
+    groupId: { type: 'string', minLength: 1, maxLength: 512 },
+    time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+    timezone: { type: 'string', minLength: 1, maxLength: 100 },
+    prompt: { type: 'string', maxLength: 2000 },
+  },
+};
+
+const aiSummaryScheduleParamsSchema: Record<string, unknown> = {
+  type: 'object', additionalProperties: false, required: ['id'],
+  properties: { id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' } },
+};
+
+const updateAiSummaryScheduleBodySchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  minProperties: 1,
+  properties: {
+    enabled: { type: 'boolean' },
+    time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
+    timezone: { type: 'string', minLength: 1, maxLength: 100 },
+    prompt: { anyOf: [{ type: 'string', maxLength: 2000 }, { type: 'null' }] },
+  },
+};
+
+const aiSummaryScheduleRunResponseSchema: Record<string, unknown> = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['id', 'runDate', 'summaryDate', 'status', 'attempts', 'error', 'job'],
+  properties: {
+    id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
+    runDate: { type: 'string', pattern: dayPattern },
+    summaryDate: { type: 'string', pattern: dayPattern },
+    status: { type: 'string', enum: ['pending', 'running', 'submitted', 'skipped', 'cancelled'] },
+    attempts: { type: 'integer', minimum: 0 },
+    error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    job: { anyOf: [aiAnalysisJobResponseSchema, { type: 'null' }] },
+  },
 };
 
 export const aiContextContract = defineRouteContract({
@@ -171,4 +289,105 @@ export const aiAnalysisJobContract = defineRouteContract({
   },
 });
 
-export const aiContracts = [aiContextContract, aiSummaryContract, aiAskContract, aiAnalysisJobContract] as const;
+export const createAiSummaryScheduleContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/ui/ai/schedules',
+  schema: {
+    hide: true,
+    body: createAiSummaryScheduleBodySchema,
+    response: {
+      201: aiSummaryScheduleResponseSchema,
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+    },
+  },
+});
+
+export const listAiSummarySchedulesContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/schedules',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        accountId: { type: 'string', minLength: 1, maxLength: 512 },
+        groupId: { type: 'string', minLength: 1, maxLength: 512 },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['schedules'],
+        properties: { schedules: { type: 'array', items: aiSummaryScheduleResponseSchema } },
+      },
+    },
+  },
+});
+
+export const updateAiSummaryScheduleContract = defineRouteContract({
+  method: 'PATCH',
+  path: '/api/ui/ai/schedules/:id',
+  schema: {
+    hide: true,
+    params: aiSummaryScheduleParamsSchema,
+    body: updateAiSummaryScheduleBodySchema,
+    response: { 200: aiSummaryScheduleResponseSchema, 400: apiErrorSchema, 404: apiErrorSchema },
+  },
+});
+
+export const triggerAiSummaryScheduleContract = defineRouteContract({
+  method: 'POST',
+  path: '/api/ui/ai/schedules/:id/trigger',
+  schema: {
+    hide: true,
+    params: aiSummaryScheduleParamsSchema,
+    response: {
+      202: aiSummaryScheduleRunResponseSchema,
+      404: apiErrorSchema,
+      409: apiErrorSchema,
+    },
+  },
+});
+
+export const deleteAiSummaryScheduleContract = defineRouteContract({
+  method: 'DELETE',
+  path: '/api/ui/ai/schedules/:id',
+  schema: {
+    hide: true,
+    params: aiSummaryScheduleParamsSchema,
+    response: { 204: { type: 'null' }, 404: apiErrorSchema },
+  },
+});
+
+export const listAiSummaryScheduleRunsContract = defineRouteContract({
+  method: 'GET',
+  path: '/api/ui/ai/schedules/:id/runs',
+  schema: {
+    hide: true,
+    params: aiSummaryScheduleParamsSchema,
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: { limit: { type: 'integer', minimum: 1, maximum: 20 } },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['runs'],
+        properties: { runs: { type: 'array', items: aiSummaryScheduleRunResponseSchema } },
+      },
+      404: apiErrorSchema,
+    },
+  },
+});
+
+export const aiContracts = [
+  aiContextContract,
+  aiSummaryContract,
+  aiAskContract,
+  aiAnalysisJobContract,
+  createAiSummaryScheduleContract,
+  listAiSummarySchedulesContract,
+  updateAiSummaryScheduleContract,
+  triggerAiSummaryScheduleContract,
+  deleteAiSummaryScheduleContract,
+  listAiSummaryScheduleRunsContract,
+] as const;

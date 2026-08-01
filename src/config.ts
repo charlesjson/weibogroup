@@ -60,7 +60,7 @@ export interface SemanticSearchConfig {
   semanticWeight: number;
 }
 
-export type LlmProvider = 'openai' | 'deepseek' | 'volcengine' | 'custom';
+export type LlmProvider = 'openai' | 'deepseek' | 'volcengine' | 'opencodego' | 'custom';
 
 export interface LlmProviderPreset {
   baseUrl: string;
@@ -86,6 +86,14 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
     apiKeyEnv: 'ARK_API_KEY',
     apiKeyAliases: ['VOLCENGINE_API_KEY'],
   },
+  opencodego: {
+    // OpenCode Go exposes the listed chat-completions models through this
+    // OpenAI-compatible /v1 base URL. Do not use its Anthropic/Responses-only
+    // model endpoints with the application's chat-completions client.
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    model: 'deepseek-v4-flash',
+    apiKeyEnv: 'OPENCODE_GO_API_KEY',
+  },
   custom: {
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
@@ -94,7 +102,7 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
 };
 
 export function isLlmProvider(value: unknown): value is LlmProvider {
-  return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'custom';
+  return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'opencodego' || value === 'custom';
 }
 
 export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | undefined {
@@ -211,7 +219,7 @@ export function loadConfig(path?: string): AppConfig {
   const rawLlm: Partial<LlmConfig> = (raw.llm ?? {}) as Partial<LlmConfig>;
   const rawProvider: unknown = process.env.LLM_PROVIDER ?? rawLlm.provider ?? 'openai';
   if (!isLlmProvider(rawProvider)) {
-    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, or custom; got ${String(rawProvider)}`);
+    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, opencodego, or custom; got ${String(rawProvider)}`);
   }
   const provider: LlmProvider = rawProvider;
   const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];

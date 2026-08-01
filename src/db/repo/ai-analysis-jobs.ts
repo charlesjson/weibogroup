@@ -16,6 +16,7 @@ export interface AiAnalysisJob {
   toDate: string;
   kind: AiAnalysisKind;
   question: string | null;
+  summaryPrompt: string | null;
   status: AiAnalysisJobStatus;
   messageCount: number;
   sampledMessageCount: number;
@@ -41,6 +42,7 @@ export interface CreateAiAnalysisJobInput {
   toDate: string;
   kind: AiAnalysisKind;
   question?: string | null;
+  summaryPrompt?: string | null;
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
@@ -54,6 +56,7 @@ export interface AiAnalysisJobIdentity {
   toDate: string;
   kind: AiAnalysisKind;
   question?: string | null;
+  summaryPrompt?: string | null;
 }
 
 export type CreateAiAnalysisJobResult =
@@ -74,6 +77,7 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     toDate: row.toDate,
     kind: row.kind as AiAnalysisKind,
     question: row.question,
+    summaryPrompt: row.summaryPrompt,
     status: row.status as AiAnalysisJobStatus,
     messageCount: row.messageCount,
     sampledMessageCount: row.sampledMessageCount,
@@ -101,6 +105,7 @@ export class AiAnalysisJobsRepo {
       id: randomUUID(),
       ...input,
       question: input.question ?? null,
+      summaryPrompt: input.summaryPrompt ?? null,
       status: 'queued' as const,
       processedChunks: 0,
       totalChunks: 0,
@@ -123,6 +128,7 @@ export class AiAnalysisJobsRepo {
       eq(aiAnalysisJobs.toDate, input.toDate),
       eq(aiAnalysisJobs.kind, input.kind),
       input.question == null ? isNull(aiAnalysisJobs.question) : eq(aiAnalysisJobs.question, input.question),
+      input.summaryPrompt == null ? isNull(aiAnalysisJobs.summaryPrompt) : eq(aiAnalysisJobs.summaryPrompt, input.summaryPrompt),
       inArray(aiAnalysisJobs.status, ['queued', 'running']),
     ];
   }
@@ -182,6 +188,7 @@ export class AiAnalysisJobsRepo {
         id: randomUUID(),
         ...input,
         question: input.question ?? null,
+        summaryPrompt: input.summaryPrompt ?? null,
         status: 'queued' as const,
         processedChunks: 0,
         totalChunks: 0,

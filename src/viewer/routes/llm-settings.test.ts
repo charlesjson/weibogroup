@@ -106,6 +106,12 @@ describe('LLM settings routes', () => {
     assert.equal(initial.statusCode, 200);
     assert.equal(initial.json().provider, 'openai');
     assert.equal(initial.json().profiles.deepseek.apiKeyConfigured, false);
+    assert.deepEqual(initial.json().profiles.opencodego, {
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      model: 'deepseek-v4-flash',
+      apiKeyConfigured: false,
+      apiKeyHint: null,
+    });
 
     const update: LightMyRequestResponse = await app.inject({
       method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
@@ -130,6 +136,20 @@ describe('LLM settings routes', () => {
     assert.equal(reloaded.json().model, 'deepseek-chat');
     assert.equal(reloaded.json().profiles.deepseek.apiKeyConfigured, true);
     assert.match(reloaded.json().profiles.deepseek.apiKeyHint, /^secr…/u);
+
+    const opencodego: LightMyRequestResponse = await app.inject({
+      method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
+      payload: {
+        provider: 'opencodego',
+        baseUrl: 'https://opencode.ai/zen/go/v1',
+        model: 'deepseek-v4-flash',
+        apiKey: 'opencode-go-secret',
+      },
+    });
+    assert.equal(opencodego.statusCode, 200, opencodego.body);
+    assert.equal(opencodego.json().provider, 'opencodego');
+    assert.equal(opencodego.json().profiles.opencodego.apiKeyConfigured, true);
+    assert.doesNotMatch(opencodego.body, /opencode-go-secret/u);
   });
 
   test('serializes concurrent provider updates without losing either profile', async () => {

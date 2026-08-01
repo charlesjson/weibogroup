@@ -68,6 +68,30 @@ interface MockApplicationUser {
   activeSessionCount: number;
 }
 
+interface MockAiSummarySchedule {
+  id: string;
+  accountId: string;
+  groupId: string;
+  enabled: boolean;
+  time: string;
+  timezone: string;
+  prompt: string | null;
+  nextRunDate: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface MockAiSummaryScheduleRun {
+  id: string;
+  scheduleId: string;
+  runDate: string;
+  summaryDate: string;
+  status: 'submitted';
+  attempts: number;
+  error: null;
+  job: null;
+}
+
 function isJsonObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -256,6 +280,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     lastIndexedCount: 64,
     lastError: null,
   };
+  const aiSummarySchedules: MockAiSummarySchedule[] = [];
+  const aiSummaryScheduleRuns: MockAiSummaryScheduleRun[] = [];
   const marketDataSettings = {
     enabled: false,
     requestTimeoutMs: 5000,
@@ -351,6 +377,77 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     }
 
     if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [publicAccount], nextCursor: null } });
+    if (path === '/api/ui/ai/schedules' && request.method() === 'GET') {
+      const accountId = url.searchParams.get('accountId');
+      const groupId = url.searchParams.get('groupId');
+      return route.fulfill({ json: {
+        schedules: aiSummarySchedules.filter((schedule) => (
+          (!accountId || schedule.accountId === accountId) && (!groupId || schedule.groupId === groupId)
+        )),
+      } });
+    }
+    if (path === '/api/ui/ai/schedules' && request.method() === 'POST') {
+      const payload = requestJson(request);
+      const schedule: MockAiSummarySchedule = {
+        id: `schedule-${aiSummarySchedules.length + 1}`,
+        accountId: String(payload.accountId ?? ''),
+        groupId: String(payload.groupId ?? ''),
+        enabled: true,
+        time: typeof payload.time === 'string' ? payload.time : '00:10',
+        timezone: typeof payload.timezone === 'string' && payload.timezone ? payload.timezone : 'Asia/Shanghai',
+        prompt: typeof payload.prompt === 'string' && payload.prompt ? payload.prompt : null,
+        nextRunDate: '2026-08-03',
+        createdAt: 1_700_000_000,
+        updatedAt: 1_700_000_000,
+      };
+      aiSummarySchedules.push(schedule);
+      return route.fulfill({ status: 201, json: schedule });
+    }
+    const aiScheduleRunsMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/runs$/.exec(path);
+    if (aiScheduleRunsMatch && request.method() === 'GET') {
+      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleRunsMatch[1] ?? ''));
+      return schedule
+        ? route.fulfill({ json: { runs: aiSummaryScheduleRuns.filter((run) => run.scheduleId === schedule.id) } })
+        : route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
+    }
+    const aiScheduleTriggerMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)\/trigger$/.exec(path);
+    if (aiScheduleTriggerMatch && request.method() === 'POST') {
+      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleTriggerMatch[1] ?? ''));
+      if (!schedule) return route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
+      if (!schedule.enabled) return route.fulfill({ status: 409, json: { code: 'AI_SUMMARY_SCHEDULE_DISABLED', error: 'disabled' } });
+      const existing = aiSummaryScheduleRuns.find((run) => run.scheduleId === schedule.id && run.runDate === '2026-08-02');
+      if (existing) return route.fulfill({ status: 202, json: existing });
+      const run: MockAiSummaryScheduleRun = {
+        id: `schedule-run-${aiSummaryScheduleRuns.length + 1}`,
+        scheduleId: schedule.id,
+        runDate: '2026-08-02',
+        summaryDate: '2026-08-01',
+        status: 'submitted',
+        attempts: 1,
+        error: null,
+        job: null,
+      };
+      aiSummaryScheduleRuns.push(run);
+      return route.fulfill({ status: 202, json: run });
+    }
+    const aiScheduleMatch = /^\/api\/ui\/ai\/schedules\/([^/]+)$/.exec(path);
+    if (aiScheduleMatch) {
+      const schedule = aiSummarySchedules.find((entry) => entry.id === decodeURIComponent(aiScheduleMatch[1] ?? ''));
+      if (!schedule) return route.fulfill({ status: 404, json: { code: 'AI_SUMMARY_SCHEDULE_NOT_FOUND', error: 'not found' } });
+      if (request.method() === 'PATCH') {
+        const payload = requestJson(request);
+        if (typeof payload.enabled === 'boolean') schedule.enabled = payload.enabled;
+        if (typeof payload.time === 'string') schedule.time = payload.time;
+        if (typeof payload.timezone === 'string') schedule.timezone = payload.timezone;
+        if (payload.prompt === null || typeof payload.prompt === 'string') schedule.prompt = payload.prompt as string | null;
+        schedule.updatedAt = 1_700_000_100;
+        return route.fulfill({ json: schedule });
+      }
+      if (request.method() === 'DELETE') {
+        aiSummarySchedules.splice(aiSummarySchedules.indexOf(schedule), 1);
+        return route.fulfill({ json: { ok: true } });
+      }
+    }
     if (path === '/api/admin/accounts' && request.method() === 'GET') return route.fulfill({ json: { accounts: [account] } });
     if (/^\/api\/admin\/accounts\/[^/]+\/(archive|restore)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });

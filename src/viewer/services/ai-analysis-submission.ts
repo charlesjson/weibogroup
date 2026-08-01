@@ -27,6 +27,8 @@ export interface SubmitAiAnalysisJobOptions {
   ownerUserId: string;
   kind: AiAnalysisKind;
   question?: string;
+  /** Optional format/focus instruction for summary jobs created by schedules. */
+  summaryPrompt?: string | null;
   context: ViewerContext;
   llmConfig: AiSubmissionLlmConfig;
   startJob: (job: AiAnalysisJob) => void;
@@ -67,6 +69,7 @@ export async function submitAiAnalysisJob(
     toDate: body.to,
     kind,
     question: kind === 'ask' ? (options.question ?? null) : null,
+    summaryPrompt: kind === 'summary' ? (options.summaryPrompt?.trim() || null) : null,
   } as const;
   const existing: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.findActive(identity);
   if (existing) {

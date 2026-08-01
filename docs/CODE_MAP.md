@@ -115,6 +115,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/activity.ts` | 管理活动日志写入、过滤列表和保留期清理。 |
 | `src/db/repo/keywords.ts` | 对消息内容做字面量关键词时序统计。 |
 | `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、owner-scoped 状态迁移，以及带事务 advisory lock 的活动任务去重和每用户队列上限。 |
+| `src/db/repo/ai-summary-schedules.ts` | owner-scoped 每日总结定义与 logical run/retry 状态；事务锁和 `(schedule_id, run_date)` 约束保证多 Viewer 实例只创建一次日报。 |
 | `src/db/repo/market-data-settings.ts` | 单例市场数据配置的初始化、事务锁更新、Provider/API Key 持久化和 fallback 合并。 |
 
 对应测试：
@@ -324,7 +325,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `history.ts` | Viewer 历史页任务及 admin backfill/pause/resume/retry/profile-sync Contract。 |
 | `onboarding.ts` | QR/SMS onboarding 状态机的 HTTP Contract。 |
 | `semantic-search.ts` | 语义索引状态/run/reindex Contract。 |
-| `ai.ts` | Viewer 时段 AI context、日报/问答后台任务和 job 查询 Contract；不进入外部 OpenAPI/MCP。 |
+| `ai.ts` | Viewer 时段 AI context、日报/问答后台任务、持久化每日总结任务/运行记录 Contract；不进入外部 OpenAPI/MCP。 |
 | `notify.ts` | channel、target、grant/auth-code、rule、统计、push job 和 activity log Contract；通知领域解析不放在这里。 |
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
@@ -350,7 +351,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
-| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行，以及日报固定范围与自然语言历史问答工具策略。 |
+| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行、每日总结任务配置/结果，以及日报固定范围与自然语言历史问答工具策略。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
@@ -376,6 +377,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
+| `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |

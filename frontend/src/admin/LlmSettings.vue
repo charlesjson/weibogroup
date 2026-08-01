@@ -36,7 +36,7 @@ const errorMessage: Ref<string> = ref<string>('');
 const feedback: Ref<string> = ref<string>('');
 
 const providerLabels: Readonly<Record<LlmProvider, string>> = {
-  openai: 'OpenAI', deepseek: 'DeepSeek', volcengine: '火山 Ark', custom: 'Custom',
+  openai: 'OpenAI', deepseek: 'DeepSeek', volcengine: '火山 Ark', opencodego: 'OpenCode Go', custom: 'Custom',
 };
 
 function maskApiKey(value: string): string {

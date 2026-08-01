@@ -1,6 +1,6 @@
 import { fetchJson } from '../utils/api';
 
-export const LLM_PROVIDERS = ['openai', 'deepseek', 'volcengine', 'custom'] as const;
+export const LLM_PROVIDERS = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 
 export interface LlmProfileResponse {
