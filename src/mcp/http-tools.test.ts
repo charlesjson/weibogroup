@@ -50,6 +50,52 @@ const openApiFixture = {
         },
       },
     },
+    '/api/v1/messages': {
+      get: {
+        operationId: 'searchMessages',
+        parameters: [
+          { in: 'query', name: 'accountId', schema: { type: 'string', minLength: 1 } },
+          { in: 'query', name: 'groupId', schema: { type: 'string', minLength: 1 } },
+          { in: 'query', name: 'from', schema: { type: 'string', minLength: 10 } },
+          { in: 'query', name: 'to', schema: { type: 'string', minLength: 10 } },
+          { in: 'query', name: 'q', schema: { type: 'string' } },
+          { in: 'query', name: 'order', schema: { type: 'string' } },
+          { in: 'query', name: 'sort', schema: { type: 'string' } },
+          { in: 'query', name: 'raw', schema: { type: 'string' } },
+          { in: 'query', name: 'limit', schema: { type: 'integer', minimum: 1, maximum: 1000 } },
+          { in: 'query', name: 'cursor', schema: { type: 'string' } },
+        ],
+        responses: {
+          200: {
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['messages', 'nextCursor', 'search', 'pagination'],
+                  properties: {
+                    messages: { type: 'array', items: { type: 'object' } },
+                    nextCursor: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+                    search: { type: 'null' },
+                    pagination: {
+                      type: 'object',
+                      additionalProperties: false,
+                      required: ['complete', 'pagesFetched', 'returnedMessageCount', 'truncated'],
+                      properties: {
+                        complete: { type: 'boolean' },
+                        pagesFetched: { type: 'integer' },
+                        returnedMessageCount: { type: 'integer' },
+                        truncated: { type: 'boolean' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
     '/api/v1/messages/batch': {
       post: {
         operationId: 'getMessagesBatch',
@@ -141,6 +187,24 @@ describe('MCP HTTP tool execution', () => {
         body,
       });
       if (request.url?.endsWith('/api/v1/messages/batch')) return json(response, 200, { received: JSON.parse(body) });
+      if (request.url?.startsWith('/gateway/api/v1/messages?')) {
+        const url = new URL(request.url, 'http://localhost');
+        const hasCursor = url.searchParams.has('cursor');
+        const pageMessages = hasCursor
+          ? [{ messageId: 'm101' }]
+          : Array.from({ length: 100 }, (_, index) => ({ messageId: `m${index + 1}` }));
+        return json(response, 200, {
+          messages: pageMessages,
+          nextCursor: hasCursor ? null : 'cursor-page-2',
+          search: null,
+          pagination: {
+            complete: hasCursor,
+            pagesFetched: 1,
+            returnedMessageCount: pageMessages.length,
+            truncated: false,
+          },
+        });
+      }
       if (request.url?.endsWith('/api/v1/fail')) {
         return json(response, 400, {
           code: 'INVALID_DATE',
@@ -206,6 +270,138 @@ describe('MCP HTTP tool execution', () => {
       contentType: undefined,
       body: '',
     }]);
+  });
+
+  test('automatically follows chronological search pages for a complete summary input', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'searchMessages', {
+      accountId: 'account-1',
+      groupId: 'group-1',
+      from: '2026-08-03',
+      to: '2026-08-03',
+      order: 'asc',
+      limit: 100,
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, undefined);
+    const structured = result.structuredContent as {
+      messages: Array<{ messageId: string }>;
+      nextCursor: string | null;
+      search: null;
+      pagination: {
+        complete: boolean;
+        pagesFetched: number;
+        returnedMessageCount: number;
+        truncated: boolean;
+      };
+    };
+    assert.equal(structured.messages.length, 101);
+    assert.equal(structured.messages[0]?.messageId, 'm1');
+    assert.equal(structured.messages.at(-1)?.messageId, 'm101');
+    assert.equal(structured.nextCursor, null);
+    assert.equal(structured.search, null);
+    assert.deepEqual(structured.pagination, {
+      complete: true,
+      pagesFetched: 2,
+      returnedMessageCount: 101,
+      truncated: false,
+    });
+    assert.deepEqual(requests.map((request) => request.url), [
+      '/gateway/api/v1/messages?accountId=account-1&groupId=group-1&from=2026-08-03&to=2026-08-03&order=asc&limit=100',
+      '/gateway/api/v1/messages?accountId=account-1&groupId=group-1&from=2026-08-03&to=2026-08-03&order=asc&limit=100&cursor=cursor-page-2',
+    ]);
+  });
+
+  test('reports a structured partial result when the MCP message budget is reached', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'searchMessages', {
+      accountId: 'account-1',
+      groupId: 'group-1',
+      from: '2026-08-03',
+      to: '2026-08-03',
+      order: 'asc',
+      limit: 100,
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+      maxAutoPaginatedMessages: 100,
+    });
+
+    assert.equal(result.isError, undefined);
+    const structured = result.structuredContent as {
+      messages: Array<{ messageId: string }>;
+      nextCursor: string | null;
+      pagination: {
+        complete: boolean;
+        pagesFetched: number;
+        returnedMessageCount: number;
+        truncated: boolean;
+      };
+    };
+    assert.equal(structured.messages.length, 100);
+    assert.equal(structured.messages.at(-1)?.messageId, 'm100');
+    assert.equal(structured.nextCursor, 'cursor-page-2');
+    assert.deepEqual(structured.pagination, {
+      complete: false,
+      pagesFetched: 2,
+      returnedMessageCount: 100,
+      truncated: true,
+    });
+  });
+
+  test('keeps relevance searches page-oriented instead of aggregating discovery results', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const result = await executeMcpTool(catalog, 'searchMessages', {
+      accountId: 'account-1',
+      groupId: 'group-1',
+      q: '关键字',
+      sort: 'relevance',
+      order: 'desc',
+      limit: 100,
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 2000,
+      maxResponseBytes: 1024 * 1024,
+    });
+
+    assert.equal(result.isError, undefined);
+    assert.equal((result.structuredContent as { messages: unknown[] }).messages.length, 100);
+    assert.equal((result.structuredContent as { nextCursor: string | null }).nextCursor, 'cursor-page-2');
+    assert.equal(requests.length, 1);
+  });
+
+  test('applies the MCP timeout to the entire automatic pagination walk', async () => {
+    const catalog = buildMcpToolCatalog(openApiFixture);
+    const delayedFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.searchParams.has('cursor')) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 200));
+      }
+      return fetch(input, init);
+    };
+    const result = await executeMcpTool(catalog, 'searchMessages', {
+      accountId: 'account-1',
+      groupId: 'group-1',
+      order: 'asc',
+      limit: 100,
+    }, {
+      apiBaseUrl: baseUrl,
+      apiToken: 'wg_ai_test-secret',
+      timeoutMs: 100,
+      maxResponseBytes: 1024 * 1024,
+      fetch: delayedFetch,
+    });
+
+    assert.equal(result.isError, true);
+    assert.equal(result._meta?.errorCode, 'UPSTREAM_TIMEOUT');
   });
 
   test('reconstructs flattened JSON body arguments without implicit coercion', async () => {

@@ -455,10 +455,19 @@ export function registerQueryRoutes(
       }
       throw error;
     }
+    const messages = presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search);
+    const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorFilterKey);
+    const searchTruncated = result.execution?.candidateSetTruncated === true;
     return {
-      messages: presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search),
-      nextCursor: encodeMessageCursor(result.page.nextCursor, parsed.cursorFilterKey),
+      messages,
+      nextCursor,
       search: result.execution,
+      pagination: {
+        complete: nextCursor === null && !searchTruncated,
+        pagesFetched: 1,
+        returnedMessageCount: messages.length,
+        truncated: searchTruncated,
+      },
     };
   });
 

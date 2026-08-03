@@ -5,12 +5,16 @@ import { isRecord } from '../utils/helpers.js';
 
 const JSON_CONTENT_TYPE = 'application/json';
 const UPSTREAM_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,127}$/;
+export const DEFAULT_MAX_AUTO_PAGINATED_MESSAGES = 2_000;
+const MAX_AUTO_PAGINATION_PAGES = 256;
 
 export interface McpHttpExecutionOptions {
   apiBaseUrl: URL;
   apiToken: string;
   timeoutMs: number;
   maxResponseBytes: number;
+  /** Maximum messages returned by the MCP adapter's chronological search aggregation. */
+  maxAutoPaginatedMessages?: number;
   fetch?: typeof fetch;
 }
 
@@ -31,6 +35,10 @@ function ensureExecutionOptions(options: McpHttpExecutionOptions): void {
   }
   if (!Number.isSafeInteger(options.maxResponseBytes) || options.maxResponseBytes <= 0) {
     throw new McpToolInputError('maxResponseBytes must be a positive safe integer');
+  }
+  if (options.maxAutoPaginatedMessages !== undefined
+    && (!Number.isSafeInteger(options.maxAutoPaginatedMessages) || options.maxAutoPaginatedMessages <= 0)) {
+    throw new McpToolInputError('maxAutoPaginatedMessages must be a positive safe integer');
   }
 }
 
@@ -150,28 +158,93 @@ function upstreamHttpError(
   return adapterError(operation, code, `REST API returned HTTP ${response.status}`, response.status);
 }
 
-export async function executeMcpTool(
-  catalog: McpToolCatalog,
-  toolName: string,
+interface SuccessfulToolPage {
+  status: number;
+  value: Record<string, unknown>;
+}
+
+type ToolPageExecution =
+  | { ok: true; page: SuccessfulToolPage }
+  | { ok: false; result: CallToolResult };
+
+function isChronologicalMessageSearch(operation: McpToolOperation, args: Record<string, unknown>): boolean {
+  if (operation.name !== 'searchMessages'
+    || operation.method !== 'GET'
+    || operation.routePath !== '/api/v1/messages') return false;
+  if (args.raw === '1') return false;
+  if (args.sort === 'relevance') return false;
+  return args.searchMode === undefined || args.searchMode === 'lexical';
+}
+
+function messagePageValue(value: Record<string, unknown>, operation: McpToolOperation, status: number): {
+  messages: unknown[];
+  nextCursor: string | null;
+  search: unknown;
+  sourceTruncated: boolean;
+  sourceIncomplete: boolean;
+} | { error: CallToolResult } {
+  if (!Array.isArray(value.messages)
+    || (value.nextCursor !== null && typeof value.nextCursor !== 'string')
+    || !Object.hasOwn(value, 'nextCursor')) {
+    return {
+      error: adapterError(
+        operation,
+        'UPSTREAM_INVALID_RESPONSE',
+        'REST API message search response did not contain a valid nextCursor',
+        status,
+      ),
+    };
+  }
+  const sourcePagination: unknown = value.pagination;
+  return {
+    messages: value.messages,
+    nextCursor: value.nextCursor,
+    search: value.search ?? null,
+    sourceTruncated: isRecord(sourcePagination) && sourcePagination.truncated === true,
+    sourceIncomplete: isRecord(sourcePagination) && sourcePagination.complete === false,
+  };
+}
+
+function supportsPaginationMetadata(operation: McpToolOperation): boolean {
+  const outputSchema: unknown = operation.tool.outputSchema;
+  const properties: unknown = isRecord(outputSchema) ? outputSchema.properties : undefined;
+  return isRecord(properties) && Object.hasOwn(properties, 'pagination');
+}
+
+function buildAggregatedMessagePage(
+  template: Record<string, unknown>,
+  messages: unknown[],
+  nextCursor: string | null,
+  pagesFetched: number,
+  truncated: boolean,
+  includePagination: boolean,
+): Record<string, unknown> {
+  const aggregate: Record<string, unknown> = {
+    ...template,
+    messages,
+    nextCursor,
+  };
+  if (includePagination) aggregate.pagination = {
+      complete: !truncated && nextCursor === null,
+      pagesFetched,
+      returnedMessageCount: messages.length,
+      truncated,
+    };
+  return aggregate;
+}
+
+async function executeSingleMcpTool(
+  operation: McpToolOperation,
   args: Record<string, unknown>,
   options: McpHttpExecutionOptions,
-): Promise<CallToolResult> {
-  ensureExecutionOptions(options);
-  const operation = catalog.operations.get(toolName);
-  if (!operation) throw new McpToolInputError(`unknown tool: ${toolName}`);
-
-  const validation = operation.validateArguments(args);
-  if (!validation.valid) {
-    throw new McpToolInputError(`invalid arguments for ${toolName}: ${validation.errorMessage}`);
-  }
-
-  const url = operationUrl(options.apiBaseUrl, operation, validation.data);
-  const body = requestBody(operation, validation.data);
+): Promise<ToolPageExecution> {
+  const url = operationUrl(options.apiBaseUrl, operation, args);
+  const body = requestBody(operation, args);
   let serializedBody: string | undefined;
   try {
     serializedBody = body === undefined ? undefined : JSON.stringify(body);
   } catch {
-    throw new McpToolInputError(`arguments for ${toolName} are not JSON serializable`);
+    throw new McpToolInputError(`arguments for ${operation.name} are not JSON serializable`);
   }
 
   let response: Response;
@@ -196,50 +269,217 @@ export async function executeMcpTool(
     ));
   } catch (error) {
     if (error instanceof BoundedFetchError && error.kind === 'timeout') {
-      return adapterError(
-        operation,
-        'UPSTREAM_TIMEOUT',
-        `REST API did not finish responding within ${options.timeoutMs} ms`,
-        error.status,
-      );
+      return {
+        ok: false,
+        result: adapterError(
+          operation,
+          'UPSTREAM_TIMEOUT',
+          `REST API did not finish responding within ${options.timeoutMs} ms`,
+          error.status,
+        ),
+      };
     }
     if (error instanceof BoundedFetchError && error.kind === 'response_too_large') {
-      return adapterError(
-        operation,
-        'UPSTREAM_RESPONSE_TOO_LARGE',
-        `REST API response exceeded ${error.limit ?? options.maxResponseBytes} bytes`,
-        error.status,
-      );
+      return {
+        ok: false,
+        result: adapterError(
+          operation,
+          'UPSTREAM_RESPONSE_TOO_LARGE',
+          `REST API response exceeded ${error.limit ?? options.maxResponseBytes} bytes`,
+          error.status,
+        ),
+      };
     }
     if (error instanceof BoundedFetchError && error.kind === 'request_failed') {
-      return adapterError(operation, 'UPSTREAM_UNREACHABLE', 'REST API request failed before a response was received');
+      return {
+        ok: false,
+        result: adapterError(operation, 'UPSTREAM_UNREACHABLE', 'REST API request failed before a response was received'),
+      };
     }
-    return adapterError(
-      operation,
-      'UPSTREAM_RESPONSE_READ_FAILED',
-      'REST API response could not be read',
-      error instanceof BoundedFetchError ? error.status : undefined,
-    );
+    return {
+      ok: false,
+      result: adapterError(
+        operation,
+        'UPSTREAM_RESPONSE_READ_FAILED',
+        'REST API response could not be read',
+        error instanceof BoundedFetchError ? error.status : undefined,
+      ),
+    };
   }
 
-  if (!response.ok) return upstreamHttpError(operation, response, responseText);
+  if (!response.ok) return { ok: false, result: upstreamHttpError(operation, response, responseText) };
   let parsed: unknown;
   try {
     parsed = parseJson(responseText);
   } catch {
-    return adapterError(operation, 'UPSTREAM_INVALID_JSON', 'REST API returned a non-JSON success response', response.status);
+    return {
+      ok: false,
+      result: adapterError(operation, 'UPSTREAM_INVALID_JSON', 'REST API returned a non-JSON success response', response.status),
+    };
   }
   if (!isRecord(parsed)) {
-    return adapterError(operation, 'UPSTREAM_INVALID_RESPONSE', 'REST API success response must be a JSON object', response.status);
+    return {
+      ok: false,
+      result: adapterError(operation, 'UPSTREAM_INVALID_RESPONSE', 'REST API success response must be a JSON object', response.status),
+    };
   }
   const outputValidation = operation.validateOutput?.(parsed);
+  if (outputValidation && !outputValidation.valid) {
+    return {
+      ok: false,
+      result: adapterError(
+        operation,
+        'UPSTREAM_INVALID_RESPONSE',
+        'REST API success response did not match the advertised output schema',
+        response.status,
+      ),
+    };
+  }
+  return {
+    ok: true,
+    page: {
+      status: response.status,
+      value: outputValidation?.data ?? parsed,
+    },
+  };
+}
+
+async function executeAutoPaginatedMessageSearch(
+  operation: McpToolOperation,
+  initialArgs: Record<string, unknown>,
+  options: McpHttpExecutionOptions,
+): Promise<CallToolResult> {
+  const maximumMessages: number = options.maxAutoPaginatedMessages ?? DEFAULT_MAX_AUTO_PAGINATED_MESSAGES;
+  const maximumPages: number = Math.min(MAX_AUTO_PAGINATION_PAGES, Math.max(1, maximumMessages));
+  const messages: unknown[] = [];
+  const seenCursors: Set<string> = new Set<string>();
+  let requestCursor: string | undefined = typeof initialArgs.cursor === 'string'
+    ? initialArgs.cursor
+    : undefined;
+  let nextCursor: string | null = null;
+  let pagesFetched: number = 0;
+  let sourceTruncated: boolean = false;
+  let template: Record<string, unknown> | undefined;
+  let lastStatus: number | undefined;
+  const deadline: number = Date.now() + options.timeoutMs;
+  const requestedPageLimit: number = typeof initialArgs.limit === 'number' ? initialArgs.limit : 100;
+  const pageLimit: number = Math.max(1, Math.min(requestedPageLimit, maximumMessages));
+  const includePagination: boolean = supportsPaginationMetadata(operation);
+
+  while (true) {
+    const remainingTimeoutMs: number = deadline - Date.now();
+    if (remainingTimeoutMs <= 0) {
+      return adapterError(operation, 'UPSTREAM_TIMEOUT', 'MCP pagination exceeded its end-to-end deadline');
+    }
+    const pageOptions: McpHttpExecutionOptions = remainingTimeoutMs < options.timeoutMs
+      ? { ...options, timeoutMs: remainingTimeoutMs }
+      : options;
+    const pageArgs: Record<string, unknown> = { ...initialArgs };
+    if (pageLimit < requestedPageLimit || initialArgs.limit === undefined) pageArgs.limit = pageLimit;
+    if (requestCursor === undefined) delete pageArgs.cursor;
+    else pageArgs.cursor = requestCursor;
+    const pageExecution: ToolPageExecution = await executeSingleMcpTool(operation, pageArgs, pageOptions);
+    if (!pageExecution.ok) {
+      return pageExecution.result;
+    }
+    lastStatus = pageExecution.page.status;
+    const page = messagePageValue(pageExecution.page.value, operation, pageExecution.page.status);
+    if ('error' in page) return page.error;
+    pagesFetched += 1;
+    sourceTruncated = sourceTruncated || page.sourceTruncated;
+    if (page.sourceIncomplete && page.nextCursor === null) sourceTruncated = true;
+    template ??= { ...pageExecution.page.value, search: page.search };
+
+    if (messages.length + page.messages.length > maximumMessages) {
+      if (messages.length === 0) {
+        return adapterError(
+          operation,
+          'MCP_MESSAGE_LIMIT_EXCEEDED',
+          `Chronological search page exceeds the MCP message limit of ${maximumMessages}`,
+          lastStatus,
+        );
+      }
+      nextCursor = requestCursor ?? null;
+      sourceTruncated = true;
+      break;
+    }
+
+    const candidateMessages: unknown[] = [...messages, ...page.messages];
+    const candidateNextCursor: string | null = page.nextCursor;
+    const candidate = buildAggregatedMessagePage(
+      template,
+      candidateMessages,
+      candidateNextCursor,
+      pagesFetched,
+      sourceTruncated,
+      includePagination,
+    );
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') > options.maxResponseBytes) {
+      if (messages.length === 0) {
+        return adapterError(
+          operation,
+          'UPSTREAM_RESPONSE_TOO_LARGE',
+          `Aggregated REST response exceeded ${options.maxResponseBytes} bytes`,
+          lastStatus,
+        );
+      }
+      nextCursor = requestCursor ?? null;
+      sourceTruncated = true;
+      break;
+    }
+    messages.push(...page.messages);
+    nextCursor = page.nextCursor;
+    if (nextCursor === null) break;
+    if (seenCursors.has(nextCursor)) {
+      return adapterError(operation, 'MCP_PAGINATION_STALLED', 'REST API returned a repeated message cursor', lastStatus);
+    }
+    seenCursors.add(nextCursor);
+    if (pagesFetched >= maximumPages) {
+      sourceTruncated = true;
+      break;
+    }
+    requestCursor = nextCursor;
+  }
+
+  const aggregate = buildAggregatedMessagePage(
+    template ?? { search: null },
+    messages,
+    nextCursor,
+    pagesFetched,
+    sourceTruncated,
+    includePagination,
+  );
+  const outputValidation = operation.validateOutput?.(aggregate);
   if (outputValidation && !outputValidation.valid) {
     return adapterError(
       operation,
       'UPSTREAM_INVALID_RESPONSE',
-      'REST API success response did not match the advertised output schema',
-      response.status,
+      'Aggregated REST message search response did not match the advertised output schema',
+      lastStatus,
     );
   }
-  return textResult(operation, response.status, outputValidation?.data ?? parsed, false);
+  return textResult(operation, lastStatus, outputValidation?.data ?? aggregate, false);
+}
+
+export async function executeMcpTool(
+  catalog: McpToolCatalog,
+  toolName: string,
+  args: Record<string, unknown>,
+  options: McpHttpExecutionOptions,
+): Promise<CallToolResult> {
+  ensureExecutionOptions(options);
+  const operation = catalog.operations.get(toolName);
+  if (!operation) throw new McpToolInputError(`unknown tool: ${toolName}`);
+
+  const validation = operation.validateArguments(args);
+  if (!validation.valid) {
+    throw new McpToolInputError(`invalid arguments for ${toolName}: ${validation.errorMessage}`);
+  }
+  if (isChronologicalMessageSearch(operation, validation.data)) {
+    return executeAutoPaginatedMessageSearch(operation, validation.data, options);
+  }
+  const pageExecution: ToolPageExecution = await executeSingleMcpTool(operation, validation.data, options);
+  return pageExecution.ok
+    ? textResult(operation, pageExecution.page.status, pageExecution.page.value, false)
+    : pageExecution.result;
 }

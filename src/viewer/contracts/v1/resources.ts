@@ -253,16 +253,43 @@ export const userProfileSchema = {
   },
 } as const;
 
+export const messagePaginationSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['complete', 'pagesFetched', 'returnedMessageCount', 'truncated'],
+  properties: {
+    complete: {
+      type: 'boolean',
+      description: 'True only when this response covers every matching message; a false value requires continuing nextCursor.',
+    },
+    pagesFetched: {
+      type: 'integer',
+      minimum: 1,
+      description: 'Number of chronological REST pages fetched while creating this response; a bounded partial result may have fetched one page that could not be included.',
+    },
+    returnedMessageCount: {
+      type: 'integer',
+      minimum: 0,
+      description: 'Number of message records included in this response.',
+    },
+    truncated: {
+      type: 'boolean',
+      description: 'True when a bounded MCP aggregation stopped before nextCursor became null or an upstream page reported truncation.',
+    },
+  },
+} as const;
+
 export const messagePageSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['messages', 'nextCursor', 'search'],
+  required: ['messages', 'nextCursor', 'search', 'pagination'],
   properties: {
     messages: { type: 'array', items: messageSchema, description: 'This page of archived messages.' },
     nextCursor: {
       ...nullableString,
       description: 'Opaque cursor for the next searchMessages page; null means pagination is complete.',
     },
+    pagination: messagePaginationSchema,
     search: {
       anyOf: [searchExecutionSchema, { type: 'null' }],
       description: 'Applied ranking and fallback metadata; null when no text/relevance search was requested.',

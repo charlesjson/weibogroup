@@ -373,7 +373,7 @@ describe('viewer API + OpenAPI', () => {
     };
 
     const search = tool('searchMessages');
-    assert.match(search.description ?? '', /100 or less/iu);
+    assert.match(search.description ?? '', /automatically aggregates.*chronological/iu);
     assert.match(search.description ?? '', /raw=0/iu);
     assert.match(search.description ?? '', /hasOpenGap/iu);
     const searchProperties = search.inputSchema.properties as Record<string, { description?: string }>;
@@ -486,7 +486,7 @@ describe('viewer API + OpenAPI', () => {
         };
       }>;
     } | undefined;
-    assert.deepEqual(messageEnvelope?.required, ['messages', 'nextCursor', 'search']);
+    assert.deepEqual(messageEnvelope?.required, ['messages', 'nextCursor', 'search', 'pagination']);
     assert.equal(messageEnvelope?.properties?.messages?.items?.additionalProperties, false);
     assert.deepEqual(messageEnvelope?.properties?.messages?.items?.required, [
       'accountId', 'groupId', 'groupName', 'messageId', 'messageTime',

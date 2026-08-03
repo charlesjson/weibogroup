@@ -3528,3 +3528,52 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm run test:frontend` — 63 passed
 - [x] `git diff --check`
 - [x] independent Standards/Spec review
+# Fix: make AI group summaries consume complete paginated history
+
+**Date:** 2026-08-04 · **Branch:** `dev`
+
+## Goal
+
+修复“总结昨天的群内发言”只读取默认 100 条消息后就生成阶段性总结的问题。需要让总结链路在生成结论前自动完成消息分页，在达到安全资源上限或归档本身不完整时明确披露状态，不能把未读完的第一页当作全天总结。
+
+## Background
+
+- `src/viewer/contracts/v1/routes.ts` 的 `searchMessages` 是通用分页 REST/MCP 工具，默认每页 100 条；它本身不会替 AI 自动继续 `nextCursor`。
+- `src/mcp/server.ts` 目前只能向外部模型提供使用说明，无法保证模型遵循分页说明。
+- `src/viewer/services/ai-search-tool.ts` 与 `src/llm/conversation.ts` 已有受限搜索和工具调用预算，但仍将是否继续分页交给模型决定。
+- `src/viewer/services/ai-analysis-conversation.ts` 已能按 `llm.maxMessages` 读取所选范围，适合作为内置 Viewer 总结的完整历史入口；外部 MCP 总结需要一个服务端分页汇总入口，避免依赖模型自行循环。
+
+## Implementation steps
+
+1. [x] 建立至少覆盖 101 条消息的红色回归测试，证明一次总结请求不能只使用第一页。
+2. [x] 选择并实现服务端自动分页边界，保留账号/群组/日期/所有权/响应大小和 AI 输入预算约束。
+3. [x] 在达到消息/页数/响应大小安全上限时返回结构化完整性状态；已知开放抓取缺口继续由 `listGroups`/内置 Viewer 总结的 gap 规则披露，MCP instructions 强制模型检查它。
+4. [x] 更新 MCP/AI 使用说明和相关测试，避免把通用分页接口误当成完整历史摘要接口。
+5. [x] 运行聚焦测试、类型检查、全量后端测试、生产构建和 `git diff --check`。
+6. [x] 完成 Standards/Spec review，修复发现后提交当前分支改动。
+
+## Guardrails
+
+- 不跨账号、群组或用户读取消息；分页游标必须绑定原始筛选条件。
+- 不取消 `llm.maxMessages`、`maxInputCharacters`、工具输出和请求并发预算；“完整分页”表示完整读取到服务端安全上限，再由既有证据预算处理。
+- 不把有已知抓取缺口的归档描述为绝对完整。
+- 保持现有 OpenAPI/MCP operationId 和既有客户端游标兼容性，除非回归测试证明必须扩展合同。
+
+## Verification
+
+- 101+ 条固定日期消息的 MCP 总结证据输入回归测试断言第一页和第二页消息都进入 structured content，且完成标志为 true。
+- 分页上限、端到端 deadline、游标错误、开放缺口指引和超出 AI 输入预算的边界必须保持结构化 partial/error 状态；本次分页边界测试覆盖消息上限与 relevance 分支，gap 和内置 AI 输入预算沿既有测试套件验证。
+- `npm run typecheck`
+- `npm test`
+- `npm run build`
+- `git diff --check`
+
+## Final verification
+
+- [x] Focused MCP/API/contract tests — 90 passed, then final MCP pagination suite — 13 passed.
+- [x] `npm run typecheck`
+- [x] `npm test` — 729 passed / 0 failed
+- [x] `npm run build`
+- [x] `npm run db:check` — 48 migrations, latest `0047_fine_mandroid`
+- [x] `git diff --check`
+- [x] Standards/Spec review; deadline, pagination-state, audit-doc and task-tracking findings repaired.

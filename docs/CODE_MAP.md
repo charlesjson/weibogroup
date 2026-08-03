@@ -1,6 +1,6 @@
 # 代码地图（未来阅读入口）
 
-> 最后更新：2026-08-01，基于当前工作树源码。
+> 最后更新：2026-08-04，基于当前工作树源码。
 >
 > 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
 
@@ -400,11 +400,11 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | provider 请求、错误响应、tool-call continuation 和超额并行 batch 拒绝。 |
 | `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |
-| `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并生成 structuredContent 或稳定 MCP error。 |
+| `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并为 chronological `searchMessages` 自动聚合受限分页，生成 structuredContent 或稳定 MCP error。 |
 | `src/mcp/bounded-fetch.ts` | 兼容转出层；实际 header + streamed body deadline 和 Content-Length/实际字节限制位于 `src/http/bounded-fetch.ts`，供 MCP 与 LLM 共用。 |
-| `src/mcp/server.ts` | MCP 配置解析、同源 OpenAPI Token 策略、catalog/工具注册、证据与完整性 instructions 和 stdio 生命周期。 |
+| `src/mcp/server.ts` | MCP 配置解析（含自动分页消息上限）、同源 OpenAPI Token 策略、catalog/工具注册、证据与完整性 instructions 和 stdio 生命周期。 |
 | `src/mcp/openapi-tools.test.ts` | `$ref`、参数 override、碰撞、非法序列化和危险 route template。 |
-| `src/mcp/http-tools.test.ts` | 参数映射、Bearer、body、错误码、output schema drift、dot segment、超时和响应大小。 |
+| `src/mcp/http-tools.test.ts` | 参数映射、Bearer、body、错误码、output schema drift、dot segment、自动跨页、分页上限、超时和响应大小。 |
 | `src/mcp/server.test.ts` | URL/整数配置、跨源 Token 不泄露、启动错误净化。 |
 | `src/mcp/stdio.test.ts` | 用官方 MCP client 启动真实 stdio 子进程，验证 initialization instructions 与 list/call tool。 |
 

@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-04]
+
+### Fixed
+
+- **MCP chronological summaries now follow message pagination automatically.**
+  The stdio adapter aggregates `searchMessages` pages for bounded `raw=0`
+  chronological searches and returns explicit `pagination.complete`,
+  `pagination.truncated`, and count metadata, so a summary does not silently
+  stop at the default 100-message page.
+
 ## [2026-08-01]
 
 ### Added

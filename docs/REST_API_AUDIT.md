@@ -1,11 +1,11 @@
 # REST API / LLM 工具接口审查
 
-> 审查日期：2026-07-31；2026-08-01 完成 MCP/内置 AI 证据链复核
+> 审查日期：2026-07-31；2026-08-01、2026-08-04 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
 > 结论：**AI 可见的 18 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。剩余问题主要是分页和查询成本等中优先级改进。**
 
-## 2026-08-01 follow-up
+## 2026-08-01 / 2026-08-04 follow-up
 
 - 查询 scope 公共 parser 的错误结果现在统一映射为 `{code,error}`；不会把内部的
   `ok:false` 判别字段泄漏到声明为 `additionalProperties:false` 的 REST error
@@ -18,6 +18,11 @@
 - MCP initialize instructions 现在把消息、群名和工具结果定义为不可信证据，并
   直接提供 gap、分页、fallback、引用核验和 `raw` 限额规则，不再依赖模型另读
   README。
+- stdio MCP 对 `searchMessages` 的 chronological `raw=0` 调用现在在适配器内自动
+  跟随不透明 `nextCursor`，默认最多聚合 2000 条、最多 256 页，并受单次响应字节
+  上限与整个工具调用 deadline 约束；`pagination.complete/truncated` 和
+  `returnedMessageCount` 明确告诉模型是否仍有未读页。直接 REST 调用仍保留原有
+  单页语义，必须自行继续 cursor。
 - 生成的 MCP operation 同时编译 input 与 output validator。REST 2xx body 若
   不符合 advertised output schema，会变成净化后的
   `UPSTREAM_INVALID_RESPONSE`，不会作为成功证据进入模型。
@@ -77,7 +82,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `listUsers` | `GET /api/v1/users` | Token owner 可见域或账户/群作用域用户资料 | offset，最大 2000 |
 | `getUsersBatch` | `POST /api/v1/users/batch` | 批量读取用户资料 | 1～200 个唯一 UID |
 | `getUserProfile` | `GET /api/v1/users/:uid` | 单用户详情 | 单对象/404 |
-| `searchMessages` | `GET /api/v1/messages` | 时间、发送者、关键词、lexical/semantic/hybrid 搜索 | cursor，最大 1000 |
+| `searchMessages` | `GET /api/v1/messages` | 时间、发送者、关键词、lexical/semantic/hybrid 搜索 | REST cursor，单页最大 1000；stdio MCP chronological `raw=0` 自动聚合但受 2000 条/256 页/响应大小预算 |
 | `getMessagesBatch` | `POST /api/v1/messages/batch` | 批量按复合 key 读消息 | 1～200 keys |
 | `getAssetsBatch` | `POST /api/v1/assets/batch` | 批量读附件元数据 | 1～200 keys |
 | `getMessageContext` | `GET /api/v1/messages/context` | 目标消息前后上下文，适合引用核验 | before/after 各最大 200 |
@@ -137,7 +142,9 @@ listAccounts
   operation-specific 404/成功示例与对应 Contract 放在一起。
 - 未处理的服务端错误统一为 `INTERNAL_ERROR`，不把 SQL、连接串或 stack 返回给客户端。
 - MCP 只保留合法机器错误码，丢弃代理 HTML/上游详情（`src/mcp/http-tools.ts:136-150`）。
-- MCP 对完整响应流维持 deadline，并按声明和实际字节数限制响应（`src/mcp/bounded-fetch.ts:37-120`）。
+- MCP 对每个完整响应流维持 deadline，并对自动分页的整次工具调用维持端到端
+  deadline；同时按声明和实际字节数限制响应（`src/mcp/bounded-fetch.ts:37-120`、
+  `src/mcp/http-tools.ts`）。
 - `api:read` 与 `api:write` 分开；三个批量读取虽使用 POST，但显式配置为 read scope。
 - Token 只存 hash，raw secret 只显示一次；请求状态、耗时、operationId、account/group 和 error code 有审计。
 
@@ -249,6 +256,8 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 - session/auth boundary：覆盖 v1/UI/admin/WS、旧 namespace 和 OpenAPI 隔离；
 - two-user tenant isolation：覆盖 AI Token、账户/消息/用户、history/onboarding、通知资源、rule source account、matcher 和 WebSocket；
 - MCP HTTP/catalog/server/stdio：通过。
+- 自动 chronological `searchMessages` 跨 100 条边界聚合、消息预算 partial 状态和
+  relevance page-only 分支：通过；分页聚合共享端到端 deadline。
 
 覆盖内容包括 18 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
 resource-specific cursor、搜索、semantic fallback、batch、日期/时区、word cloud、

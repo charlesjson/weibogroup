@@ -20,6 +20,7 @@ describe('MCP server configuration', () => {
     assert.equal(config.openApiUrl.toString(), 'https://example.test/weibogroup/api/docs/json');
     assert.equal(config.timeoutMs, 30_000);
     assert.equal(config.maxResponseBytes, 4 * 1024 * 1024);
+    assert.equal(config.maxAutoPaginatedMessages, 2_000);
   });
 
   test('rejects missing credentials, unsafe URLs, and implicit numeric coercion', () => {
@@ -36,6 +37,10 @@ describe('MCP server configuration', () => {
       WEIBOGROUP_API_TOKEN: 'token',
       WEIBOGROUP_MCP_TIMEOUT_MS: '10seconds',
     }), /must be an integer/u);
+    assert.throws(() => loadMcpConfig({
+      WEIBOGROUP_API_TOKEN: 'token',
+      WEIBOGROUP_MCP_MAX_AUTO_PAGINATED_MESSAGES: '0',
+    }), /must be between 1 and 10000/u);
   });
 
   test('never forwards the API token to a cross-origin OpenAPI URL', async () => {

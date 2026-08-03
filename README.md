@@ -589,7 +589,7 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
 | `listUsers` | `GET /api/v1/users` | Offset-page scraped profiles in the Token owner's data, optionally narrowed by account/group membership. |
 | `getUsersBatch` | `POST /api/v1/users/batch` | Read up to 200 profiles in one call and report missing UIDs. |
 | `getUserProfile` | `GET /api/v1/users/:uid` | Fetch one scraped profile by a returned `uid`. |
-| `searchMessages` | `GET /api/v1/messages` | Cursor-page chronological, lexical, semantic, or hybrid message results with scores, snippets, and highlights. |
+| `searchMessages` | `GET /api/v1/messages` | Cursor-page chronological, lexical, semantic, or hybrid message results with scores, snippets, highlights, and pagination completeness metadata. The stdio MCP adapter automatically aggregates chronological `raw=0` pages within its configured budget. |
 | `getMessagesBatch` | `POST /api/v1/messages/batch` | Read up to 200 composite message keys in one call and report missing keys. |
 | `getAssetsBatch` | `POST /api/v1/assets/batch` | Read up to 200 message-scoped attachment records in one call. |
 | `getMessageContext` | `GET /api/v1/messages/context` | Fetch messages around a target `messageId` for citation checks. |
@@ -624,6 +624,13 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
   `searchMode=lexical`, and string flag `raw=0`; prefer limits of 100 or less even
   though the hard maximum is 1000. Reuse
   `nextCursor` only with exactly the same filters, mode, sort, and order.
+  The response's `pagination.complete` is the authoritative completeness flag;
+  `pagination.truncated=true` means a bounded MCP aggregation stopped early.
+  For chronological `raw=0` calls through the stdio MCP adapter, multiple REST
+  pages are followed automatically up to `WEIBOGROUP_MCP_MAX_AUTO_PAGINATED_MESSAGES`
+  (default 2000), within the configured response-byte budget and a bounded
+  256-page walk. If `complete=false`, continue with the returned cursor or
+  disclose the partial result. Direct REST callers still paginate manually.
   `raw=1` can make responses substantially larger; batch-message `raw` is a
   JSON boolean instead of the search query's `"0"|"1"` string.
 - Relevance modes require non-blank `q` and `sort=relevance`. `lexical` uses
@@ -652,18 +659,20 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
   preserve `accountId` and `groupId` because message/group IDs are scoped.
 
 Recommended AI flow: `listAccounts` → `listGroups` → check crawl-gap fields →
-`searchMessages` (paginate to `nextCursor=null` only when completeness is
-required) → `getMessageContext` for any important message that will be cited.
-If pagination remains unfinished, disclose that the conclusion covers only the
-retrieved pages.
+`searchMessages` with chronological `raw=0` → inspect `pagination.complete` and
+`pagination.truncated` → `getMessageContext` for any important message that
+will be cited. The stdio MCP adapter normally performs the chronological page
+walk itself; if pagination remains unfinished or the archive has an open gap,
+disclose that the conclusion covers only the retrieved/archived messages.
 
 Common error codes are `INVALID_REQUEST`, `INVALID_DATE`, `INVALID_RANGE`,
 `INVALID_SEARCH`, `INVALID_KEYWORD`, `ACCOUNT_ID_REQUIRED`,
 `ACCOUNT_GROUP_REQUIRED`, `AMBIGUOUS_CURSOR`, `INVALID_CURSOR`,
 `MESSAGE_NOT_FOUND`, `USER_NOT_FOUND`, `API_TOKEN_REQUIRED`,
 `INVALID_API_TOKEN`, `API_TOKEN_EXPIRED`, `API_TOKEN_REVOKED`,
-`API_TOKEN_SCOPE_REQUIRED`, `SEMANTIC_SEARCH_UNAVAILABLE`, and
-`INTERNAL_ERROR`. Clients should branch on
+`API_TOKEN_SCOPE_REQUIRED`, `SEMANTIC_SEARCH_UNAVAILABLE`,
+`MCP_MESSAGE_LIMIT_EXCEEDED`, `MCP_PAGINATION_STALLED`, and `INTERNAL_ERROR`.
+Clients should branch on
 `code`, not the human-readable `error` text. A 500 response is always the stable
 `INTERNAL_ERROR` envelope; internal SQL/stack details are logged only server-side.
 
@@ -715,6 +724,7 @@ Supported adapter environment variables:
 | `WEIBOGROUP_OPENAPI_URL` | `<base>/api/docs/json` | Optional explicit OpenAPI document URL. |
 | `WEIBOGROUP_MCP_TIMEOUT_MS` | `30000` | End-to-end header + response-body deadline, bounded to 100–300000 ms. |
 | `WEIBOGROUP_MCP_MAX_RESPONSE_BYTES` | `4194304` | Maximum OpenAPI/tool response body, bounded to 1 KiB–64 MiB. |
+| `WEIBOGROUP_MCP_MAX_AUTO_PAGINATED_MESSAGES` | `2000` | Maximum messages aggregated by chronological `searchMessages` calls in the stdio adapter, bounded to 1–10000 and 256 page requests. Reaching this message/page limit or the response-size limit produces `pagination.complete=false` and `pagination.truncated=true`. |
 
 Example MCP client configuration (replace the path and one-time token):
 
