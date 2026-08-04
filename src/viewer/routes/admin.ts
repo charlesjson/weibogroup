@@ -26,6 +26,7 @@ import {
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
   type AdminAiAnalysisJobsQuery,
+  type AdminAiAnalysisJobResponse,
   type AdminHistoryJobsQuery,
   type AdminKeywordStatsQuery,
   type AdminStatsScopeQuery,
@@ -61,7 +62,7 @@ function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
   return TIME_SERIES_PERIODS.find((period: TimeSeriesPeriod) => period === value) ?? 'daily';
 }
 
-function publicAdminAiAnalysisJob(job: AiAnalysisJob): Record<string, unknown> {
+function publicAdminAiAnalysisJob(job: AiAnalysisJob): AdminAiAnalysisJobResponse {
   return {
     id: job.id,
     accountId: job.accountId,

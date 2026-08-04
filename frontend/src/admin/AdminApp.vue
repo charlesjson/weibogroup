@@ -81,6 +81,8 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
     ? [{ id: 'marketData' as const, label: t('admin.tabs.marketData') }]
     : []),
 ]);
+const LAZY_TABS: ReadonlySet<TabId> = new Set(['apiTokens', 'applicationUsers', 'security', 'llmSettings', 'marketData', 'aiJobs']);
+function isLazyTab(tab: TabId): boolean { return LAZY_TABS.has(tab); }
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
@@ -195,7 +197,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
   } catch (error) {
-    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security' || activeTab.value === 'llmSettings' || activeTab.value === 'marketData' || activeTab.value === 'aiJobs') return;
+    if (isLazyTab(activeTab.value)) return;
     errorMsg.value = localizedError(error);
   }
 }
@@ -314,7 +316,7 @@ onMounted(async () => {
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security' && mountedTab !== 'llmSettings' && mountedTab !== 'marketData' && mountedTab !== 'aiJobs') {
+  if (!isLazyTab(mountedTab)) {
     await loadAdminDataForActiveTab();
   }
 });
@@ -323,7 +325,7 @@ onUnmounted(() => {
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
-  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security' || tab === 'llmSettings' || tab === 'marketData' || tab === 'aiJobs') {
+  if (isLazyTab(tab)) {
     errorMsg.value = '';
     return;
   }
