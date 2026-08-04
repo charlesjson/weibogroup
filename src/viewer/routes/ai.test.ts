@@ -335,11 +335,17 @@ describe('AI conversation routes', () => {
     assert.equal(providerRequestCount, 4);
     const questionInitialRequest = providerRequests[2]!;
     const questionContinuedMessages = providerRequests[3]?.messages as Array<{ role: string; content: string }>;
-    const questionTool = (questionInitialRequest.tools as Array<{
-      function: { parameters: { properties: Record<string, unknown> } };
-    }>)[0];
+    const questionTools = questionInitialRequest.tools as Array<{
+      function: { name: string; parameters: { properties: Record<string, unknown> } };
+    }>;
+    const questionTool = questionTools.find((tool) => tool.function.name === 'search_chat_messages');
     assert.ok(questionTool?.function.parameters.properties.from);
     assert.ok(questionTool?.function.parameters.properties.to);
+    const countTool = questionTools.find((tool) => tool.function.name === 'count_chat_messages');
+    assert.ok(countTool?.function.parameters.properties.from);
+    assert.ok(countTool?.function.parameters.properties.to);
+    assert.equal(countTool?.function.parameters.properties.accountId, undefined);
+    assert.equal(countTool?.function.parameters.properties.groupId, undefined);
     assert.equal(questionContinuedMessages.at(-1)?.role, 'tool');
     assert.doesNotMatch(questionContinuedMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
     assert.match(questionContinuedMessages.at(-1)?.content ?? '', /ai-message-1/u);

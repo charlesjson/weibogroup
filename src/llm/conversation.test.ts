@@ -430,8 +430,11 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /谁提出了发布计划/);
     assert.match(prompt, /messageId/);
     assert.match(prompt, /只能依据聊天记录回答/);
+    assert.match(prompt, /消息数量.*count_chat_messages/u);
+    assert.match(prompt, /不能用.*returnedMessageCount.*总数/u);
     assert.match(prompt, /明确指定人物、精确日期\/时间范围、原文关键词/u);
-    assert.match(prompt, /最多执行两次搜索/u);
+    assert.match(prompt, /最多执行七次聊天搜索/u);
+    assert.match(prompt, /直到 nextCursor 为 null/u);
     assert.match(prompt, /支持或反驳/u);
     assert.match(prompt, /检索了展示时段之外/u);
   });

@@ -3,6 +3,7 @@ import { describe, test } from 'node:test';
 import type { MessagePageQuery, MessageSearchMode } from '../../db/types.js';
 import type { ViewerContext } from '../context.js';
 import {
+  createConversationMessageCountTool,
   createConversationSearchTool,
   type ConversationSearchScope,
   type ConversationSearchToolOptions,
@@ -25,7 +26,109 @@ function groupHistoryTool() {
   });
 }
 
+function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCharacters = 0): {
+  context: ViewerContext;
+  callCount: () => number;
+} {
+  const allMessages = Array.from({ length: 103 }, (_, index) => ({
+    messageId: `${prefix}-${String(index + 1).padStart(3, '0')}`,
+    messageTime: 100 + index,
+    accountId: scope.accountId,
+    groupId: scope.groupId,
+    senderName: '群友',
+    content: contentCharacters > 0 ? `${index + 1}:${'长'.repeat(contentCharacters)}` : `发言 ${index + 1}`,
+  }));
+  let calls = 0;
+  const context: ViewerContext = {
+    ...(maxMessages === undefined ? {} : { config: { llm: { maxMessages } } }),
+    db: {
+      messages: {
+        listMessagesPage: async (query: MessagePageQuery) => {
+          calls += 1;
+          const startIndex = query.cursor
+            ? allMessages.findIndex((message) => message.messageId === query.cursor?.messageId) + 1
+            : 0;
+          const messages = allMessages.slice(startIndex, startIndex + query.limit);
+          const next = allMessages[startIndex + query.limit];
+          const last = messages.at(-1);
+          return {
+            messages,
+            ...(next && last ? {
+              nextCursor: {
+                messageTime: last.messageTime,
+                messageId: last.messageId,
+                accountId: scope.accountId,
+                groupId: scope.groupId,
+              },
+            } : {}),
+          };
+        },
+      },
+    },
+  } as unknown as ViewerContext;
+  return { context, callCount: (): number => calls };
+}
+
 describe('conversation search history policy', () => {
+  test('counts an approved local-day range inside the server-fixed current group', async () => {
+    let countQuery: Record<string, unknown> | undefined;
+    const context: ViewerContext = {
+      db: {
+        messages: {
+          countMessages: async (query: Record<string, unknown>) => {
+            countQuery = query;
+            return 103;
+          },
+        },
+      },
+    } as unknown as ViewerContext;
+    const tool = createConversationMessageCountTool(scope, context, {
+      rangeMode: 'group-history',
+      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+    });
+
+    assert.equal(tool.definition.function.name, 'count_chat_messages');
+    const properties = tool.definition.function.parameters.properties as Record<string, unknown>;
+    assert.ok(properties.from);
+    assert.ok(properties.to);
+    assert.equal(properties.accountId, undefined);
+    assert.equal(properties.groupId, undefined);
+
+    const result = JSON.parse(await tool.execute(
+      '{"from":"2026-07-02","to":"2026-07-02"}',
+    )) as {
+      messageCount: number;
+      timezone: string;
+      effectiveRange: { fromEpochSeconds: number; toEpochSeconds: number };
+    };
+
+    assert.deepEqual(countQuery, {
+      ownerUserId: scope.ownerUserId,
+      accountId: scope.accountId,
+      groupId: scope.groupId,
+      from: Date.parse('2026-07-02T00:00:00+08:00') / 1000,
+      to: Date.parse('2026-07-02T23:59:59+08:00') / 1000,
+    });
+    assert.deepEqual(result, {
+      messageCount: 103,
+      timezone: 'Asia/Shanghai',
+      rangeMode: 'group-history',
+      effectiveRange: {
+        fromEpochSeconds: Date.parse('2026-07-02T00:00:00+08:00') / 1000,
+        toEpochSeconds: Date.parse('2026-07-02T23:59:59+08:00') / 1000,
+      },
+      appliedDates: { from: '2026-07-02', to: '2026-07-02' },
+    });
+    await assert.rejects(
+      () => tool.execute('{"groupId":"another-group","from":"2026-07-02","to":"2026-07-02"}'),
+      /not allowed in this count scope/iu,
+    );
+    await assert.rejects(
+      () => tool.execute('{"from":"2026-07-01","to":"2026-07-02"}'),
+      /outside the allowed history range/iu,
+    );
+  });
+
   test('exposes paired dates for model-resolved question history without a pre-approved range', () => {
     const tool = createConversationSearchTool(scope, unusedContext, {
       rangeMode: 'group-history',
@@ -177,6 +280,90 @@ describe('conversation search history policy', () => {
       () => tool.execute(JSON.stringify({ sender: '甲', limit: 1, cursor: forgedTimeCursor })),
       /cursor position is invalid/iu,
     );
+  });
+
+  test('collects every chronological page for one sender across an approved five-day range', async () => {
+    const fixture = paginatedMessageFixture('message');
+    const tool = createConversationSearchTool(scope, fixture.context, {
+      rangeMode: 'group-history',
+      allowedHistoryRange: { from: '2026-07-28', to: '2026-08-01' },
+    });
+
+    const result = JSON.parse(await tool.execute('{"sender":"群友"}')) as {
+      messages: Array<{ messageId: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+      paginationComplete: boolean;
+      resultScope: string;
+      appliedFilters: { sender: string; from: string; to: string };
+    };
+
+    assert.equal(fixture.callCount(), 3);
+    assert.equal(result.messages.length, 103);
+    assert.equal(result.messages[0]?.messageId, 'message-001');
+    assert.equal(result.messages.at(-1)?.messageId, 'message-103');
+    assert.equal(result.hasMore, false);
+    assert.equal(result.nextCursor, null);
+    assert.equal(result.paginationComplete, true);
+    assert.equal(result.resultScope, 'complete_chronological_archive');
+    assert.deepEqual(result.appliedFilters, {
+      sender: '群友', query: null, from: '2026-07-28', to: '2026-08-01',
+      selectedRangeDefaulted: false,
+    });
+  });
+
+  test('does not confuse the transcript sample cap with the search pagination cap', async () => {
+    const fixture = paginatedMessageFixture('capped', 100);
+    const tool = createConversationSearchTool(scope, fixture.context, {
+      rangeMode: 'group-history',
+      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+    });
+
+    const result = JSON.parse(await tool.execute('{}')) as {
+      messages: Array<{ messageId: string }>;
+      hasMore: boolean;
+      nextCursor: string | null;
+      paginationComplete: boolean;
+      autoPaginated: boolean;
+      pagesFetched: number;
+      paginationTruncated: boolean;
+    };
+
+    assert.equal(result.messages.length, 103);
+    assert.equal(result.hasMore, false);
+    assert.equal(result.nextCursor, null);
+    assert.equal(result.paginationComplete, true);
+    assert.equal(result.autoPaginated, true);
+    assert.equal(result.pagesFetched, 3);
+    assert.equal(result.paginationTruncated, false);
+  });
+
+  test('bounds automatic page output with an exact resumable cursor', async () => {
+    const fixture = paginatedMessageFixture('bounded', undefined, 500);
+    const tool = createConversationSearchTool(scope, fixture.context, {
+      rangeMode: 'group-history',
+      allowedHistoryRange: { from: '2026-07-02', to: '2026-07-02' },
+    }, { maximumResultCharacters: 5000 });
+
+    const firstSerialized = await tool.execute('{"sender":"群友"}');
+    const first = JSON.parse(firstSerialized) as {
+      messages: Array<{ messageId: string }>;
+      nextCursor: string | null;
+      paginationComplete: boolean;
+    };
+    assert.ok(firstSerialized.length <= 5000);
+    assert.ok(first.messages.length > 0 && first.messages.length < 103);
+    assert.equal(typeof first.nextCursor, 'string');
+    assert.equal(first.paginationComplete, false);
+
+    const secondSerialized = await tool.execute(JSON.stringify({
+      sender: '群友', cursor: first.nextCursor,
+    }));
+    const second = JSON.parse(secondSerialized) as { messages: Array<{ messageId: string }> };
+    assert.ok(secondSerialized.length <= 5000);
+    assert.ok(second.messages.length > 0);
+    const expectedSecondId = `bounded-${String(first.messages.length + 1).padStart(3, '0')}`;
+    assert.equal(second.messages[0]?.messageId, expectedSecondId);
   });
 
   test('labels a lexical fallback as a relevance page rather than a complete archive', async () => {

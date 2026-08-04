@@ -31,6 +31,7 @@ import {
   type LoadedAiConversation as LoadedConversation,
 } from '../services/ai-analysis-conversation.js';
 import {
+  createConversationMessageCountTool,
   createConversationSearchTool,
   type ConversationSearchToolOptions,
 } from '../services/ai-search-tool.js';
@@ -99,9 +100,18 @@ async function resolveLlmConfig(context: ViewerContext): Promise<ResolvedLlmConf
 }
 
 const REASONING_MODEL_PATTERN: RegExp = /deepseek-v4(?:[-_.]|$)|deepseek-reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|reasoner|thinking|claude-3.*thinking|qwq/iu;
+const MAX_CHAT_SEARCH_CALLS: number = 7;
 
 function isReasoningModel(model: string): boolean {
   return REASONING_MODEL_PATTERN.test(model);
+}
+
+function toolOutputCharacterBudget(llmConfig: ResolvedLlmConfig): number {
+  return Math.max(40_000, llmConfig.maxInputCharacters);
+}
+
+function searchResultCharacterBudget(llmConfig: ResolvedLlmConfig): number {
+  return Math.max(5000, Math.floor(toolOutputCharacterBudget(llmConfig) / MAX_CHAT_SEARCH_CALLS) - 100);
 }
 
 function createConversationAiService(
@@ -116,13 +126,14 @@ function createConversationAiService(
     maxOutputTokens: reasoning ? Math.max(llmConfig.maxOutputTokens, 6000) : llmConfig.maxOutputTokens,
     requestTimeoutMs: llmConfig.requestTimeoutMs,
     maxResponseBytes: llmConfig.maxResponseBytes,
-    maxToolRounds: 6,
+    maxToolRounds: 8,
     maxToolCallsTotal: 10,
   });
   return new ConversationAiService(client, {
     model: llmConfig.model,
     maxInputCharacters: llmConfig.maxInputCharacters,
-    maxToolCalls: 10,
+    maxToolOutputCharacters: toolOutputCharacterBudget(llmConfig),
+    maxToolCalls: 8,
     maxMapOutputTokens: reasoning ? 4000 : 2000,
     tools,
   });
@@ -180,7 +191,10 @@ async function executeConversationAnalysis(
           : {}),
       };
     const tools: ConversationAiTool[] = [
-      createConversationSearchTool(loaded.searchScope, context, searchOptions),
+      createConversationSearchTool(loaded.searchScope, context, searchOptions, {
+        maximumResultCharacters: searchResultCharacterBudget(llmConfig),
+      }),
+      createConversationMessageCountTool(loaded.searchScope, context, searchOptions),
     ];
     if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
     const service: ConversationAiService = createConversationAiService(llmConfig, tools);
