@@ -10,11 +10,13 @@ import {
   deleteManagedAccountContract,
   listManagedAccountsContract,
   restoreManagedAccountContract,
+  updateAccountOrderContract,
   updateGroupOrderContract,
   updateGroupTrackingContract,
   updateManagedAccountContract,
   type AccountGroupParams,
   type AccountListQuery,
+  type AccountOrderBody,
   type AccountParams,
   type CreateAccountBody,
   type DeleteAccountQuery,
@@ -295,6 +297,17 @@ export function registerAccountRoutes(app: FastifyInstance, context: ViewerConte
       return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
     }
     await context.db.groups.setGroupOrder(accountId, groupIds, ownerUserId);
+    return { ok: true };
+  });
+
+  registerContractRoute<{ Body: AccountOrderBody }>(app, updateAccountOrderContract, {}, async (request, reply) => {
+    const saved = await context.db.accounts.setAccountOrder(request.body.accountIds, requirePrincipal(request).userId);
+    if (!saved) {
+      return reply.code(409).send({
+        code: 'ACCOUNT_ORDER_STALE',
+        error: 'The account list changed; reload it before saving a new order',
+      });
+    }
     return { ok: true };
   });
 

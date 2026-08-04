@@ -84,6 +84,14 @@ export async function saveGroupOrder(accountId: string, groupIds: string[]): Pro
   });
 }
 
+export async function saveAccountOrder(accountIds: string[]): Promise<void> {
+  await fetchJson('/api/admin/accounts/order', {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accountIds }),
+  });
+}
+
 /** Deletes collected messages for a whole account, or one group when given. */
 export async function deleteAccountMessages(accountId: string, groupId?: string | null): Promise<void> {
   const base = `/api/admin/accounts/${encodeURIComponent(accountId)}/messages`;

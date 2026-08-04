@@ -1,3 +1,82 @@
+# Feature: reorder viewer accounts
+
+**Date:** 2026-08-04 · **Branch:** `dev`
+
+## Goal
+
+让首页左侧账号栏像群组栏一样支持拖放排序，并把排序保存到数据库，刷新页面后仍保持用户选择的顺序。
+
+## Background
+
+- `frontend/src/viewer/AccountRail.vue:1-45` 已渲染账号列表，但目前只有点击切换和收起/展开。
+- `frontend/src/viewer/GroupColumn.vue:1-52` 已提供拖放、位置提示和 `reorder` 事件，可作为账号交互参考。
+- `src/db/repo/groups.ts:174-196`、`src/viewer/routes/accounts.ts:290-298` 已有群组排序持久化模式；账号列表需要独立的 `display_order` 和 owner-scoped API。
+
+## Implementation steps
+
+1. [x] 为 `accounts` 增加 `display_order` 字段、索引和迁移初始值。
+2. [x] 让账号查询和分页游标按保存顺序稳定排序，并在共享 API 类型中返回顺序字段。
+3. [x] 增加 owner-scoped `PATCH /api/admin/accounts/order` 排序接口，并拒绝过期或不完整的账号列表。
+4. [x] 在账号栏实现拖动、放置位置提示、乐观更新和失败回滚。
+5. [x] 补充数据库、API 和 Playwright 回归测试。
+6. [x] 运行完整测试、typecheck、build、db check 和 diff check。
+
+## Guardrails
+
+- 排序接口只能更新当前登录用户拥有的账号，不能通过请求体改动其他用户账号。
+- 未排序的新账号排在已保存顺序之后；拖动后一次保存当前账号列表的完整顺序。
+- 保留账号选择、在线状态和群组选择逻辑，不因排序触发不必要的数据刷新。
+
+## Design decisions
+
+- 账号顺序按 owner 维度持久化；活动账号列表使用 `display_order ASC NULLS LAST`，账号 ID 作为稳定 tie-breaker。
+- 前端拖动采用与群组相同的原生 Drag and Drop 交互；保存失败时恢复拖动前快照。
+- 排序请求必须覆盖当前 owner 的全部活动账号，避免陈旧请求留下重复顺序；不改变归档账号的顺序。
+
+## Verification
+
+- `npm test`：765/765 通过。
+- `npm run typecheck`：通过。
+- `npm run build`：通过。
+- `npm run db:check`：通过。
+- `npx playwright test frontend/e2e/viewer.spec.ts -g "reorders accounts"`：通过。
+
+# Fix: distinguish ordinary messages from system notices
+
+**Date:** 2026-08-04 · **Branch:** `dev`
+
+## Goal
+
+避免仅凭微博数字 `type/sub_type` 把普通消息、红包或复用编码的正文显示成“系统提示”；只有 payload 明确表达撤回、生命周期或粉丝群安全提醒时才分类为系统消息。
+
+## Background
+
+- `src/weibo/message-types.ts:70-110` 与 `src/weibo/classifier.ts:40-75` 原先把部分数字编码直接当作系统消息。
+- `frontend/src/utils/message-types.ts:1-25` 还会绕过后端分类，仅凭编码展示系统标签。
+- `src/weibo/message-types.test.ts:1-45` 已覆盖枚举，但缺少普通消息复用系统编码的回归断言。
+
+## Implementation steps
+
+1. [x] 让共享消息描述器依据正文、模板和发送者 payload 判断系统语义，保留未知编码的普通消息降级路径。
+2. [x] 让后端分类器和前端消息类别只信任共享分类结果，保留必要的粉丝群安全提醒兼容路径。
+3. [x] 增加普通 `type=322/344`、红包 `sub_type=101` 和真实生命周期通知回归测试。
+
+## Guardrails
+
+- `type=322/344` 是提示编码，不是无条件的系统消息白名单。
+- `sub_type=101` 在不同 payload 中可能代表安全提醒、撤回占位或普通红包，必须结合上下文。
+- 不丢弃未知消息类型或原始 payload。
+
+## Design decisions
+
+- 数字 `type/sub_type` 只作为提示；系统语义由正文、模板、发送者和媒体 payload 共同确认。
+- 前后端共享 `describeWeiboMessage` 的 `isSystem` 结果，未知编码继续沿 fallback 渲染路径保存和显示。
+
+## Verification
+
+- 消息分类定向测试：9/9 通过。
+- `npm test`：765/765 通过。
+
 # Feature: Weibo message-type enums and rich renderers
 
 **Date:** 2026-08-04 · **Branch:** `dev`
@@ -36,8 +115,8 @@
 
 - 已观测的数字值集中在共享常量中，媒体类别再通过共享 lookup 映射，避免
   前后端分别维护一套数字含义；未来未知值继续进入 shape-based/fallback 路径。
-- `type=322/344` 直接归为系统通知；已知 `sub_type=101` 在共享描述器中标记为安全提醒，
-  现有分类器仍结合微博系统发送者信息识别系统消息；语音、位置、卡片和转发优先依据 payload
+- `type=322/344` 只有在 payload 明确表达撤回或生命周期语义时才归为系统通知；已知 `sub_type=101`
+  在共享描述器中标记为可复用编码，现有分类器结合微博系统发送者信息识别安全提醒；语音、位置、卡片和转发优先依据 payload
   字段推断，紧凑的顶层媒体 URL 也会被扫描。
 - 顶层或嵌套语音 fid 保留为 canonical `fid`，用共享内部 marker 临时识别为
   音频，并继续进入原有 metadata 修复队列；直链语音才使用 typed audio asset。

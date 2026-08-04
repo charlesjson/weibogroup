@@ -13,6 +13,7 @@ export interface CreateAccountBody {
 export interface UpdateAccountBody { label?: string; profileDir?: string; enabled?: boolean }
 export interface GroupTrackingBody { tracked: boolean }
 export interface GroupOrderBody { groupIds: string[] }
+export interface AccountOrderBody { accountIds: string[] }
 export interface DeleteAccountQuery { deleteProfile?: '0' | '1' }
 
 const accountIdSchema = { type: 'string' } as const;
@@ -143,6 +144,19 @@ export const updateGroupOrderContract = defineRouteContract({
   },
 });
 
+export const updateAccountOrderContract = defineRouteContract({
+  method: 'PATCH',
+  path: '/api/admin/accounts/order',
+  schema: {
+    params: { type: 'object', additionalProperties: false, properties: {} },
+    body: {
+      type: 'object', additionalProperties: false, required: ['accountIds'],
+      properties: { accountIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } } },
+    },
+    response: { 200: okResponseSchema, 409: apiErrorSchema },
+  },
+});
+
 export const accountContracts = [
   listManagedAccountsContract,
   createManagedAccountContract,
@@ -152,4 +166,5 @@ export const accountContracts = [
   deleteManagedAccountContract,
   updateGroupTrackingContract,
   updateGroupOrderContract,
+  updateAccountOrderContract,
 ] as const;

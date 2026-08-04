@@ -194,15 +194,18 @@ function decodeResourceCursor(
 function decodeAccountCursor(rawCursor: string | undefined): AccountListCursor | undefined {
   const position = decodeResourceCursor(rawCursor, 'accounts', 'all');
   if (!position) return undefined;
+  const displayOrder = position.displayOrder;
   if (
-    typeof position.updatedAt !== 'number'
-    || !Number.isInteger(position.updatedAt)
-    || position.updatedAt < PG_INTEGER_MIN
-    || position.updatedAt > PG_INTEGER_MAX
+    (displayOrder !== null && (
+      typeof displayOrder !== 'number'
+      || !Number.isInteger(displayOrder)
+      || displayOrder < PG_INTEGER_MIN
+      || displayOrder > PG_INTEGER_MAX
+    ))
     || typeof position.accountId !== 'string'
     || !position.accountId
   ) throw new Error('invalid cursor');
-  return { updatedAt: position.updatedAt, accountId: position.accountId };
+  return { displayOrder: displayOrder as number | null, accountId: position.accountId };
 }
 
 function groupCursorFilterKey(accountId?: string): string {

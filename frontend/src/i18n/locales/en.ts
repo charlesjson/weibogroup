@@ -70,6 +70,7 @@ export default {
       replyMediaFallback: 'Media message',
       replyImageFallback: 'Image',
       messageTooLong: 'Messages are limited to {max} characters',
+      accountOrderFailed: 'Failed to save account order: {error}',
       groupOrderFailed: 'Failed to save group order: {error}',
       searchPlaceholder: 'Search messages… (supports from:name)',
       jumpToDate: 'Jump to a date',

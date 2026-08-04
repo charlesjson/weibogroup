@@ -13,10 +13,44 @@ describe('Weibo message type descriptors', () => {
     assert.equal(describeWeiboMessage({ messageType: WEIBO_MESSAGE_TYPES.RECALL, content: '撤回了一条消息' }).isSystem, true);
   });
 
+  test('does not classify ordinary payloads that reuse lifecycle numeric codes', () => {
+    const ordinary = describeWeiboMessage({
+      messageType: WEIBO_MESSAGE_TYPES.RECALL,
+      subType: WEIBO_SUB_TYPES.RECALL_PLACEHOLDER,
+      mediaType: WEIBO_MEDIA_TYPES.TEXT,
+      content: '普通正文，不是系统提示',
+      rawJson: { type: WEIBO_MESSAGE_TYPES.RECALL, sub_type: WEIBO_SUB_TYPES.RECALL_PLACEHOLDER },
+    });
+    assert.equal(ordinary.category, 'text');
+    assert.equal(ordinary.isSystem, false);
+
+    const redEnvelope = describeWeiboMessage({
+      messageType: WEIBO_MESSAGE_TYPES.CHAT,
+      subType: WEIBO_SUB_TYPES.SAFETY_NOTICE,
+      mediaType: WEIBO_MEDIA_TYPES.RED_ENVELOPE,
+      content: '收到红包消息，请在手机上查看',
+      rawJson: { type: WEIBO_MESSAGE_TYPES.CHAT, sub_type: WEIBO_SUB_TYPES.SAFETY_NOTICE, media_type: WEIBO_MEDIA_TYPES.RED_ENVELOPE },
+    });
+    assert.equal(redEnvelope.category, 'red_envelope');
+    assert.equal(redEnvelope.isSystem, false);
+  });
+
   test('exposes the observed safety subtype as a shared enum', () => {
     assert.equal(WEIBO_SUB_TYPES.SAFETY_NOTICE, 101);
     assert.equal(WEIBO_SUB_TYPES.RECALL_PLACEHOLDER, WEIBO_SUB_TYPES.SAFETY_NOTICE);
-    const descriptor = describeWeiboMessage({ messageType: WEIBO_MESSAGE_TYPES.CHAT, subType: WEIBO_SUB_TYPES.SAFETY_NOTICE, mediaType: WEIBO_MEDIA_TYPES.TEXT, content: '提醒' });
+    const descriptor = describeWeiboMessage({
+      messageType: WEIBO_MESSAGE_TYPES.CHAT,
+      subType: WEIBO_SUB_TYPES.SAFETY_NOTICE,
+      mediaType: WEIBO_MEDIA_TYPES.TEXT,
+      content: '涉及资金问题请务必提高警惕，谨防诈骗。查看案例',
+      rawJson: {
+        type: WEIBO_MESSAGE_TYPES.CHAT,
+        sub_type: WEIBO_SUB_TYPES.SAFETY_NOTICE,
+        from_uid: '5394206608',
+        from_user: { id: '5394206608', screen_name: '粉丝群', profile_url: 'fansgroups' },
+        template: '涉及资金问题请务必提高警惕，谨防诈骗。{{cases.DATA}}',
+      },
+    });
     assert.equal(descriptor.category, 'system_notice');
     assert.equal(descriptor.knownSubType, true);
   });

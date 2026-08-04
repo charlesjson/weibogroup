@@ -1136,6 +1136,53 @@ describe('viewer API + OpenAPI', () => {
     assert.deepEqual(listed.json().groups.map((group: Record<string, unknown>) => group.groupId), ['g-gamma', 'g-alpha', 'g-beta']);
   });
 
+  test('PATCH /api/admin/accounts/order persists account order', async () => {
+    const accountIds = ['api-account-order-a', 'api-account-order-b', 'api-account-order-c'];
+    for (const accountId of accountIds) {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId,
+        profileDir: `/tmp/${accountId}`,
+      });
+    }
+    const currentAccountIds = (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))
+      .map((account) => account.accountId);
+    const requestedAccountIds = [
+      'api-account-order-c', 'api-account-order-a', 'api-account-order-b',
+      ...currentAccountIds.filter((accountId) => !accountIds.includes(accountId)),
+    ];
+
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/accounts/order',
+      headers: { 'content-type': 'application/json' },
+      payload: { accountIds: requestedAccountIds },
+    });
+    assert.equal(saved.statusCode, 200);
+
+    const listed = await app.inject({ method: 'GET', url: '/api/ui/accounts' });
+    assert.equal(listed.statusCode, 200);
+    const selected = jsonRows(jsonObject(listed).accounts)
+      .filter((account) => typeof account.accountId === 'string' && account.accountId.startsWith('api-account-order-'));
+    assert.deepEqual(selected.map((account: Record<string, unknown>) => account.accountId), [
+      'api-account-order-c', 'api-account-order-a', 'api-account-order-b',
+    ]);
+    assert.deepEqual(selected.map((account: Record<string, unknown>) => account.displayOrder), [0, 1, 2]);
+  });
+
+  test('account order rejects a stale or partial account list', async () => {
+    const accountIds = (await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))
+      .map((account) => account.accountId);
+    const saved = await app.inject({
+      method: 'PATCH',
+      url: '/api/admin/accounts/order',
+      headers: { 'content-type': 'application/json' },
+      payload: { accountIds: accountIds.slice(0, -1) },
+    });
+    assert.equal(saved.statusCode, 409);
+    assert.equal(saved.json().code, 'ACCOUNT_ORDER_STALE');
+  });
+
   test('admin account lifecycle supports archive, restore and permanent deletion', async () => {
     const accountId = 'api-managed-account';
     await db.accounts.upsertAccount({

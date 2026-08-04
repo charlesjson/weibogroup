@@ -30,6 +30,20 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
 });
 
+test('reorders accounts by dragging the account rail', async ({ page }) => {
+  const api = await installMockApi(page);
+  const rows = page.locator('.account-row');
+  await expect(rows).toHaveCount(2);
+
+  await rows.nth(1).dragTo(rows.nth(0));
+
+  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/accounts/order').length).toBe(1);
+  expect(api.requestsFor('PATCH', '/api/admin/accounts/order')[0].postDataJSON()).toEqual({
+    accountIds: ['acc-2', 'acc-1'],
+  });
+  await expect(rows.nth(0)).toContainText('第二账号');
+});
+
 test('creates an editable daily AI digest task for the active group', async ({ page }) => {
   const scheduleForm = page.locator('.ai-schedule-create');
   await scheduleForm.locator('input[type="time"]').fill('00:10');

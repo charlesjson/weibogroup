@@ -187,6 +187,7 @@ export interface ApiAccount {
   avatarUrl: string | null;
   enabled: boolean;
   archivedAt: number | null;
+  displayOrder: number | null;
   groupCount: number;
   messageCount: number;
   online?: boolean;

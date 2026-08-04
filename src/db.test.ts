@@ -1175,6 +1175,41 @@ describe('listAccounts', () => {
     assert.equal(Number(accounts[0].messageCount), 0);
     await db.close();
   });
+
+  test('orders accounts by saved display order and paginates in that order', async () => {
+    const db = await makeDb();
+    for (const accountId of ['account-order-a', 'account-order-b', 'account-order-c']) {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId,
+        profileDir: `/tmp/${accountId}`,
+      });
+    }
+
+    assert.deepEqual(
+      (await db.accounts.listAccounts()).filter((account) => account.accountId.startsWith('account-order-')).map((account) => account.accountId),
+      ['account-order-a', 'account-order-b', 'account-order-c'],
+    );
+
+    assert.equal(
+      await db.accounts.setAccountOrder(['account-order-c', 'account-order-a', 'account-order-b'], BOOTSTRAP_OWNER_ID),
+      true,
+    );
+    const ordered = (await db.accounts.listAccounts()).filter((account) => account.accountId.startsWith('account-order-'));
+    assert.deepEqual(ordered.map((account) => account.accountId), ['account-order-c', 'account-order-a', 'account-order-b']);
+    assert.deepEqual(ordered.map((account) => Number(account.displayOrder)), [0, 1, 2]);
+
+    const firstPage = await db.accounts.listAccountsPage({ limit: 2, ownerUserId: BOOTSTRAP_OWNER_ID });
+    assert.deepEqual(firstPage.accounts.slice(0, 3).map((account) => account.accountId), ['account-order-c', 'account-order-a']);
+    assert.ok(firstPage.nextCursor);
+    const secondPage = await db.accounts.listAccountsPage({
+      limit: 2,
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      cursor: firstPage.nextCursor,
+    });
+    assert.ok(secondPage.accounts.some((account) => account.accountId === 'account-order-b'));
+    await db.close();
+  });
 });
 
 // ---------------------------------------------------------------------------

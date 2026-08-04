@@ -4,13 +4,58 @@ import { fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import type { Account } from '../types';
 
-defineProps<{ accounts: Account[]; activeAccountId: string | null }>();
+const props = defineProps<{ accounts: Account[]; activeAccountId: string | null }>();
 const emit = defineEmits<{
   (e: 'select', accountId: string): void;
   (e: 'collapsed-change', collapsed: boolean): void;
+  (e: 'reorder', accountIds: string[]): void;
 }>();
 
 const collapsed = ref(false);
+const draggedAccountId = ref<string | null>(null);
+const dropTarget = ref<{ accountId: string; position: 'before' | 'after' } | null>(null);
+
+function onDragStart(event: DragEvent, accountId: string): void {
+  draggedAccountId.value = accountId;
+  dropTarget.value = null;
+  event.dataTransfer?.setData('text/plain', accountId);
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+}
+
+function onDragOver(event: DragEvent, accountId: string): void {
+  const dragged = draggedAccountId.value;
+  if (!dragged || dragged === accountId) return;
+  const row = event.currentTarget as HTMLElement | null;
+  const rect = row?.getBoundingClientRect();
+  const position = rect && event.clientY > rect.top + rect.height / 2 ? 'after' : 'before';
+  dropTarget.value = { accountId, position };
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+}
+
+function onDrop(accountId: string): void {
+  const dragged = draggedAccountId.value;
+  const target = dropTarget.value;
+  draggedAccountId.value = null;
+  dropTarget.value = null;
+  if (!dragged || dragged === accountId) return;
+
+  const accountIds = props.accounts.map((account) => account.accountId);
+  const sourceIndex = accountIds.indexOf(dragged);
+  if (sourceIndex < 0) return;
+  accountIds.splice(sourceIndex, 1);
+
+  const targetIndex = accountIds.indexOf(accountId);
+  if (targetIndex < 0) return;
+  const insertIndex = target?.position === 'after' ? targetIndex + 1 : targetIndex;
+  accountIds.splice(insertIndex, 0, dragged);
+  emit('reorder', accountIds);
+}
+
+function onDragEnd(): void {
+  draggedAccountId.value = null;
+  dropTarget.value = null;
+}
+
 function toggle(): void {
   collapsed.value = !collapsed.value;
   emit('collapsed-change', collapsed.value);
@@ -26,25 +71,39 @@ function toggle(): void {
       </button>
     </div>
     <div class="account-list">
-      <button
+      <div
         v-for="account in accounts"
         :key="account.accountId"
-        type="button"
-        class="account-button"
-        :class="{ active: account.accountId === activeAccountId, offline: account.online === false }"
-        :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ` (${$t('viewer.offline')})` : '')"
-        @click="emit('select', account.accountId)"
+        class="account-row"
+        :class="{
+          dragging: draggedAccountId === account.accountId,
+          'drop-before': dropTarget?.accountId === account.accountId && dropTarget.position === 'before',
+          'drop-after': dropTarget?.accountId === account.accountId && dropTarget.position === 'after',
+        }"
+        draggable="true"
+        @dragstart="onDragStart($event, account.accountId)"
+        @dragover.prevent="onDragOver($event, account.accountId)"
+        @drop.prevent="onDrop(account.accountId)"
+        @dragend="onDragEnd"
       >
-        <img
-          class="avatar"
-          :src="proxiedAvatarUrl(account.accountId, account.avatarUrl) || fallbackAvatar(account.screenName ?? account.label ?? account.accountId)"
-          :alt="account.screenName ?? account.accountId"
-        />
-        <div v-if="!collapsed" class="account-text">
-          <div class="account-name">{{ account.screenName ?? account.label ?? account.accountId }}</div>
-          <div class="account-meta">{{ $t('viewer.accountStats', { groups: account.groupCount ?? 0, messages: account.messageCount ?? 0 }) }}</div>
-        </div>
-      </button>
+        <button
+          type="button"
+          class="account-button"
+          :class="{ active: account.accountId === activeAccountId, offline: account.online === false }"
+          :title="(account.screenName ?? account.label ?? account.accountId) + (account.online === false ? ` (${$t('viewer.offline')})` : '')"
+          @click="emit('select', account.accountId)"
+        >
+          <img
+            class="avatar"
+            :src="proxiedAvatarUrl(account.accountId, account.avatarUrl) || fallbackAvatar(account.screenName ?? account.label ?? account.accountId)"
+            :alt="account.screenName ?? account.accountId"
+          />
+          <div v-if="!collapsed" class="account-text">
+            <div class="account-name">{{ account.screenName ?? account.label ?? account.accountId }}</div>
+            <div class="account-meta">{{ $t('viewer.accountStats', { groups: account.groupCount ?? 0, messages: account.messageCount ?? 0 }) }}</div>
+          </div>
+        </button>
+      </div>
     </div>
   </aside>
 </template>
@@ -128,6 +187,31 @@ function toggle(): void {
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
 }
+
+.account-row {
+  position: relative;
+  cursor: grab;
+}
+
+.account-row.dragging {
+  cursor: grabbing;
+  opacity: 0.52;
+}
+
+.account-row.drop-before::before,
+.account-row.drop-after::after {
+  content: '';
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  z-index: 2;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--color-accent);
+}
+
+.account-row.drop-before::before { top: -1px; }
+.account-row.drop-after::after { bottom: -1px; }
 
 .account-button:hover:not(.active) { background: var(--rail-hover); }
 .account-button.active {

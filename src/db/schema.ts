@@ -327,11 +327,13 @@ export const accounts = pgTable(
     sessionStatus: text('session_status').notNull().default('unknown'),
     sessionCheckedAt: integer('session_checked_at'),
     archivedAt: integer('archived_at'),
+    displayOrder: integer('display_order'),
     updatedAt: integer('updated_at').notNull(),
   },
   (t) => [
     index('idx_accounts_archived_updated').on(t.archivedAt, t.updatedAt, t.accountId),
     index('idx_accounts_owner_archived').on(t.ownerUserId, t.archivedAt, t.updatedAt),
+    index('idx_accounts_owner_display_order').on(t.ownerUserId, t.displayOrder, t.accountId),
     uniqueIndex('uq_accounts_profile_dir').on(t.profileDir),
     uniqueIndex('uq_accounts_config_id').on(t.configId).where(sql`${t.configId} is not null`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'accounts_owner_user_fk' }),

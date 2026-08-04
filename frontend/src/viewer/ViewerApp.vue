@@ -18,7 +18,7 @@ import { jumpToMessage } from '../api/messages';
 import { localizedError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
-const { accounts, loadAccounts, handleAccountStatus } = useAccounts();
+const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
 const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
 const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
 const { lightboxUrl, closeLightbox } = useLightbox();
@@ -125,6 +125,15 @@ async function onReorderGroups(groupIds: string[]): Promise<void> {
     syncToUrl();
   } catch (error) {
     setHint(t('viewer.groupOrderFailed', { error: localizedError(error) }));
+  }
+}
+
+async function onReorderAccounts(accountIds: string[]): Promise<void> {
+  try {
+    await reorderAccounts(accountIds);
+    syncToUrl();
+  } catch (error) {
+    setHint(t('viewer.accountOrderFailed', { error: localizedError(error) }));
   }
 }
 
@@ -414,6 +423,7 @@ watchEffect(() => { document.title = t('viewer.title'); });
       :accounts="accounts"
       :active-account-id="activeAccountId"
       @select="selectAccount"
+      @reorder="onReorderAccounts"
       @collapsed-change="accountRailCollapsed = $event"
     />
     <div class="workspace">

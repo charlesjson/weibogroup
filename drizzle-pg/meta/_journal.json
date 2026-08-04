@@ -337,6 +337,13 @@
       "when": 1790302200013,
       "tag": "0047_fine_mandroid",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1790302200014,
+      "tag": "0048_familiar_vivisector",
+      "breakpoints": true
     }
   ]
 }

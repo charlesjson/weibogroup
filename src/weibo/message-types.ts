@@ -58,6 +58,22 @@ function hasNestedField(value: unknown, keys: readonly string[], depth = 0): boo
   return Object.values(value).some((item) => hasNestedField(item, keys, depth + 1));
 }
 
+function isFansGroupSender(raw: Record<string, unknown>): boolean {
+  const fromUser = isRecord(raw.from_user) ? raw.from_user : undefined;
+  const senderUid = asStr(raw.from_uid ?? fromUser?.id);
+  const senderName = asStr(fromUser?.screen_name ?? fromUser?.name);
+  const profileUrl = asStr(fromUser?.profile_url);
+  return senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
+}
+
+function hasRecallLanguage(value: string): boolean {
+  return /撤回[\s\S]{0,20}消息/u.test(value) || /\brecall(?:ed)?\b/iu.test(value);
+}
+
+function hasLifecycleLanguage(value: string): boolean {
+  return /(?:加入|退出|离开|移出|禁言|管理员|群主).*(?:群|成员|消息)/u.test(value);
+}
+
 /**
  * Classify a raw web-im message without rejecting unknown numeric codes.
  * Shape-based checks are intentionally after known codes: they let older
@@ -70,6 +86,8 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   const subType = asInt(input.subType ?? raw.sub_type);
   const mediaType = asInt(input.mediaType ?? raw.media_type);
   const content = asStr(input.content ?? raw.content) ?? '';
+  const template = asStr(raw.template) ?? '';
+  const contentTemplate = asStr(raw.content_template) ?? '';
   const knownMessageType = messageType === WEIBO_MESSAGE_TYPES.LEGACY_CHAT
     || messageType === WEIBO_MESSAGE_TYPES.CHAT
     || messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
@@ -78,10 +96,14 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   const mediaCategory = mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[mediaType];
   const knownMediaType = mediaCategory !== undefined;
   const base = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
+  const isRecallPlaceholder = messageType === WEIBO_MESSAGE_TYPES.RECALL
+    && [content, template, contentTemplate].some(hasRecallLanguage);
+  const isLifecycleNotice = messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
+    && (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || hasLifecycleLanguage(content));
+  const isFansGroupTemplateNotice = isFansGroupSender(raw)
+    && (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || content.includes('谨防诈骗'));
 
-  if (messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
-    || messageType === WEIBO_MESSAGE_TYPES.RECALL
-    || subType === WEIBO_SUB_TYPES.SAFETY_NOTICE) {
+  if (isRecallPlaceholder || isLifecycleNotice || isFansGroupTemplateNotice) {
     return { ...base, category: 'system_notice', isSystem: true };
   }
 

@@ -186,7 +186,7 @@ const DEFAULT_ACCOUNT_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
   version: 1,
   resource: 'accounts',
   filterKey: 'all',
-  position: { updatedAt: 1_751_846_400, accountId: 'account-id' },
+  position: { displayOrder: 0, accountId: 'account-id' },
 }), 'utf8').toString('base64url');
 const DEFAULT_GROUP_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
   version: 1,
@@ -213,7 +213,7 @@ function parameterExamples(...names: ExampleName[]): Record<string, string | num
 
 const accountExample = {
   accountId: 'account-id', label: 'Research account', uid: '1234567890', screenName: 'Example account',
-  avatarUrl: null, enabled: true, archivedAt: null, groupCount: 1, messageCount: 42,
+  avatarUrl: null, enabled: true, archivedAt: null, displayOrder: 0, groupCount: 1, messageCount: 42,
 };
 const groupExample = {
   accountId: 'account-id', groupId: 'group-id', name: 'Example group', tracked: true,

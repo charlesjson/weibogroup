@@ -1,5 +1,6 @@
 import { isRecord, asString } from '../utils/helpers.js';
-import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../types.js';
+import { WEIBO_SUB_TYPES } from '../types.js';
+import { describeWeiboMessage } from './message-types.js';
 
 export type MessageKind = 'user_message' | 'system_notice';
 
@@ -50,20 +51,24 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
   const content = asString(message.content ?? raw?.content);
   const messageType = asNumber(message.messageType ?? raw?.type);
   const template = asString(raw?.template);
+  const contentTemplate = asString(raw?.content_template);
   const profileUrl = asString(fromUser?.profile_url);
 
   const isFansGroupNoticeSender = senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
-  const isFraudSafetyNotice = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE
-    || template.length > 0
-    || content.includes('谨防诈骗');
+  const descriptor = describeWeiboMessage({ messageType, subType, content, rawJson: raw });
 
-  // These message envelopes are lifecycle notices regardless of the sender
-  // profile. In particular, type=322 carries join/leave/role-change templates
-  // and type=344 is the recall placeholder emitted by the chat API.
-  if (messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE || messageType === WEIBO_MESSAGE_TYPES.RECALL) {
+  // Lifecycle envelopes are notices only when their payload carries the
+  // corresponding template/content shape. Numeric codes are hints: an
+  // ordinary message with a client-specific 322/344 code must remain a user
+  // message instead of being rendered as a system bubble.
+  if (descriptor.isSystem) {
     return { isSystem: true, messageKind: 'system_notice' };
   }
 
+  // Keep the sender-based fallback for callers that provide flattened fields
+  // without a from_user object in rawJson (e.g. repository repairs).
+  const isFraudSafetyNotice = (template.includes('谨防诈骗') || contentTemplate.includes('谨防诈骗') || content.includes('谨防诈骗'))
+    || (subType === WEIBO_SUB_TYPES.SAFETY_NOTICE && template.length > 0);
   if (isFansGroupNoticeSender && isFraudSafetyNotice) {
     return { isSystem: true, messageKind: 'system_notice' };
   }

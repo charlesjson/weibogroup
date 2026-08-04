@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   accountLeases,
@@ -31,12 +31,13 @@ export interface AccountListItem {
   avatarUrl: string | null;
   enabled: number;
   archivedAt: number | null;
+  displayOrder: number | null;
   groupCount: number;
   messageCount: number;
 }
 
 export interface AccountListCursor {
-  updatedAt: number;
+  displayOrder: number | null;
   accountId: string;
 }
 
@@ -185,6 +186,41 @@ export class AccountsRepo {
       .execute();
   }
 
+  async setAccountOrder(orderedAccountIds: string[], ownerUserId?: string): Promise<boolean> {
+    const uniqueAccountIds = Array.from(new Set(orderedAccountIds.map((id) => id.trim()).filter(Boolean)));
+    if (uniqueAccountIds.length === 0) return false;
+
+    const currentAccounts = await this.db
+      .select({ accountId: accounts.accountId })
+      .from(accounts)
+      .where(and(
+        isNull(accounts.archivedAt),
+        ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
+      ))
+      .orderBy(asc(accounts.accountId))
+      .execute();
+    const currentAccountIds = currentAccounts.map((account) => account.accountId);
+    const requestedAccountSet = new Set(uniqueAccountIds);
+    if (uniqueAccountIds.length !== currentAccountIds.length
+      || currentAccountIds.some((accountId) => !requestedAccountSet.has(accountId))) {
+      return false;
+    }
+
+    const orderedRows = sql.join(
+      uniqueAccountIds.map((accountId, index) => sql`(${accountId}, ${index})`),
+      sql`, `,
+    );
+
+    await this.db.execute(sql`
+      UPDATE accounts AS a
+      SET display_order = ordered.display_order::int
+      FROM (VALUES ${orderedRows}) AS ordered(account_id, display_order)
+      WHERE a.account_id = ordered.account_id
+        AND (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
+    `);
+    return true;
+  }
+
   async listAccounts(options: { state?: AccountManagementState; ownerUserId?: string } = {}): Promise<AccountListItem[]> {
     // Aggregate each one-to-many relation before joining it to accounts. Joining
     // groups and messages directly creates a groups × messages intermediate set
@@ -224,6 +260,7 @@ export class AccountsRepo {
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
+        displayOrder: accounts.displayOrder,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
       })
@@ -231,7 +268,7 @@ export class AccountsRepo {
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
       .leftJoin(messageCounts, eq(messageCounts.accountId, accounts.accountId))
       .where(and(stateWhere, options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined))
-      .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
+      .orderBy(sql`${accounts.displayOrder} ASC NULLS LAST`, asc(accounts.accountId))
       .execute();
   }
 
@@ -259,14 +296,11 @@ export class AccountsRepo {
       .where(eq(messages.isDeleted, 0))
       .groupBy(messages.accountId)
       .as('account_message_counts_page');
+    const displayOrder = sql<number>`coalesce(${accounts.displayOrder}, 2147483647)`;
     const cursorWhere = options.cursor
-      ? or(
-        lt(accounts.updatedAt, options.cursor.updatedAt),
-        and(
-          eq(accounts.updatedAt, options.cursor.updatedAt),
-          gt(accounts.accountId, options.cursor.accountId),
-        ),
-      )
+      ? sql`(${displayOrder}, ${accounts.accountId}) > (
+        ${options.cursor.displayOrder ?? 2_147_483_647}, ${options.cursor.accountId}
+      )`
       : undefined;
     const rows = await this.db
       .select({
@@ -279,9 +313,9 @@ export class AccountsRepo {
         avatarUrl: accounts.avatarUrl,
         enabled: accounts.enabled,
         archivedAt: accounts.archivedAt,
+        displayOrder: accounts.displayOrder,
         groupCount: sql<number>`coalesce(${groupCounts.count}, 0)::int`,
         messageCount: sql<number>`coalesce(${messageCounts.count}, 0)::int`,
-        updatedAt: accounts.updatedAt,
       })
       .from(accounts)
       .leftJoin(groupCounts, eq(groupCounts.accountId, accounts.accountId))
@@ -291,16 +325,16 @@ export class AccountsRepo {
         options.ownerUserId ? eq(accounts.ownerUserId, options.ownerUserId) : undefined,
         cursorWhere,
       ))
-      .orderBy(desc(accounts.updatedAt), asc(accounts.accountId))
+      .orderBy(sql`${accounts.displayOrder} ASC NULLS LAST`, asc(accounts.accountId))
       .limit(limit + 1)
       .execute();
     const pageRows = rows.slice(0, limit);
     const hasMore = rows.length > limit;
     return {
-      accounts: pageRows.map(({ updatedAt: _updatedAt, ...account }) => account),
+      accounts: pageRows,
       nextCursor: hasMore && pageRows.length > 0
         ? {
-          updatedAt: Number(pageRows.at(-1)!.updatedAt),
+          displayOrder: pageRows.at(-1)!.displayOrder == null ? null : Number(pageRows.at(-1)!.displayOrder),
           accountId: pageRows.at(-1)!.accountId,
         }
         : undefined,

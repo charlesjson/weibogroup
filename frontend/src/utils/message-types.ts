@@ -1,8 +1,6 @@
 import {
   WEIBO_AUDIO_FID_MARKER,
   WEIBO_MEDIA_CATEGORIES,
-  WEIBO_MESSAGE_TYPES,
-  WEIBO_SUB_TYPES,
   type Message,
   type WeiboMessageCategory,
 } from '../types';
@@ -16,10 +14,7 @@ type MessageCategoryInput = Pick<Message, 'messageType' | 'subType' | 'mediaType
  * newly introduced values and always returns a stable semantic category.
  */
 export function messageCategory(message: MessageCategoryInput): WeiboMessageCategory {
-  if (message.isSystem
-    || message.messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
-    || message.messageType === WEIBO_MESSAGE_TYPES.RECALL
-    || message.subType === WEIBO_SUB_TYPES.SAFETY_NOTICE) {
+  if (message.isSystem) {
     return 'system_notice';
   }
 

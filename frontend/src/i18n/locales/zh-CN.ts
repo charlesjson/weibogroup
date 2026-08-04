@@ -70,6 +70,7 @@ export default {
       replyMediaFallback: '媒体消息',
       replyImageFallback: '图片',
       messageTooLong: '消息最多 {max} 个字符',
+      accountOrderFailed: '账号排序保存失败：{error}',
       groupOrderFailed: '群组排序保存失败：{error}',
       searchPlaceholder: '搜索消息… (支持 from:昵称)',
       jumpToDate: '跳转到指定日期',

@@ -115,12 +115,19 @@ function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
 export const account = {
   accountId: 'acc-1', label: '测试账号', screenName: '测试账号', groupCount: 2,
   configId: null, profileDir: '/app/profiles/acc-1', uid: '10001', avatarUrl: null,
-  enabled: true, archivedAt: null, messageCount: MESSAGE_COUNT, online: true,
+  enabled: true, archivedAt: null, displayOrder: 0, messageCount: MESSAGE_COUNT, online: true,
 };
 
-const publicAccount = Object.fromEntries(
-  Object.entries(account).filter(([key]) => key !== 'configId' && key !== 'profileDir'),
-);
+type PublicAccount = { accountId: string; [key: string]: string | number | boolean | null };
+function createPublicAccounts(): PublicAccount[] {
+  const publicAccount = Object.fromEntries(
+    Object.entries(account).filter(([key]) => key !== 'configId' && key !== 'profileDir'),
+  ) as PublicAccount;
+  return [
+    publicAccount,
+    { ...publicAccount, accountId: 'acc-2', label: '第二账号', screenName: '第二账号', displayOrder: 1, uid: '10002' },
+  ];
+}
 
 const securityAuditEvents = [{
   id: 701,
@@ -253,6 +260,7 @@ export const notifyAuthCode = {
 
 export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
+  const publicAccounts = createPublicAccounts();
   let authenticated = true;
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const applicationUsers: MockApplicationUser[] = [
@@ -376,7 +384,20 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { ok: true } });
     }
 
-    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: [publicAccount], nextCursor: null } });
+    if (path === '/api/ui/accounts') return route.fulfill({ json: { accounts: publicAccounts, nextCursor: null } });
+    if (path === '/api/admin/accounts/order' && request.method() === 'PATCH') {
+      const payload = requestJson(request);
+      const orderedIds = Array.isArray(payload.accountIds)
+        ? payload.accountIds.filter((value): value is string => typeof value === 'string')
+        : [];
+      const byId = new Map(publicAccounts.map((candidate) => [candidate.accountId, candidate]));
+      const ordered = orderedIds
+        .map((accountId) => byId.get(accountId))
+        .filter((candidate): candidate is PublicAccount => Boolean(candidate));
+      const missing = publicAccounts.filter((candidate) => !orderedIds.includes(candidate.accountId));
+      publicAccounts.splice(0, publicAccounts.length, ...[...ordered, ...missing]);
+      return route.fulfill({ json: { ok: true } });
+    }
     if (path === '/api/ui/ai/schedules' && request.method() === 'GET') {
       const accountId = url.searchParams.get('accountId');
       const groupId = url.searchParams.get('groupId');
