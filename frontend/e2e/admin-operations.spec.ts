@@ -22,6 +22,14 @@ test('opens AI query logs and expands a completed answer', async ({ page }) => {
   await expect(page.getByText('总结昨天群内发言')).toBeVisible();
   await page.getByRole('button', { name: '详情' }).click();
   await expect(page.locator('pre').filter({ hasText: '核心讨论话题' })).toBeVisible();
+
+  const markdownDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 Markdown' }).click();
+  await expect((await markdownDownload).suggestedFilename()).toMatch(/\.md$/u);
+
+  const pdfDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: '导出 PDF' }).click();
+  await expect((await pdfDownload).suggestedFilename()).toMatch(/\.pdf$/u);
 });
 
 test('disables and deletes a notification rule', async ({ page }) => {

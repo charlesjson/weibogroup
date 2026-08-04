@@ -345,7 +345,8 @@ export default {
           kind: '类型', allKinds: '全部类型', kindAsk: '提问', kindSummary: '总结', allStatuses: '全部状态',
           statusQueued: '排队中', statusRunning: '运行中', statusSucceeded: '已完成', statusFailed: '失败', waiting: '等待开始',
           createdTime: '创建时间', status: '状态', question: '问题', range: '时间范围', progress: '分段进度', model: '模型', result: '结果',
-          dailySummary: '定时/日报总结', details: '详情', collapse: '收起', jobId: '任务 ID', accountGroup: '账号 / 群组', messages: '消息量', finishedTime: '完成时间', answer: '回答',
+          dailySummary: '定时/日报总结', details: '详情', collapse: '收起', detailKicker: '回答详情', jobId: '任务 ID', accountGroup: '账号 / 群组', messages: '消息量', finishedTime: '完成时间', answer: '回答', unknown: '—', records: '条记录',
+          exportAnswer: '导出回答', exportMarkdown: '导出 Markdown', exportPdf: '导出 PDF', exporting: '导出中…', exportFailed: '导出回答失败，请重试。',
           empty: '暂无 AI 提问记录', loadFailed: '加载 AI 提问日志失败',
         },
         telegram: {

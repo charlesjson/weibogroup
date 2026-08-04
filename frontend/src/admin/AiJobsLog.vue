@@ -9,6 +9,7 @@ import {
 } from '../api/ai';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
+import { buildAnswerMarkdown, createAnswerPdfBlob, downloadBlob, type AnswerExportDocument } from '../utils/answer-export';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
 const total = ref(0);
@@ -18,6 +19,8 @@ const kind = ref<AiAnalysisJobKind | ''>('');
 const status = ref<AiAnalysisJobStatus | ''>('');
 const page = ref(0);
 const expandedId = ref<string | null>(null);
+const exportingJobId = ref<string | null>(null);
+const exportingFormat = ref<'md' | 'pdf' | null>(null);
 const PAGE_SIZE = 50;
 const { t } = useI18n({ useScope: 'global' });
 
@@ -80,6 +83,57 @@ function toggleExpanded(id: string): void {
   expandedId.value = expandedId.value === id ? null : id;
 }
 
+function exportDocument(job: AiAnalysisJobLogRow): AnswerExportDocument {
+  return {
+    title: `${kindLabel(job.kind)} · ${job.question ?? t('admin.ui.aiJobs.dailySummary')}`,
+    kind: kindLabel(job.kind),
+    question: job.question,
+    range: rangeLabel(job),
+    status: statusLabel(job.status),
+    model: job.model,
+    createdAt: formatTime(job.createdAt),
+    finishedAt: formatTime(job.finishedAt),
+    answer: job.content ?? '',
+  };
+}
+
+function exportFilename(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): string {
+  const kind: string = job.kind === 'summary' ? 'summary' : 'answer';
+  const dateRange: string = job.fromDate === job.toDate ? job.fromDate : `${job.fromDate}-${job.toDate}`;
+  const safeId: string = job.id.replace(/[^a-zA-Z0-9_-]+/gu, '-').slice(0, 48) || 'job';
+  return `ai-${kind}-${dateRange}-${safeId}.${extension}`;
+}
+
+function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): void {
+  if (!job.content || exportingJobId.value) return;
+  exportingJobId.value = job.id;
+  exportingFormat.value = extension;
+  try {
+    const document: AnswerExportDocument = exportDocument(job);
+    const markdown: string = buildAnswerMarkdown(document, {
+      kind: t('admin.ui.aiJobs.kind'),
+      question: t('admin.ui.aiJobs.question'),
+      range: t('admin.ui.aiJobs.range'),
+      status: t('admin.ui.aiJobs.status'),
+      model: t('admin.ui.aiJobs.model'),
+      createdAt: t('admin.ui.aiJobs.createdTime'),
+      finishedAt: t('admin.ui.aiJobs.finishedTime'),
+      answer: t('admin.ui.aiJobs.answer'),
+      noQuestion: t('admin.ui.aiJobs.dailySummary'),
+      unknown: t('admin.ui.aiJobs.unknown'),
+    });
+    const blob: Blob = extension === 'md'
+      ? new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+      : createAnswerPdfBlob(markdown);
+    downloadBlob(blob, exportFilename(job, extension));
+  } catch (error) {
+    errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');
+  } finally {
+    exportingJobId.value = null;
+    exportingFormat.value = null;
+  }
+}
+
 watch([kind, status], () => { page.value = 0; void load(); });
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
@@ -95,15 +149,22 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
 <template>
   <div class="ai-jobs-log">
     <header class="ai-jobs-heading">
-      <div>
+      <div class="ai-jobs-heading-copy">
         <div class="section-kicker">{{ $t('admin.ui.aiJobs.kicker') }}</div>
         <h2>{{ $t('admin.ui.aiJobs.title') }}</h2>
         <p>{{ $t('admin.ui.aiJobs.description') }}</p>
       </div>
-      <button type="button" class="admin-btn secondary" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
+      <div class="ai-jobs-heading-actions">
+        <span class="record-count"><strong>{{ formatNumber(total) }}</strong> {{ $t('admin.ui.aiJobs.records') }}</span>
+        <button type="button" class="admin-btn secondary" :disabled="loading" @click="load">{{ $t('admin.ui.refresh') }}</button>
+      </div>
     </header>
 
     <div class="ai-job-controls admin-form-card">
+      <div class="filter-heading">
+        <span class="admin-field-label">{{ $t('admin.ui.filters') }}</span>
+        <span class="total-hint">{{ $t('admin.ui.totalItems', { count: formatNumber(total) }) }}</span>
+      </div>
       <label class="admin-field">
         <span class="admin-field-label">{{ $t('admin.ui.aiJobs.kind') }}</span>
         <select :value="kind" class="admin-control" @change="setFilter('kind', ($event.target as HTMLSelectElement).value)">
@@ -122,7 +183,6 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
           <option value="failed">{{ $t('admin.ui.aiJobs.statusFailed') }}</option>
         </select>
       </label>
-      <span class="total-hint">{{ $t('admin.ui.totalItems', { count: formatNumber(total) }) }}</span>
     </div>
 
     <div class="ai-job-table-wrap">
@@ -154,10 +214,31 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
               <td class="progress-cell">{{ progressLabel(job) }}</td>
               <td class="model-cell">{{ job.model ?? '—' }}</td>
               <td class="result-cell" :title="resultPreview(job)">{{ resultPreview(job) }}</td>
-              <td><button type="button" class="detail-btn" @click="toggleExpanded(job.id)">{{ expandedId === job.id ? $t('admin.ui.aiJobs.collapse') : $t('admin.ui.aiJobs.details') }}</button></td>
+              <td class="actions-cell"><button type="button" class="detail-btn" @click="toggleExpanded(job.id)">{{ expandedId === job.id ? $t('admin.ui.aiJobs.collapse') : $t('admin.ui.aiJobs.details') }}</button></td>
             </tr>
             <tr v-if="expandedId === job.id" class="detail-row">
               <td colspan="9">
+                <div class="job-detail-header">
+                  <div>
+                    <div class="detail-kicker">{{ $t('admin.ui.aiJobs.detailKicker') }}</div>
+                    <strong>{{ job.question ?? $t('admin.ui.aiJobs.dailySummary') }}</strong>
+                  </div>
+                  <div v-if="job.content" class="job-export-actions">
+                    <span class="export-label">{{ $t('admin.ui.aiJobs.exportAnswer') }}</span>
+                    <button
+                      type="button"
+                      class="detail-btn export-btn"
+                      :disabled="Boolean(exportingJobId)"
+                      @click="exportJob(job, 'md')"
+                    >{{ exportingJobId === job.id && exportingFormat === 'md' ? $t('admin.ui.aiJobs.exporting') : $t('admin.ui.aiJobs.exportMarkdown') }}</button>
+                    <button
+                      type="button"
+                      class="detail-btn export-btn"
+                      :disabled="Boolean(exportingJobId)"
+                      @click="exportJob(job, 'pdf')"
+                    >{{ exportingJobId === job.id && exportingFormat === 'pdf' ? $t('admin.ui.aiJobs.exporting') : $t('admin.ui.aiJobs.exportPdf') }}</button>
+                  </div>
+                </div>
                 <dl class="job-detail-grid">
                   <div><dt>{{ $t('admin.ui.aiJobs.jobId') }}</dt><dd class="mono">{{ job.id }}</dd></div>
                   <div><dt>{{ $t('admin.ui.aiJobs.accountGroup') }}</dt><dd class="mono">{{ job.accountId }} / {{ job.groupId }}</dd></div>
@@ -185,17 +266,23 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
 <style scoped>
 .ai-jobs-log { display: grid; gap: 14px; min-width: 0; }
 .ai-jobs-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.ai-jobs-heading-copy { min-width: 0; }
 .ai-jobs-heading h2 { margin: 2px 0 5px; font-size: 22px; }
 .ai-jobs-heading p { margin: 0; color: var(--color-muted); font-size: 12px; }
+.ai-jobs-heading-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.record-count { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+.record-count strong { color: var(--color-ink); font-size: 15px; }
 .ai-job-controls { display: flex; align-items: end; gap: 12px; flex-wrap: wrap; }
+.filter-heading { display: grid; gap: 3px; margin-right: auto; min-width: 100px; }
 .ai-job-controls .admin-field { min-width: 170px; }
-.total-hint { align-self: center; color: var(--color-muted); font-size: 12px; white-space: nowrap; }
+.total-hint { color: var(--color-muted); font-size: 12px; white-space: nowrap; }
 .ai-job-table-wrap { overflow-x: auto; border: 1px solid var(--color-line); border-radius: 10px; }
 .table-empty { padding: 40px; text-align: center; color: var(--color-muted); font-size: 13px; }
 .table-error, .error-detail { color: var(--color-danger); }
 .ai-job-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 1050px; }
 .ai-job-table th { background: var(--color-wash); padding: 8px 10px; text-align: left; font-weight: 600; color: var(--color-muted); border-bottom: 1px solid var(--color-line); white-space: nowrap; }
 .ai-job-table td { padding: 8px 10px; border-bottom: 1px solid var(--color-line); color: var(--color-ink); vertical-align: top; }
+.ai-job-table tbody tr:not(.detail-row):hover td { background: color-mix(in srgb, var(--color-accent) 5%, var(--color-panel)); }
 .ai-job-table tr:last-child td { border-bottom: none; }
 .ai-job-table tr.row-running td { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-panel)); }
 .ai-job-table tr.row-failed td { background: color-mix(in srgb, var(--color-danger) 10%, var(--color-panel)); }
@@ -208,8 +295,15 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
 .badge-running { background: color-mix(in srgb, var(--color-accent) 18%, var(--color-panel)); color: var(--color-accent); }
 .badge-succeeded { background: var(--color-ok-soft); color: var(--color-ok); }
 .badge-failed { background: color-mix(in srgb, var(--color-danger) 16%, var(--color-panel)); color: var(--color-danger); }
+.actions-cell { position: sticky; right: 0; background: var(--color-panel); box-shadow: -6px 0 10px color-mix(in srgb, var(--color-ink) 8%, transparent); }
 .detail-btn { border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); color: var(--color-ink); padding: 3px 9px; font-size: 11px; white-space: nowrap; }
+.detail-btn:hover:not(:disabled) { border-color: var(--color-accent); color: var(--color-accent); }
+.detail-btn:disabled { opacity: .55; cursor: wait; }
 .detail-row td { background: var(--color-surface); }
+.job-detail-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 2px 0 14px; }
+.detail-kicker, .export-label { color: var(--color-muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
+.job-export-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; justify-content: flex-end; }
+.export-btn { font-size: 11px; }
 .job-detail-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 0 0 12px; }
 .job-detail-grid div { display: grid; gap: 3px; }
 .job-detail-grid dt { color: var(--color-muted); font-size: 10px; }
@@ -221,5 +315,13 @@ onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
 .pagination { display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 13px; color: var(--color-muted); }
 .pagination button { border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); padding: 4px 12px; font-size: 12px; }
 .pagination button:disabled { opacity: .4; }
-@media (max-width: 720px) { .ai-jobs-heading { display: grid; } .job-detail-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 720px) {
+  .ai-jobs-heading { display: grid; }
+  .ai-jobs-heading-actions { justify-content: flex-start; }
+  .ai-job-controls { align-items: stretch; }
+  .filter-heading { flex-basis: 100%; }
+  .job-detail-header { align-items: flex-start; flex-direction: column; }
+  .job-export-actions { justify-content: flex-start; }
+  .job-detail-grid { grid-template-columns: 1fr 1fr; }
+}
 </style>
