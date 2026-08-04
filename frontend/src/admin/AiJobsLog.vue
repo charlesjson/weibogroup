@@ -42,7 +42,11 @@ function progressLabel(job: AiAnalysisJobLogRow): string {
 }
 
 function rangeLabel(job: AiAnalysisJobLogRow): string {
-  return job.fromDate === job.toDate ? job.fromDate : `${job.fromDate} → ${job.toDate}`;
+  return dateRangeValue(job.fromDate, job.toDate, ' → ');
+}
+
+function dateRangeValue(fromDate: string, toDate: string, separator: string): string {
+  return fromDate === toDate ? fromDate : `${fromDate}${separator}${toDate}`;
 }
 
 function resultPreview(job: AiAnalysisJobLogRow): string {
@@ -99,7 +103,7 @@ function exportDocument(job: AiAnalysisJobLogRow): AnswerExportDocument {
 
 function exportFilename(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): string {
   const kind: string = job.kind === 'summary' ? 'summary' : 'answer';
-  const dateRange: string = job.fromDate === job.toDate ? job.fromDate : `${job.fromDate}-${job.toDate}`;
+  const dateRange: string = dateRangeValue(job.fromDate, job.toDate, '-');
   const safeId: string = job.id.replace(/[^a-zA-Z0-9_-]+/gu, '-').slice(0, 48) || 'job';
   return `ai-${kind}-${dateRange}-${safeId}.${extension}`;
 }

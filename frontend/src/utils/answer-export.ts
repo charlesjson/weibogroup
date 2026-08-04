@@ -36,6 +36,13 @@ const DEFAULT_LABELS: AnswerExportLabels = {
   unknown: '—',
 };
 
+const PDF_PAGE_WIDTH: number = 595;
+const PDF_PAGE_HEIGHT: number = 842;
+const PDF_PAGE_MARGIN: number = 50;
+const PDF_LINE_HEIGHT: number = 15;
+const PDF_WRAP_CHARACTERS: number = 62;
+const PDF_LINES_PER_PAGE: number = 49;
+
 function oneLine(value: string | null | undefined, fallback: string): string {
   const normalized: string = (value ?? '').replace(/[\r\n]+/gu, ' ').replace(/\s+/gu, ' ').trim();
   return normalized || fallback;
@@ -102,7 +109,7 @@ function wrapLine(line: string, maximumCharacters: number): string[] {
 function wrappedLines(text: string): string[] {
   const result: string[] = [];
   for (const line of text.replace(/\r\n?/gu, '\n').split('\n')) {
-    result.push(...wrapLine(line, 62));
+    result.push(...wrapLine(line, PDF_WRAP_CHARACTERS));
   }
   return result.length > 0 ? result : [''];
 }
@@ -111,11 +118,11 @@ function pageContent(lines: readonly string[]): string {
   const content: string[] = [
     'BT',
     '/F1 10 Tf',
-    '50 792 Td',
+    `${PDF_PAGE_MARGIN} ${PDF_PAGE_HEIGHT - PDF_PAGE_MARGIN} Td`,
   ];
   for (const line of lines) {
     content.push(`<${utf16Hex(line)}> Tj`);
-    content.push('0 -15 Td');
+    content.push(`0 -${PDF_LINE_HEIGHT} Td`);
   }
   content.push('ET');
   return content.join('\n');
@@ -128,10 +135,9 @@ function pageContent(lines: readonly string[]): string {
  */
 export function createAnswerPdfBlob(markdown: string): Blob {
   const lines: string[] = wrappedLines(markdown);
-  const linesPerPage: number = 49;
   const pageLines: string[][] = [];
-  for (let index: number = 0; index < lines.length; index += linesPerPage) {
-    pageLines.push(lines.slice(index, index + linesPerPage));
+  for (let index: number = 0; index < lines.length; index += PDF_LINES_PER_PAGE) {
+    pageLines.push(lines.slice(index, index + PDF_LINES_PER_PAGE));
   }
   if (pageLines.length === 0) pageLines.push(['']);
 
@@ -146,7 +152,7 @@ export function createAnswerPdfBlob(markdown: string): Blob {
     const pageObject: number = pageObjectNumbers[index]!;
     const contentObject: number = pageObject + 1;
     const stream: string = pageContent(page);
-    objects.set(pageObject, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObject} 0 R >>`);
+    objects.set(pageObject, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_PAGE_WIDTH} ${PDF_PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObject} 0 R >>`);
     objects.set(contentObject, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
   });
 

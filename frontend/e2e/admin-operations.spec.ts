@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from 'playwright/test';
 import { openAdminTab } from './support/mock-api';
 
@@ -25,11 +26,20 @@ test('opens AI query logs and expands a completed answer', async ({ page }) => {
 
   const markdownDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出 Markdown' }).click();
-  await expect((await markdownDownload).suggestedFilename()).toMatch(/\.md$/u);
+  const markdown = await markdownDownload;
+  await expect(markdown.suggestedFilename()).toMatch(/\.md$/u);
+  const markdownPath = await markdown.path();
+  expect(markdownPath).not.toBeNull();
+  await expect(await readFile(markdownPath!, 'utf8')).toContain('核心讨论话题');
 
   const pdfDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出 PDF' }).click();
-  await expect((await pdfDownload).suggestedFilename()).toMatch(/\.pdf$/u);
+  const pdf = await pdfDownload;
+  await expect(pdf.suggestedFilename()).toMatch(/\.pdf$/u);
+  const pdfPath = await pdf.path();
+  expect(pdfPath).not.toBeNull();
+  const pdfHeader = (await readFile(pdfPath!)).subarray(0, 8).toString('ascii');
+  expect(pdfHeader).toBe('%PDF-1.4');
 });
 
 test('disables and deletes a notification rule', async ({ page }) => {
