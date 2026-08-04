@@ -129,8 +129,9 @@ const TOMBKEEPER_IDENTIFIER: string = 'tombkeeper';
 
 const TOMBKEEPER_FOCUS_GUIDANCE: string = [
   '若原始聊天记录或工具返回的消息中出现发送人 tombkeeper（大小写不敏感，按 sender 或 senderUid 识别），说明该用户参与了讨论。',
-  '只要 tombkeeper 确实有消息，最终回答必须单独增加“TK老师观点”一节；没有 tombkeeper 消息时不要添加该节。',
-  '该节按 1.、2.、3.……编号，专门提炼 tombkeeper 本人的明确观点，不要只写他参与了哪些话题；按实际内容保留他的判断、论据或推理、预测及时间范围、对事件的评价、比喻或典故、分歧和未决事项，并合并重复观点。',
+  '只有包含 tombkeeper 发言的核心话题，才在对应核心话题的“核心信息”内部增加“・ TK老师观点:”小节；不要在日报末尾统一增加独立的“TK老师观点”章节，也不要把所有话题的观点集中到一处。',
+  '将每条观点放在其对应的话题下，只总结与该话题相关的 tombkeeper 发言，不得把其他话题的观点混入；分段摘要中也要保留观点所属话题、上下文和原始消息编号，供最终按话题归类。',
+  '该话题内的小节按 1.、2.、3.……编号，专门提炼 tombkeeper 本人的明确观点，不要只写他参与了哪些话题；按实际内容保留他的判断、论据或推理、预测及时间范围、对事件的评价、比喻或典故、分歧和未决事项，并合并重复观点。',
   '每条观点都要紧跟一个或多个真实 [messageId]；只引用 tombkeeper 自己的发言，不能把他人的转述、模型推断或外部资料冒充为他的观点。',
   '如果 tombkeeper 的消息只有寒暄、碎片或没有可归纳的明确观点，写“记录中未形成明确观点”，不要编造。',
 ].join('\n');
@@ -157,7 +158,7 @@ function hasTombkeeperMessage(input: Pick<ConversationAiInput, 'messages'>): boo
 
 function tombkeeperFocusNotice(input: Pick<ConversationAiInput, 'messages'>): string {
   return hasTombkeeperMessage(input)
-    ? '本次初始证据样本已包含发送人 tombkeeper 的消息；即使这些消息分布在不同分段，也必须在最终答案中按“TK老师观点”要求汇总。'
+    ? '本次初始证据样本已包含发送人 tombkeeper 的消息；即使这些消息分布在不同分段，也必须在最终答案中按对应核心话题嵌入“TK老师观点”，不得在日报末尾统一汇总。'
     : '';
 }
 
@@ -686,6 +687,9 @@ export class ConversationAiService {
             '・ 待办与责任: ...（只记录明确承诺；负责人或截止时间未提及时直说未明确）',
             '・ 风险/分歧: ...（同时保留支持、反对和未决观点）',
             '・ 证据/细节: ...',
+            ...(hasTombkeeperMessage(input) ? [
+              '・ TK老师观点: ...（仅当该话题包含 tombkeeper 发言时添加；只写本话题相关观点，放在该话题的“核心信息”内，不要在日报末尾另设统一章节；按 1.、2.、3.……编号并逐条引用真实 [messageId]）',
+            ] : []),
             '讨论过程:',
             '用 1—3 段按时间顺序叙述讨论如何展开，不把相邻但无关的消息强行串成因果。',
             '按重要性列出 1—6 个核心话题；证据少时只列一个，避免凑数、空话和重复。',

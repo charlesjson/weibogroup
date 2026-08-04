@@ -514,7 +514,7 @@ describe('ConversationAiService', () => {
     assert.ok(completer.calls.length >= 3, 'summary questions should map chunks before finalizing');
   });
 
-  test('adds a dedicated TK teacher viewpoint section when tombkeeper participates', async () => {
+  test('embeds TK teacher viewpoints inside the related topic instead of a trailing section', async () => {
     const completer: RecordingCompleter = new RecordingCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
       model: 'summary-model',
@@ -537,7 +537,11 @@ describe('ConversationAiService', () => {
     const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
     assert.match(systemPrompt, /tombkeeper/iu);
     assert.match(systemPrompt, /TK老师观点/u);
+    assert.match(systemPrompt, /对应.*话题.*核心信息/u);
+    assert.match(systemPrompt, /不要在日报末尾统一增加独立/u);
+    assert.match(systemPrompt, /不得把其他话题的观点混入/u);
     assert.match(finalPrompt, /本次初始证据样本已包含发送人 tombkeeper/u);
+    assert.match(finalPrompt, /不得在日报末尾统一汇总/u);
     assert.match(finalPrompt, /"senderUid":"tombkeeper"/u);
     assert.match(finalPrompt, /TK老师观点/u);
     assert.match(finalPrompt, /按 1\.、2\.、3\./u);
@@ -576,7 +580,12 @@ describe('ConversationAiService', () => {
     assert.ok(mappedCompleter.calls.slice(0, -1).every(
       (call): boolean => /TK老师观点/u.test(call[1]?.content ?? ''),
     ));
+    assert.ok(mappedCompleter.calls.slice(0, -1).every(
+      (call): boolean => /所属话题|对应.*话题/u.test(call[1]?.content ?? ''),
+    ));
     assert.match(mappedCompleter.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
+    assert.match(mappedCompleter.calls.at(-1)?.[1]?.content ?? '', /只写本话题相关观点/u);
+    assert.match(mappedCompleter.calls.at(-1)?.[1]?.content ?? '', /不要在日报末尾另设统一章节/u);
 
     const ordinaryCompleter: RecordingCompleter = new RecordingCompleter();
     const ordinaryService: ConversationAiService = new ConversationAiService(ordinaryCompleter, {
@@ -611,6 +620,8 @@ describe('ConversationAiService', () => {
 
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /只引用 tombkeeper 自己的发言/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /只总结与该话题相关/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /不得在日报末尾统一汇总/u);
   });
 
   test('sanitizes unknown citations for non-numeric message IDs', async () => {
