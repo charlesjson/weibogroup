@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
-import type { Asset, Message } from '../types';
+import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
 
@@ -29,7 +29,8 @@ function onVideoCanPlay(key: string): void {
 
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
 const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
-const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv|mp3|aac|wav|m4a)$/i;
+const AUDIO_EXT = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)(?:[?#].*)?$/i;
+const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv)(?:[?#].*)?$/i;
 
 function isImageUrl(url: string): boolean {
   if (IMAGE_EXT.test(url)) return true;
@@ -43,21 +44,39 @@ function isImageUrl(url: string): boolean {
 }
 
 function fidFilename(asset: Asset): string {
+  if (asset.title === WEIBO_AUDIO_FID_MARKER) return asset.assetKey;
   return asset.title || props.message.content || asset.assetKey;
 }
 
 function fidIsVideo(asset: Asset): boolean {
   const name = fidFilename(asset);
-  if (VIDEO_EXT.test(name)) return true;
-  return false;
+  return VIDEO_EXT.test(name) || props.message.mediaType === WEIBO_MEDIA_TYPES.VIDEO;
+}
+
+function fidIsAudio(asset: Asset): boolean {
+  return AUDIO_EXT.test(fidFilename(asset))
+    || asset.assetType === 'audio'
+    || asset.title === WEIBO_AUDIO_FID_MARKER;
 }
 
 function fidIsFile(asset: Asset): boolean {
   const name = fidFilename(asset);
-  if (fidIsVideo(asset)) return false;
+  if (fidIsVideo(asset) || fidIsAudio(asset)) return false;
   if (FILE_EXT.test(name)) return true;
-  if ((props.message.mediaType === 5 || props.message.mediaType === 10) && !IMAGE_EXT.test(name)) return true;
+  if (props.message.mediaType === WEIBO_MEDIA_TYPES.FILE && !IMAGE_EXT.test(name)) return true;
   return false;
+}
+
+function fidIsUnknown(asset: Asset): boolean {
+  if (asset.assetType !== 'fid' || fidIsFile(asset) || fidIsVideo(asset) || fidIsAudio(asset)) return false;
+  const name = fidFilename(asset);
+  if (IMAGE_EXT.test(name)) return false;
+  const category = props.message.mediaType == null
+    ? undefined
+    : WEIBO_MEDIA_CATEGORIES[props.message.mediaType];
+  // A fid with no extension and no known image category is not safe to send to
+  // an <img>; leave it to the message-level unknown-type fallback instead.
+  return category == null || category === 'text';
 }
 
 function fileExt(filename: string): string {
@@ -78,6 +97,16 @@ function fidOpenUrl(asset: Asset): string {
     props.message.accountId,
     `https://upload.api.weibo.com/2/mss/msget?fid=${encodeURIComponent(asset.assetKey)}&source=209678993`,
   );
+}
+
+function assetOpenUrl(item: ProcessedItem): string {
+  if (item.asset.assetType === 'fid') return fidOpenUrl(item.asset);
+  return item.displayUrl;
+}
+
+function assetDownloadUrl(item: ProcessedItem): string {
+  if (item.asset.assetType === 'fid') return fidDownloadUrl(item.asset);
+  return item.displayUrl;
 }
 
 function friendlyUrl(url: string): string {
@@ -104,9 +133,10 @@ const processed = computed((): ProcessedItem[] => {
   const result: ProcessedItem[] = [];
 
   for (const asset of props.assets) {
-    if (!asset.url && asset.assetType !== 'fid') continue;
+    if (!asset.url && !['fid', 'card', 'location', 'red_envelope', 'forward'].includes(asset.assetType)) continue;
     if (asset.assetType === 'content_url') continue;
     if (asset.assetType === 'weibo_status' && !asset.title) continue;
+    if (fidIsUnknown(asset)) continue;
 
     let displayUrl = resolvedAssetUrl(asset, props.message);
     // fid images always use the direct msget endpoint (original file) rather
@@ -131,11 +161,15 @@ const processed = computed((): ProcessedItem[] => {
 });
 
 const fileItems = computed(() =>
-  processed.value.filter((i) => i.asset.assetType === 'fid' && fidIsFile(i.asset)),
+  processed.value.filter((i) => i.asset.assetType === 'file' || (i.asset.assetType === 'fid' && fidIsFile(i.asset))),
 );
 
 const videoItems = computed(() =>
-  processed.value.filter((i) => i.asset.assetType === 'fid' && fidIsVideo(i.asset)),
+  processed.value.filter((i) => i.asset.assetType === 'video' || (i.asset.assetType === 'fid' && fidIsVideo(i.asset))),
+);
+
+const audioItems = computed(() =>
+  processed.value.filter((i) => i.asset.assetType === 'audio' || (i.asset.assetType === 'fid' && fidIsAudio(i.asset))),
 );
 
 const urlItems = computed(() =>
@@ -157,6 +191,7 @@ const standaloneItems = computed(() => {
   const excludeKeys = new Set<string>([
     ...fileItems.value.map((i) => i.key),
     ...videoItems.value.map((i) => i.key),
+    ...audioItems.value.map((i) => i.key),
     ...(linkCard.value
       ? [
           linkCard.value.thumbnail.key,
@@ -167,6 +202,14 @@ const standaloneItems = computed(() => {
   ]);
   return processed.value.filter((i) => !excludeKeys.has(i.key));
 });
+
+const specialItems = computed(() =>
+  standaloneItems.value.filter((item) => ['card', 'location', 'red_envelope', 'forward'].includes(item.asset.assetType)),
+);
+
+const regularItems = computed(() =>
+  standaloneItems.value.filter((item) => !['card', 'location', 'red_envelope', 'forward'].includes(item.asset.assetType)),
+);
 
 // ---- video player ----
 const SEEK_SECONDS = 5;
@@ -213,7 +256,21 @@ function onVideoKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div v-if="videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
+  <div v-if="audioItems.length || videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
+    <!-- Audio / voice message -->
+    <div v-for="item in audioItems" :key="item.key" class="audio-player-wrap">
+      <audio class="audio-player" :src="item.displayUrl" controls preload="metadata">
+        {{ $t('viewer.audioUnsupported') }}
+      </audio>
+      <div class="media-meta">
+        <span>{{ item.asset.title === WEIBO_AUDIO_FID_MARKER ? $t('viewer.messageTypeAudio') : (item.asset.title || $t('viewer.messageTypeAudio')) }}</span>
+        <span class="media-actions">
+          <a :href="assetOpenUrl(item)" target="_blank" rel="noreferrer">{{ $t('viewer.openOriginal') }}</a>
+          <a :href="assetDownloadUrl(item)" :download="fidFilename(item.asset)" rel="noreferrer">{{ $t('viewer.downloadOriginal') }}</a>
+        </span>
+      </div>
+    </div>
+
     <!-- Video player -->
     <div v-for="item in videoItems" :key="item.key" class="video-player-wrap">
       <video
@@ -234,13 +291,13 @@ function onVideoKeydown(event: KeyboardEvent): void {
         <div class="video-actions">
           <a
             class="video-action"
-            :href="fidOpenUrl(item.asset)"
+            :href="assetOpenUrl(item)"
             target="_blank"
             rel="noreferrer"
           >{{ $t('viewer.openOriginal') }}</a>
           <a
             class="video-action"
-            :href="fidDownloadUrl(item.asset)"
+            :href="assetDownloadUrl(item)"
             :download="fidFilename(item.asset)"
             rel="noreferrer"
           >{{ $t('viewer.downloadOriginal') }}</a>
@@ -255,13 +312,34 @@ function onVideoKeydown(event: KeyboardEvent): void {
       v-for="item in fileItems"
       :key="item.key"
       class="asset file-card"
-      :href="fidDownloadUrl(item.asset)"
+      :href="assetDownloadUrl(item)"
       :download="fidFilename(item.asset)"
       rel="noreferrer"
     >
       <span class="file-ext">{{ fileExt(fidFilename(item.asset)) }}</span>
       <span class="file-name">{{ fidFilename(item.asset) }}</span>
     </a>
+
+    <div v-for="item in specialItems" :key="item.key" class="asset special-card">
+      <template v-if="item.asset.assetType === 'red_envelope'">
+        <span class="special-icon" aria-hidden="true">🧧</span>
+        <span>{{ item.asset.title || $t('viewer.messageTypeRedEnvelope') }}</span>
+      </template>
+      <template v-else-if="item.asset.assetType === 'location'">
+        <span class="special-icon" aria-hidden="true">📍</span>
+        <span>{{ item.asset.title || $t('viewer.messageTypeLocation') }}</span>
+      </template>
+      <template v-else>
+        <span class="special-icon" aria-hidden="true">▣</span>
+        <a
+          v-if="item.displayUrl"
+          :href="item.displayUrl"
+          target="_blank"
+          rel="noreferrer"
+        >{{ item.asset.title || $t(item.asset.assetType === 'forward' ? 'viewer.messageTypeForward' : 'viewer.messageTypeCard') }}</a>
+        <span v-else>{{ item.asset.title || $t(item.asset.assetType === 'forward' ? 'viewer.messageTypeForward' : 'viewer.messageTypeCard') }}</span>
+      </template>
+    </div>
 
     <a
       v-if="linkCard"
@@ -285,7 +363,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
       </div>
     </a>
 
-    <template v-for="item in standaloneItems" :key="item.key">
+    <template v-for="item in regularItems" :key="item.key">
       <span
         v-if="item.isImage"
         class="asset asset-image-wrap"
@@ -525,5 +603,64 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .video-hint-error {
   color: var(--color-danger);
+}
+
+.audio-player-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(400px, 100%);
+}
+
+.audio-player {
+  width: 100%;
+}
+
+.media-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding: 0 2px;
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.media-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.media-actions a {
+  color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.special-card {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(420px, 100%);
+  padding: 9px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+
+.special-card a {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.special-card a:hover {
+  text-decoration: underline;
+}
+
+.special-icon {
+  flex-shrink: 0;
+  font-size: 16px;
 }
 </style>

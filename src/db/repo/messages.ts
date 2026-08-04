@@ -35,6 +35,7 @@ import {
   queryMessages,
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
+import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
 
@@ -107,16 +108,16 @@ export interface LexicalMessageCandidate {
 }
 
 function isRecallPlaceholderMessage(message: Pick<StoredMessage, 'messageType' | 'subType' | 'recallStatus' | 'content'>): boolean {
-  return message.messageType === 344
-    && message.subType === 101
+  return message.messageType === WEIBO_MESSAGE_TYPES.RECALL
+    && message.subType === WEIBO_SUB_TYPES.RECALL_PLACEHOLDER
     && (message.recallStatus ?? 0) === 0
     && (message.content ?? '').includes('撤回了一条消息');
 }
 
 // True when the incoming (excluded) row is a Weibo recall placeholder.
 const incomingIsRecallPlaceholder: SQL = sql`
-  excluded.message_type = 344
-  AND excluded.sub_type = 101
+  excluded.message_type = ${WEIBO_MESSAGE_TYPES.RECALL}
+  AND excluded.sub_type = ${WEIBO_SUB_TYPES.RECALL_PLACEHOLDER}
   AND coalesce(excluded.recall_status, 0) = 0
   AND coalesce(excluded.content, '') LIKE ${RECALL_PLACEHOLDER_PATTERN}
 `;

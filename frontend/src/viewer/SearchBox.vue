@@ -3,6 +3,7 @@ import { ref, onMounted, onUnmounted } from 'vue';
 import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
+import { messageCategoryLabelKey } from '../utils/message-types';
 
 const props = defineProps<{
   accountId: string | null;
@@ -84,7 +85,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
           {{ result.senderName ?? result.senderUid ?? $t('common.unknownSender') }} · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
         </div>
         <div class="search-result-content">
-          {{ result.content ?? `[media_type=${result.mediaType ?? 'unknown'}]` }}
+          {{ result.content || $t(messageCategoryLabelKey(result)) }}
         </div>
       </button>
     </div>

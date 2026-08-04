@@ -13,6 +13,19 @@ function isAllowedAssetHost(assetUrl: URL): boolean {
     || assetUrl.hostname.endsWith('.weibo.com');
 }
 
+/**
+ * Older Weibo chat responses commonly serialize Sina CDN images with an
+ * `http://` URL even though the same resource is available over HTTPS. Keep
+ * the proxy fail-closed (we never make a clear-text upstream request), but
+ * normalize this known-host legacy form before validating/fetching it.
+ */
+function normalizeLegacyAssetProtocol(assetUrl: URL): URL {
+  if (assetUrl.protocol === 'http:' && isAllowedAssetHost(assetUrl)) {
+    assetUrl.protocol = 'https:';
+  }
+  return assetUrl;
+}
+
 const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const FETCH_TIMEOUT_MS = 15_000;
@@ -49,6 +62,7 @@ function parseAssetUrl(rawUrl: string): URL {
   } catch {
     throw new AssetProxyError('Asset URL is invalid', 400, 'INVALID_ASSET_URL');
   }
+  normalizeLegacyAssetProtocol(assetUrl);
   validateAssetUrl(assetUrl);
   return assetUrl;
 }
@@ -187,6 +201,7 @@ async function fetchUpstreamAsset(
       } catch {
         throw new AssetProxyError('Upstream redirect URL is invalid', 502, 'INVALID_ASSET_REDIRECT');
       }
+      normalizeLegacyAssetProtocol(redirectedUrl);
       validateAssetUrl(redirectedUrl);
       assetUrl = redirectedUrl;
     }

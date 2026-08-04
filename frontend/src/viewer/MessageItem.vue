@@ -5,6 +5,7 @@ import { buildMessageUrl } from '../composables/useUrlState';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import type { Message } from '../types';
+import { messageCategoryLabelKey } from '../utils/message-types';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{
@@ -77,7 +78,9 @@ const contentSegments = computed<ContentSegment[]>(() => {
             <template v-else>{{ seg.text }}</template>
           </template>
         </template>
-        <template v-else>{{ `[media_type=${message.mediaType ?? 'unknown'}]` }}</template>
+        <template v-else>
+          <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>
+        </template>
       </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
       <div v-if="showRecalled" class="message-status">{{ $t('viewer.recalled') }}</div>
@@ -174,6 +177,11 @@ const contentSegments = computed<ContentSegment[]>(() => {
 
 .message-content a:hover {
   color: var(--color-accent);
+}
+
+.message-type-fallback {
+  color: var(--color-muted);
+  font-style: italic;
 }
 
 .message-status {

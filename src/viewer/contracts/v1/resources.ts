@@ -3,6 +3,7 @@ import {
   nullableStringSchema as nullableString,
   openObjectSchema,
 } from '../common.js';
+import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../../../types.js';
 
 export const assetSchema = {
   type: 'object',
@@ -131,9 +132,18 @@ export const messageSchema = {
     senderAvatarUrl: nullableString,
     senderProfileUrl: nullableString,
     content: nullableString,
-    messageType: nullableInteger,
-    subType: nullableInteger,
-    mediaType: nullableInteger,
+    messageType: {
+      ...nullableInteger,
+      description: `Weibo envelope code. Known values: ${WEIBO_MESSAGE_TYPES.LEGACY_CHAT}=legacy text, ${WEIBO_MESSAGE_TYPES.CHAT}=chat, ${WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE}=system notice, ${WEIBO_MESSAGE_TYPES.RECALL}=recall; unknown codes are preserved.`,
+    },
+    subType: {
+      ...nullableInteger,
+      description: `Weibo subtype code. Known values: ${WEIBO_SUB_TYPES.SAFETY_NOTICE}=platform safety/fraud reminder (also used by recall placeholders); unknown codes are preserved.`,
+    },
+    mediaType: {
+      ...nullableInteger,
+      description: `Weibo media code. Known values: ${WEIBO_MEDIA_TYPES.TEXT}=text, ${WEIBO_MEDIA_TYPES.IMAGE}=image, ${WEIBO_MEDIA_TYPES.FILE}=file, ${WEIBO_MEDIA_TYPES.EMOTICON_CARD}=emoticon card, ${WEIBO_MEDIA_TYPES.VIDEO}=video, ${WEIBO_MEDIA_TYPES.LINK}=link, ${WEIBO_MEDIA_TYPES.RED_ENVELOPE}=red envelope, ${WEIBO_MEDIA_TYPES.WEIBO_STATUS}=Weibo status, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI}=animated emoji. Audio, location, card, and forward payloads are inferred from their fields; unknown codes are preserved.`,
+    },
     recallStatus: nullableInteger,
     isRecalled: { type: 'boolean' },
     isSystem: { type: 'boolean' },

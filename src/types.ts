@@ -44,6 +44,93 @@ export type RealtimeEvent = GroupUpdateEvent | HistoryJobUpdateEvent | AccountSt
 
 export const MAX_MESSAGE_CONTENT_LENGTH = 5000;
 
+/**
+ * Numeric message codes emitted by the Weibo web-im group-chat API.
+ *
+ * These are deliberately kept as constants instead of being used as a
+ * validation allow-list: Weibo occasionally adds client-specific codes and
+ * unknown values must still be persisted and rendered through the fallback
+ * path.
+ */
+export const WEIBO_MESSAGE_TYPES = {
+  /** Legacy text envelope still present in older fixtures/clients. */
+  LEGACY_CHAT: 1,
+  /** Normal group-chat message envelope. */
+  CHAT: 321,
+  /** Group lifecycle/notice message (join, leave, role changes, etc.). */
+  SYSTEM_NOTICE: 322,
+  /** Placeholder emitted after a message is recalled. */
+  RECALL: 344,
+} as const;
+
+/**
+ * Sub-type codes observed in otherwise ordinary chat envelopes.
+ *
+ * `sub_type=101` is the platform-generated safety/fraud reminder for a normal
+ * chat envelope. The same wire value is also attached to recall placeholders,
+ * so both contextual names are kept as aliases instead of scattering `101`.
+ */
+export const WEIBO_SUB_TYPES = {
+  SAFETY_NOTICE: 101,
+  RECALL_PLACEHOLDER: 101,
+} as const;
+
+/** Internal title marker used until the fid metadata queue returns a filename. */
+export const WEIBO_AUDIO_FID_MARKER = '__weibo_audio__';
+
+export type WeiboMessageTypeCode = (typeof WEIBO_MESSAGE_TYPES)[keyof typeof WEIBO_MESSAGE_TYPES];
+export type WeiboSubTypeCode = (typeof WEIBO_SUB_TYPES)[keyof typeof WEIBO_SUB_TYPES];
+
+/**
+ * Media codes currently observed in web-im history responses. A media code is
+ * a hint, not a guarantee: some older records only carry a fid or a nested
+ * URL, so the renderer also inspects attachment metadata and file extensions.
+ */
+export const WEIBO_MEDIA_TYPES = {
+  TEXT: 0,
+  IMAGE: 1,
+  FILE: 5,
+  EMOTICON_CARD: 9,
+  VIDEO: 10,
+  LINK: 11,
+  RED_ENVELOPE: 13,
+  WEIBO_STATUS: 14,
+  ANIMATED_EMOJI: 15,
+} as const;
+
+export type WeiboMediaTypeCode = (typeof WEIBO_MEDIA_TYPES)[keyof typeof WEIBO_MEDIA_TYPES];
+
+/** Stable semantic categories used by normalizers and viewer fallbacks. */
+export type WeiboMessageCategory =
+  | 'text'
+  | 'image'
+  | 'animated_emoji'
+  | 'audio'
+  | 'video'
+  | 'file'
+  | 'link'
+  | 'emoticon_card'
+  | 'weibo_status'
+  | 'red_envelope'
+  | 'location'
+  | 'card'
+  | 'forward'
+  | 'system_notice'
+  | 'unknown';
+
+/** Shared numeric-media lookup used by both the ingestion and viewer seams. */
+export const WEIBO_MEDIA_CATEGORIES: Record<number, WeiboMessageCategory> = {
+  [WEIBO_MEDIA_TYPES.TEXT]: 'text',
+  [WEIBO_MEDIA_TYPES.IMAGE]: 'image',
+  [WEIBO_MEDIA_TYPES.FILE]: 'file',
+  [WEIBO_MEDIA_TYPES.EMOTICON_CARD]: 'emoticon_card',
+  [WEIBO_MEDIA_TYPES.VIDEO]: 'video',
+  [WEIBO_MEDIA_TYPES.LINK]: 'link',
+  [WEIBO_MEDIA_TYPES.RED_ENVELOPE]: 'red_envelope',
+  [WEIBO_MEDIA_TYPES.WEIBO_STATUS]: 'weibo_status',
+  [WEIBO_MEDIA_TYPES.ANIMATED_EMOJI]: 'animated_emoji',
+};
+
 export interface ApiAsset {
   accountId: string;
   groupId: string;

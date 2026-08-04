@@ -1,0 +1,123 @@
+import {
+  WEIBO_MEDIA_CATEGORIES,
+  WEIBO_MESSAGE_TYPES,
+  WEIBO_SUB_TYPES,
+  type WeiboMessageCategory,
+} from '../types.js';
+import { asInt, asStr, isRecord } from '../utils/helpers.js';
+import type { WeiboMessage } from './api.js';
+
+export {
+  WEIBO_MEDIA_TYPES,
+  WEIBO_MEDIA_CATEGORIES,
+  WEIBO_MESSAGE_TYPES,
+  WEIBO_SUB_TYPES,
+  type WeiboMessageCategory,
+} from '../types.js';
+
+export interface WeiboMessageTypeInput {
+  messageType?: unknown;
+  subType?: unknown;
+  mediaType?: unknown;
+  content?: unknown;
+  rawJson?: unknown;
+}
+
+export interface WeiboMessageDescriptor {
+  messageType?: number;
+  subType?: number;
+  mediaType?: number;
+  category: WeiboMessageCategory;
+  isSystem: boolean;
+  knownMessageType: boolean;
+  knownSubType: boolean;
+  knownMediaType: boolean;
+}
+
+function rawRecord(input: WeiboMessageTypeInput): Record<string, unknown> {
+  if (isRecord(input.rawJson)) return input.rawJson;
+  // `WeiboMessage` itself is also a valid descriptor input. Keeping this
+  // fallback makes the helper useful at the ingestion boundary without
+  // requiring callers to wrap every raw payload in { rawJson }.
+  return isRecord(input) ? input : {};
+}
+
+function hasAnyField(value: unknown, keys: readonly string[]): boolean {
+  if (!isRecord(value)) return false;
+  return keys.some((key) => {
+    const candidate = value[key];
+    return candidate != null && candidate !== '';
+  });
+}
+
+function hasNestedField(value: unknown, keys: readonly string[], depth = 0): boolean {
+  if (depth > 4 || value == null) return false;
+  if (hasAnyField(value, keys)) return true;
+  if (Array.isArray(value)) return value.some((item) => hasNestedField(item, keys, depth + 1));
+  if (!isRecord(value)) return false;
+  return Object.values(value).some((item) => hasNestedField(item, keys, depth + 1));
+}
+
+/**
+ * Classify a raw web-im message without rejecting unknown numeric codes.
+ * Shape-based checks are intentionally after known codes: they let older
+ * records with missing/changed media_type values still render audio, cards,
+ * locations, and forwards when their payload contains recognizable fields.
+ */
+export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage): WeiboMessageDescriptor {
+  const raw = rawRecord(input);
+  const messageType = asInt(input.messageType ?? raw.type);
+  const subType = asInt(input.subType ?? raw.sub_type);
+  const mediaType = asInt(input.mediaType ?? raw.media_type);
+  const content = asStr(input.content ?? raw.content) ?? '';
+  const knownMessageType = messageType === WEIBO_MESSAGE_TYPES.LEGACY_CHAT
+    || messageType === WEIBO_MESSAGE_TYPES.CHAT
+    || messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
+    || messageType === WEIBO_MESSAGE_TYPES.RECALL;
+  const knownSubType = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE;
+  const mediaCategory = mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[mediaType];
+  const knownMediaType = mediaCategory !== undefined;
+  const base = { messageType, subType, mediaType, knownMessageType, knownSubType, knownMediaType };
+
+  if (messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
+    || messageType === WEIBO_MESSAGE_TYPES.RECALL
+    || subType === WEIBO_SUB_TYPES.SAFETY_NOTICE) {
+    return { ...base, category: 'system_notice', isSystem: true };
+  }
+
+  // Known media codes take precedence over incidental nested fields such as a
+  // sender profile's location. Shape-based inference is reserved for unknown
+  // media codes and the text envelope carrying a richer payload.
+  if (mediaCategory && mediaCategory !== 'text') {
+    return { ...base, category: mediaCategory, isSystem: false };
+  }
+
+  if (hasNestedField(raw, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl', 'audio', 'voice'])) {
+    return { ...base, category: 'audio', isSystem: false };
+  }
+  const hasCoordinates = hasNestedField(raw, ['latitude', 'longitude', 'lat', 'lng']);
+  const hasLocationEnvelope = raw.location != null || raw.location_info != null || raw.poi != null;
+  if (hasCoordinates || hasLocationEnvelope) {
+    return { ...base, category: 'location', isSystem: false };
+  }
+  if (hasNestedField(raw, ['forward', 'forward_info', 'retweeted_status', 'retweet'])) {
+    return { ...base, category: 'forward', isSystem: false };
+  }
+  if (hasNestedField(raw, ['card_info', 'cardInfo', 'page_info', 'pageInfo', 'template_card'])) {
+    return { ...base, category: 'card', isSystem: false };
+  }
+
+  if (mediaCategory === 'text') {
+    return { ...base, category: mediaCategory, isSystem: false };
+  }
+
+  // A plain text body is more useful than an unknown numeric placeholder.
+  if (content.trim()) {
+    return { ...base, category: 'text', isSystem: false };
+  }
+  return { ...base, category: 'unknown', isSystem: false };
+}
+
+export function describeRawWeiboMessage(raw: WeiboMessage): WeiboMessageDescriptor {
+  return describeWeiboMessage(raw);
+}

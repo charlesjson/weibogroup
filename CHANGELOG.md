@@ -6,6 +6,18 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **Expanded Weibo message-type handling.** Shared message/media enums now
+  cover the observed chat, lifecycle, recall, text, image, file, video,
+  link, red-envelope, Weibo-status, and animated-sticker codes. Voice,
+  location, card, forward, and unknown payloads are preserved through typed
+  attachment extraction with readable viewer fallbacks; audio/fid video
+  attachments now get dedicated players. The observed safety reminder
+  `sub_type=101` is also named in the shared subtype enum and API description.
+- **Legacy Weibo animated stickers render through the desktop viewer.** Media
+  proxy requests for trusted Sina/Weibo CDN URLs that older chat records store
+  as `http://` are upgraded to HTTPS before fetching, while untrusted cleartext
+  URLs remain rejected. GIF content types are preserved and covered by a
+  regression test.
 - **MCP chronological summaries now follow message pagination automatically.**
   The stdio adapter aggregates `searchMessages` pages for bounded `raw=0`
   chronological searches and returns explicit `pagination.complete`,

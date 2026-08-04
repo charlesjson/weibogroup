@@ -1,3 +1,55 @@
+# Feature: Weibo message-type enums and rich renderers
+
+**Date:** 2026-08-04 · **Branch:** `dev`
+
+## Goal
+
+集中定义微博群聊 `type/sub_type/media_type` 编码，完整保留未知编码，并为
+系统通知、图片、动画表情、文件、音频、视频、链接、红包、微博状态、位置、
+卡片和转发消息提供对应的归一化附件或可读降级展示。
+
+## Background
+
+- `src/types.ts:47` 是前后端共享 wire-format 边界，适合放置不会拒绝未知值的
+  数字枚举和语义类别。
+- `src/weibo/normalizer.ts:67` 已统一处理 `fids/pids/pic_infos/url_objects`，但
+  之前只为图片、文件和部分视频提供专用附件；`src/weibo/classifier.ts` 对
+  `type=322/344` 生命周期消息也没有集中编码。
+- `frontend/src/viewer/AssetRenderer.vue:1` 是现有媒体渲染入口，API 已返回
+  `messageType/subType/mediaType` 和 `message_assets`，无需新增数据库字段。
+
+## Implementation steps
+
+1. [x] 在共享类型模块定义已观测的消息/媒体枚举，并集中处理未知编码。
+2. [x] 扩展系统消息分类、附件提取和 fid 媒体识别，保留完整 `rawJson`。
+3. [x] 扩展 Viewer 的系统通知、音频/视频播放器和特殊消息卡片。
+4. [x] 补充枚举、归一化和附件提取回归测试。
+5. [x] 运行完整测试、类型检查和生产构建。
+
+## Guardrails
+
+- 枚举是已观测值的描述，不作为拒绝未知微博 payload 的白名单。
+- 不改变现有数据库字段；新消息类别通过现有 `rawJson` 和 `message_assets` 保存。
+- 未知或缺少媒体地址的消息显示可读占位，不伪造媒体内容。
+
+## Design decisions
+
+- 已观测的数字值集中在共享常量中，媒体类别再通过共享 lookup 映射，避免
+  前后端分别维护一套数字含义；未来未知值继续进入 shape-based/fallback 路径。
+- `type=322/344` 直接归为系统通知；已知 `sub_type=101` 在共享描述器中标记为安全提醒，
+  现有分类器仍结合微博系统发送者信息识别系统消息；语音、位置、卡片和转发优先依据 payload
+  字段推断，紧凑的顶层媒体 URL 也会被扫描。
+- 顶层或嵌套语音 fid 保留为 canonical `fid`，用共享内部 marker 临时识别为
+  音频，并继续进入原有 metadata 修复队列；直链语音才使用 typed audio asset。
+
+## Verification
+
+- `npm test`：759/759 通过。
+- `npm run typecheck`：通过。
+- `npm run build`：通过。
+
+---
+
 # Feature: configurable AI group-message summaries
 
 **Date:** 2026-08-02 · **Branch:** `dev`

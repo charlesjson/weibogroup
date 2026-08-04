@@ -1,4 +1,4 @@
-import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
+import { MAX_MESSAGE_CONTENT_LENGTH, WEIBO_MEDIA_TYPES, type Message } from '../types';
 const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
 const REPLY_SUFFIX = `」\n${REPLY_SEPARATOR}\n`;
 const REPLY_BODY_BUDGET = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
@@ -12,7 +12,7 @@ type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'>
   & Partial<Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid'>>;
 
 function isImagePlaceholder(message: ReplySourceMessage, content: string): boolean {
-  const hasImage = Number(message.mediaType) === 1
+  const hasImage = Number(message.mediaType) === WEIBO_MEDIA_TYPES.IMAGE
     || message.assets?.some((asset) => asset.assetType === 'image');
   return Boolean(hasImage && (!content || content === '分享图片'));
 }

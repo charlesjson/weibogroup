@@ -7,6 +7,17 @@
 import type { ApiMessage } from '@backend/types';
 
 export { MAX_MESSAGE_CONTENT_LENGTH } from '@backend/types';
+export {
+  WEIBO_MEDIA_TYPES,
+  WEIBO_MEDIA_CATEGORIES,
+  WEIBO_MESSAGE_TYPES,
+  WEIBO_SUB_TYPES,
+  WEIBO_AUDIO_FID_MARKER,
+  type WeiboMessageCategory,
+  type WeiboMediaTypeCode,
+  type WeiboMessageTypeCode,
+  type WeiboSubTypeCode,
+} from '@backend/types';
 
 export type {
   GroupUpdateEvent,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { formatTime } from '../utils/format';
 import type { Message } from '../types';
+import AssetRenderer from './AssetRenderer.vue';
 
 defineProps<{ message: Message; highlighted?: boolean }>();
 const emit = defineEmits<{
@@ -19,6 +20,7 @@ const emit = defineEmits<{
       <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
       <span class="message-time">{{ formatTime(message.messageTime) }}</span>
       <div class="system-content">{{ message.content ?? $t('viewer.systemFallback') }}</div>
+      <AssetRenderer :message="message" :assets="message.assets ?? []" />
     </div>
   </article>
 </template>

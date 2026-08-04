@@ -1,4 +1,5 @@
 import { isRecord, asString } from '../utils/helpers.js';
+import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../types.js';
 
 export type MessageKind = 'user_message' | 'system_notice';
 
@@ -10,6 +11,7 @@ export interface MessageClassification {
 export interface ClassifiableMessage {
   senderUid?: unknown;
   senderName?: unknown;
+  messageType?: unknown;
   subType?: unknown;
   content?: unknown;
   rawJson?: unknown;
@@ -46,11 +48,21 @@ export function classifyMessage(message: ClassifiableMessage): MessageClassifica
   const senderName = asString(message.senderName ?? fromUser?.screen_name ?? fromUser?.name);
   const subType = asNumber(message.subType ?? raw?.sub_type);
   const content = asString(message.content ?? raw?.content);
+  const messageType = asNumber(message.messageType ?? raw?.type);
   const template = asString(raw?.template);
   const profileUrl = asString(fromUser?.profile_url);
 
   const isFansGroupNoticeSender = senderUid === '5394206608' || senderName === '粉丝群' || profileUrl === 'fansgroups';
-  const isFraudSafetyNotice = subType === 101 || template.length > 0 || content.includes('谨防诈骗');
+  const isFraudSafetyNotice = subType === WEIBO_SUB_TYPES.SAFETY_NOTICE
+    || template.length > 0
+    || content.includes('谨防诈骗');
+
+  // These message envelopes are lifecycle notices regardless of the sender
+  // profile. In particular, type=322 carries join/leave/role-change templates
+  // and type=344 is the recall placeholder emitted by the chat API.
+  if (messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE || messageType === WEIBO_MESSAGE_TYPES.RECALL) {
+    return { isSystem: true, messageKind: 'system_notice' };
+  }
 
   if (isFansGroupNoticeSender && isFraudSafetyNotice) {
     return { isSystem: true, messageKind: 'system_notice' };
