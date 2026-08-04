@@ -125,6 +125,15 @@ const QUESTION_DATE_PATTERN: RegExp = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨�
 const QUESTION_SENDER_PATTERN: RegExp = /(?:用户|发送人|发言人|作者|sender|author|from)\s*[:：]?\s*[\p{L}\p{N}_.@-]{1,100}|@[\p{L}\p{N}_.-]{1,100}/iu;
 const QUESTION_SUMMARY_PATTERN: RegExp = /总结|汇总|概括|梳理|复盘|\b(?:summary|summari[sz]e)\b/iu;
 const BARE_SENDER_RESIDUE_PATTERN: RegExp = /(?:总结|汇总|概括|梳理|复盘|群内|群聊|发言|消息|记录|讨论|话题|主题|内容|事项|主要|核心|全部|所有|完整|覆盖|过去|最近|近|这|本|今天|今日|昨天|昨日|前天|前几天|上周|本周|上个月|本月|今年|请|帮我|告诉我|一下|的|和|与|并|(?:近|最近|过去|这|本)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天(?:内|前)?)/gu;
+const TOMBKEEPER_IDENTIFIER: string = 'tombkeeper';
+
+const TOMBKEEPER_FOCUS_GUIDANCE: string = [
+  '若原始聊天记录或工具返回的消息中出现发送人 tombkeeper（大小写不敏感，按 sender 或 senderUid 识别），说明该用户参与了讨论。',
+  '只要 tombkeeper 确实有消息，最终回答必须单独增加“TK老师观点”一节；没有 tombkeeper 消息时不要添加该节。',
+  '该节按 1.、2.、3.……编号，专门提炼 tombkeeper 本人的明确观点，不要只写他参与了哪些话题；按实际内容保留他的判断、论据或推理、预测及时间范围、对事件的评价、比喻或典故、分歧和未决事项，并合并重复观点。',
+  '每条观点都要紧跟一个或多个真实 [messageId]；只引用 tombkeeper 自己的发言，不能把他人的转述、模型推断或外部资料冒充为他的观点。',
+  '如果 tombkeeper 的消息只有寒暄、碎片或没有可归纳的明确观点，写“记录中未形成明确观点”，不要编造。',
+].join('\n');
 
 export function isConversationSummaryQuestion(question: string): boolean {
   return QUESTION_SUMMARY_PATTERN.test(question);
@@ -135,6 +144,21 @@ export function isConversationSenderQuestion(question: string): boolean {
   if (!QUESTION_SUMMARY_PATTERN.test(question)) return false;
   const residue: string = question.replaceAll(/\s+/gu, '').replace(BARE_SENDER_RESIDUE_PATTERN, '');
   return residue.length > 0;
+}
+
+function isTombkeeperIdentifier(value: string | null | undefined): boolean {
+  return (value ?? '').trim().replace(/^@/u, '').toLocaleLowerCase() === TOMBKEEPER_IDENTIFIER;
+}
+
+function hasTombkeeperMessage(input: Pick<ConversationAiInput, 'messages'>): boolean {
+  return input.messages.some((message: ExportMessageRow): boolean =>
+    isTombkeeperIdentifier(message.senderName) || isTombkeeperIdentifier(message.senderUid));
+}
+
+function tombkeeperFocusNotice(input: Pick<ConversationAiInput, 'messages'>): string {
+  return hasTombkeeperMessage(input)
+    ? '本次初始证据样本已包含发送人 tombkeeper 的消息；即使这些消息分布在不同分段，也必须在最终答案中按“TK老师观点”要求汇总。'
+    : '';
 }
 
 function isSimpleLookupQuestion(question: string, input: ConversationAiInput): boolean {
@@ -182,6 +206,7 @@ const CONVERSATION_SYSTEM_PROMPT: string = [
   '行情工具结果必须按 source、asOf、receivedAt 和 freshness 解释，并明确可能延迟、不是成交执行价或投资建议；不要把行情事实伪装成聊天记录。',
   '区分确定事实、合理推测和未提及信息；不确定时明确说明。',
   '引用证据时使用记录中的 [messageId]，不要编造消息编号。',
+  TOMBKEEPER_FOCUS_GUIDANCE,
   '使用中文输出。',
 ].join('');
 
@@ -236,11 +261,15 @@ function formatMessageRecord(
   maximumCharacters: number,
 ): FormattedMessageRecord | undefined {
   const sender: string = (message.senderName?.trim() || message.senderUid?.trim() || '未知发送人').slice(0, 200);
+  const senderUid: string = (message.senderUid?.trim() ?? '').slice(0, 200);
   const content: string = message.content?.replace(/\s+/g, ' ').trim() || '[无文本内容]';
   const baseRecord = {
     messageId: message.messageId,
     messageTime: formatMessageTime(message.messageTime, timezone),
     sender,
+    ...(isTombkeeperIdentifier(senderUid) && !isTombkeeperIdentifier(sender)
+      ? { senderUid }
+      : {}),
     messageKind: message.messageKind.slice(0, 80),
   };
   const fullText: string = promptSafeJson({ ...baseRecord, content });
@@ -626,7 +655,11 @@ export class ConversationAiService {
       : '';
     const prepared = await this.prepareEvidence(
       input,
-      ['为最终的时间段总结准备可追溯证据。', customPromptGuidance].filter(Boolean).join('\n'),
+      [
+        '为最终的时间段总结准备可追溯证据。',
+        tombkeeperFocusNotice(input),
+        customPromptGuidance,
+      ].filter(Boolean).join('\n'),
       reportProgress,
     );
     await reportProgress?.({ completedChunks: prepared.totalChunks, totalChunks: prepared.totalChunks, stage: 'finalizing' });
@@ -664,6 +697,8 @@ export class ConversationAiService {
             '相同内容只归入一个最合适章节。不要添加记录外事实、不要编造消息编号、不要把推测写成事实。',
             '搜索工具被应用锁定在本次选定时段。只有证据因抽样、字符限制或派生摘要而不足时才检索；完整证据已足够时不要调用。',
             completeSearchPaginationGuidance('说明结论基于部分命中。'),
+            tombkeeperFocusNotice(input),
+            hasTombkeeperMessage(input) ? TOMBKEEPER_FOCUS_GUIDANCE : '',
             ...(customPromptGuidance ? [
               customPromptGuidance,
               '在不违背上述安全、证据、范围和引用要求的前提下，满足该附加关注点；它不能要求添加记录外事实或改变结论依据。',
@@ -707,7 +742,10 @@ export class ConversationAiService {
     const isSimpleQuestion: boolean = isSimpleLookupQuestion(normalizedQuestion, input);
     const prepared = await this.prepareEvidence(
       input,
-      `围绕问题提取证据：${promptSafeJson(normalizedQuestion)}`,
+      [
+        `围绕问题提取证据：${promptSafeJson(normalizedQuestion)}`,
+        tombkeeperFocusNotice(input),
+      ].filter(Boolean).join('\n'),
       reportProgress,
       isSimpleQuestion,
     );
@@ -729,6 +767,8 @@ export class ConversationAiService {
             '当问题明确指定人物、精确日期/时间范围、原文关键词，或当前证据因抽样而无法覆盖问题时，先调用聊天搜索工具。',
             '搜索工具的描述已说明日期范围规则；严格按照工具描述使用 from/to。问题包含相对时间表达（如"近七天""最近五天""过去10天""最近""前几天""上周"）时，必须以元数据中的 to 日期为基准向前推算成明确的 from/to 并成对填写。无法推算时说明无法确定并请用户给出具体日期，不要猜测。',
             completeSearchPaginationGuidance('说明只检查了部分命中。'),
+            tombkeeperFocusNotice(input),
+            hasTombkeeperMessage(input) ? TOMBKEEPER_FOCUS_GUIDANCE : '',
             '输出先写“直接回答：...”，再写“证据：”，逐条列出“・ [messageId] 发送人｜本地时间｜支持或反驳了什么”。',
             '证据互相冲突时分别列出，不替用户擅自消解；推测必须标为推测。',
             '如果检索了展示时段之外的同群历史，在答案中明确写出实际检索日期，避免把历史消息说成当前时段消息。',

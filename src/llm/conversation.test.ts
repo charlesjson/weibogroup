@@ -514,6 +514,105 @@ describe('ConversationAiService', () => {
     assert.ok(completer.calls.length >= 3, 'summary questions should map chunks before finalizing');
   });
 
+  test('adds a dedicated TK teacher viewpoint section when tombkeeper participates', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2000,
+    });
+    const messages: ExportMessageRow[] = [
+      {
+        messageId: 'tk-1',
+        messageTime: 1_751_846_400,
+        senderUid: 'tombkeeper',
+        senderName: 'TK老师',
+        content: '半导体短则一两个月、长不会超过年底回暖。',
+        messageKind: 'user',
+      },
+    ];
+
+    await service.summarize(input(messages, 1));
+
+    const systemPrompt: string = completer.calls[0]?.[0]?.content ?? '';
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(systemPrompt, /tombkeeper/iu);
+    assert.match(systemPrompt, /TK老师观点/u);
+    assert.match(finalPrompt, /本次初始证据样本已包含发送人 tombkeeper/u);
+    assert.match(finalPrompt, /"senderUid":"tombkeeper"/u);
+    assert.match(finalPrompt, /TK老师观点/u);
+    assert.match(finalPrompt, /按 1\.、2\.、3\./u);
+    assert.match(finalPrompt, /只引用 tombkeeper 自己的发言/u);
+  });
+
+  test('carries the TK teacher focus through mapped chunks and not unrelated summaries', async () => {
+    const mappedCompleter: RecordingCompleter = new RecordingCompleter();
+    const mappedService: ConversationAiService = new ConversationAiService(mappedCompleter, {
+      model: 'summary-model',
+      maxInputCharacters: 1000,
+      maxChunkCharacters: 180,
+    });
+    const tombkeeperMessages: ExportMessageRow[] = [
+      {
+        messageId: 'tk-1',
+        messageTime: 1_751_846_400,
+        senderUid: 'tombkeeper',
+        senderName: 'tombkeeper',
+        content: '资金在不同池子之间流动，中美逻辑相同。',
+        messageKind: 'user',
+      },
+      {
+        messageId: 'other-1',
+        messageTime: 1_751_846_460,
+        senderUid: 'u2',
+        senderName: '其他人',
+        content: '我也在关注半导体。',
+        messageKind: 'user',
+      },
+    ];
+
+    await mappedService.summarize(input(tombkeeperMessages, tombkeeperMessages.length));
+
+    assert.ok(mappedCompleter.calls.length >= 3);
+    assert.ok(mappedCompleter.calls.slice(0, -1).every(
+      (call): boolean => /TK老师观点/u.test(call[1]?.content ?? ''),
+    ));
+    assert.match(mappedCompleter.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
+
+    const ordinaryCompleter: RecordingCompleter = new RecordingCompleter();
+    const ordinaryService: ConversationAiService = new ConversationAiService(ordinaryCompleter, {
+      model: 'summary-model',
+      maxInputCharacters: 2000,
+    });
+    await ordinaryService.summarize(input([{
+      messageId: 'ordinary-1',
+      messageTime: 1_751_846_400,
+      senderUid: 'u1',
+      senderName: '其他人',
+      content: '今天讨论发布计划。',
+      messageKind: 'user',
+    }], 1));
+    assert.doesNotMatch(ordinaryCompleter.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
+  });
+
+  test('adds the same TK teacher focus to ask prompts', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'question-model',
+      maxInputCharacters: 2000,
+    });
+    await service.ask(input([{
+      messageId: 'tk-ask-1',
+      messageTime: 1_751_846_400,
+      senderUid: 'tombkeeper',
+      senderName: 'tombkeeper',
+      content: '韩国事件更像是借典故安抚军心。',
+      messageKind: 'user',
+    }], 1), '总结昨天群内发言');
+
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /TK老师观点/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /只引用 tombkeeper 自己的发言/u);
+  });
+
   test('sanitizes unknown citations for non-numeric message IDs', async () => {
     const completer: SequenceCompleter = new SequenceCompleter([
       '直接回答：[m-1] [missing-1] [章节标题] [1, m-1]',
