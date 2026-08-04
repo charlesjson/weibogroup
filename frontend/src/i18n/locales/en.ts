@@ -197,7 +197,7 @@ export default {
       confirmDelete: 'Delete all collected messages for “{label}”?',
       tabs: {
         accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
-        keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs',
+        keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs', aiJobs: 'AI query logs',
         trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings', marketData: 'Market data',
       },
       ui: {
@@ -358,6 +358,14 @@ export default {
         selectAccountForStats: 'Select an account to view activity', user: 'User', postCount: 'Messages', lastPost: 'Last message',
         profileAria: '{name} profile', posts: 'Posts', birthday: 'Birthday', registeredAt: 'Registered', weiboLevel: 'Weibo level', memberLevel: 'Membership', noMembership: 'None', memberLevelValue: 'Member Lv.{level}', credit: 'Sunshine credit', homepage: 'Profile', education: 'Education', work: 'Work', individualVerification: 'Individual verification', organizationVerification: 'Organization verification', governmentVerification: 'Government organization',
         jobsLoadFailed: 'Failed to load jobs', jobsEmpty: 'No job records', type: 'Type', status: 'Status', createdTime: 'Created', duration: 'Duration', jobConfig: 'Configuration', fetchedSaved: 'Fetched / saved', error: 'Error', actions: 'Actions',
+        aiJobs: {
+          kicker: 'AI run history', title: 'AI query logs', description: 'Review this user’s AI summaries and questions, chunk progress, model responses, and errors.',
+          kind: 'Type', allKinds: 'All types', kindAsk: 'Question', kindSummary: 'Summary', allStatuses: 'All statuses',
+          statusQueued: 'Queued', statusRunning: 'Running', statusSucceeded: 'Succeeded', statusFailed: 'Failed', waiting: 'Waiting to start',
+          createdTime: 'Created', status: 'Status', question: 'Question', range: 'Date range', progress: 'Chunk progress', model: 'Model', result: 'Result',
+          dailySummary: 'Scheduled/daily summary', details: 'Details', collapse: 'Collapse', jobId: 'Job ID', accountGroup: 'Account / group', messages: 'Messages', finishedTime: 'Finished', answer: 'Answer',
+          empty: 'No AI query records', loadFailed: 'Failed to load AI query logs',
+        },
         batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop', pauseJob: 'Pause', resumeJob: 'Resume', retryJob: 'Retry', jobActionFailed: 'Job action failed',
         jobAll: 'All', jobQueued: 'Queued', jobRunning: 'Running', jobPaused: 'Paused', jobPausedManual: 'Paused', jobPausedOffline: 'Paused (collector offline)', jobSucceeded: 'Succeeded', jobFailed: 'Failed', jobCanceled: 'Canceled', jobCanceling: 'Stopping', jobManual: 'Manual', jobBackfill: 'Backfill', jobInitialBackfill: 'Initial backfill', jobProfileSync: 'Profile sync', jobCatchup: 'Catch-up', jobRealtime: 'Realtime', retryCount: ' · {count} retries',
         startBackfill: 'Backfill history', startBackfillAction: 'Start backfill', chooseAccount: 'Choose account…', chooseGroup: 'Choose group…', batchSize: 'Batch size', intervalSeconds: 'Interval (seconds)', durationMinutes: 'Duration (minutes, 0 for unlimited)', starting: 'Starting…', backfillStarted: 'History backfill started', startFailed: 'Failed to start',

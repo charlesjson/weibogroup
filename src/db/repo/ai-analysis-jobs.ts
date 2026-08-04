@@ -218,6 +218,34 @@ export class AiAnalysisJobsRepo {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
+  async listForOwner(ownerUserId: string, options: {
+    kind?: AiAnalysisKind;
+    status?: AiAnalysisJobStatus;
+    limit?: number;
+    offset?: number;
+  } = {}): Promise<{ jobs: AiAnalysisJob[]; total: number }> {
+    const limit: number = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
+    const offset: number = Math.max(0, Math.floor(options.offset ?? 0));
+    const conditions: SQL<unknown>[] = [eq(aiAnalysisJobs.ownerUserId, ownerUserId)];
+    if (options.kind) conditions.push(eq(aiAnalysisJobs.kind, options.kind));
+    if (options.status) conditions.push(eq(aiAnalysisJobs.status, options.status));
+    const where = and(...conditions);
+    const [countRows, rows] = await Promise.all([
+      this.db.select({ count: sql<number>`count(*)::int` })
+        .from(aiAnalysisJobs)
+        .where(where),
+      this.db.select().from(aiAnalysisJobs)
+        .where(where)
+        .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
+        .limit(limit)
+        .offset(offset),
+    ]);
+    return {
+      jobs: rows.map(fromRow),
+      total: Number(countRows[0]?.count ?? 0),
+    };
+  }
+
   async claim(id: string): Promise<AiAnalysisJob | undefined> {
     const now: number = nowSeconds();
     const rows = await this.db.update(aiAnalysisJobs)

@@ -9,6 +9,7 @@ import StatsChart from './StatsChart.vue';
 import ExportPanel from './ExportPanel.vue';
 import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
+import AiJobsLog from './AiJobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import TelegramConfig from './TelegramConfig.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
@@ -35,7 +36,7 @@ const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'trash' | 'telegram' | 'apiTokens' | 'llmSettings' | 'marketData';
+type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiJobs' | 'trash' | 'telegram' | 'apiTokens' | 'llmSettings' | 'marketData';
 const DEFAULT_TAB: TabId = 'accounts';
 const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts',
@@ -48,6 +49,7 @@ const TAB_PATHS: Record<TabId, string> = {
   wordcloud: '/admin/wordcloud',
   export: '/admin/export',
   jobs: '/admin/jobs',
+  aiJobs: '/admin/ai-jobs',
   trash: '/admin/trash',
   telegram: '/admin/telegram',
   apiTokens: '/admin/api-tokens',
@@ -68,6 +70,7 @@ const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
   { id: 'wordcloud', label: t('admin.tabs.wordcloud') },
   { id: 'export', label: t('admin.tabs.export') },
   { id: 'jobs', label: t('admin.tabs.jobs') },
+  { id: 'aiJobs', label: t('admin.tabs.aiJobs') },
   { id: 'trash', label: t('admin.tabs.trash') },
   { id: 'telegram', label: t('admin.tabs.telegram') },
   { id: 'apiTokens', label: t('admin.tabs.apiTokens') },
@@ -192,7 +195,7 @@ async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
   } catch (error) {
-    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security' || activeTab.value === 'llmSettings' || activeTab.value === 'marketData') return;
+    if (activeTab.value === 'apiTokens' || activeTab.value === 'applicationUsers' || activeTab.value === 'security' || activeTab.value === 'llmSettings' || activeTab.value === 'marketData' || activeTab.value === 'aiJobs') return;
     errorMsg.value = localizedError(error);
   }
 }
@@ -311,7 +314,7 @@ onMounted(async () => {
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
-  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security' && mountedTab !== 'llmSettings' && mountedTab !== 'marketData') {
+  if (mountedTab !== 'apiTokens' && mountedTab !== 'applicationUsers' && mountedTab !== 'security' && mountedTab !== 'llmSettings' && mountedTab !== 'marketData' && mountedTab !== 'aiJobs') {
     await loadAdminDataForActiveTab();
   }
 });
@@ -320,7 +323,7 @@ onUnmounted(() => {
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
-  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security' || tab === 'llmSettings' || tab === 'marketData') {
+  if (tab === 'apiTokens' || tab === 'applicationUsers' || tab === 'security' || tab === 'llmSettings' || tab === 'marketData' || tab === 'aiJobs') {
     errorMsg.value = '';
     return;
   }
@@ -542,6 +545,10 @@ watch(activeTab, (tab) => {
 
         <div v-else-if="activeTab === 'jobs'" class="users-panel">
           <JobsLog :accounts="activeAccounts" />
+        </div>
+
+        <div v-else-if="activeTab === 'aiJobs'" class="users-panel">
+          <AiJobsLog />
         </div>
 
         <div v-else-if="activeTab === 'trash'" class="users-panel">

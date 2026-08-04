@@ -17,6 +17,7 @@ import {
   getAdminTimeSeriesContract,
   getAdminUserStatsContract,
   getAdminWordCloudContract,
+  listAdminAiAnalysisJobsContract,
   listAdminHistoryJobsContract,
   listTrashMessagesContract,
   purgeTrashMessagesContract,
@@ -24,6 +25,7 @@ import {
   restoreTrashMessagesContract,
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
+  type AdminAiAnalysisJobsQuery,
   type AdminHistoryJobsQuery,
   type AdminKeywordStatsQuery,
   type AdminStatsScopeQuery,
@@ -35,6 +37,7 @@ import {
   type DeleteMessagesQuery,
   type TimeSeriesPeriod,
 } from '../contracts/admin.js';
+import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 
 function parseTrashTarget(body: AdminTrashMutationBody):
   | { ok: true; target: MessageTrashTarget }
@@ -56,6 +59,32 @@ function parseTrashTarget(body: AdminTrashMutationBody):
 
 function timeSeriesPeriod(value: unknown): TimeSeriesPeriod {
   return TIME_SERIES_PERIODS.find((period: TimeSeriesPeriod) => period === value) ?? 'daily';
+}
+
+function publicAdminAiAnalysisJob(job: AiAnalysisJob): Record<string, unknown> {
+  return {
+    id: job.id,
+    accountId: job.accountId,
+    groupId: job.groupId,
+    fromDate: job.fromDate,
+    toDate: job.toDate,
+    kind: job.kind,
+    status: job.status,
+    question: job.question,
+    messageCount: job.messageCount,
+    sampledMessageCount: job.sampledMessageCount,
+    processedChunks: job.processedChunks,
+    totalChunks: job.totalChunks,
+    usedMessageCount: job.usedMessageCount,
+    truncated: job.truncated,
+    model: job.model,
+    content: job.content,
+    errorCode: job.errorCode,
+    error: job.error,
+    createdAt: job.createdAt,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+  };
 }
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
@@ -151,6 +180,14 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
           : job.status;
         return { ...job, workerOnline, runtimeStatus };
       }),
+    };
+  });
+
+  registerContractRoute<{ Querystring: AdminAiAnalysisJobsQuery }>(app, listAdminAiAnalysisJobsContract, {}, async (request) => {
+    const result = await context.db.aiAnalysisJobs.listForOwner(requirePrincipal(request).userId, request.query);
+    return {
+      total: result.total,
+      jobs: result.jobs.map(publicAdminAiAnalysisJob),
     };
   });
 

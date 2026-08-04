@@ -20,6 +20,53 @@ function input(question: string): CreateAiAnalysisJobInput {
 }
 
 describe('AiAnalysisJobsRepo admission', () => {
+  test('lists owner-scoped AI jobs with kind/status filters and pagination', async () => {
+    const db = await createTestDatabase({ poolMax: 4 });
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+
+      const completed = await db.aiAnalysisJobs.createOrReuse(input('completed question'), 8);
+      if (!('job' in completed)) throw new Error('completed job was unexpectedly limited');
+      await db.aiAnalysisJobs.claim(completed.job.id);
+      await db.aiAnalysisJobs.succeed(completed.job.id, {
+        content: 'completed answer', model: 'test-model', messageCount: 10,
+        sampledMessageCount: 10, usedMessageCount: 10, truncated: false, totalChunks: 2,
+      });
+
+      const queued = await db.aiAnalysisJobs.createOrReuse(input('queued question'), 8);
+      if (!('job' in queued)) throw new Error('queued job was unexpectedly limited');
+
+      const all = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID, { limit: 10, offset: 0 });
+      assert.equal(all.total, 2);
+      assert.deepEqual(new Set(all.jobs.map((job) => job.question)), new Set(['queued question', 'completed question']));
+      const completedRow = all.jobs.find((job) => job.question === 'completed question');
+      assert.equal(completedRow?.content, 'completed answer');
+      assert.equal(completedRow?.totalChunks, 2);
+
+      const filtered = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID, {
+        kind: 'ask', status: 'succeeded', limit: 1, offset: 0,
+      });
+      assert.equal(filtered.total, 1);
+      assert.equal(filtered.jobs[0]?.id, completed.job.id);
+
+      const page = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID, { limit: 1, offset: 1 });
+      assert.equal(page.total, 2);
+      assert.equal(page.jobs.length, 1);
+      assert.equal(page.jobs[0]?.id, all.jobs[1]?.id);
+
+      const other = await db.aiAnalysisJobs.listForOwner('other-owner', { limit: 10, offset: 0 });
+      assert.equal(other.total, 0);
+      assert.equal(other.jobs.length, 0);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('deduplicates identical active requests and enforces the owner queue budget', async () => {
     const db = await createTestDatabase({ poolMax: 4 });
     try {

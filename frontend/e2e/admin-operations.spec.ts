@@ -16,6 +16,14 @@ test('starts a backfill and cancels a running history job', async ({ page }) => 
   await expect.poll(() => api.requestsFor('POST', '/api/admin/history/jobs/21/cancel').length).toBe(1);
 });
 
+test('opens AI query logs and expands a completed answer', async ({ page }) => {
+  await openAdminTab(page, 'AI问答日志');
+  await expect(page.getByRole('heading', { name: 'AI 提问日志' })).toBeVisible();
+  await expect(page.getByText('总结昨天群内发言')).toBeVisible();
+  await page.getByRole('button', { name: '详情' }).click();
+  await expect(page.locator('pre').filter({ hasText: '核心讨论话题' })).toBeVisible();
+});
+
 test('disables and deletes a notification rule', async ({ page }) => {
   const api = await openAdminTab(page, '通知系统');
   await page.getByRole('tab', { name: '监控规则' }).click();

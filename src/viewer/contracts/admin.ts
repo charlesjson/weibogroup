@@ -1,6 +1,7 @@
 import type { MessageResourceKey } from '../../db/repo/messages.js';
 import type { SupportedLocale } from '../../i18n/locale.js';
 import type { ExportFormat } from '../services/export.js';
+import { aiAnalysisJobResponseSchema, type AiAnalysisJobKind, type AiAnalysisJobResponse, type AiAnalysisJobStatus } from './ai.js';
 import { apiErrorSchema, defineRouteContract, PG_INTEGER_MAX } from './common.js';
 import { messageResourceKeySchema, messageSchema } from './v1/resources.js';
 
@@ -17,6 +18,21 @@ export interface AdminExportQuery {
   accountId: string; groupId: string; from?: string; to?: string; format?: ExportFormat; limit?: number; locale?: SupportedLocale;
 }
 export interface AdminHistoryJobsQuery { accountId?: string; status?: string; limit?: number; offset?: number }
+export interface AdminAiAnalysisJobsQuery {
+  kind?: AiAnalysisJobKind;
+  status?: AiAnalysisJobStatus;
+  limit?: number;
+  offset?: number;
+}
+export interface AdminAiAnalysisJobResponse extends AiAnalysisJobResponse {
+  accountId: string;
+  groupId: string;
+  fromDate: string;
+  toDate: string;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
 export interface AdminTrashQuery { accountId?: string; groupId?: string; limit?: number; offset?: number }
 export interface AdminTrashMutationBody {
   accountId?: string; groupId?: string; keys?: MessageResourceKey[];
@@ -130,6 +146,49 @@ export const listAdminHistoryJobsContract = defineRouteContract({
   },
 });
 
+const adminAiAnalysisJobResponseSchema: Record<string, unknown> = {
+  ...aiAnalysisJobResponseSchema,
+  required: [
+    ...((aiAnalysisJobResponseSchema.required ?? []) as string[]),
+    'accountId', 'groupId', 'fromDate', 'toDate', 'createdAt', 'startedAt', 'finishedAt',
+  ],
+  properties: {
+    ...((aiAnalysisJobResponseSchema.properties ?? {}) as Record<string, unknown>),
+    accountId: accountIdSchema,
+    groupId: groupIdSchema,
+    fromDate: daySchema,
+    toDate: daySchema,
+    createdAt: { type: 'integer' },
+    startedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+    finishedAt: { anyOf: [{ type: 'integer' }, { type: 'null' }] },
+  },
+};
+
+export const listAdminAiAnalysisJobsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/ai-jobs',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        kind: { type: 'string', enum: ['summary', 'ask'] },
+        status: { type: 'string', enum: ['queued', 'running', 'succeeded', 'failed'] },
+        limit: { type: 'integer', minimum: 1, maximum: 200, default: 50 },
+        offset: { type: 'integer', minimum: 0, maximum: PG_INTEGER_MAX, default: 0 },
+      },
+    },
+    response: {
+      200: {
+        type: 'object', additionalProperties: false, required: ['jobs', 'total'],
+        properties: {
+          jobs: { type: 'array', items: adminAiAnalysisJobResponseSchema },
+          total: { type: 'integer' },
+        },
+      },
+    },
+  },
+});
+
 export const listTrashMessagesContract = defineRouteContract({
   method: 'GET', path: '/api/admin/messages/trash',
   schema: {
@@ -212,6 +271,7 @@ export const adminContracts = [
   getAdminWordCloudContract,
   exportMessagesContract,
   listAdminHistoryJobsContract,
+  listAdminAiAnalysisJobsContract,
   listTrashMessagesContract,
   restoreTrashMessagesContract,
   purgeTrashMessagesContract,

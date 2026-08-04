@@ -44,6 +44,16 @@ export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'm
   error: string | null;
 }
 
+export interface AiAnalysisJobLogRow extends AiAnalysisJob {
+  accountId: string;
+  groupId: string;
+  fromDate: string;
+  toDate: string;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
 export interface AiSummarySchedule {
   id: string;
   accountId: string;
@@ -150,6 +160,18 @@ export async function askAboutMessages(
 
 export async function getAiAnalysisJob(id: string): Promise<AiAnalysisJob> {
   return fetchJson<AiAnalysisJob>(`/api/ui/ai/jobs/${encodeURIComponent(id)}`);
+}
+
+export async function listAdminAiAnalysisJobs(opts: {
+  kind?: AiAnalysisJobKind;
+  status?: AiAnalysisJobStatus;
+  limit: number;
+  offset: number;
+}): Promise<{ jobs: AiAnalysisJobLogRow[]; total: number }> {
+  const params = new URLSearchParams({ limit: String(opts.limit), offset: String(opts.offset) });
+  if (opts.kind) params.set('kind', opts.kind);
+  if (opts.status) params.set('status', opts.status);
+  return fetchJson<{ jobs: AiAnalysisJobLogRow[]; total: number }>(`/api/admin/ai-jobs?${params.toString()}`);
 }
 
 export async function createAiSummarySchedule(input: CreateAiSummaryScheduleInput): Promise<AiSummarySchedule> {

@@ -13,6 +13,7 @@ import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../
 import type { ViewerContext } from '../context.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAiRoutes } from './ai.js';
+import { registerAdminRoutes } from './admin.js';
 import { loadMarketDataConfig } from '../../market-data/config.js';
 import type { MarketQuoteProvider } from '../../market-data/service.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
@@ -269,6 +270,7 @@ describe('AI conversation routes', () => {
     } as unknown as ViewerContext;
     registerUserSessionAuthHook(app, db);
     registerAiRoutes(app, context);
+    registerAdminRoutes(app, context);
     await app.ready();
   });
 
@@ -419,6 +421,22 @@ describe('AI conversation routes', () => {
     assert.equal(providerRequestCount, 7);
     const emptyRangeToolMessages = providerRequests[6]?.messages as Array<{ role: string; content: string }>;
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
+
+    const aiLogs: LightMyRequestResponse = await app.inject({
+      method: 'GET',
+      url: '/api/admin/ai-jobs?kind=ask&status=succeeded&limit=50&offset=0',
+      headers: { cookie },
+    });
+    assert.equal(aiLogs.statusCode, 200, aiLogs.body);
+    assert.ok(aiLogs.json().total >= 3);
+    assert.ok(aiLogs.json().jobs.some((job: Record<string, unknown>) => (
+      job.kind === 'ask'
+      && job.question === '谁讨论了发布计划？'
+      && job.accountId === 'ai-account'
+      && job.groupId === 'ai-group'
+      && job.fromDate === '2026-07-01'
+      && typeof job.content === 'string'
+    )));
   });
 
   test('renders a broad summary question as a report-style digest', async () => {

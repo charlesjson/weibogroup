@@ -140,7 +140,7 @@ const aiContextResponseSchema: Record<string, unknown> = {
   },
 };
 
-const aiAnalysisJobResponseSchema: Record<string, unknown> = {
+export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
   required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'errorCode', 'error'],

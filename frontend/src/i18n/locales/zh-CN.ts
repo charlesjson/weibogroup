@@ -197,7 +197,7 @@ export default {
       confirmDelete: '确认删除「{label}」的已抓取消息？',
       tabs: {
         accounts: '账号管理', applicationUsers: '注册用户', security: '账户安全', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
-        keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志',
+        keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志', aiJobs: 'AI问答日志',
         trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token', llmSettings: '大模型配置', marketData: '市场数据',
       },
       ui: {
@@ -340,6 +340,14 @@ export default {
         usersLoadFailed: '加载用户数据失败', userStatsLoadFailed: '加载发言统计失败', searchUsers: '搜索昵称 / UID / 地区…', resultCount: '{filtered} / {total} 条', nickname: '昵称', gender: '性别', location: '地区', following: '关注', followersLabel: '粉丝', level: '等级', verified: '认证', collectedAt: '抓取时间', male: '男', female: '女', unknown: '未知', verifiedBadge: '已认证', selectAccountForStats: '请选择账号查看发言统计', user: '用户', postCount: '发言数', lastPost: '最后发言',
         profileAria: '{name} 资料', posts: '微博', birthday: '生日', registeredAt: '注册时间', weiboLevel: '微博等级', memberLevel: '会员等级', noMembership: '无', memberLevelValue: '会员 Lv.{level}', credit: '阳光信用', homepage: '主页', education: '教育经历', work: '工作经历', individualVerification: '个人认证', organizationVerification: '机构认证', governmentVerification: '政府机构',
         jobsLoadFailed: '加载任务记录失败', jobsEmpty: '暂无任务记录', type: '类型', status: '状态', createdTime: '创建时间', duration: '耗时', jobConfig: '任务配置', fetchedSaved: '抓取 / 保存', error: '报错', actions: '操作', batchConfig: '{count} 条 / {seconds} 秒 / {duration}', minutes: '{count} 分钟', noLimit: '不限时', stopping: '停止中…', stop: '停止', pauseJob: '暂停', resumeJob: '继续', retryJob: '重试', jobActionFailed: '任务操作失败', jobAll: '全部', jobQueued: '排队中', jobRunning: '运行中', jobPaused: '已暂停', jobPausedManual: '已暂停', jobPausedOffline: '已暂停（采集器离线）', jobSucceeded: '已完成', jobFailed: '失败', jobCanceled: '已停止', jobCanceling: '停止中', jobManual: '手动', jobBackfill: '历史回溯', jobInitialBackfill: '首次回填', jobProfileSync: '资料同步', jobCatchup: '补抓', jobRealtime: '实时', retryCount: ' · 重试 {count} 次', startBackfill: '抓取历史', startBackfillAction: '开始抓取历史', chooseAccount: '选择账号…', chooseGroup: '选择群组…', batchSize: '每批条数', intervalSeconds: '间隔（秒）', durationMinutes: '持续（分钟，0 不限）', starting: '启动中…', backfillStarted: '已开始抓取历史', startFailed: '启动失败',
+        aiJobs: {
+          kicker: 'AI 运行记录', title: 'AI 提问日志', description: '查看当前用户的 AI 总结和提问任务、分段进度、模型回答与错误。',
+          kind: '类型', allKinds: '全部类型', kindAsk: '提问', kindSummary: '总结', allStatuses: '全部状态',
+          statusQueued: '排队中', statusRunning: '运行中', statusSucceeded: '已完成', statusFailed: '失败', waiting: '等待开始',
+          createdTime: '创建时间', status: '状态', question: '问题', range: '时间范围', progress: '分段进度', model: '模型', result: '结果',
+          dailySummary: '定时/日报总结', details: '详情', collapse: '收起', jobId: '任务 ID', accountGroup: '账号 / 群组', messages: '消息量', finishedTime: '完成时间', answer: '回答',
+          empty: '暂无 AI 提问记录', loadFailed: '加载 AI 提问日志失败',
+        },
         telegram: {
           enabled: '启用',
           disabled: '停用',
