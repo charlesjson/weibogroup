@@ -1,7 +1,8 @@
 /**
- * Shared outbound HTTP adapter for integrations that must bound both request
- * lifetime and response memory. Callers receive the response metadata and a
- * decoded body only after the complete body has passed the byte limit.
+ * Shared outbound HTTP adapter for integrations that need bounded response
+ * memory and may optionally bound request lifetime. Callers receive response
+ * metadata and a decoded body only after the complete body has passed the byte
+ * limit.
  */
 export type BoundedFetchFailureKind =
   | 'timeout'
@@ -22,7 +23,8 @@ export class BoundedFetchError extends Error {
 }
 
 export interface BoundedFetchOptions {
-  timeoutMs: number;
+  /** Omit or disable to wait without a wall-clock deadline. */
+  timeoutMs?: number;
   maxResponseBytes: number;
   fetch?: typeof fetch;
   shouldReadBody?: (response: Response) => boolean;
@@ -42,7 +44,7 @@ function parseContentLength(value: string | null): number | undefined {
 async function readBoundedResponse(
   response: Response,
   maxBytes: number,
-  timeoutPromise: Promise<never>,
+  timeoutPromise?: Promise<never>,
 ): Promise<string> {
   const declaredLength = parseContentLength(response.headers.get('content-length'));
   if (declaredLength !== undefined && declaredLength > maxBytes) {
@@ -61,7 +63,10 @@ async function readBoundedResponse(
   let total = 0;
   try {
     while (true) {
-      const { done, value } = await Promise.race([reader.read(), timeoutPromise]);
+      const readResult = timeoutPromise
+        ? await Promise.race([reader.read(), timeoutPromise])
+        : await reader.read();
+      const { done, value } = readResult;
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -89,26 +94,39 @@ export async function boundedFetch(
   init: RequestInit,
   options: BoundedFetchOptions,
 ): Promise<BoundedFetchResult> {
-  const controller = new AbortController();
+  // An omitted, non-finite or non-positive timeout deliberately means that
+  // the caller wants to keep waiting. This is used by the interactive LLM
+  // analysis path, where a slow provider response is preferable to a local
+  // timeout followed by a duplicate completion request.
+  const hasTimeout: boolean = options.timeoutMs !== undefined
+    && Number.isFinite(options.timeoutMs)
+    && options.timeoutMs > 0;
+  const controller: AbortController | undefined = hasTimeout ? new AbortController() : undefined;
   let timedOut = false;
   let rejectTimeout: ((reason?: unknown) => void) | undefined;
-  const timeoutPromise: Promise<never> = new Promise<never>((_resolve, reject) => {
-    rejectTimeout = reject;
-  });
-  const timeout = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-    rejectTimeout?.(new Error('bounded fetch timed out'));
-  }, options.timeoutMs);
+  const timeoutPromise: Promise<never> | undefined = hasTimeout
+    ? new Promise<never>((_resolve, reject) => {
+      rejectTimeout = reject;
+    })
+    : undefined;
+  const timeout: ReturnType<typeof setTimeout> | undefined = hasTimeout
+    ? setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+      rejectTimeout?.(new Error('bounded fetch timed out'));
+    }, options.timeoutMs as number)
+    : undefined;
 
   let response: Response;
   try {
     const responsePromise: Promise<Response> = Promise.resolve().then(
-      () => (options.fetch ?? fetch)(input, { ...init, signal: controller.signal }),
+      () => (options.fetch ?? fetch)(input, controller ? { ...init, signal: controller.signal } : init),
     );
-    response = await Promise.race([responsePromise, timeoutPromise]);
+    response = timeoutPromise
+      ? await Promise.race([responsePromise, timeoutPromise])
+      : await responsePromise;
   } catch {
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
     if (timedOut) {
       throw new BoundedFetchError('timeout', `request timed out after ${options.timeoutMs} ms`);
     }
@@ -117,7 +135,7 @@ export async function boundedFetch(
 
   if (options.shouldReadBody && !options.shouldReadBody(response)) {
     void response.body?.cancel().catch(() => undefined);
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
     return { response, responseText: '' };
   }
 
@@ -127,10 +145,10 @@ export async function boundedFetch(
       options.maxResponseBytes,
       timeoutPromise,
     );
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
     return { response, responseText };
   } catch (error) {
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
     if (timedOut) {
       throw new BoundedFetchError(
         'timeout',

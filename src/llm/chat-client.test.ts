@@ -292,6 +292,86 @@ describe('OpenAiChatClient', () => {
     );
   });
 
+  test('keeps waiting and retries non-HTTP failures until a provider response arrives', async () => {
+    let requestCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      requestTimeoutMs: null,
+      waitForProviderResponse: true,
+      retryDelayMs: 0,
+      fetch: async (): Promise<Response> => {
+        requestCount += 1;
+        if (requestCount === 1) throw new Error('socket reset');
+        await new Promise<void>((resolve) => setTimeout(resolve, 30));
+        return new Response(JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: '慢但成功的回答' } }],
+        }), { status: 200 });
+      },
+    });
+
+    const result: string = await client.complete([{ role: 'user', content: '总结' }]);
+
+    assert.equal(result, '慢但成功的回答');
+    assert.equal(requestCount, 2);
+  });
+
+  test('stops open-ended waiting only for an explicit provider HTTP error', async () => {
+    let requestCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      requestTimeoutMs: null,
+      waitForProviderResponse: true,
+      retryDelayMs: 0,
+      fetch: async (): Promise<Response> => {
+        requestCount += 1;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller): void {
+            controller.enqueue(new TextEncoder().encode('provider rejected the request'));
+          },
+        });
+        return new Response(body, { status: 503 });
+      },
+    });
+
+    await assert.rejects(
+      () => client.complete([{ role: 'user', content: '总结' }]),
+      (error: unknown) => error instanceof LlmProviderError
+        && error.statusCode === 503,
+    );
+    assert.equal(requestCount, 1);
+  });
+
+  test('does not retry deterministic protocol or response-size failures', async () => {
+    let requestCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 400,
+      maxResponseBytes: 10,
+      requestTimeoutMs: null,
+      waitForProviderResponse: true,
+      retryDelayMs: 0,
+      fetch: async (): Promise<Response> => {
+        requestCount += 1;
+        return new Response('0123456789abc', {
+          status: 200,
+          headers: { 'content-length': '13' },
+        });
+      },
+    });
+
+    await assert.rejects(
+      () => client.complete([{ role: 'user', content: '总结' }]),
+      (error: unknown) => error instanceof LlmProviderError
+        && error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE',
+    );
+    assert.equal(requestCount, 1);
+  });
+
   test('maps chat timeouts and oversized responses to stable provider errors', async () => {
     const hangingClient: OpenAiChatClient = new OpenAiChatClient({
       baseUrl: 'https://llm.example/v1',

@@ -138,7 +138,12 @@ function createConversationAiService(
     apiKey: llmConfig.apiKey,
     model: llmConfig.model,
     maxOutputTokens: reasoning ? Math.max(llmConfig.maxOutputTokens, 6000) : llmConfig.maxOutputTokens,
-    requestTimeoutMs: llmConfig.requestTimeoutMs,
+    // Interactive analysis must not turn a slow but healthy provider response
+    // into a duplicate request. The per-response wait is open-ended; the
+    // existing tool-loop duration remains an independent resource guard.
+    requestTimeoutMs: null,
+    waitForProviderResponse: true,
+    retryDelayMs: 1000,
     maxResponseBytes: llmConfig.maxResponseBytes,
     maxToolLoopDurationMs: llmConfig.requestTimeoutMs,
   });

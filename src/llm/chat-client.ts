@@ -60,9 +60,13 @@ export interface OpenAiChatClientOptions {
   /** End-to-end wall-clock guardrail for tool loops; when set without count limits, time is the terminal condition. */
   maxToolLoopDurationMs?: number;
   /** Maximum time spent waiting for headers or reading the response body. */
-  requestTimeoutMs?: number;
+  requestTimeoutMs?: number | null;
   /** Maximum response body size accepted from the provider. */
   maxResponseBytes?: number;
+  /** Keep waiting/retrying chat completions until the provider returns an explicit HTTP error. */
+  waitForProviderResponse?: boolean;
+  /** Delay between open-ended provider retries. */
+  retryDelayMs?: number;
   fetch?: typeof fetch;
 }
 
@@ -136,14 +140,14 @@ function boundedFetchFailure(error: unknown, operation: string): LlmProviderErro
     if (error.kind === 'timeout') {
       return new LlmProviderError(
         `LLM ${operation} timed out`,
-        504,
+        error.status,
         'LLM_PROVIDER_TIMEOUT',
       );
     }
     if (error.kind === 'response_too_large') {
       return new LlmProviderError(
         `LLM ${operation} response exceeded ${error.limit ?? 'the configured'} byte limit`,
-        502,
+        error.status,
         'LLM_PROVIDER_RESPONSE_TOO_LARGE',
       );
     }
@@ -162,6 +166,25 @@ function boundedFetchFailure(error: unknown, operation: string): LlmProviderErro
   }
   const message: string = error instanceof Error ? error.message : String(error);
   return new LlmProviderError(`LLM ${operation} request failed: ${message}`);
+}
+
+function hasExplicitHttpError(error: unknown): boolean {
+  return error instanceof LlmProviderError
+    && typeof error.statusCode === 'number'
+    && error.statusCode >= 400;
+}
+
+function canRetryWithoutHttpError(error: unknown): boolean {
+  if (hasExplicitHttpError(error)) return false;
+  if (!(error instanceof LlmProviderError)) return true;
+  return error.code === 'LLM_PROVIDER_TIMEOUT'
+    || error.code === 'LLM_PROVIDER_REQUEST_FAILED'
+    || error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+}
+
+function retryDelay(delayMs: number): Promise<void> {
+  if (delayMs <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => setTimeout(resolve, delayMs));
 }
 
 function parseToolCall(value: unknown, index: number): LlmToolCall {
@@ -331,14 +354,21 @@ export class OpenAiChatClient {
     tools: readonly LlmToolDefinition[] = [],
     maxOutputTokens: number = this.options.maxOutputTokens,
   ): Promise<LlmCompletionResponse> {
-    const maxAttempts: number = 3;
+    const keepWaiting: boolean = this.options.waitForProviderResponse === true;
+    const maxAttempts: number = keepWaiting ? Number.POSITIVE_INFINITY : 3;
+    const delayMs: number = Math.max(0, Math.floor(this.options.retryDelayMs ?? 1000));
     let tokenBudget: number = maxOutputTokens;
     for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
-      const response: LlmCompletionResponse = await this.requestOnce(messages, tools, tokenBudget);
-      if (response.content !== '' || response.toolCalls.length > 0) return response;
-      if (attempt === maxAttempts) {
-        throw new LlmProviderError('LLM provider returned an empty chat message');
+      try {
+        const response: LlmCompletionResponse = await this.requestOnce(messages, tools, tokenBudget);
+        if (response.content !== '' || response.toolCalls.length > 0) return response;
+        if (attempt === maxAttempts) {
+          throw new LlmProviderError('LLM provider returned an empty chat message');
+        }
+      } catch (error: unknown) {
+        if (!keepWaiting || !canRetryWithoutHttpError(error) || attempt === maxAttempts) throw error;
       }
+      await retryDelay(delayMs);
       // Reasoning models can spend the whole budget on reasoning_content and
       // then return empty content with no tool calls; give them more room.
       tokenBudget = Math.min(32_768, Math.ceil(tokenBudget * 2));
@@ -374,8 +404,15 @@ export class OpenAiChatClient {
           body: JSON.stringify(requestBody),
         },
         {
-          timeoutMs: this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+          timeoutMs: this.options.waitForProviderResponse === true
+            ? this.options.requestTimeoutMs ?? undefined
+            : this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
           maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
+          // In open-ended mode an HTTP error status is already a terminal
+          // provider decision; do not wait forever for a verbose error body.
+          shouldReadBody: this.options.waitForProviderResponse === true
+            ? (providerResponse: Response): boolean => providerResponse.ok
+            : undefined,
           fetch: this.fetchFn,
         },
       ));

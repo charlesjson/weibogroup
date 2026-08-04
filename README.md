@@ -258,7 +258,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Maximum in-flight AI analysis requests per viewer process. |
-| `llm.requestTimeoutMs` | `60000` | Deadline for provider headers and streamed response reads. |
+| `llm.requestTimeoutMs` | `60000` | Deadline for provider model-list/connection checks. Interactive AI analysis keeps waiting for a response and retries failures without an explicit provider HTTP error. |
 | `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one OpenAI-compatible provider response. |
 | `llm.maxQueuedJobsPerUser` | `8` | Maximum queued or running analysis jobs retained for one signed-in user; identical active requests are reused. |
 | `marketData.enabled` | `false` | Enables the read-only `market_quote` tool and `/api/v1/market/quote`; the admin setting is persisted in Postgres. `MARKET_DATA_ENABLED` overrides it. |
