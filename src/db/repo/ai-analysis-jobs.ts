@@ -258,12 +258,14 @@ export class AiAnalysisJobsRepo {
   }
 
   async succeed(id: string, output: {
-    content: string; model: string; usedMessageCount: number; truncated: boolean; totalChunks: number;
+    content: string; model: string; messageCount: number; sampledMessageCount: number;
+    usedMessageCount: number; truncated: boolean; totalChunks: number;
   }): Promise<void> {
     const now: number = nowSeconds();
     await this.db.update(aiAnalysisJobs).set({
       status: 'succeeded', content: output.content, model: output.model,
       errorCode: null, error: null,
+      messageCount: output.messageCount, sampledMessageCount: output.sampledMessageCount,
       usedMessageCount: output.usedMessageCount, truncated: output.truncated ? 1 : 0,
       processedChunks: output.totalChunks, totalChunks: output.totalChunks,
       finishedAt: now, updatedAt: now,

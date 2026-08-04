@@ -4,6 +4,7 @@ import {
 } from '../../config.js';
 import {
   ConversationAiService,
+  isConversationSummaryQuestion,
   type ConversationAiTool,
   type ConversationAiInput,
   type ConversationAiResult,
@@ -26,6 +27,7 @@ import {
 } from '../services/ai-analysis-submission.js';
 import { AiSummaryScheduleScheduler } from '../services/ai-summary-scheduler.js';
 import {
+  HISTORICAL_SUMMARY_MESSAGE_LIMIT,
   loadAiConversation,
   type AiConversationError as ConversationError,
   type LoadedAiConversation as LoadedConversation,
@@ -100,7 +102,7 @@ async function resolveLlmConfig(context: ViewerContext): Promise<ResolvedLlmConf
 }
 
 const REASONING_MODEL_PATTERN: RegExp = /deepseek-v4(?:[-_.]|$)|deepseek-reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|reasoner|thinking|claude-3.*thinking|qwq/iu;
-const MAX_CHAT_SEARCH_CALLS: number = 7;
+const SEARCH_RESULT_BUDGET_PARTITIONS: number = 7;
 
 function isReasoningModel(model: string): boolean {
   return REASONING_MODEL_PATTERN.test(model);
@@ -111,7 +113,7 @@ function toolOutputCharacterBudget(llmConfig: ResolvedLlmConfig): number {
 }
 
 function searchResultCharacterBudget(llmConfig: ResolvedLlmConfig): number {
-  return Math.max(5000, Math.floor(toolOutputCharacterBudget(llmConfig) / MAX_CHAT_SEARCH_CALLS) - 100);
+  return Math.max(5000, Math.floor(toolOutputCharacterBudget(llmConfig) / SEARCH_RESULT_BUDGET_PARTITIONS) - 100);
 }
 
 function createConversationAiService(
@@ -126,14 +128,13 @@ function createConversationAiService(
     maxOutputTokens: reasoning ? Math.max(llmConfig.maxOutputTokens, 6000) : llmConfig.maxOutputTokens,
     requestTimeoutMs: llmConfig.requestTimeoutMs,
     maxResponseBytes: llmConfig.maxResponseBytes,
-    maxToolRounds: 8,
-    maxToolCallsTotal: 10,
+    maxToolLoopDurationMs: llmConfig.requestTimeoutMs,
   });
   return new ConversationAiService(client, {
     model: llmConfig.model,
     maxInputCharacters: llmConfig.maxInputCharacters,
     maxToolOutputCharacters: toolOutputCharacterBudget(llmConfig),
-    maxToolCalls: 8,
+    maxToolCalls: null,
     maxMapOutputTokens: reasoning ? 4000 : 2000,
     tools,
   });
@@ -168,16 +169,23 @@ async function executeConversationAnalysis(
     };
   }
   try {
+    const questionRange = kind === 'ask'
+      ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, timeZone)
+      : undefined;
+    const effectiveRequestBody: AiConversationBody = questionRange?.kind === 'approved'
+      ? { ...requestBody, from: questionRange.range.from, to: questionRange.range.to }
+      : requestBody;
+    const loadsExpandedHistory: boolean = kind === 'ask'
+      && questionRange?.kind === 'approved'
+      && isConversationSummaryQuestion(requestBody.question ?? '');
     const loaded: LoadedConversation | { error: ConversationError } = await loadAiConversation(
-      requestBody,
+      effectiveRequestBody,
       context,
       ownerUserId,
       timeZone,
+      loadsExpandedHistory ? { messageLimit: HISTORICAL_SUMMARY_MESSAGE_LIMIT } : {},
     );
     if ('error' in loaded) return { ok: false, error: loaded.error };
-    const questionRange = kind === 'ask'
-      ? resolveQuestionHistoryRange(requestBody.question, requestBody.to, loaded.searchScope.timezone)
-      : undefined;
     if (loaded.input.totalMessageCount === 0 && kind === 'summary') {
       return { ok: false, error: { statusCode: 400, body: createApiError('NO_MESSAGES', 'The selected time range contains no messages') } };
     }
@@ -377,6 +385,8 @@ class ConversationAnalysisJobRunner {
     await this.context.db.aiAnalysisJobs.succeed(job.id, {
       content: outcome.response.content,
       model: outcome.response.model,
+      messageCount: outcome.response.messageCount,
+      sampledMessageCount: outcome.response.sampledMessageCount,
       usedMessageCount: outcome.response.usedMessageCount,
       truncated: outcome.response.truncated,
       totalChunks: current?.totalChunks ?? 1,

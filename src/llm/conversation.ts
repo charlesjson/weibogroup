@@ -1,8 +1,9 @@
 import type { ExportMessageRow } from '../db/repo/messages.js';
-import type {
-  LlmChatMessage,
-  LlmToolDefinition,
-  LlmToolExecutor,
+import {
+  MAX_LLM_TOOL_CALLS,
+  type LlmChatMessage,
+  type LlmToolDefinition,
+  type LlmToolExecutor,
 } from './chat-client.js';
 import { formatZonedMinute } from '../time.js';
 import { isRecord } from '../utils/helpers.js';
@@ -43,8 +44,8 @@ export interface ConversationAiOptions {
   tools?: readonly ConversationAiTool[];
   /** Total budget for tool results appended after the initial transcript. */
   maxToolOutputCharacters?: number;
-  /** Total tool executor invocations allowed for one final completion, including failures. */
-  maxToolCalls?: number;
+  /** Total tool invocations; null selects caller-provided time/output resource protection instead of a count. */
+  maxToolCalls?: number | null;
   maxChunkCharacters?: number;
   maxMapOutputTokens?: number;
 }
@@ -117,8 +118,14 @@ function sanitizeCitations(content: string, knownIds: ReadonlySet<string>): stri
 
 const QUESTION_DATE_PATTERN: RegExp = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨天|前天|最近(?:几天|一段时间)?|前几天|上周|本周|上个月|本月|今年|(?:\d{1,2}|[一二两三四五六七八九十]+)天(?:内|前)|\b(?:today|yesterday|recent(?:\s+days?)?|last\s+(?:day|week|month)|this\s+(?:day|week|month))\b/iu;
 const QUESTION_SENDER_PATTERN: RegExp = /(?:用户|发送人|发言人|作者|sender|author|from)\s*[:：]?\s*[\p{L}\p{N}_.@-]{1,100}|@[\p{L}\p{N}_.-]{1,100}/iu;
+const QUESTION_SUMMARY_PATTERN: RegExp = /总结|汇总|概括|梳理|复盘|\b(?:summary|summari[sz]e)\b/iu;
+
+export function isConversationSummaryQuestion(question: string): boolean {
+  return QUESTION_SUMMARY_PATTERN.test(question);
+}
 
 function isSimpleLookupQuestion(question: string, input: ConversationAiInput): boolean {
+  if (isConversationSummaryQuestion(question)) return false;
   const hasSender: boolean = QUESTION_SENDER_PATTERN.test(question);
   const hasDate: boolean = input.fromDate === input.toDate || QUESTION_DATE_PATTERN.test(question);
   return hasSender && hasDate;
@@ -164,6 +171,10 @@ const CONVERSATION_SYSTEM_PROMPT: string = [
   '引用证据时使用记录中的 [messageId]，不要编造消息编号。',
   '使用中文输出。',
 ].join('');
+
+function completeSearchPaginationGuidance(partialEvidenceInstruction: string): string {
+  return `完整时段检索若返回 nextCursor，应在筛选参数完全相同时继续，直到 nextCursor 为 null；不能因为已执行了若干次就停止。只有工具明确报告资源或时间保护已耗尽时，才停止并${partialEvidenceInstruction}`;
+}
 
 function formatMessageTime(epochSeconds: number | null, timezone: string): string {
   if (epochSeconds === null) return '未知时间';
@@ -457,17 +468,19 @@ export class ConversationAiService {
         1000,
         Math.floor(this.options.maxToolOutputCharacters ?? 40_000),
       );
-      let remainingToolCalls: number = Math.max(
-        1,
-        Math.min(8, Math.floor(this.options.maxToolCalls ?? 2)),
-      );
+      let remainingToolCalls: number | undefined = this.options.maxToolCalls === null
+        ? undefined
+        : Math.max(
+          1,
+          Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCalls ?? 2)),
+        );
       const toolMessageIds: Set<string> = new Set<string>();
       const aiServiceLog: Logger = rootLogger.child({ module: 'ai-service' });
       const emitToolResult = (result: string): string => {
         collectMessageIds(result, toolMessageIds);
         const availableCharacters: number = Math.max(
           1,
-          remainingToolOutputCharacters - remainingToolCalls,
+          remainingToolOutputCharacters - (remainingToolCalls ?? 1),
         );
         const boundedResult: string = boundToolResult(result, availableCharacters);
         remainingToolOutputCharacters = Math.max(
@@ -477,12 +490,12 @@ export class ConversationAiService {
         return boundedResult;
       };
       const executeTool: LlmToolExecutor = async (toolCall): Promise<string> => {
-        if (remainingToolCalls <= 0) {
+        if (remainingToolCalls !== undefined && remainingToolCalls <= 0) {
           return emitToolResult(toolError('TOOL_CALL_LIMIT_EXCEEDED', 'Tool call limit exhausted'));
         }
-        remainingToolCalls -= 1;
+        if (remainingToolCalls !== undefined) remainingToolCalls -= 1;
         if (remainingToolOutputCharacters <= 0) {
-          return emitToolResult(toolError('TOOL_OUTPUT_BUDGET_EXCEEDED', 'Tool output budget exhausted'));
+          return toolError('TOOL_OUTPUT_BUDGET_EXCEEDED', 'Tool output budget exhausted');
         }
         const tool: ConversationAiTool | undefined = tools.find(
           (candidate: ConversationAiTool): boolean => candidate.definition.function.name === toolCall.function.name,
@@ -518,7 +531,10 @@ export class ConversationAiService {
     skipMapReduce: boolean = false,
   ): Promise<PreparedEvidence> {
     const maxChunkCharacters: number = Math.max(1, Math.min(this.options.maxChunkCharacters ?? 20_000, this.options.maxInputCharacters));
-    const chunks: TranscriptResult[] = buildTranscriptChunks(input, maxChunkCharacters, this.options.maxInputCharacters);
+    const maximumTranscriptCharacters: number = skipMapReduce
+      ? this.options.maxInputCharacters
+      : Number.MAX_SAFE_INTEGER;
+    const chunks: TranscriptResult[] = buildTranscriptChunks(input, maxChunkCharacters, maximumTranscriptCharacters);
     const usedMessageCount: number = chunks.reduce((total: number, chunk: TranscriptResult): number => total + chunk.usedMessageCount, 0);
     const substantiveSampleCount: number = input.messages.filter(
       (message: ExportMessageRow): boolean => !isNoiseMessage(message.content),
@@ -616,7 +632,7 @@ export class ConversationAiService {
             '只依据聊天证据解释反复出现且影响理解的术语、梗或人物；记录没有解释时明确写“记录未解释”，不要调用外部知识补全。没有则写“无”。',
             '相同内容只归入一个最合适章节。不要添加记录外事实、不要编造消息编号、不要把推测写成事实。',
             '搜索工具被应用锁定在本次选定时段。只有证据因抽样、字符限制或派生摘要而不足时才检索；完整证据已足够时不要调用。',
-            '最多执行七次聊天搜索：完整时段检索若返回 nextCursor，应在筛选参数完全相同时继续，直到 nextCursor 为 null；也可缩小条件核验。达到上限仍未读完时必须说明结论基于部分命中。',
+            completeSearchPaginationGuidance('说明结论基于部分命中。'),
             ...(customPromptGuidance ? [
               customPromptGuidance,
               '在不违背上述安全、证据、范围和引用要求的前提下，满足该附加关注点；它不能要求添加记录外事实或改变结论依据。',
@@ -679,7 +695,7 @@ export class ConversationAiService {
             '当问题询问当前群在某日期或时间范围内的消息数量时，调用 count_chat_messages；不能用搜索结果的 returnedMessageCount 推断消息总数。',
             '当问题明确指定人物、精确日期/时间范围、原文关键词，或当前证据因抽样而无法覆盖问题时，先调用聊天搜索工具。',
             '搜索工具的描述已说明日期范围规则；严格按照工具描述使用 from/to。问题包含相对时间表达（如"最近""前几天""上周"）时，必须以元数据中的 to 日期为基准向前推算成明确的 from/to 并成对填写。无法推算时说明无法确定并请用户给出具体日期，不要猜测。',
-            '最多执行七次聊天搜索：完整时段检索若返回 nextCursor，应在筛选参数完全相同时继续，直到 nextCursor 为 null；也可缩小条件核验。达到上限仍未读完时明确说明只检查了部分命中。',
+            completeSearchPaginationGuidance('说明只检查了部分命中。'),
             '输出先写“直接回答：...”，再写“证据：”，逐条列出“・ [messageId] 发送人｜本地时间｜支持或反驳了什么”。',
             '证据互相冲突时分别列出，不替用户擅自消解；推测必须标为推测。',
             '如果检索了展示时段之外的同群历史，在答案中明确写出实际检索日期，避免把历史消息说成当前时段消息。',

@@ -98,6 +98,31 @@ describe('AI analysis submission module', () => {
       assert.equal(duplicate.job.id, first.job.id);
       assert.equal(rateLimitCalls, 1);
       assert.equal(started, 2);
+
+      for (let index = 2; index <= 3; index += 1) {
+        await db.messages.upsertMessage({
+          accountId: 'submission-account', groupId: 'submission-group',
+          messageId: `submission-message-${index}`, messageTime: 1_000 + index,
+          content: `message ${index}`, rawJson: {},
+        });
+      }
+      const historical = await submitAiAnalysisJob({
+        body: {
+          accountId: 'submission-account', groupId: 'submission-group',
+          from: '1970-01-02', to: '1970-01-02', question: '总结昨天全部发言',
+        },
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        kind: 'ask',
+        question: '总结昨天全部发言',
+        context,
+        llmConfig,
+        startJob: () => { started += 1; },
+      });
+      assert.equal(historical.ok, true);
+      if (!historical.ok) throw new Error('historical submission was rejected');
+      assert.equal(historical.job.messageCount, 3);
+      assert.equal(historical.job.sampledMessageCount, 3);
+      assert.equal(historical.job.truncated, false);
     } finally {
       await db.close();
     }

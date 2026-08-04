@@ -9,6 +9,8 @@ import { createApiError } from '../contracts/common.js';
 import { parseDayRange } from './common.js';
 import type { ConversationSearchScope } from './ai-search-tool.js';
 
+export const HISTORICAL_SUMMARY_MESSAGE_LIMIT: number = 100_000;
+
 export interface AiConversationError {
   statusCode: number;
   body: { code: string; error: string };
@@ -35,6 +37,10 @@ export interface LoadedAiConversation {
   sampledMessageCount: number;
   truncated: boolean;
   searchScope: ConversationSearchScope;
+}
+
+export interface LoadAiConversationOptions {
+  messageLimit?: number;
 }
 
 /** Validate the owner-scoped range and perform only the cheap message count. */
@@ -74,6 +80,7 @@ export async function loadAiConversation(
   context: ViewerContext,
   ownerUserId: string,
   timeZone: string = context.config.timezone,
+  options: LoadAiConversationOptions = {},
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
   const inspection = await inspectAiConversation(requestBody, context, ownerUserId, timeZone);
   if ('error' in inspection) return inspection;
@@ -81,7 +88,7 @@ export async function loadAiConversation(
     context.db.groups.getOpenGapCounts(requestBody.accountId, ownerUserId),
     context.db.messages.sampleMessagesAcrossRange({
       ...inspection.query,
-      limit: context.config.llm.maxMessages,
+      limit: Math.max(context.config.llm.maxMessages, options.messageLimit ?? 0),
       order: 'asc',
     }, inspection.totalMessageCount),
   ]);

@@ -198,7 +198,55 @@ describe('OpenAiChatClient', () => {
       async (): Promise<string> => '{}',
     );
 
-    assert.match(result, /工具调用已达到上限/u);
+    assert.match(result, /安全保护/u);
+  });
+
+  test('uses elapsed time instead of a fixed call count when configured for open-ended tool paging', async () => {
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages', description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    let executionCount: number = 0;
+    let safetyPrompt: string = '';
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
+      maxToolLoopDurationMs: 1,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        const body = JSON.parse(String(init?.body)) as { tools?: unknown[] };
+        if (!body.tools) {
+          safetyPrompt = String((body as { messages?: Array<{ content?: string }> }).messages?.at(-1)?.content ?? '');
+          return new Response(JSON.stringify({
+            choices: [{ message: { role: 'assistant', content: '时间保护后的回答' } }],
+          }), { status: 200 });
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 5));
+        return new Response(JSON.stringify({
+          choices: [{ message: {
+            role: 'assistant', content: '未经安全披露的部分草稿',
+            tool_calls: [{
+              id: 'call-after-deadline', type: 'function',
+              function: { name: 'search_chat_messages', arguments: '{}' },
+            }],
+          } }],
+        }), { status: 200 });
+      },
+    });
+
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: '继续检索直到完成' }],
+      [tool],
+      async (): Promise<string> => {
+        executionCount += 1;
+        return '{}';
+      },
+    );
+
+    assert.equal(result, '时间保护后的回答');
+    assert.equal(executionCount, 0);
+    assert.match(safetyPrompt, /时间安全保护|资源或时间安全保护/u);
   });
 
   test('retries with a larger budget when the provider returns empty content without tool calls', async () => {

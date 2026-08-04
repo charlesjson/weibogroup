@@ -45,7 +45,8 @@ export interface LlmCompletionResponse {
   toolCalls: LlmToolCall[];
 }
 
-const PARTIAL_EVIDENCE_NOTICE: string = '工具调用已达到上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
+export const MAX_LLM_TOOL_CALLS: number = 64;
+const PARTIAL_EVIDENCE_NOTICE: string = '工具调用已达到安全保护上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
 
 export interface OpenAiChatClientOptions {
   baseUrl: string;
@@ -56,6 +57,8 @@ export interface OpenAiChatClientOptions {
   maxToolRounds?: number;
   /** Guardrail across all rounds, including calls returned together in one provider response. */
   maxToolCallsTotal?: number;
+  /** End-to-end wall-clock guardrail for tool loops; when set without count limits, time is the terminal condition. */
+  maxToolLoopDurationMs?: number;
   /** Maximum time spent waiting for headers or reading the response body. */
   requestTimeoutMs?: number;
   /** Maximum response body size accepted from the provider. */
@@ -251,19 +254,32 @@ export class OpenAiChatClient {
   ): Promise<string> {
     if (tools.length === 0) return this.complete(messages, maxOutputTokens);
     let conversation: LlmCompletionMessage[] = [...messages];
-    const maxToolRounds: number = this.options.maxToolRounds ?? 4;
-    const maxToolCallsTotal: number = Math.max(
-      1,
-      Math.min(64, Math.floor(this.options.maxToolCallsTotal ?? 16)),
-    );
+    const loopDeadline: number | undefined = this.options.maxToolLoopDurationMs === undefined
+      ? undefined
+      : Date.now() + Math.max(1, Math.floor(this.options.maxToolLoopDurationMs));
+    const maxToolRounds: number | undefined = this.options.maxToolRounds
+      ?? (loopDeadline === undefined ? 4 : undefined);
+    const maxToolCallsTotal: number | undefined = this.options.maxToolCallsTotal === undefined
+      ? loopDeadline === undefined ? 16 : undefined
+      : Math.max(
+        1,
+        Math.min(MAX_LLM_TOOL_CALLS, Math.floor(this.options.maxToolCallsTotal)),
+      );
     let completedToolCalls: number = 0;
-    for (let round: number = 0; round <= maxToolRounds; round += 1) {
+    for (let round: number = 0; ; round += 1) {
+      if (loopDeadline !== undefined && Date.now() >= loopDeadline) {
+        return this.degradeAfterToolLimit(conversation, maxOutputTokens, '');
+      }
       const response: LlmCompletionResponse = await this.request(conversation, tools, maxOutputTokens);
       if (response.toolCalls.length === 0) return response.content;
-      if (completedToolCalls + response.toolCalls.length > maxToolCallsTotal) {
+      if (loopDeadline !== undefined && Date.now() >= loopDeadline) {
+        return this.degradeAfterToolLimit(conversation, maxOutputTokens, '');
+      }
+      if (maxToolCallsTotal !== undefined
+        && completedToolCalls + response.toolCalls.length > maxToolCallsTotal) {
         return this.degradeAfterToolLimit(conversation, maxOutputTokens, response.content);
       }
-      if (round === maxToolRounds) {
+      if (maxToolRounds !== undefined && round === maxToolRounds) {
         return this.degradeAfterToolLimit(conversation, maxOutputTokens, response.content);
       }
 
@@ -296,7 +312,7 @@ export class OpenAiChatClient {
       ...conversation,
       {
         role: 'user',
-        content: '已达到工具调用上限。请基于已检索到的证据直接回答；证据不足时明确说明"无法从当前记录确定"。',
+        content: '工具循环已触发资源或时间安全保护。请基于已检索到的证据直接回答；证据不足时明确说明"无法从当前记录确定"。',
       },
     ];
     try {

@@ -433,13 +433,14 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /消息数量.*count_chat_messages/u);
     assert.match(prompt, /不能用.*returnedMessageCount.*总数/u);
     assert.match(prompt, /明确指定人物、精确日期\/时间范围、原文关键词/u);
-    assert.match(prompt, /最多执行七次聊天搜索/u);
+    assert.doesNotMatch(prompt, /最多执行\d+次.*搜索/u);
+    assert.match(prompt, /不能因为已执行了若干次就停止/u);
     assert.match(prompt, /直到 nextCursor 为 null/u);
     assert.match(prompt, /支持或反驳/u);
     assert.match(prompt, /检索了展示时段之外/u);
   });
 
-  test('keeps map-reduce for broad questions instead of treating every ask as a lookup', async () => {
+  test('keeps map-reduce for sender-and-date summary questions instead of treating them as lookups', async () => {
     const completer: RecordingCompleter = new RecordingCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
       model: 'question-model',
@@ -451,9 +452,9 @@ describe('ConversationAiService', () => {
       { messageId: 'broad-2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '第二段讨论', messageKind: 'user' },
     ];
 
-    await service.ask(input(messages, 2), '为什么大家决定调整发布计划？');
+    await service.ask(input(messages, 2), '总结昨天用户甲的发言');
 
-    assert.ok(completer.calls.length >= 3, 'broad questions should map chunks before finalizing');
+    assert.ok(completer.calls.length >= 3, 'summary questions should map chunks before finalizing');
   });
 
   test('sanitizes unknown citations for non-numeric message IDs', async () => {

@@ -111,6 +111,7 @@ describe('AI conversation routes', () => {
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
         const shouldQuote: boolean = !hasToolResult && prompt.includes('股票行情');
         const shouldSearch: boolean = !hasToolResult && (prompt.includes('中文日报') || prompt.includes('用户问题'));
+        const asksForCompleteYesterday: boolean = prompt.includes('完整覆盖昨天全部发言');
         const asksForYesterdayTombkeeper: boolean = prompt.includes('昨天用户tombkeeper');
         const asksForFiveDayTombkeeper: boolean = prompt.includes('五天内用户tombkeeper');
         const asksForSevenDaysAgo: boolean = prompt.includes('七天前的群内发言');
@@ -118,7 +119,17 @@ describe('AI conversation routes', () => {
         const asksForInvalidDate: boolean = prompt.includes('2026-02-30');
         const asksForJulySecond: boolean = prompt.includes('2026-07-02 谁讨论')
           || prompt.includes('请查找 2026-07-02');
-        const responseBody: Record<string, unknown> = shouldQuote
+        const hasCompleteYesterdayTail: boolean = prompt.includes('ai-full-history-103')
+          || prompt.includes('FULL_HISTORY_LAST_SEEN');
+        const responseBody: Record<string, unknown> = asksForCompleteYesterday && !hasToolResult
+          ? { choices: [{ message: { content: prompt.includes('这是第')
+            ? hasCompleteYesterdayTail
+              ? '本段覆盖末条证据 FULL_HISTORY_LAST_SEEN [ai-full-history-103]'
+              : '本段覆盖前部证据 [ai-full-history-001]'
+            : hasCompleteYesterdayTail
+              ? '直接回答：已完整覆盖昨天 103 条发言。'
+              : '直接回答：昨天发言未完整覆盖。' } }] }
+          : shouldQuote
           ? {
             choices: [{ message: {
               content: null,
@@ -403,7 +414,7 @@ describe('AI conversation routes', () => {
       emptySelectedRangeJobId,
     );
     assert.equal(emptySelectedRangeJob.json().status, 'succeeded', emptySelectedRangeJob.body);
-    assert.equal(emptySelectedRangeJob.json().messageCount, 0);
+    assert.equal(emptySelectedRangeJob.json().messageCount, 1);
     assert.equal(providerRequestCount, 8);
     const emptyRangeToolMessages = providerRequests[7]?.messages as Array<{ role: string; content: string }>;
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
@@ -624,6 +635,55 @@ describe('AI conversation routes', () => {
     assert.deepEqual(toolResult.messages?.map((message) => message.messageId), [
       'ai-yesterday-tombkeeper',
     ]);
+  });
+
+  test('summarizes an approved historical day from complete direct evidence without search rounds', async () => {
+    await db.groups.upsertGroup('ai-account', 'ai-full-history-group', 'AI Full History Group');
+    const dayStart: number = Date.parse('2026-07-31T00:00:00+08:00') / 1000;
+    for (let index: number = 1; index <= 103; index += 1) {
+      await db.messages.upsertMessage({
+        accountId: 'ai-account', groupId: 'ai-full-history-group',
+        messageId: `ai-full-history-${String(index).padStart(3, '0')}`,
+        messageTime: dayStart + index * 60,
+        senderUid: `full-sender-${index % 3}`, senderName: `群友${index % 3}`,
+        content: `昨天第 ${index} 条发言：${'内容'.repeat(700)}`, rawJson: {},
+      });
+    }
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-full-history-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '请完整覆盖昨天全部发言并总结',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    assert.equal(response.json().messageCount, 103);
+    assert.equal(response.json().sampledMessageCount, 103);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+    assert.match(job.json().content, /已完整覆盖昨天 103 条/u);
+    assert.equal(job.json().messageCount, 103);
+    assert.equal(job.json().sampledMessageCount, 103);
+    assert.equal(job.json().usedMessageCount, 103);
+    assert.equal(job.json().truncated, false);
+    const prompts: string[] = providerRequests.slice(providerRequestOffset).map((request) => (
+      (request.messages as Array<{ role: string; content: string }>).find(
+        (message) => message.role === 'user',
+      )?.content ?? ''
+    ));
+    assert.ok(prompts.length >= 3, 'long complete evidence should use map-reduce instead of search rounds');
+    assert.ok(prompts.some((prompt) => prompt.includes('ai-full-history-001')));
+    assert.ok(prompts.some((prompt) => prompt.includes('ai-full-history-103')));
   });
 
   test('approves 五天内 windows and 七天前 days for question history search', async () => {
