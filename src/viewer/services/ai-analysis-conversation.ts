@@ -8,6 +8,7 @@ import type { AiConversationBody } from '../contracts/ai.js';
 import { createApiError } from '../contracts/common.js';
 import { parseDayRange } from './common.js';
 import type { ConversationSearchScope } from './ai-search-tool.js';
+import { localScheduleClock } from '../../ai-summary-schedules/time.js';
 
 export const HISTORICAL_SUMMARY_MESSAGE_LIMIT: number = 100_000;
 
@@ -84,7 +85,8 @@ export async function loadAiConversation(
 ): Promise<LoadedAiConversation | { error: AiConversationError }> {
   const inspection = await inspectAiConversation(requestBody, context, ownerUserId, timeZone);
   if ('error' in inspection) return inspection;
-  const [gapCounts, messages]: [Array<{ groupId: string; openGapCount: number }>, ExportMessageRow[]] = await Promise.all([
+  const [currentEpoch, gapCounts, messages]: [number, Array<{ groupId: string; openGapCount: number }>, ExportMessageRow[]] = await Promise.all([
+    context.db.groups.currentEpoch(),
     context.db.groups.getOpenGapCounts(requestBody.accountId, ownerUserId),
     context.db.messages.sampleMessagesAcrossRange({
       ...inspection.query,
@@ -113,6 +115,7 @@ export async function loadAiConversation(
       fromDate: requestBody.from,
       toDate: requestBody.to,
       timezone: timeZone,
+      currentDate: localScheduleClock(currentEpoch, timeZone).date,
       observedFirstMessageTime,
       observedLastMessageTime,
       openGapCount,

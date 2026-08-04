@@ -7,6 +7,7 @@ import {
   isConversationSummaryQuestion,
   type ConversationAiTool,
   type ConversationAiInput,
+  type ConversationAiResult,
   type LlmCompleter,
 } from './conversation.js';
 import type { LlmToolCall, LlmToolDefinition, LlmToolExecutor } from './chat-client.js';
@@ -256,6 +257,28 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /当前数据库样本中最后一条已存消息时间为/u);
     assert.match(prompt, /之后是否还有发言，无法从当前记录确定/u);
     assert.match(prompt, /2026-08-03/u);
+  });
+
+  test('passes the server current date separately from the selected range end', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2000,
+    });
+    const result: ConversationAiResult = await service.summarize({
+      ...input([{
+        messageId: 'current-date-1', messageTime: 1_785_743_340,
+        senderUid: 'u1', senderName: '甲', content: '记录', messageKind: 'user',
+      }], 1),
+      fromDate: '2026-08-03',
+      toDate: '2026-08-03',
+      currentDate: '2026-08-04',
+    });
+
+    const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(prompt, /"to":"2026-08-03"/u);
+    assert.match(prompt, /"currentDate":"2026-08-04"/u);
+    assert.match(result.content, /^测试群日报 2026-08-03\n2026 年 8 月 4 日\n/u);
   });
 
   test('keeps a scheduled summary focus inside the evidence and safety boundary', async () => {

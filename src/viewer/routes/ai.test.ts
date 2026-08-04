@@ -421,6 +421,40 @@ describe('AI conversation routes', () => {
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
   });
 
+  test('renders a broad summary question as a report-style digest', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-group',
+        from: '2026-08-01', to: '2026-08-01',
+        question: '总结昨天群内发言',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+    assert.match(job.json().content, /^AI Test Group日报 2026-07-31\n/u);
+    assert.match(job.json().content, /核心讨论话题\n测试模型回答$/u);
+
+    const initialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    const prompt: string = ((initialRequest.messages as Array<{ role: string; content: string }>)
+      .find((message) => message.role === 'user')?.content) ?? '';
+    assert.match(prompt, /中文日报/u);
+    assert.doesNotMatch(prompt, /用户问题/u);
+    const tools = (initialRequest.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
+    assert.equal(tools.some((tool) => tool.function?.name === 'search_chat_messages'), false);
+    assert.equal(tools.some((tool) => tool.function?.name === 'count_chat_messages'), true);
+  });
+
   test('creates a daily AI summary schedule with the 00:10 default', async () => {
     const sessionToken: string = generateSessionToken();
     await db.auth.createSession({

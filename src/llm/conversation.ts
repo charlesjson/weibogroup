@@ -31,6 +31,8 @@ export interface ConversationAiInput {
   fromDate: string;
   toDate: string;
   timezone: string;
+  /** Server-local current calendar date, separate from the selected range end. */
+  currentDate?: string;
   /** Earliest/latest timestamps observed in the archived sample, when known. */
   observedFirstMessageTime?: number | null;
   observedLastMessageTime?: number | null;
@@ -200,6 +202,12 @@ function promptSafeJson(value: unknown): string {
     .replaceAll('&', '\\u0026');
 }
 
+function formatPublicationDate(date: string | undefined): string | undefined {
+  const match: RegExpMatchArray | null = date?.match(/^(\d{4})-(\d{2})-(\d{2})$/u) ?? null;
+  if (!match) return undefined;
+  return `${match[1]} 年 ${Number(match[2])} 月 ${Number(match[3])} 日`;
+}
+
 function largestCandidateWithinCharacterLimit<T>(
   maximumValue: number,
   maximumCharacters: number,
@@ -307,6 +315,7 @@ function rangeDescription(input: ConversationAiInput): string {
     groupName: input.groupName,
     from: input.fromDate,
     to: input.toDate,
+    currentDate: input.currentDate ?? null,
     totalMessageCount: input.totalMessageCount,
     knownOpenGapCount: input.openGapCount,
     observedFirstMessageTime: input.observedFirstMessageTime == null
@@ -673,8 +682,10 @@ export class ConversationAiService {
       .replace(/\s+/gu, ' ')
       .trim() || '未命名群聊';
     const title: string = `${normalizedGroupName}日报 ${input.fromDate}${input.fromDate === input.toDate ? '' : ` 至 ${input.toDate}`}`;
+    const publicationDate: string | undefined = formatPublicationDate(input.currentDate);
     const content: string = [
       title,
+      ...(publicationDate ? [publicationDate] : []),
       '本日报由群聊记录经 AI 总结而成，可能存在错误，请谨慎参考',
       ...(input.openGapCount > 0
         ? [`该群归档存在 ${input.openGapCount} 个已知未补齐缺口；本日报可能遗漏缺口中的消息。`]

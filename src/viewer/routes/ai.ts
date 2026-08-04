@@ -358,9 +358,22 @@ class ConversationAnalysisJobRunner {
       { provider: llmConfig.provider, model: llmConfig.model, from: job.fromDate, to: job.toDate, question: job.question ?? undefined },
       'ai analysis started',
     );
-    const operation: ConversationOperation = job.kind === 'summary'
+    const analysisTimeZone: string = job.timeZone ?? this.context.config.timezone;
+    const questionRange = job.kind === 'ask'
+      ? resolveQuestionHistoryRange(job.question ?? undefined, job.toDate, analysisTimeZone)
+      : undefined;
+    const reportStyleSummary: boolean = job.kind === 'summary'
+      || (job.kind === 'ask'
+        && questionRange?.kind === 'approved'
+        && isConversationSummaryQuestion(job.question ?? '')
+        && !isConversationSenderQuestion(job.question ?? ''));
+    const operation: ConversationOperation = reportStyleSummary
       ? (service: ConversationAiService, input: ConversationAiInput, reportProgress) => (
-        service.summarize(input, reportProgress, job.summaryPrompt ?? undefined)
+        service.summarize(
+          input,
+          reportProgress,
+          job.kind === 'summary' ? job.summaryPrompt ?? undefined : job.question ?? undefined,
+        )
       )
       : (service: ConversationAiService, input: ConversationAiInput, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
     const outcome: ConversationAnalysisOutcome = await executeConversationAnalysis(
