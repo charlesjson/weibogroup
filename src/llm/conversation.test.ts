@@ -3,6 +3,8 @@ import { describe, test } from 'node:test';
 import type { ExportMessageRow } from '../db/repo/messages.js';
 import {
   ConversationAiService,
+  isConversationSenderQuestion,
+  isConversationSummaryQuestion,
   type ConversationAiTool,
   type ConversationAiInput,
   type LlmCompleter,
@@ -70,6 +72,13 @@ function input(messages: ExportMessageRow[], totalMessageCount: number): Convers
 }
 
 describe('ConversationAiService', () => {
+  test('recognizes bare sender names in relative summary questions', () => {
+    assert.equal(isConversationSenderQuestion('总结寡欲近五天发言'), true);
+    assert.equal(isConversationSenderQuestion('总结tombkeeper近七天发言'), true);
+    assert.equal(isConversationSenderQuestion('总结近七天群内发言'), false);
+    assert.equal(isConversationSummaryQuestion('总结近七天群内发言'), true);
+  });
+
   test('keeps an oversized evidence record valid and marks the clipped content', async () => {
     const completer: RecordingCompleter = new RecordingCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
@@ -222,6 +231,31 @@ describe('ConversationAiService', () => {
     );
     assert.match(completer.calls[0]?.[1]?.content ?? '', /2 个已知未补齐缺口/u);
     assert.doesNotMatch(completer.calls[0]?.[1]?.content ?? '', /已覆盖该时间段的全部消息/u);
+  });
+
+  test('distinguishes the latest archived message from the end of the requested day', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2000,
+    });
+    const conversationInput: ConversationAiInput = {
+      ...input([{
+        messageId: 'archive-end-1', messageTime: 1_785_743_340,
+        senderUid: 'u1', senderName: '甲', content: '下午的最后一条已归档消息', messageKind: 'user',
+      }], 1),
+      fromDate: '2026-08-03',
+      toDate: '2026-08-03',
+      observedFirstMessageTime: 1_785_686_580,
+      observedLastMessageTime: 1_785_743_340,
+    };
+
+    await service.summarize(conversationInput);
+
+    const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(prompt, /当前数据库样本中最后一条已存消息时间为/u);
+    assert.match(prompt, /之后是否还有发言，无法从当前记录确定/u);
+    assert.match(prompt, /2026-08-03/u);
   });
 
   test('keeps a scheduled summary focus inside the evidence and safety boundary', async () => {

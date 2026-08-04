@@ -154,6 +154,14 @@ describe('conversation search history policy', () => {
     );
   });
 
+  test('keeps model-resolved history anchored at the selected end date', async () => {
+    const tool = createConversationSearchTool(scope, unusedContext, { rangeMode: 'group-history' });
+    await assert.rejects(
+      () => tool.execute('{"from":"2026-07-02","to":"2026-08-02"}'),
+      /after the selected history end/iu,
+    );
+  });
+
   test('round-trips relevance, mode, and embedding model through an AI cursor', async () => {
     let secondQuery: MessagePageQuery | undefined;
     let callCount = 0;

@@ -122,6 +122,7 @@ export default {
       aiDisabledHelp: '请在管理后台启用并选择一个大模型配置。',
       aiProviderNotConfigured: '当前大模型配置没有 API Key，请在管理后台补充配置。',
       aiSummary: '群聊日报',
+      aiCoverage: '已载入 / 归档',
       aiQuestionLabel: '你的提问',
       aiAnswer: '回答',
       aiQuestionPlaceholder: '你的提问',

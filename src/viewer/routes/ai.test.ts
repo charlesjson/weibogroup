@@ -110,10 +110,17 @@ describe('AI conversation routes', () => {
         const prompt: string = requestMessages.find((message) => message.role === 'user')?.content ?? '';
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
         const shouldQuote: boolean = !hasToolResult && prompt.includes('股票行情');
-        const shouldSearch: boolean = !hasToolResult && (prompt.includes('中文日报') || prompt.includes('用户问题'));
+        const searchToolAvailable: boolean = Array.isArray(body.tools)
+          && (body.tools as Array<{ function?: { name?: unknown } }>).some(
+            (tool): boolean => tool.function?.name === 'search_chat_messages',
+          );
+        const shouldSearch: boolean = searchToolAvailable
+          && !hasToolResult
+          && (prompt.includes('中文日报') || prompt.includes('用户问题'));
         const asksForCompleteYesterday: boolean = prompt.includes('完整覆盖昨天全部发言');
         const asksForYesterdayTombkeeper: boolean = prompt.includes('昨天用户tombkeeper');
         const asksForFiveDayTombkeeper: boolean = prompt.includes('五天内用户tombkeeper');
+        const asksForSevenDayTombkeeper: boolean = prompt.includes('用户tombkeeper近七天');
         const asksForSevenDaysAgo: boolean = prompt.includes('七天前的群内发言');
         const asksForRecentDays: boolean = prompt.includes('最近几天用户tombkeeper');
         const asksForInvalidDate: boolean = prompt.includes('2026-02-30');
@@ -121,6 +128,17 @@ describe('AI conversation routes', () => {
           || prompt.includes('请查找 2026-07-02');
         const hasCompleteYesterdayTail: boolean = prompt.includes('ai-full-history-103')
           || prompt.includes('FULL_HISTORY_LAST_SEEN');
+        const searchArguments: string = asksForYesterdayTombkeeper || asksForFiveDayTombkeeper || asksForSevenDayTombkeeper
+          ? '{"sender":"tombkeeper"}'
+          : asksForSevenDaysAgo
+            ? '{"from":"2026-07-25","to":"2026-07-25"}'
+            : asksForRecentDays
+              ? '{"sender":"tombkeeper","from":"2026-07-29","to":"2026-08-01"}'
+              : asksForInvalidDate
+                ? '{"from":"2026-07-31","to":"2026-07-31"}'
+                : (prompt.includes('中文日报') || asksForJulySecond)
+                  ? '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}'
+                  : '{"sender":"测试发送人"}';
         const responseBody: Record<string, unknown> = asksForCompleteYesterday && !hasToolResult
           ? { choices: [{ message: { content: prompt.includes('这是第')
             ? hasCompleteYesterdayTail
@@ -148,19 +166,7 @@ describe('AI conversation routes', () => {
                 type: 'function',
                 function: {
                   name: 'search_chat_messages',
-                  arguments: asksForYesterdayTombkeeper
-                    ? '{"sender":"tombkeeper"}'
-                    : asksForFiveDayTombkeeper
-                      ? '{"sender":"tombkeeper"}'
-                      : asksForSevenDaysAgo
-                        ? '{"from":"2026-07-25","to":"2026-07-25"}'
-                        : asksForRecentDays
-                          ? '{"sender":"tombkeeper","from":"2026-07-29","to":"2026-08-01"}'
-                          : asksForInvalidDate
-                            ? '{"from":"2026-07-31","to":"2026-07-31"}'
-                            : (prompt.includes('中文日报') || asksForJulySecond)
-                              ? '{"sender":"测试发送人","from":"2026-07-02","to":"2026-07-02"}'
-                              : '{"sender":"测试发送人"}',
+                  arguments: searchArguments,
                 },
               }],
             } }],
@@ -320,18 +326,13 @@ describe('AI conversation routes', () => {
     assert.match(summaryJobResponse.json().content, /^AI Test Group日报 2026-07-01\n/u);
     assert.match(summaryJobResponse.json().content, /核心讨论话题\n测试模型回答$/u);
     assert.equal(summaryJobResponse.json().messageCount, 1);
-    assert.equal(providerRequestCount, 2);
+    assert.equal(providerRequestCount, 1);
     const initialRequestMessages: unknown[] = providerRequests[0]?.messages as unknown[];
-    const continuedRequestMessages: unknown[] = providerRequests[1]?.messages as unknown[];
-    assert.ok(Array.isArray(providerRequests[0]?.tools));
-    assert.equal((continuedRequestMessages.at(-1) as { role: string }).role, 'tool');
-    assert.doesNotMatch(String((continuedRequestMessages.at(-1) as { content: string }).content), /outside-range/);
-    assert.match(String((continuedRequestMessages.at(-1) as { content: string }).content), /invalid|不允许|failed/iu);
-    const summaryTool = (providerRequests[0]?.tools as Array<{
-      function: { parameters: { properties: Record<string, unknown> } };
-    }>)[0];
-    assert.equal(summaryTool?.function.parameters.properties.from, undefined);
-    assert.equal(summaryTool?.function.parameters.properties.to, undefined);
+    const summaryTools = (providerRequests[0]?.tools as Array<{
+      function: { name: string; parameters?: { properties?: Record<string, unknown> } };
+    }> | undefined) ?? [];
+    assert.equal(summaryTools.some((tool): boolean => tool.function.name === 'search_chat_messages'), false);
+    assert.equal(summaryTools.some((tool): boolean => tool.function.name === 'count_chat_messages'), true);
     assert.equal((initialRequestMessages.at(-1) as { role: string }).role, 'user');
 
     const questionResponse: LightMyRequestResponse = await app.inject({
@@ -343,9 +344,9 @@ describe('AI conversation routes', () => {
     const questionJobResponse: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, questionJobId);
     assert.equal(questionJobResponse.json().status, 'succeeded', questionJobResponse.body);
     assert.equal(questionJobResponse.json().content, '核心讨论话题\n测试模型回答');
-    assert.equal(providerRequestCount, 4);
-    const questionInitialRequest = providerRequests[2]!;
-    const questionContinuedMessages = providerRequests[3]?.messages as Array<{ role: string; content: string }>;
+    assert.equal(providerRequestCount, 3);
+    const questionInitialRequest = providerRequests[1]!;
+    const questionContinuedMessages = providerRequests[2]?.messages as Array<{ role: string; content: string }>;
     const questionTools = questionInitialRequest.tools as Array<{
       function: { name: string; parameters: { properties: Record<string, unknown> } };
     }>;
@@ -373,9 +374,9 @@ describe('AI conversation routes', () => {
       datedQuestionJobId,
     );
     assert.equal(datedQuestionJobResponse.json().status, 'succeeded', datedQuestionJobResponse.body);
-    assert.equal(providerRequestCount, 6);
-    const datedQuestionInitialRequest = providerRequests[4]!;
-    const datedQuestionContinuedMessages = providerRequests[5]?.messages as Array<{ role: string; content: string }>;
+    assert.equal(providerRequestCount, 5);
+    const datedQuestionInitialRequest = providerRequests[3]!;
+    const datedQuestionContinuedMessages = providerRequests[4]?.messages as Array<{ role: string; content: string }>;
     const datedQuestionTool = (datedQuestionInitialRequest.tools as Array<{
       function: { description: string; parameters: { properties: Record<string, unknown> } };
     }>)[0];
@@ -415,8 +416,8 @@ describe('AI conversation routes', () => {
     );
     assert.equal(emptySelectedRangeJob.json().status, 'succeeded', emptySelectedRangeJob.body);
     assert.equal(emptySelectedRangeJob.json().messageCount, 1);
-    assert.equal(providerRequestCount, 8);
-    const emptyRangeToolMessages = providerRequests[7]?.messages as Array<{ role: string; content: string }>;
+    assert.equal(providerRequestCount, 7);
+    const emptyRangeToolMessages = providerRequests[6]?.messages as Array<{ role: string; content: string }>;
     assert.match(emptyRangeToolMessages.at(-1)?.content ?? '', /ai-message-outside-range/u);
   });
 
@@ -686,7 +687,18 @@ describe('AI conversation routes', () => {
     assert.ok(prompts.some((prompt) => prompt.includes('ai-full-history-103')));
   });
 
-  test('approves 五天内 windows and 七天前 days for question history search', async () => {
+  test('does not reopen a complete historical summary through bounded search', async () => {
+    await db.groups.upsertGroup('ai-account', 'ai-complete-summary-group', 'AI Complete Summary Group');
+    const dayStart: number = Date.parse('2026-07-31T00:00:00+08:00') / 1000;
+    for (let index: number = 1; index <= 103; index += 1) {
+      await db.messages.upsertMessage({
+        accountId: 'ai-account', groupId: 'ai-complete-summary-group',
+        messageId: `ai-complete-summary-${String(index).padStart(3, '0')}`,
+        messageTime: dayStart + index * 60,
+        senderUid: `summary-sender-${index % 3}`, senderName: `总结群友${index % 3}`,
+        content: `昨天第 ${index} 条总结发言：${'内容'.repeat(700)}`, rawJson: {},
+      });
+    }
     const sessionToken: string = generateSessionToken();
     await db.auth.createSession({
       userId: BOOTSTRAP_OWNER_ID,
@@ -696,46 +708,82 @@ describe('AI conversation routes', () => {
     const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
     const providerRequestOffset: number = providerRequests.length;
 
-    const fiveDayResponse: LightMyRequestResponse = await app.inject({
+    const response: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/ui/ai/summary', headers: { cookie },
+      payload: {
+        accountId: 'ai-account', groupId: 'ai-complete-summary-group',
+        from: '2026-07-31', to: '2026-07-31',
+      },
+    });
+    assert.equal(response.statusCode, 202, response.body);
+    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
+    assert.equal(job.json().status, 'succeeded', job.body);
+    assert.equal(job.json().messageCount, 103);
+    assert.equal(job.json().sampledMessageCount, 103);
+    assert.equal(job.json().usedMessageCount, 103);
+    const analysisRequests: Array<Record<string, unknown>> = providerRequests.slice(providerRequestOffset);
+    const searchToolRequests: Array<Record<string, unknown>> = analysisRequests.filter(
+      (request: Record<string, unknown>): boolean => Array.isArray(request.tools)
+        && request.tools.some((tool: unknown): boolean => (
+          typeof tool === 'object' && tool !== null
+          && 'function' in tool
+          && typeof (tool as { function?: unknown }).function === 'object'
+          && (tool as { function: { name?: unknown } }).function.name === 'search_chat_messages'
+        )),
+    );
+    assert.equal(searchToolRequests.length, 0, 'complete historical summaries should not reopen bounded search');
+  });
+
+  test('approves dynamic relative windows and days for question history search', async () => {
+    const sessionToken: string = generateSessionToken();
+    await db.auth.createSession({
+      userId: BOOTSTRAP_OWNER_ID,
+      tokenHash: hashSessionToken(sessionToken),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    const providerRequestOffset: number = providerRequests.length;
+
+    const relativeWindowResponse: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
       payload: {
         accountId: 'ai-account', groupId: 'ai-group',
         from: '2026-08-01', to: '2026-08-01',
-        question: '总结五天内用户tombkeeper发言',
+        question: '总结用户tombkeeper近七天发言',
       },
     });
-    assert.equal(fiveDayResponse.statusCode, 202, fiveDayResponse.body);
-    const fiveDayJob: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, fiveDayResponse.json().id);
-    assert.equal(fiveDayJob.json().status, 'succeeded', fiveDayJob.body);
+    assert.equal(relativeWindowResponse.statusCode, 202, relativeWindowResponse.body);
+    const relativeWindowJob: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, relativeWindowResponse.json().id);
+    assert.equal(relativeWindowJob.json().status, 'succeeded', relativeWindowJob.body);
 
-    const fiveDayInitialRequest = providerRequests[providerRequestOffset]!;
-    const fiveDayTool = (fiveDayInitialRequest.tools as Array<{
+    const relativeWindowInitialRequest = providerRequests[providerRequestOffset]!;
+    const relativeWindowTool = (relativeWindowInitialRequest.tools as Array<{
       function: { description: string; parameters: { properties: Record<string, unknown> } };
     }>)[0];
-    assert.ok(fiveDayTool?.function.parameters.properties.from);
-    assert.ok(fiveDayTool?.function.parameters.properties.to);
-    assert.match(fiveDayTool?.function.description ?? '', /2026-07-28 至 2026-08-01/u);
+    assert.ok(relativeWindowTool?.function.parameters.properties.from);
+    assert.ok(relativeWindowTool?.function.parameters.properties.to);
+    assert.match(relativeWindowTool?.function.description ?? '', /2026-07-26 至 2026-08-01/u);
 
-    const fiveDayContinuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
+    const relativeWindowContinuedMessages = providerRequests[providerRequestOffset + 1]?.messages as Array<{
       role: string;
       content: string;
     }>;
-    const fiveDayToolResult = JSON.parse(fiveDayContinuedMessages.at(-1)?.content ?? '{}') as {
+    const relativeWindowToolResult = JSON.parse(relativeWindowContinuedMessages.at(-1)?.content ?? '{}') as {
       rangeMode?: string;
       effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
       appliedFilters?: { sender?: string; from?: string; to?: string };
       messages?: Array<{ messageId?: string }>;
     };
-    assert.equal(fiveDayToolResult.rangeMode, 'group-history');
-    assert.deepEqual(fiveDayToolResult.effectiveRange, {
-      fromEpochSeconds: Date.parse('2026-07-28T00:00:00+08:00') / 1000,
+    assert.equal(relativeWindowToolResult.rangeMode, 'group-history');
+    assert.deepEqual(relativeWindowToolResult.effectiveRange, {
+      fromEpochSeconds: Date.parse('2026-07-26T00:00:00+08:00') / 1000,
       toEpochSeconds: Date.parse('2026-08-01T23:59:59+08:00') / 1000,
     });
-    assert.deepEqual(fiveDayToolResult.appliedFilters, {
-      sender: 'tombkeeper', query: null, from: '2026-07-28', to: '2026-08-01',
+    assert.deepEqual(relativeWindowToolResult.appliedFilters, {
+      sender: 'tombkeeper', query: null, from: '2026-07-26', to: '2026-08-01',
       selectedRangeDefaulted: false,
     });
-    assert.deepEqual(fiveDayToolResult.messages?.map((message) => message.messageId).sort(), [
+    assert.deepEqual(relativeWindowToolResult.messages?.map((message) => message.messageId).sort(), [
       'ai-window-tombkeeper',
       'ai-yesterday-tombkeeper',
     ]);
@@ -757,26 +805,13 @@ describe('AI conversation routes', () => {
     assert.equal(sevenDaysAgoJob.json().status, 'succeeded', sevenDaysAgoJob.body);
 
     const sevenDaysInitialRequest = providerRequests[providerRequestOffset + 2]!;
-    const sevenDaysTool = (sevenDaysInitialRequest.tools as Array<{
-      function: { description: string };
-    }>)[0];
-    assert.match(sevenDaysTool?.function.description ?? '', /2026-07-25 至 2026-07-25/u);
-
-    const sevenDaysContinuedMessages = providerRequests[providerRequestOffset + 3]?.messages as Array<{
-      role: string;
-      content: string;
-    }>;
-    const sevenDaysToolResult = JSON.parse(sevenDaysContinuedMessages.at(-1)?.content ?? '{}') as {
-      effectiveRange?: { fromEpochSeconds?: number; toEpochSeconds?: number };
-      messages?: Array<{ messageId?: string }>;
-    };
-    assert.deepEqual(sevenDaysToolResult.effectiveRange, {
-      fromEpochSeconds: Date.parse('2026-07-25T00:00:00+08:00') / 1000,
-      toEpochSeconds: Date.parse('2026-07-25T23:59:59+08:00') / 1000,
-    });
-    assert.deepEqual(sevenDaysToolResult.messages?.map((message) => message.messageId), [
-      'ai-seven-days-ago',
-    ]);
+    const sevenDaysPrompt = (sevenDaysInitialRequest.messages as Array<{ role: string; content: string }>)
+      .find((message) => message.role === 'user')?.content ?? '';
+    assert.match(sevenDaysPrompt, /2026-07-25/u);
+    const sevenDaysSearchTool = (sevenDaysInitialRequest.tools as Array<{
+      function: { name: string };
+    }> | undefined)?.find((tool) => tool.function.name === 'search_chat_messages');
+    assert.equal(sevenDaysSearchTool, undefined);
   });
 
   test('lets the model resolve recent-period questions with paired dates', async () => {

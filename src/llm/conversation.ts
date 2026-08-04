@@ -31,6 +31,9 @@ export interface ConversationAiInput {
   fromDate: string;
   toDate: string;
   timezone: string;
+  /** Earliest/latest timestamps observed in the archived sample, when known. */
+  observedFirstMessageTime?: number | null;
+  observedLastMessageTime?: number | null;
   /** Known unfilled crawl gaps for this group; zero is not proof of upstream completeness. */
   openGapCount: number;
   totalMessageCount: number;
@@ -116,12 +119,20 @@ function sanitizeCitations(content: string, knownIds: ReadonlySet<string>): stri
   });
 }
 
-const QUESTION_DATE_PATTERN: RegExp = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨天|前天|最近(?:几天|一段时间)?|前几天|上周|本周|上个月|本月|今年|(?:\d{1,2}|[一二两三四五六七八九十]+)天(?:内|前)|\b(?:today|yesterday|recent(?:\s+days?)?|last\s+(?:day|week|month)|this\s+(?:day|week|month))\b/iu;
+const QUESTION_DATE_PATTERN: RegExp = /\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|今天|昨天|前天|最近(?:几天|一段时间)?|前几天|上周|本周|上个月|本月|今年|(?:(?:近|最近|过去|这|本)\s*)?(?:\d{1,2}|[一二两三四五六七八九十]+)\s*天(?:内|前)?|\b(?:today|yesterday|recent(?:\s+days?)?|last\s+(?:day|week|month)|this\s+(?:day|week|month))\b/iu;
 const QUESTION_SENDER_PATTERN: RegExp = /(?:用户|发送人|发言人|作者|sender|author|from)\s*[:：]?\s*[\p{L}\p{N}_.@-]{1,100}|@[\p{L}\p{N}_.-]{1,100}/iu;
 const QUESTION_SUMMARY_PATTERN: RegExp = /总结|汇总|概括|梳理|复盘|\b(?:summary|summari[sz]e)\b/iu;
+const BARE_SENDER_RESIDUE_PATTERN: RegExp = /(?:总结|汇总|概括|梳理|复盘|群内|群聊|发言|消息|记录|讨论|话题|主题|内容|事项|主要|核心|全部|所有|完整|覆盖|过去|最近|近|这|本|今天|今日|昨天|昨日|前天|前几天|上周|本周|上个月|本月|今年|请|帮我|告诉我|一下|的|和|与|并|(?:近|最近|过去|这|本)?\s*(?:\d{1,2}|[一二两三四五六七八九十]{1,3})\s*天(?:内|前)?)/gu;
 
 export function isConversationSummaryQuestion(question: string): boolean {
   return QUESTION_SUMMARY_PATTERN.test(question);
+}
+
+export function isConversationSenderQuestion(question: string): boolean {
+  if (QUESTION_SENDER_PATTERN.test(question)) return true;
+  if (!QUESTION_SUMMARY_PATTERN.test(question)) return false;
+  const residue: string = question.replaceAll(/\s+/gu, '').replace(BARE_SENDER_RESIDUE_PATTERN, '');
+  return residue.length > 0;
 }
 
 function isSimpleLookupQuestion(question: string, input: ConversationAiInput): boolean {
@@ -298,6 +309,12 @@ function rangeDescription(input: ConversationAiInput): string {
     to: input.toDate,
     totalMessageCount: input.totalMessageCount,
     knownOpenGapCount: input.openGapCount,
+    observedFirstMessageTime: input.observedFirstMessageTime == null
+      ? null
+      : formatMessageTime(input.observedFirstMessageTime, input.timezone),
+    observedLastMessageTime: input.observedLastMessageTime == null
+      ? null
+      : formatMessageTime(input.observedLastMessageTime, input.timezone),
   })}`;
 }
 
@@ -305,16 +322,21 @@ function transcriptStatus(input: ConversationAiInput, transcript: TranscriptResu
   const gapStatus: string = input.openGapCount > 0
     ? `该群归档存在 ${input.openGapCount} 个已知未补齐缺口，缺口可能影响所选范围；不得声称归档或结论完整。`
     : '数据库未记录该群的开放抓取缺口，但这不证明上游聊天记录绝对完整。';
+  const observedStatus: string = input.observedLastMessageTime == null
+    ? '当前范围没有可用于判断归档覆盖末端的消息时间。'
+    : `当前数据库样本中最后一条已存消息时间为 ${formatMessageTime(input.observedLastMessageTime, input.timezone)}；该时间之后是否还有发言，无法从当前记录确定，不得将其解释为“之后没有发言”。`;
   if (input.sampling === 'head-tail' || transcript.truncated) {
     return [
       `本次送入模型 ${transcript.usedMessageCount} 条，数据库共有 ${input.totalMessageCount} 条。`,
       '当前内容是时间段样本或受字符限制的片段，不能视为完整聊天记录。',
       '只对样本中有证据的内容下结论；无法从样本确认的内容必须标记为无法确定。',
+      observedStatus,
       gapStatus,
     ].join('\n');
   }
   return [
     `本次证据处理覆盖数据库当前存有的 ${transcript.usedMessageCount} 条所选范围消息。`,
+    observedStatus,
     gapStatus,
   ].join('\n');
 }
@@ -694,7 +716,7 @@ export class ConversationAiService {
             '只能依据聊天记录回答；如果问题涉及股票、黄金、期货或加密货币，先调用只读行情工具并在回答中标注来源、时间和 freshness，不要把行情当成聊天记录。',
             '当问题询问当前群在某日期或时间范围内的消息数量时，调用 count_chat_messages；不能用搜索结果的 returnedMessageCount 推断消息总数。',
             '当问题明确指定人物、精确日期/时间范围、原文关键词，或当前证据因抽样而无法覆盖问题时，先调用聊天搜索工具。',
-            '搜索工具的描述已说明日期范围规则；严格按照工具描述使用 from/to。问题包含相对时间表达（如"最近""前几天""上周"）时，必须以元数据中的 to 日期为基准向前推算成明确的 from/to 并成对填写。无法推算时说明无法确定并请用户给出具体日期，不要猜测。',
+            '搜索工具的描述已说明日期范围规则；严格按照工具描述使用 from/to。问题包含相对时间表达（如"近七天""最近五天""过去10天""最近""前几天""上周"）时，必须以元数据中的 to 日期为基准向前推算成明确的 from/to 并成对填写。无法推算时说明无法确定并请用户给出具体日期，不要猜测。',
             completeSearchPaginationGuidance('说明只检查了部分命中。'),
             '输出先写“直接回答：...”，再写“证据：”，逐条列出“・ [messageId] 发送人｜本地时间｜支持或反驳了什么”。',
             '证据互相冲突时分别列出，不替用户擅自消解；推测必须标为推测。',

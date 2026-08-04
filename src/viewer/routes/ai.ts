@@ -4,6 +4,7 @@ import {
 } from '../../config.js';
 import {
   ConversationAiService,
+  isConversationSenderQuestion,
   isConversationSummaryQuestion,
   type ConversationAiTool,
   type ConversationAiInput,
@@ -116,6 +117,17 @@ function searchResultCharacterBudget(llmConfig: ResolvedLlmConfig): number {
   return Math.max(5000, Math.floor(toolOutputCharacterBudget(llmConfig) / SEARCH_RESULT_BUDGET_PARTITIONS) - 100);
 }
 
+function isHistoricalSummaryRequest(
+  kind: AiAnalysisJobKind,
+  questionRange: ReturnType<typeof resolveQuestionHistoryRange> | undefined,
+  question: string | undefined,
+): boolean {
+  return kind === 'summary'
+    || (kind === 'ask'
+      && questionRange?.kind === 'approved'
+      && isConversationSummaryQuestion(question ?? ''));
+}
+
 function createConversationAiService(
   llmConfig: ResolvedLlmConfig,
   tools: readonly ConversationAiTool[],
@@ -175,9 +187,8 @@ async function executeConversationAnalysis(
     const effectiveRequestBody: AiConversationBody = questionRange?.kind === 'approved'
       ? { ...requestBody, from: questionRange.range.from, to: questionRange.range.to }
       : requestBody;
-    const loadsExpandedHistory: boolean = kind === 'ask'
-      && questionRange?.kind === 'approved'
-      && isConversationSummaryQuestion(requestBody.question ?? '');
+    const historicalSummaryRequest: boolean = isHistoricalSummaryRequest(kind, questionRange, requestBody.question);
+    const loadsExpandedHistory: boolean = historicalSummaryRequest;
     const loaded: LoadedConversation | { error: ConversationError } = await loadAiConversation(
       effectiveRequestBody,
       context,
@@ -189,6 +200,10 @@ async function executeConversationAnalysis(
     if (loaded.input.totalMessageCount === 0 && kind === 'summary') {
       return { ok: false, error: { statusCode: 400, body: createApiError('NO_MESSAGES', 'The selected time range contains no messages') } };
     }
+    const completeHistoricalSummary: boolean = historicalSummaryRequest
+      && (kind === 'summary' || !isConversationSenderQuestion(requestBody.question ?? ''))
+      && loaded.input.sampling === 'complete'
+      && loaded.sampledMessageCount === loaded.input.totalMessageCount;
     const searchOptions: ConversationSearchToolOptions = kind === 'summary'
       || questionRange?.kind === 'unsupported'
       ? { rangeMode: 'selected-range' }
@@ -198,12 +213,15 @@ async function executeConversationAnalysis(
           ? { allowedHistoryRange: questionRange.range }
           : {}),
       };
-    const tools: ConversationAiTool[] = [
-      createConversationSearchTool(loaded.searchScope, context, searchOptions, {
+    const tools: ConversationAiTool[] = [];
+    if (!completeHistoricalSummary) {
+      tools.push(createConversationSearchTool(loaded.searchScope, context, searchOptions, {
         maximumResultCharacters: searchResultCharacterBudget(llmConfig),
-      }),
-      createConversationMessageCountTool(loaded.searchScope, context, searchOptions),
-    ];
+      }));
+    }
+    // Keep the exact count tool available even when complete evidence makes
+    // another chronological search unnecessary.
+    tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
     if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
     const service: ConversationAiService = createConversationAiService(llmConfig, tools);
     const result: ConversationAiResult = await operation(service, loaded.input, reportProgress);

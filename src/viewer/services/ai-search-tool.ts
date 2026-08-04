@@ -268,6 +268,15 @@ function dateRangeForTool(
   )) {
     throw new Error('requested dates are outside the allowed history range');
   }
+  // Even model-resolved history questions are anchored to the selected range
+  // end. This prevents a semantic date guess from drifting into the future.
+  if (policy.allowedHistoryRange === undefined
+    && scope.toTs !== undefined
+    && range.toTs !== undefined
+    && range.toTs > scope.toTs
+  ) {
+    throw new Error('requested dates are after the selected history end');
+  }
   return { fromTs: range.fromTs, toTs: range.toTs };
 }
 

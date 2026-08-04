@@ -95,6 +95,17 @@ export async function loadAiConversation(
   const openGapCount: number = gapCounts.find(
     (entry: { groupId: string }): boolean => entry.groupId === requestBody.groupId,
   )?.openGapCount ?? 0;
+  let observedFirstMessageTime: number | null = null;
+  let observedLastMessageTime: number | null = null;
+  for (const message of messages) {
+    if (message.messageTime == null) continue;
+    if (observedFirstMessageTime === null || message.messageTime < observedFirstMessageTime) {
+      observedFirstMessageTime = message.messageTime;
+    }
+    if (observedLastMessageTime === null || message.messageTime > observedLastMessageTime) {
+      observedLastMessageTime = message.messageTime;
+    }
+  }
   const sampling: ConversationSampling = inspection.totalMessageCount > messages.length ? 'head-tail' : 'complete';
   return {
     input: {
@@ -102,6 +113,8 @@ export async function loadAiConversation(
       fromDate: requestBody.from,
       toDate: requestBody.to,
       timezone: timeZone,
+      observedFirstMessageTime,
+      observedLastMessageTime,
       openGapCount,
       totalMessageCount: inspection.totalMessageCount,
       messages,

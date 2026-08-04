@@ -29,6 +29,7 @@ interface AiQuestion {
   question: string;
   answer: string;
   messageCount: number;
+  sampledMessageCount: number;
   usedMessageCount: number;
   truncated: boolean;
   createdAt: number;
@@ -174,7 +175,8 @@ function finishAnalysis(job: AiAnalysisJob): void {
   else if (job.question) {
     questions.value.unshift({
       question: job.question, answer: completion.content,
-      messageCount: completion.messageCount, usedMessageCount: completion.usedMessageCount,
+      messageCount: completion.messageCount, sampledMessageCount: completion.sampledMessageCount,
+      usedMessageCount: completion.usedMessageCount,
       truncated: completion.truncated, createdAt: Date.now(),
     });
     questionText.value = '';
@@ -527,14 +529,14 @@ onBeforeUnmount(clearAnalysisPoll);
 
     <section v-if="summary || questions.length > 0" class="ai-results">
       <article v-if="summary" class="ai-result ai-summary-result ai-daily-report">
-        <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ summary.usedMessageCount }} / {{ summary.messageCount }}</small></div>
+        <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} / {{ summary.messageCount }}</small></div>
         <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">{{ summary.content }}</div>
       </article>
       <article v-for="item in questions" :key="item.createdAt" class="ai-result">
         <div class="ai-question-label">{{ $t('viewer.aiQuestionLabel') }}</div>
         <div class="ai-question">{{ item.question }}</div>
-        <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ item.usedMessageCount }} / {{ item.messageCount }}</small></div>
+        <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small></div>
         <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer">{{ item.answer }}</div>
       </article>

@@ -76,9 +76,11 @@ export async function submitAiAnalysisJob(
   const inspectedBody: AiConversationBody = questionRange?.kind === 'approved'
     ? { ...body, from: questionRange.range.from, to: questionRange.range.to }
     : body;
-  const plannedMessageLimit: number = kind === 'ask'
-    && questionRange?.kind === 'approved'
-    && isConversationSummaryQuestion(options.question ?? '')
+  const historicalSummaryRequest: boolean = kind === 'summary'
+    || (kind === 'ask'
+      && questionRange?.kind === 'approved'
+      && isConversationSummaryQuestion(options.question ?? ''));
+  const plannedMessageLimit: number = historicalSummaryRequest
     ? HISTORICAL_SUMMARY_MESSAGE_LIMIT
     : context.config.llm.maxMessages;
   const identity = {

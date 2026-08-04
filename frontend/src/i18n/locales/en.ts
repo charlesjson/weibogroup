@@ -122,6 +122,7 @@ export default {
       aiDisabledHelp: 'Enable and select an LLM configuration in the admin console.',
       aiProviderNotConfigured: 'The active LLM configuration has no API key. Complete it in the admin console.',
       aiSummary: 'Chat digest',
+      aiCoverage: 'Loaded / archived',
       aiQuestionLabel: 'Your question',
       aiAnswer: 'Answer',
       aiQuestionPlaceholder: 'Ask about this time range',

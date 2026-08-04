@@ -46,6 +46,18 @@ describe('resolveQuestionHistoryRange', () => {
       resolveQuestionHistoryRange('一天内的发言', '2026-08-01', 'Asia/Shanghai'),
       { kind: 'approved', range: { from: '2026-08-01', to: '2026-08-01' } },
     );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结用户 tombkeeper 近五天的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结某人近七天发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-26', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('过去 10 天的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-07-23', to: '2026-08-01' } },
+    );
   });
 
   test('resolves N天前 to the single calendar day', () => {
@@ -81,11 +93,11 @@ describe('resolveQuestionHistoryRange', () => {
     );
     assert.deepEqual(
       resolveQuestionHistoryRange('总结最近五天的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'model-resolved' },
+      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
     );
     assert.deepEqual(
       resolveQuestionHistoryRange('总结上次和五天内的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
+      { kind: 'model-resolved' },
     );
   });
 
@@ -121,8 +133,12 @@ describe('resolveQuestionHistoryRange', () => {
       { kind: 'model-resolved' },
     );
     assert.deepEqual(
+      resolveQuestionHistoryRange('总结上周和昨天的发言', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
       resolveQuestionHistoryRange('总结上次和 2026-07-31 的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'approved', range: { from: '2026-07-31', to: '2026-07-31' } },
+      { kind: 'model-resolved' },
     );
     assert.deepEqual(
       resolveQuestionHistoryRange('Summarize last week', '2026-08-01', 'Asia/Shanghai'),
@@ -137,7 +153,7 @@ describe('resolveQuestionHistoryRange', () => {
     );
     assert.deepEqual(
       resolveQuestionHistoryRange('总结前几天和五天内的发言', '2026-08-01', 'Asia/Shanghai'),
-      { kind: 'approved', range: { from: '2026-07-28', to: '2026-08-01' } },
+      { kind: 'model-resolved' },
     );
   });
 
