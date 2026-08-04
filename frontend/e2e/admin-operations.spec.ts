@@ -30,7 +30,7 @@ test('opens AI query logs and expands a completed answer', async ({ page }) => {
   await expect(markdown.suggestedFilename()).toMatch(/\.md$/u);
   const markdownPath = await markdown.path();
   expect(markdownPath).not.toBeNull();
-  await expect(await readFile(markdownPath!, 'utf8')).toContain('核心讨论话题');
+  await expect(await readFile(markdownPath!, 'utf8')).toContain('测试回答');
 
   const pdfDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出 PDF' }).click();

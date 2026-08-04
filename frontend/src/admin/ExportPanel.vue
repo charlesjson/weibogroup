@@ -5,6 +5,7 @@ import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 import { exportMessages } from '../api/admin';
 import { localizedError } from '../utils/api';
+import { downloadBlob } from '../utils/download';
 
 const props = defineProps<{
   accounts: Account[];
@@ -53,14 +54,12 @@ async function onDownload() {
       from: fromDate.value || undefined,
       to: toDate.value || undefined,
     });
-    const blob = result.blob;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
     const disp = result.contentDisposition ?? '';
     const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
-    a.download = match ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, '')) : `export.${format.value}`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    const filename: string = match
+      ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, ''))
+      : `export.${format.value}`;
+    downloadBlob(result.blob, filename);
     feedback.value = t('admin.ui.exportSuccess');
   } catch (error) {
     feedback.value = localizedError(error, 'admin.ui.downloadFailed');

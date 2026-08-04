@@ -9,7 +9,14 @@ import {
 } from '../api/ai';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
-import { buildAnswerMarkdown, createAnswerPdfBlob, downloadBlob, type AnswerExportDocument } from '../utils/answer-export';
+import {
+  buildAnswerMarkdown,
+  buildAnswerText,
+  createAnswerPdfBlob,
+  type AnswerExportDocument,
+  type AnswerExportLabels,
+} from '../utils/answer-export';
+import { downloadBlob } from '../utils/download';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
 const total = ref(0);
@@ -22,6 +29,7 @@ const expandedId = ref<string | null>(null);
 const exportingJobId = ref<string | null>(null);
 const exportingFormat = ref<'md' | 'pdf' | null>(null);
 const PAGE_SIZE = 50;
+let loadRevision: number = 0;
 const { t } = useI18n({ useScope: 'global' });
 
 const hasActiveJobs = computed(() => jobs.value.some((job) => job.status === 'queued' || job.status === 'running'));
@@ -56,6 +64,7 @@ function resultPreview(job: AiAnalysisJobLogRow): string {
 }
 
 async function load(): Promise<void> {
+  const revision: number = ++loadRevision;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -65,15 +74,17 @@ async function load(): Promise<void> {
       limit: PAGE_SIZE,
       offset: page.value * PAGE_SIZE,
     });
+    if (revision !== loadRevision) return;
     jobs.value = data.jobs;
     total.value = data.total;
     if (expandedId.value && !jobs.value.some((job) => job.id === expandedId.value)) expandedId.value = null;
   } catch (error) {
+    if (revision !== loadRevision) return;
     jobs.value = [];
     total.value = 0;
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.loadFailed');
   } finally {
-    loading.value = false;
+    if (revision === loadRevision) loading.value = false;
   }
 }
 
@@ -108,27 +119,33 @@ function exportFilename(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): stri
   return `ai-${kind}-${dateRange}-${safeId}.${extension}`;
 }
 
+function exportLabels(): Partial<AnswerExportLabels> {
+  return {
+    kind: t('admin.ui.aiJobs.kind'),
+    question: t('admin.ui.aiJobs.question'),
+    range: t('admin.ui.aiJobs.range'),
+    status: t('admin.ui.aiJobs.status'),
+    model: t('admin.ui.aiJobs.model'),
+    createdAt: t('admin.ui.aiJobs.createdTime'),
+    finishedAt: t('admin.ui.aiJobs.finishedTime'),
+    answer: t('admin.ui.aiJobs.answer'),
+    noQuestion: t('admin.ui.aiJobs.dailySummary'),
+    unknown: t('admin.ui.aiJobs.unknown'),
+  };
+}
+
 function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): void {
   if (!job.content || exportingJobId.value) return;
   exportingJobId.value = job.id;
   exportingFormat.value = extension;
   try {
     const document: AnswerExportDocument = exportDocument(job);
-    const markdown: string = buildAnswerMarkdown(document, {
-      kind: t('admin.ui.aiJobs.kind'),
-      question: t('admin.ui.aiJobs.question'),
-      range: t('admin.ui.aiJobs.range'),
-      status: t('admin.ui.aiJobs.status'),
-      model: t('admin.ui.aiJobs.model'),
-      createdAt: t('admin.ui.aiJobs.createdTime'),
-      finishedAt: t('admin.ui.aiJobs.finishedTime'),
-      answer: t('admin.ui.aiJobs.answer'),
-      noQuestion: t('admin.ui.aiJobs.dailySummary'),
-      unknown: t('admin.ui.aiJobs.unknown'),
-    });
+    const labels: Partial<AnswerExportLabels> = exportLabels();
+    const markdown: string = buildAnswerMarkdown(document, labels);
+    const text: string = buildAnswerText(document, labels);
     const blob: Blob = extension === 'md'
       ? new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-      : createAnswerPdfBlob(markdown);
+      : createAnswerPdfBlob(text);
     downloadBlob(blob, exportFilename(job, extension));
   } catch (error) {
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');
@@ -147,7 +164,10 @@ onMounted(() => {
     if (hasActiveJobs.value && !loading.value) void load();
   }, 4000);
 });
-onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
+onUnmounted(() => {
+  loadRevision += 1;
+  if (pollTimer) clearInterval(pollTimer);
+});
 </script>
 
 <template>

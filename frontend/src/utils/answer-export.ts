@@ -39,8 +39,11 @@ const DEFAULT_LABELS: AnswerExportLabels = {
 const PDF_PAGE_WIDTH: number = 595;
 const PDF_PAGE_HEIGHT: number = 842;
 const PDF_PAGE_MARGIN: number = 50;
+const PDF_CONTENT_WIDTH: number = PDF_PAGE_WIDTH - PDF_PAGE_MARGIN * 2;
+const PDF_FONT_SIZE: number = 10;
+const PDF_LATIN_CHARACTER_WIDTH: number = PDF_FONT_SIZE * 0.55;
+const PDF_WIDE_CHARACTER_WIDTH: number = PDF_FONT_SIZE;
 const PDF_LINE_HEIGHT: number = 15;
-const PDF_WRAP_CHARACTERS: number = 62;
 const PDF_LINES_PER_PAGE: number = 49;
 
 function oneLine(value: string | null | undefined, fallback: string): string {
@@ -52,29 +55,83 @@ function markdownValue(value: string | null | undefined, fallback: string): stri
   return oneLine(value, fallback).replaceAll('|', '\\|');
 }
 
+interface ResolvedAnswerDocument {
+  title: string;
+  kind: string;
+  question: string;
+  range: string;
+  status: string;
+  model: string;
+  createdAt: string;
+  finishedAt: string;
+  answer: string;
+  labels: AnswerExportLabels;
+}
+
+function resolveAnswerDocument(
+  document: AnswerExportDocument,
+  labels: Partial<AnswerExportLabels>,
+): ResolvedAnswerDocument {
+  const mergedLabels: AnswerExportLabels = { ...DEFAULT_LABELS, ...labels };
+  return {
+    title: oneLine(document.title, mergedLabels.answer),
+    kind: oneLine(document.kind, mergedLabels.unknown),
+    question: oneLine(document.question, mergedLabels.noQuestion),
+    range: oneLine(document.range, mergedLabels.unknown),
+    status: oneLine(document.status, mergedLabels.unknown),
+    model: oneLine(document.model, mergedLabels.unknown),
+    createdAt: oneLine(document.createdAt, mergedLabels.unknown),
+    finishedAt: oneLine(document.finishedAt, mergedLabels.unknown),
+    answer: document.answer.trim() || mergedLabels.unknown,
+    labels: mergedLabels,
+  };
+}
+
 export function buildAnswerMarkdown(
   document: AnswerExportDocument,
   labels: Partial<AnswerExportLabels> = {},
 ): string {
-  const mergedLabels: AnswerExportLabels = { ...DEFAULT_LABELS, ...labels };
-  const question: string = oneLine(document.question, mergedLabels.noQuestion);
-  const model: string = oneLine(document.model, mergedLabels.unknown);
-  const answer: string = document.answer.trim() || mergedLabels.unknown;
+  const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
+  const { labels: mergedLabels } = resolved;
   return [
-    `# ${oneLine(document.title, mergedLabels.answer)}`,
+    `# ${resolved.title}`,
     '',
-    `| ${mergedLabels.kind} | ${markdownValue(document.kind, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.kind} | ${markdownValue(resolved.kind, mergedLabels.unknown)} |`,
     `| --- | --- |`,
-    `| ${mergedLabels.question} | ${markdownValue(question, mergedLabels.unknown)} |`,
-    `| ${mergedLabels.range} | ${markdownValue(document.range, mergedLabels.unknown)} |`,
-    `| ${mergedLabels.status} | ${markdownValue(document.status, mergedLabels.unknown)} |`,
-    `| ${mergedLabels.model} | ${markdownValue(model, mergedLabels.unknown)} |`,
-    `| ${mergedLabels.createdAt} | ${markdownValue(document.createdAt, mergedLabels.unknown)} |`,
-    `| ${mergedLabels.finishedAt} | ${markdownValue(document.finishedAt, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.question} | ${markdownValue(resolved.question, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.range} | ${markdownValue(resolved.range, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.status} | ${markdownValue(resolved.status, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.model} | ${markdownValue(resolved.model, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.createdAt} | ${markdownValue(resolved.createdAt, mergedLabels.unknown)} |`,
+    `| ${mergedLabels.finishedAt} | ${markdownValue(resolved.finishedAt, mergedLabels.unknown)} |`,
     '',
     `## ${mergedLabels.answer}`,
     '',
-    answer,
+    resolved.answer,
+    '',
+  ].join('\n');
+}
+
+export function buildAnswerText(
+  document: AnswerExportDocument,
+  labels: Partial<AnswerExportLabels> = {},
+): string {
+  const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
+  const { labels: resolvedLabels } = resolved;
+  return [
+    resolved.title,
+    '',
+    `${resolvedLabels.kind}: ${resolved.kind}`,
+    `${resolvedLabels.question}: ${resolved.question}`,
+    `${resolvedLabels.range}: ${resolved.range}`,
+    `${resolvedLabels.status}: ${resolved.status}`,
+    `${resolvedLabels.model}: ${resolved.model}`,
+    `${resolvedLabels.createdAt}: ${resolved.createdAt}`,
+    `${resolvedLabels.finishedAt}: ${resolved.finishedAt}`,
+    '',
+    `${resolvedLabels.answer}:`,
+    '',
+    resolved.answer,
     '',
   ].join('\n');
 }
@@ -96,20 +153,36 @@ function utf16Hex(value: string): string {
   return result.toUpperCase();
 }
 
-function wrapLine(line: string, maximumCharacters: number): string[] {
+function pdfCharacterWidth(character: string): number {
+  if (character === '\t') return PDF_LATIN_CHARACTER_WIDTH * 4;
+  const codePoint: number = character.codePointAt(0) ?? 0x20;
+  return codePoint <= 0x7F ? PDF_LATIN_CHARACTER_WIDTH : PDF_WIDE_CHARACTER_WIDTH;
+}
+
+function wrapLine(line: string): string[] {
   const characters: string[] = Array.from(line);
   if (characters.length === 0) return [''];
   const result: string[] = [];
-  for (let start: number = 0; start < characters.length; start += maximumCharacters) {
-    result.push(characters.slice(start, start + maximumCharacters).join(''));
+  let current: string = '';
+  let currentWidth: number = 0;
+  for (const character of characters) {
+    const characterWidth: number = pdfCharacterWidth(character);
+    if (current && currentWidth + characterWidth > PDF_CONTENT_WIDTH) {
+      result.push(current);
+      current = '';
+      currentWidth = 0;
+    }
+    current += character;
+    currentWidth += characterWidth;
   }
+  if (current) result.push(current);
   return result;
 }
 
 function wrappedLines(text: string): string[] {
   const result: string[] = [];
   for (const line of text.replace(/\r\n?/gu, '\n').split('\n')) {
-    result.push(...wrapLine(line, PDF_WRAP_CHARACTERS));
+    result.push(...wrapLine(line));
   }
   return result.length > 0 ? result : [''];
 }
@@ -117,7 +190,7 @@ function wrappedLines(text: string): string[] {
 function pageContent(lines: readonly string[]): string {
   const content: string[] = [
     'BT',
-    '/F1 10 Tf',
+    `/F1 ${PDF_FONT_SIZE} Tf`,
     `${PDF_PAGE_MARGIN} ${PDF_PAGE_HEIGHT - PDF_PAGE_MARGIN} Td`,
   ];
   for (const line of lines) {
@@ -133,8 +206,8 @@ function pageContent(lines: readonly string[]): string {
  * Keeping the text stream hexadecimal avoids corrupting Chinese characters
  * while keeping the export dependency-free in the browser bundle.
  */
-export function createAnswerPdfBlob(markdown: string): Blob {
-  const lines: string[] = wrappedLines(markdown);
+export function createAnswerPdfBlob(text: string): Blob {
+  const lines: string[] = wrappedLines(text);
   const pageLines: string[][] = [];
   for (let index: number = 0; index < lines.length; index += PDF_LINES_PER_PAGE) {
     pageLines.push(lines.slice(index, index + PDF_LINES_PER_PAGE));
@@ -175,16 +248,4 @@ export function createAnswerPdfBlob(markdown: string): Blob {
   }
   output.push(`trailer\n<< /Size ${objectCount} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
   return new Blob([output.join('')], { type: 'application/pdf' });
-}
-
-export function downloadBlob(blob: Blob, filename: string): void {
-  const url: string = URL.createObjectURL(blob);
-  const anchor: HTMLAnchorElement = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
 }
