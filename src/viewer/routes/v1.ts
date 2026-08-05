@@ -586,39 +586,37 @@ export function registerQueryRoutes(
     };
   });
 
-  if (boundary === 'browser') {
-    registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(app, resolveQueryRouteContract(boundary, sendGroupMessageContract), {}, async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const { content } = request.body;
-      if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
-      }
-      rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
-      const event = await sendGroupTextMessage(context, accountId, groupId, content);
-      broadcast(event);
-      return { ok: true, event };
-    });
+  registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(app, resolveQueryRouteContract(boundary, sendGroupMessageContract), {}, async (request, reply) => {
+    const { accountId, groupId } = request.params;
+    const { content } = request.body;
+    if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+      return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+    }
+    rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
+    const event = await sendGroupTextMessage(context, accountId, groupId, content);
+    broadcast(event);
+    return { ok: true, event };
+  });
 
-    registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupImageBody }>(app, resolveQueryRouteContract(boundary, sendGroupImageContract), {}, async (request, reply) => {
-      const { accountId, groupId } = request.params;
-      const { image, fileName } = request.body;
-      if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
-      }
-      const buffer = Buffer.from(image, 'base64');
-      if (buffer.length === 0) {
-        return reply.code(400).send(apiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
-      }
-      if (buffer.length > MAX_IMAGE_BYTES) {
-        return reply.code(413).send(apiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
-      }
-      rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
-      const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
-      const event = await sendGroupImageMessage(context, accountId, groupId, fid);
-      broadcast(event);
-      return { ok: true, event };
-    });
-  }
+  registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupImageBody }>(app, resolveQueryRouteContract(boundary, sendGroupImageContract), {}, async (request, reply) => {
+    const { accountId, groupId } = request.params;
+    const { image, fileName } = request.body;
+    if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+      return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+    }
+    const buffer = Buffer.from(image, 'base64');
+    if (buffer.length === 0) {
+      return reply.code(400).send(apiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
+    }
+    if (buffer.length > MAX_IMAGE_BYTES) {
+      return reply.code(413).send(apiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
+    }
+    rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
+    const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
+    const event = await sendGroupImageMessage(context, accountId, groupId, fid);
+    broadcast(event);
+    return { ok: true, event };
+  });
 
   // ── Analytics ──────────────────────────────────────────────────────────────
   registerContractRoute(app, resolveQueryRouteContract(boundary, getPlatformStatsContract), {}, async (request) => db.messages.getAdminStats(requirePrincipal(request).userId));

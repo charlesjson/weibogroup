@@ -1,3 +1,34 @@
+# Fix: recall envelope flips is_system on preserved user messages
+
+**Date:** 2026-08-05 · **Branch:** `dev`
+
+## Goal
+
+用户消息被撤回后, 回撤信封 (type 344 / sub_type 101 / "撤回了一条消息") 覆盖原行时不再把该行标记为系统消息; 已入库的混合行 (`message_type=321` 等 + `is_system=1`) 修复回 `user_message`。
+
+## Background
+
+- `src/db/repo/messages.ts:274-311` `upsertMessage` 在 `incomingPreservesExistingContent` (回撤信封覆盖已有真实正文) 时保留 `content/messageType/subType/mediaType`, 但 `isSystem` 与 `messageKind` 无条件取 `excluded.is_system`/`excluded.message_kind` —— 而 classifier 按规范把回撤信封判为 `system_notice`, 于是产生"用户正文 + 系统标记"的混合行, viewer 显示为"系统提示"。
+- 线上实例: `messages` 表 `5328578564853040` (安克充电宝) `raw_json.type=344, sub_type=101, content="一团意大利面 撤回了一条消息"`, 存储行 `message_type=321, is_system=1, is_recalled=1`; 同文本下一条 `5328578631699692` 为正常 `user_message`。全库共 5 条此类混合行。
+- `src/db.test.ts:260-306` 已有回撤保留正文的测试, 但未断言 `isSystem`。
+
+## Implementation steps
+
+1. [ ] `src/db/repo/messages.ts`: `isSystem`/`messageKind` 改为 `CASE WHEN incomingPreservesExistingContent THEN messages.<col> ELSE excluded.<col> END`。
+2. [ ] `src/db.test.ts` 回归断言: 回撤信封到达后 `isSystem=0`、`messageKind='user_message'` 保持不变, `isRecalled=1`。
+3. [ ] 修复线上 5 条混合行: `UPDATE messages SET is_system=0, message_kind='user_message' WHERE is_recalled=1 AND is_system=1 AND message_type IS DISTINCT FROM 344`。
+4. [ ] `npm test` 相关用例 + `npm run typecheck`。
+
+## Guardrails
+
+- 真实回撤占位行 (`message_type=344` 且无原正文) 仍保持 `system_notice`, 不动。
+- 生命周期/安全提醒的 isSystem 判定逻辑不变。
+
+## Verification
+
+- [ ] `npx tsx --test src/db.test.ts`
+- [ ] `npm run typecheck`
+
 # Feature: reorder viewer accounts
 
 **Date:** 2026-08-04 · **Branch:** `dev`
@@ -3757,3 +3788,47 @@ semantics, and actionable server-level usage instructions.
 - [ ] `npm test`
 - [ ] `npm run lint`
 - [x] Standards/Spec review; deadline, pagination-state, audit-doc and task-tracking findings repaired.
+
+---
+
+# Feature: expose message sending to MCP and AI conversation tools
+
+**Date:** 2026-08-05 · **Branch:** `dev`
+
+## Goal
+
+让 MCP 客户端和 AI 对话（LLM 工具）也能发送群聊消息（文本 + 图片），从当前 browser-only 扩展为 external `/api/v1` 认证接口 + LLM 对话工具。
+
+## Background
+
+- `sendGroupMessageContract` / `sendGroupImageContract` 目前 `hide: true` 且只在 browser 边界注册（`src/viewer/routes/v1.ts:589-621`）。
+- MCP 只编译 `/api/v1/*` 且隐藏操作不进 OpenAPI（`src/mcp/openapi-tools.ts:423-439`）；AI 对话工具是只读的 `search_chat_messages` / `count_chat_messages` / `market_quote`（`src/viewer/routes/ai.ts:222-232`）。
+- `/api/v1` 用 Bearer API token 认证（`api-token-auth.ts`），principal 含 userId。
+
+## Design decisions
+
+1. 外部边界同时注册文本/图片发送路由（去掉 browser-only 限制），API token 必须属于拥有该 account 的 owner。
+2. MCP 工具标注改为写操作：readOnlyHint=false、destructiveHint=false、idempotentHint=false。
+3. 新增 LLM 对话工具 `send_chat_message`（文本）——图片发送不适合 LLM 调用（无文件输入），不暴露给对话工具。
+4. 发送后沿用 `syncLatestGroupMessages` + broadcast，与 browser 路径一致。
+5. 保持安全：AI/MCP 发送只允许操作 token 所有者名下的 account/group。
+
+## Implementation steps
+
+1. [ ] `sendGroupMessageContract`/`sendGroupImageContract` 注册到 external 边界（v1.ts 去掉 boundary 限制），API token 认证自动生效。
+2. [ ] MCP openapi-tools 标注写操作（非只读）。
+3. [ ] ai.ts 新增 `send_chat_message` 对话工具（文本发送，owner 校验）。
+4. [ ] 更新测试：auth-boundaries（允许 /api/v1 POST messages）、api.test 工具计数、ai.test 工具列表。
+5. [ ] 更新文档：README、REST_API_AUDIT、CODE_MAP、CHANGELOG。
+
+## Guardrails
+
+- API token 只能发送其 owner 名下 account 的消息。
+- 对话工具发送消息必须确认 account/group 属于当前用户。
+- 不在对话工具里暴露图片发送（无文件输入通道）。
+
+## Verification
+
+- [ ] `npm run typecheck`
+- [ ] `npm test`（相关测试）
+- [ ] `npm run build`

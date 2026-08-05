@@ -146,8 +146,8 @@ describe('external AI and browser UI auth boundaries', () => {
     const spec = app.swagger() as { paths: Record<string, unknown> };
     assert.equal(Object.keys(spec.paths).some((path) => path.startsWith('/api/ui/')), false);
     assert.ok(spec.paths['/api/v1/accounts']);
-    assert.equal(spec.paths['/api/v1/accounts/{accountId}/groups/{groupId}/messages'], undefined);
-    assert.equal(app.hasRoute({ method: 'POST', url: '/api/v1/accounts/a/groups/g/messages' }), false);
+    // Message send is exposed to external AI clients (browser-only is gone).
+    assert.ok(spec.paths['/api/v1/accounts/{accountId}/groups/{groupId}/messages']);
     assert.equal(app.hasRoute({ method: 'POST', url: '/api/v1/onboarding' }), false);
     assert.equal(app.hasRoute({ method: 'GET', url: '/api/v1/analytics/export' }), false);
   });

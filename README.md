@@ -554,11 +554,13 @@ identity. `ADMIN_TOKEN` is not part of the runtime configuration. In an
 uninitialized intranet deployment, the first successful username/password
 registration atomically becomes the administrator.
 
-The generated AI contract is deliberately read-only: message sending exists
-only on `/api/ui`, while onboarding, export and history-job operator controls
-remain under `/api/admin`. Every visible operation has a stable `operationId`,
-strict parameters and response objects, mandatory Bearer-token security,
-documented defaults, safe non-live parameter/envelope examples, and
+The generated AI contract is read-only for queries, with two deliberate write
+operations: `sendGroupMessage` and `sendGroupImage` send text/image messages to
+groups owned by the API token user (they require the `api:write` token scope,
+so a read-only token never sends). Onboarding, export and history-job operator
+controls remain under `/api/admin`. Every visible operation has a stable
+`operationId`, strict parameters and response objects, mandatory Bearer-token
+security, documented defaults, safe non-live parameter/envelope examples, and
 machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
 blank fields are rejected instead of silently broadening a query.
 
@@ -576,7 +578,8 @@ session authorizes Viewer media, owner-filtered WebSocket updates, history
 requests and management navigation. External clients must instead create a
 Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
 as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
-is sufficient for every operation in the generated OpenAPI document.
+is sufficient for every read operation in the generated OpenAPI document;
+`sendGroupMessage` / `sendGroupImage` additionally require `api:write`.
 `api:write` is a separate scope and does not imply `api:read`.
 
 AI-visible endpoints (the `operationId` is also the MCP tool name):
@@ -600,6 +603,8 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | Deterministic offset pages of per-user message counts. |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
+| `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | Send a text message to a group owned by the Token user (requires `api:write`). |
+| `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | Upload and send a base64 image to a group owned by the Token user (requires `api:write`). |
 
 ### AI calling rules
 

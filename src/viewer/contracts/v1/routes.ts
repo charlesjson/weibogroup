@@ -627,42 +627,56 @@ export const getMessageTimelineContract = defineAiRouteContract('getMessageTimel
   },
 });
 
-export const sendGroupMessageContract = defineRouteContract({
+export const sendGroupMessageContract = defineAiRouteContract('sendGroupMessage', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages',
   schema: {
-    hide: true,
-    operationId: 'sendGroupMessage',
     tags: ['messages'], summary: 'Send a text message to a group',
+    description: 'Sends a text message to the given owned group through the archived account session. '
+      + 'Only works for accounts owned by the API token user. The message appears in the group immediately.',
     params: {
-      type: 'object', required: ['accountId', 'groupId'],
-      properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account to send from (owned by the API token user).' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group to send into.' },
+      },
     },
     body: {
-      type: 'object', required: ['content'],
+      type: 'object', additionalProperties: false, required: ['content'],
       properties: { content: { type: 'string', minLength: 1, maxLength: MAX_MESSAGE_CONTENT_LENGTH } },
     },
     response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } } },
   },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: { ok: true, event: { type: 'group-updated', accountId: 'account-id', groupId: 'group-id', newestMessageId: '5000123456789012', source: 'viewer-send' } },
+  },
 });
 
-export const sendGroupImageContract = defineRouteContract({
+export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/image',
   schema: {
-    hide: true,
-    operationId: 'sendGroupImage',
     tags: ['messages'], summary: 'Upload and send an image to a group',
+    description: 'Uploads a base64-encoded image and sends it to the given owned group through the archived account session. '
+      + 'Only works for accounts owned by the API token user. The image appears in the group immediately.',
     params: {
-      type: 'object', required: ['accountId', 'groupId'],
-      properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account to send from (owned by the API token user).' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group to send into.' },
+      },
     },
     body: {
-      type: 'object', required: ['image', 'fileName'],
+      type: 'object', additionalProperties: false, required: ['image', 'fileName'],
       properties: {
         image: { type: 'string', description: 'Base64-encoded image bytes' },
         fileName: { type: 'string', minLength: 1, maxLength: 255 },
       },
     },
     response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } } },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: { ok: true, event: { type: 'group-updated', accountId: 'account-id', groupId: 'group-id', newestMessageId: '5000123456789012', source: 'viewer-send' } },
   },
 });
 
@@ -808,6 +822,8 @@ export const aiV1Contracts = [
   getKeywordStatsContract,
   getWordCloudContract,
   marketQuoteContract,
+  sendGroupMessageContract,
+  sendGroupImageContract,
 ] as const;
 
-export const v1Contracts = [...aiV1Contracts, sendGroupMessageContract, sendGroupImageContract] as const;
+export const v1Contracts = [...aiV1Contracts] as const;

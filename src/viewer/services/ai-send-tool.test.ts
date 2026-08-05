@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import type { ViewerContext } from '../context.js';
+import { createConversationSendTool } from './ai-send-tool.js';
+import type { ConversationSearchScope } from './ai-search-tool.js';
+
+const scope: ConversationSearchScope = {
+  ownerUserId: 'owner-1',
+  accountId: 'account-1',
+  groupId: 'group-1',
+  timezone: 'Asia/Shanghai',
+};
+
+function testContext(accountOwned = true): ViewerContext {
+  return {
+    db: {
+      accounts: {
+        getAccount: async (_accountId: string, _ownerUserId?: string) => (
+          accountOwned ? { accountId: 'account-1' } : undefined
+        ),
+      },
+    },
+  } as unknown as ViewerContext;
+}
+
+describe('AI conversation send tool', () => {
+  test('exposes a send_chat_message tool with a content parameter', () => {
+    const tool = createConversationSendTool(testContext(), scope);
+    assert.equal(tool.definition.function.name, 'send_chat_message');
+    const parameters = tool.definition.function.parameters as { properties: Record<string, unknown>; required?: string[] };
+    assert.ok(parameters.properties.content);
+    assert.deepEqual(parameters.required, ['content']);
+  });
+
+  test('rejects blank or oversized content before any network call', async () => {
+    const tool = createConversationSendTool(testContext(), scope);
+    await assert.rejects(tool.execute(JSON.stringify({ content: '   ' })), /non-empty/);
+    await assert.rejects(tool.execute(JSON.stringify({ content: 'x'.repeat(5001) })), /limit/);
+  });
+
+  test('refuses to send when the account is not owned by the user', async () => {
+    const tool = createConversationSendTool(testContext(false), scope);
+    await assert.rejects(tool.execute(JSON.stringify({ content: 'hello' })), /not owned/);
+  });
+
+  test('declares the send target as server-fixed in its description', () => {
+    const tool = createConversationSendTool(testContext(), scope);
+    const description = tool.definition.function.description ?? '';
+    assert.match(description, /账号和群组由服务端固定/);
+    // No accountId/groupId in the input schema: the model cannot retarget.
+    const parameters = tool.definition.function.parameters as { properties: Record<string, unknown> };
+    assert.equal(parameters.properties.accountId, undefined);
+    assert.equal(parameters.properties.groupId, undefined);
+  });
+});

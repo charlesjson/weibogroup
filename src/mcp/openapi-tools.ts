@@ -383,6 +383,9 @@ function buildOperation(
   };
   const summary = nonBlankString(operation.summary);
   const outputSchema = responseSchema(root, operation, context);
+  // POST/PUT/PATCH/DELETE operations are writes: they must not be advertised
+  // as read-only or idempotent to MCP clients (e.g. sendGroupMessage).
+  const isWrite = method === 'post' || method === 'put' || method === 'patch' || method === 'delete';
   const tool: Tool = {
     name: operationId,
     ...(summary ? { title: summary } : {}),
@@ -391,9 +394,9 @@ function buildOperation(
     ...(outputSchema ? { outputSchema } : {}),
     annotations: {
       ...(summary ? { title: summary } : {}),
-      readOnlyHint: true,
+      readOnlyHint: !isWrite,
       destructiveHint: false,
-      idempotentHint: true,
+      idempotentHint: !isWrite,
       openWorldHint: false,
     },
   };

@@ -38,6 +38,7 @@ import {
   createConversationSearchTool,
   type ConversationSearchToolOptions,
 } from '../services/ai-search-tool.js';
+import { createConversationSendTool } from '../services/ai-send-tool.js';
 import { resolveQuestionHistoryRange } from '../services/ai-question-range.js';
 import { createMarketQuoteTool } from '../services/market-data-tool.js';
 import type { ViewerContext } from '../context.js';
@@ -229,6 +230,9 @@ async function executeConversationAnalysis(
     // another chronological search unnecessary.
     tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
     if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
+    // Send tool: the analyzed account/group are fixed by the server; the model
+    // can only send to the group it is currently analyzing, as the owner.
+    tools.push(createConversationSendTool(context, loaded.searchScope));
     const service: ConversationAiService = createConversationAiService(llmConfig, tools);
     const result: ConversationAiResult = await operation(service, loaded.input, reportProgress);
     return { ok: true, response: { ...result, sampledMessageCount: loaded.sampledMessageCount } };

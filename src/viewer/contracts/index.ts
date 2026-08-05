@@ -15,8 +15,6 @@ import { marketDataContracts } from './market-data.js';
 import {
   aiV1Contracts,
   resolveQueryRouteContract,
-  sendGroupImageContract,
-  sendGroupMessageContract,
 } from './v1/routes.js';
 
 export const absoluteViewerContracts = [
@@ -46,14 +44,6 @@ export const viewerRouteRegistrations = [
     ...resolveQueryRouteContract('browser', contract),
     boundary: 'browser' as const,
   })),
-  {
-    ...resolveQueryRouteContract('browser', sendGroupMessageContract),
-    boundary: 'browser' as const,
-  },
-  {
-    ...resolveQueryRouteContract('browser', sendGroupImageContract),
-    boundary: 'browser' as const,
-  },
 ] as const;
 
 export { aiV1Contracts } from './v1/routes.js';

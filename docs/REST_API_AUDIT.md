@@ -1,9 +1,9 @@
 # REST API / LLM 工具接口审查
 
-> 审查日期：2026-07-31；2026-08-01、2026-08-04 完成 MCP/内置 AI 证据链复核
+> 审查日期：2026-07-31；2026-08-01、2026-08-04、2026-08-05 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 18 个查询工具总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。剩余问题主要是分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 20 个操作（18 个查询 + 2 个发送）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息发送（`sendGroupMessage`/`sendGroupImage`）是仅有的两个写操作，要求 `api:write` scope 且只能作用于 Token owner 名下的群。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 2026-08-01 / 2026-08-04 follow-up
 
@@ -29,8 +29,9 @@
 - 高风险 response 字段补齐 Unix 秒、crawl gap、semantic fallback、word-cloud
   sampling/truncation 和 `nextCursor=null` 语义；工具描述也明确了保守 limit、
   `raw` 类型差异、relevance 排序及 message ID/window 与 pagination cursor 的区别。
-- 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入这 18 个 MCP tools；市场报价
-  也有同样的 session-protected `/api/ui/market/quote` 适配器，而群聊 AI 直接在
+- 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入 MCP tools；对话工具
+  `send_chat_message` 可直接向当前分析群发送文本（账号/群由服务端固定）。
+  市场报价也有同样的 session-protected `/api/ui/market/quote` 适配器，而群聊 AI 直接在
   服务端注册 `market_quote`。它现在将
   日报检索锁在选定范围；提问可按自然语言时间要求调用 Viewer 内部的
   MCP-equivalent 同群历史搜索。`昨天/前天` 和常见显式日期会先归一化为批准范围，
@@ -45,7 +46,7 @@
 
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
-| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 18 个未 `hide` 的只读操作进入 |
+| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 20 个未 `hide` 的操作进入：18 个查询（`api:read`）+ 2 个发送（`api:write`） |
 | 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout/change-password 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
 | 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
@@ -54,8 +55,8 @@
 
 AI 操作声明、Schema 与示例来自 `src/viewer/contracts/v1/routes.ts` 和
 `resources.ts`，`src/viewer/openapi.ts` 只施加全局安全/错误/document metadata；
-MCP 只读取生成文档中的 `/api/v1/*` operation。因此隐藏的发送消息、
-onboarding 和导出 route 不会意外变成模型工具。
+MCP 只读取生成文档中的 `/api/v1/*` operation。因此 onboarding 和导出 route
+不会意外变成模型工具；发送操作是显式声明的写工具。
 
 内网环境中，首个 `POST /api/auth/register` 只提交用户名/密码，由数据库行锁原子地激活首个 `admin` 并接管迁移前数据；`ADMIN_TOKEN`/`adminToken` 已从路由、配置和 Compose 删除。后续内网自助注册默认开启，可通过 `registrationEnabled=false` 关闭。服务端返回随机 opaque、`HttpOnly`、`SameSite=Lax`、`Path=/` 的 `wg_session` Cookie（HTTPS 时追加 `Secure`），数据库只保存 SHA-256 hash、过期时间和撤销状态。Viewer 不接触 `wg_ai_*` Token；AI Token 仍只在创建时显示一次。
 
@@ -72,7 +73,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 `X-Forwarded-For` 不能改写限速所见 IP；WebSocket 还要求 Origin 与代理后的
 请求 origin 一致。
 
-## 2. AI 可见的 18 个操作
+## 2. AI 可见的 20 个操作
 
 | operationId | HTTP | 用途 | 分页/上限 |
 |---|---|---|---|
@@ -94,6 +95,8 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | 字面量、大小写敏感关键词时序 | daily/weekly/monthly |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | 有界词频样本 | 最多 200 词、20,000 条消息样本 |
 | `marketQuote` | `GET /api/v1/market/quote` | 单个股票、XAU/USD 现货、期货合约或加密货币报价 | 单一 symbol；只读 `api:read` |
+| `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | 向 Token owner 名下的群发送文本消息 | 写操作，需 `api:write` |
+| `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | 上传 base64 图片并发送到 Token owner 名下的群 | 写操作，需 `api:write`；图片 ≤ 25 MiB |
 
 推荐模型调用顺序仍然合理：
 
@@ -113,7 +116,7 @@ listAccounts
 - 每个 AI operation 有稳定且唯一的 `operationId`，直接作为 MCP tool name。
 - 所有可见操作有 summary、description、tag、参数说明和非真实示例。
 - query/path/body 均使用严格 JSON Schema，`additionalProperties: false`；未知字段不会被静默忽略并扩大查询。
-- `src/viewer/contracts/contracts.test.ts` 固定检查 18 个 operation、method/path
+- `src/viewer/contracts/contracts.test.ts` 固定检查 20 个 operation、method/path
   和 operationId 唯一、成功 Schema/示例完整，并禁止 route adapter 重新内联
   URL 或 Schema。
 - MCP 在本地再次用相同 schema 验证参数（`src/mcp/openapi-tools.ts:336-408`），不是把任意模型输入直接拼到 URL。
@@ -175,7 +178,7 @@ OpenAPI/MCP。
 
 - `src/viewer/api-token-auth.ts` 删除 `required` 旁路；所有 `/api/v1/*` 请求即使 route 不存在，也先要求 Bearer API Token，避免部署配置误把 AI 数据公开。
 - 删除 `apiTokenRequired`/`API_TOKEN_REQUIRED` 配置、示例和 Compose 注入，运行时不再有“声明了 Bearer、实际匿名放行”的模式。
-- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。只有 `/api/ui` 注册消息发送。
+- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。消息发送（文本 `sendGroupMessage`、图片 `sendGroupImage`）注册在两个 namespace，外部调用要求 Token 具备 `api:write` scope 且目标 account 属于 Token 所有者。
 - 新增 `app_users`、`user_sessions`、异步 scrypt 密码 hash 和 opaque Session；`/api/ui/*`、`/api/admin/*` 与 `/ws` 解析同一 Application User。
 - 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
 - Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
@@ -199,7 +202,7 @@ AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 ow
 - deep backfill、cancel、pause、resume、retry 迁到 `/api/admin/history/jobs/*`。
 - 旧 `/api/history/*` 路径全部移除并由契约测试确认返回 404。
 - 媒体代理从 `/api/assets/proxy` 迁到 `/api/ui/assets/proxy`，旧路径返回 404。
-- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 只注册 18 个只读操作。
+- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 注册 18 个只读查询 + 2 个显式发送写操作（`api:write`）。
 
 ## 6. 中优先级改进建议
 
@@ -237,7 +240,7 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 总体合理：
 
 - 资源读取用 GET；复杂复合 key batch 用 POST，但明确 read scope，避免超长 query string。
-- 写操作都从 AI OpenAPI 隐藏，MCP annotations 与当前可见 surface 的只读语义一致。
+- 查询操作只读；两个显式发送写操作（`sendGroupMessage`/`sendGroupImage`）要求 `api:write`，MCP annotations 对写操作声明 `readOnlyHint=false`/`idempotentHint=false`。
 - 404 用于单资源不存在；列表不存在返回空列表，语义一致。
 - 日期是明确的 inclusive calendar day；排序、fallback、truncation、missing keys 都在 envelope 中，不依赖 HTTP header 猜测。
 - error envelope `{code,error}` 适合模型分支。
@@ -277,7 +280,7 @@ stdio MCP 调用。
 
 2026-07-31 经 Nginx HTTPS 入口对当前 Compose 服务执行只读检查：
 
-- `/api/docs/json`：HTTP 200，恰好 18 个 operation；
+- `/api/docs/json`：HTTP 200，恰好 18 个 operation（此后新增 2 个发送操作，合计 20）；
 - `/api/v1/accounts` 无 Token：HTTP 401 `API_TOKEN_REQUIRED`；
 - `/health/ready`：HTTP 200 `{"ok":true}`；
 - Viewer `/` 与管理后台 `/admin.html`：HTTP 200。

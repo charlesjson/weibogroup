@@ -330,7 +330,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
 | `v1/resources.ts` | AI v1 公开资源、复合 key、分页 envelope 的严格 response JSON Schema。 |
-| `v1/routes.ts` | 18 个 AI 操作和 browser-only 发送消息的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
+| `v1/routes.ts` | 20 个 AI 操作（18 个查询 + `sendGroupMessage`/`sendGroupImage` 发送写操作）的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
 | `market-data.ts` | 市场行情 query、统一 quote response、管理员 Provider 配置和 `marketQuote` OpenAPI/MCP Contract。 |
 | `contracts.test.ts` | 架构护栏：method/path 和 operationId 唯一、AI 请求严格、成功 Schema/示例完整、密码常量单一来源，以及 route adapter 不再内联 path/Schema。 |
 
@@ -375,6 +375,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
+| `src/viewer/services/ai-send-tool.ts` | 内置 AI 对话的 `send_chat_message` 工具：向当前分析群发送文本（账号/群由服务端固定，仅限 owner 名下 account）。 |
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |

@@ -6,6 +6,20 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Message sending for MCP and AI conversation tools.** `sendGroupMessage`
+  (text) and `sendGroupImage` (base64 image) are now exposed on `/api/v1/*`
+  in addition to the browser `/api/ui/*` namespace. External calls require an
+  `api:write` API token scope and can only target groups owned by the token
+  user. MCP tool annotations mark these as write operations
+  (`readOnlyHint=false`, `idempotentHint=false`). The built-in LLM conversation
+  set gains a `send_chat_message` tool whose account/group are fixed by the
+  server (the group being analyzed); image sends stay out of the conversation
+  tools because there is no file-input channel.
+
+## [2026-08-04]
+
+### Added
+
 - **`msgtype:` search filter.** The viewer search box now supports filtering by
   message media type: `msgtype:img`, `msgtype:video`, `msgtype:file`,
   `msgtype:audio`, `msgtype:link`, `msgtype:emoticon`, `msgtype:hongbao`,
