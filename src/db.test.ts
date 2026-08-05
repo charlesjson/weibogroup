@@ -194,10 +194,66 @@ describe('listMessages', () => {
   test('search combined from: and text term', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
-    // from:Alice AND "world 4" → only message 400
+    // from:Alice AND "world 4" -> only message 400
     const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Alice world 4', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '400');
+    await db.close();
+  });
+
+  test('msgtype:img filters messages by image media type', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '700', messageTime: 7000,
+      senderUid: 'u7', senderName: 'Alice', content: '分享图片', mediaType: 1, rawJson: {},
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'msgtype:img', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '700');
+    await db.close();
+  });
+
+  test('msgtype:video filters messages by video media type', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '800', messageTime: 8000,
+      senderUid: 'u8', senderName: 'Bob', content: '分享视频', mediaType: 10, rawJson: {},
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'msgtype:video', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '800');
+    await db.close();
+  });
+
+  test('msgtype:system filters system messages', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '900', messageTime: 9000,
+      senderUid: 'u9', senderName: '粉丝群', content: '谨防诈骗', isSystem: true, messageKind: 'system_notice', rawJson: {},
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'msgtype:system', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '900');
+    await db.close();
+  });
+
+  test('msgtype: can combine with text search', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db); await seedMessages(db);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '700', messageTime: 7000,
+      senderUid: 'u7', senderName: 'Alice', content: '看这张图', mediaType: 1, rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '701', messageTime: 7010,
+      senderUid: 'u8', senderName: 'Bob', content: '看这张图', mediaType: 1, rawJson: {},
+    });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'msgtype:img Alice', limit: 10 });
+    assert.equal(msgs.length, 1);
+    assert.equal(msgs[0].messageId, '700');
     await db.close();
   });
 

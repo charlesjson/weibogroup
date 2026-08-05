@@ -28,9 +28,9 @@ function normalizeLegacyAssetProtocol(assetUrl: URL): URL {
 
 const TRANSIENT_STATUSES = new Set([418, 429, 500, 502, 503, 504]);
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const FETCH_TIMEOUT_MS = 15_000;
+const FETCH_TIMEOUT_MS = 60_000;
 const MAX_REDIRECTS = 3;
-const MAX_ASSET_BYTES = 25 * 1024 * 1024;
+const MAX_ASSET_BYTES = 200 * 1024 * 1024;
 
 export class AssetProxyError extends Error {
   constructor(
@@ -124,7 +124,7 @@ async function readBoundedBody(response: Response): Promise<Buffer> {
     const declaredSize = Number.parseInt(contentLength, 10);
     if (Number.isFinite(declaredSize) && declaredSize > MAX_ASSET_BYTES) {
       await response.body?.cancel().catch(() => undefined);
-      throw new AssetProxyError('Upstream asset exceeds the 25 MiB limit', 413, 'ASSET_TOO_LARGE');
+      throw new AssetProxyError('Upstream asset exceeds the size limit', 413, 'ASSET_TOO_LARGE');
     }
   }
   if (!response.body) return Buffer.alloc(0);
@@ -139,7 +139,7 @@ async function readBoundedBody(response: Response): Promise<Buffer> {
       totalBytes += value.byteLength;
       if (totalBytes > MAX_ASSET_BYTES) {
         await reader.cancel().catch(() => undefined);
-        throw new AssetProxyError('Upstream asset exceeds the 25 MiB limit', 413, 'ASSET_TOO_LARGE');
+        throw new AssetProxyError('Upstream asset exceeds the size limit', 413, 'ASSET_TOO_LARGE');
       }
       chunks.push(Buffer.from(value));
     }
@@ -226,6 +226,7 @@ export async function proxyAsset(
   accountId: string,
   rawUrl: string,
   ownerUserId?: string,
+  rangeHeader?: string,
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const account = await context.db.accounts.getAccount(accountId, ownerUserId);
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
@@ -268,19 +269,21 @@ export async function proxyAsset(
       referer: 'https://api.weibo.com/chat',
       origin: 'https://api.weibo.com',
       'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-      accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+      accept: '*/*',
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
-      'sec-fetch-dest': 'image',
       'sec-fetch-mode': 'no-cors',
       'sec-fetch-site': 'same-site',
+      ...(rangeHeader ? { range: rangeHeader } : {}),
     };
   });
 
   const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';
   const isImage = contentType.startsWith('image/');
   const body = upstream.body;
+  const contentRange = upstream.response.headers.get('content-range');
+  const isPartial = upstream.response.status === 206;
 
-  if (!upstream.response.ok) {
+  if (!upstream.response.ok && !isPartial) {
     const expired = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));
     return {
       status: expired ? 404 : upstream.response.status,
@@ -293,12 +296,16 @@ export async function proxyAsset(
     context.assetCache.set(rawUrl, accountId, { contentType, data: body }).catch(() => undefined);
   }
 
+  const headers: Record<string, string> = {
+    'content-type': contentType,
+    'cache-control': isImage ? 'private, max-age=3600' : 'no-store',
+    'accept-ranges': 'bytes',
+  };
+  if (contentRange) headers['content-range'] = contentRange;
+
   return {
-    status: 200,
-    headers: {
-      'content-type': contentType,
-      'cache-control': isImage ? 'private, max-age=3600' : 'no-store',
-    },
+    status: isPartial ? 206 : 200,
+    headers,
     body,
   };
 }

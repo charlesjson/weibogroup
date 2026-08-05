@@ -26,6 +26,8 @@ export function useMessages() {
   const hasMoreHistory = ref(true);
   const historyHint = ref('');
   const pendingHistoryJobId = ref<number | null>(null);
+  const activeSearchQuery = ref<string>('');
+  const searchNextCursor = ref<string | null>(null);
 
   // Bumped on every reset (i.e. account/group switch). Each async load captures
   // the generation at its start and discards its result if a switch happened
@@ -41,6 +43,8 @@ export function useMessages() {
     hasMoreHistory.value = true;
     historyHint.value = '';
     pendingHistoryJobId.value = null;
+    activeSearchQuery.value = '';
+    searchNextCursor.value = null;
   }
 
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
@@ -75,12 +79,16 @@ export function useMessages() {
     initialLoading.value = true;
     try {
       if (opts.searchQuery) {
+        activeSearchQuery.value = opts.searchQuery;
         const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
         const data = await listMessages(params);
         if (gen !== generation) return;
+        searchNextCursor.value = data.nextCursor;
         setMessages(data.messages, 'replace');
         return;
       }
+      activeSearchQuery.value = '';
+      searchNextCursor.value = null;
       if (opts.focusMessageId) {
         const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
         const data = await messageContext(params);
@@ -104,6 +112,23 @@ export function useMessages() {
     const gen = generation;
     loadingOlder.value = true;
     try {
+      if (activeSearchQuery.value) {
+        if (!searchNextCursor.value) {
+          hasMoreHistory.value = false;
+          return { snapshot: null };
+        }
+        const params = new URLSearchParams({ accountId, groupId, q: activeSearchQuery.value, limit: String(PAGE_SIZE), cursor: searchNextCursor.value });
+        const data = await listMessages(params);
+        if (gen !== generation) return { snapshot: null };
+        searchNextCursor.value = data.nextCursor;
+        if (data.messages.length) {
+          setMessages(data.messages, 'merge');
+          return { snapshot: null };
+        }
+        hasMoreHistory.value = false;
+        return { snapshot: null };
+      }
+
       const params = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
       const data = await messageWindow(params);
       if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
@@ -197,6 +222,7 @@ export function useMessages() {
     hasMoreHistory,
     historyHint,
     pendingHistoryJobId,
+    activeSearchQuery,
     reset,
     setMessages,
     setHint,

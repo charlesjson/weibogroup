@@ -72,7 +72,7 @@ export default {
       messageTooLong: 'Messages are limited to {max} characters',
       accountOrderFailed: 'Failed to save account order: {error}',
       groupOrderFailed: 'Failed to save group order: {error}',
-      searchPlaceholder: 'Search messages… (supports from:name)',
+      searchPlaceholder: 'Search messages… (from:name msgtype:img/video/file)',
       jumpToDate: 'Jump to a date',
       jumpToFirstOnDate: 'Jump to the first message on this date',
       jump: 'Jump',

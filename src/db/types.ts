@@ -309,6 +309,7 @@ export interface GapRecord {
 export interface ParsedSearchQuery {
   senderTerms: string[];
   textTerms: string[];
+  mediaTypeFilters: string[];
 }
 
 export function mapCrawlSessionRow(row: Record<string, unknown> | undefined): CrawlSessionRecord | undefined {

@@ -70,7 +70,7 @@ describe('asset proxy resource boundaries', () => {
   test('rejects oversized responses from Content-Length without buffering them', async () => {
     globalThis.fetch = async () => new Response('x', {
       status: 200,
-      headers: { 'content-type': 'image/jpeg', 'content-length': String(25 * 1024 * 1024 + 1) },
+      headers: { 'content-type': 'image/jpeg', 'content-length': String(200 * 1024 * 1024 + 1) },
     });
     await assert.rejects(
       proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/file.jpg'),

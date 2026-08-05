@@ -13,7 +13,7 @@ import type { ParsedSearchQuery } from './types.js';
 
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const tokens: string[] = raw.match(/(?:from:)?"[^"]+"|\S+/g) || [];
-  const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [] };
+  const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [], mediaTypeFilters: [] };
 
   for (const token of tokens) {
     const quotedSender: RegExpMatchArray | null = token.match(/^from:"([^"]+)"$/i);
@@ -28,10 +28,15 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
       if (value) parsed.senderTerms.push(value);
       continue;
     }
+    if (normalized.toLowerCase().startsWith('msgtype:')) {
+      const value = normalized.slice(8).trim().toLowerCase();
+      if (value) parsed.mediaTypeFilters.push(value);
+      continue;
+    }
     parsed.textTerms.push(normalized);
   }
 
-  if (!parsed.senderTerms.length && !parsed.textTerms.length && raw.trim()) {
+  if (!parsed.senderTerms.length && !parsed.textTerms.length && !parsed.mediaTypeFilters.length && raw.trim()) {
     parsed.textTerms.push(raw.trim());
   }
 
