@@ -27,6 +27,8 @@ export default {
       registerHelp: 'Manage your Weibo accounts, AI tokens, and notification rules.',
       username: 'Username',
       password: 'Password (at least 12 characters)',
+      confirmPassword: 'Confirm password',
+      passwordMismatch: 'The passwords do not match',
       setup: 'Create administrator',
       login: 'Sign in',
       register: 'Register',

@@ -9,6 +9,7 @@ const session = useAuthSession();
 const { t } = useI18n({ useScope: 'global' });
 const username = ref('');
 const password = ref('');
+const confirmPassword = ref('');
 const busy = ref(false);
 const error = ref('');
 const registerMode = ref(false);
@@ -18,6 +19,10 @@ const canRegister = computed(() => session.status.value?.registrationEnabled ===
 const actionIsRegister = computed(() => setupRequired.value || registerMode.value);
 
 async function submit(): Promise<void> {
+  if (actionIsRegister.value && password.value !== confirmPassword.value) {
+    error.value = t('auth.passwordMismatch');
+    return;
+  }
   busy.value = true;
   error.value = '';
   try {
@@ -30,6 +35,7 @@ async function submit(): Promise<void> {
       await session.login(username.value, password.value);
     }
     password.value = '';
+    confirmPassword.value = '';
   } catch (cause) {
     error.value = localizedError(cause);
   } finally {
@@ -78,6 +84,10 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
       <label>
         <span>{{ t('auth.password') }}</span>
         <input v-model="password" name="password" type="password" :autocomplete="actionIsRegister ? 'new-password' : 'current-password'" minlength="12" maxlength="256" required />
+      </label>
+      <label v-if="actionIsRegister">
+        <span>{{ t('auth.confirmPassword') }}</span>
+        <input v-model="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" required />
       </label>
       <div v-if="error" class="auth-error" role="alert">{{ error }}</div>
       <button class="auth-submit" type="submit" :disabled="busy">

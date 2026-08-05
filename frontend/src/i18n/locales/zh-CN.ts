@@ -27,6 +27,8 @@ export default {
       registerHelp: '注册后即可管理微博账号、AI Token 和通知规则。',
       username: '用户名',
       password: '密码（至少 12 个字符）',
+      confirmPassword: '确认密码',
+      passwordMismatch: '两次输入的密码不一致',
       setup: '创建管理员',
       login: '登录',
       register: '注册',
