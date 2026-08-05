@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, watch, onUnmounted } from 'vue';
 import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
@@ -101,6 +101,9 @@ function refreshMention(text: string, caret: number): void {
   mentionQuery.value = match[1] ?? '';
   mentionActive.value = true;
   mentionIndex.value = 0;
+  if (mentionMembers.value.length === 0) {
+    void loadMembers();
+  }
 }
 
 function insertMention(name: string): void {
@@ -232,6 +235,10 @@ async function submit(): Promise<void> {
   emit('cancel-reply');
   emit('sent');
 }
+
+onUnmounted(() => {
+  clearPendingImage();
+});
 </script>
 
 <template>

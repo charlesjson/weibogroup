@@ -31,6 +31,10 @@ export async function startViewer(): Promise<void> {
     // Unknown fields must fail validation rather than being silently removed;
     // silent query typos are especially dangerous when an AI builds filters.
     ajv: { customOptions: { removeAdditional: false } },
+    // Base64-encoded images can be ~33% larger than the raw bytes; the 25 MiB
+    // image limit produces payloads up to ~35 MiB. The default 1 MiB would
+    // reject even modest images.
+    bodyLimit: 35 * 1024 * 1024,
   });
   const db = await ChatDatabase.open(config.databaseUrl);
   const semanticSearch = new SemanticSearchService(db, config.semanticSearch);

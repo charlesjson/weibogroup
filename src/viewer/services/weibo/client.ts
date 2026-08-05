@@ -42,12 +42,7 @@ const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
     if (requestUrl.href === webImHandshakeUrl().href) {
       return requestWebImHandshake(init);
     }
-    const body: BodyInit | undefined = typeof init.body === 'string'
-      ? init.body
-      : init.body instanceof Uint8Array
-        ? new Uint8Array(init.body)
-        : init.body;
-    return fetch(requestUrl, { method: init.method, headers: init.headers, body });
+    return fetch(requestUrl, { method: init.method, headers: init.headers, body: init.body as BodyInit | undefined });
   },
 };
 
