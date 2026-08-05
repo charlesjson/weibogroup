@@ -99,7 +99,7 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   const isRecallPlaceholder = messageType === WEIBO_MESSAGE_TYPES.RECALL
     && [content, template, contentTemplate].some(hasRecallLanguage);
   const isLifecycleNotice = messageType === WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE
-    && (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || hasLifecycleLanguage(content));
+    && (hasLifecycleLanguage(template) || hasLifecycleLanguage(contentTemplate) || hasLifecycleLanguage(content));
   const isFansGroupTemplateNotice = isFansGroupSender(raw)
     && (Boolean(template.trim()) || Boolean(contentTemplate.trim()) || content.includes('谨防诈骗'));
 

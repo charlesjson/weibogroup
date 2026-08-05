@@ -3703,8 +3703,57 @@ semantics, and actionable server-level usage instructions.
 
 - [x] Focused MCP/API/contract tests — 90 passed, then final MCP pagination suite — 13 passed.
 - [x] `npm run typecheck`
-- [x] `npm test` — 729 passed / 0 failed
+- [x] `npm test` - 729 passed / 0 failed
 - [x] `npm run build`
-- [x] `npm run db:check` — 48 migrations, latest `0047_fine_mandroid`
+- [x] `npm run db:check` - 48 migrations, latest `0047_fine_mandroid`
 - [x] `git diff --check`
+
+---
+
+# Feature: 提升日报总结详细度
+
+**Date:** 2026-08-05 · **Branch:** `dev`
+
+## Goal
+
+让 AI 生成的日报达到参考 PDF（茧房日报260803、260730）的详细程度。
+
+## Background
+
+参考 PDF 的结构特点（对比当前 prompt `src/llm/conversation.ts:677-710`）：
+
+1. **核心信息字段**：参考 PDF 用 起因→主要观点→证据/细节→结果，当前 prompt 有 决定/当前状态、待办与责任、风险/分歧 三个字段，容易产生空话和凑数。
+2. **证据/细节**：参考 PDF 用 ◦ 子弹点列出具体数据、链接、引用；当前 prompt 无子弹点引导。
+3. **话题数量**：参考 PDF 有 7-10 个核心话题；当前 prompt 限制 1-6 个。
+4. **讨论过程**：参考 PDF 有 2-5 段详细叙述，包含具体用户名、引用原话、时间线（上午/下午/晚间/深夜）、分享的链接；当前 prompt 限制 1-3 段。
+5. **背景解释**：参考 PDF 内联在话题末尾；当前 prompt 作为独立章节放日报末尾。
+6. **其他分享与讨论**：参考 PDF 有分类子标题（投资理财、健康养生等），每条有详细摘要；当前 prompt 每条仅"标题：摘要"。
+7. **maxOutputTokens**：当前默认 3,000 tokens（`src/config.ts:246`），远不足以生成参考 PDF 级别的详细内容（约需 12,000-16,000 tokens）。
+
+## Implementation steps
+
+1. [ ] 修改 `src/llm/conversation.ts` 中 `summarize()` 的 prompt 结构：
+   - 核心信息字段改为：起因→主要观点→证据/细节（含◦子弹点）→结果（+TK老师观点）
+   - 话题上限从 1-6 提至 1-10
+   - 讨论过程从 1-3 段提至 2-5 段，增加详细度引导（用户名、引用、时间线、链接）
+   - 背景解释改为内联在话题末尾
+   - 其他分享与讨论增加分类子标题和详细摘要引导
+2. [ ] 添加 `maxSummaryOutputTokens` 选项到 `ConversationAiOptions`，在 `summarize()` 中传给 `complete()`
+3. [ ] 在 `src/viewer/routes/ai.ts` 的 `createConversationAiService()` 中设置 `maxSummaryOutputTokens`
+4. [ ] 更新 map-reduce chunk digest prompt，保留更多细节（用户名、引用、链接、数据）
+5. [ ] 更新测试以匹配新 prompt 结构
+6. [ ] 运行测试和 lint 验证
+
+## Guardrails
+
+- 不改变安全、证据、引用和范围规则
+- 不添加记录外事实
+- 保持 citation sanitization 逻辑不变
+- maxOutputTokens 不超过 API 限制（32,000）
+
+## Verification
+
+- [ ] `npm run typecheck`
+- [ ] `npm test`
+- [ ] `npm run lint`
 - [x] Standards/Spec review; deadline, pagination-state, audit-doc and task-tracking findings repaired.

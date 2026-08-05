@@ -153,6 +153,7 @@ function createConversationAiService(
     maxToolOutputCharacters: toolOutputCharacterBudget(llmConfig),
     maxToolCalls: null,
     maxMapOutputTokens: reasoning ? 4000 : 2000,
+    maxSummaryOutputTokens: Math.max(llmConfig.maxOutputTokens, 16_000),
     tools,
   });
 }

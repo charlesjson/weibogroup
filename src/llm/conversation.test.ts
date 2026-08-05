@@ -464,8 +464,10 @@ describe('ConversationAiService', () => {
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /核心讨论话题/);
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /其他分享与讨论/);
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /背景解释/);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /待办与责任/u);
-    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /风险\/分歧/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /・ 结果:/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /证据\/细节/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /2-5 段/u);
+    assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /1-10 个核心话题/u);
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /每个事实性结论/u);
     assert.match(completer.calls.at(-1)?.[1]?.content ?? '', /只创建实际出现的分类/u);
     assert.doesNotMatch(completer.calls.at(-1)?.[1]?.content ?? '', /继续列出 3—6 个/u);

@@ -38,3 +38,51 @@ test('does not infer a system notice from type-322 without a lifecycle payload',
 
   assert.deepEqual(classification, { isSystem: false, messageKind: 'user_message' });
 });
+
+test('does not treat a type-322 message with a non-lifecycle template as system', () => {
+  const classification = classifyMessage({
+    senderUid: 'ordinary-user',
+    senderName: '某群友',
+    messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+    content: '民用流量价格也涨了，视频网站的宽带费用能给升一点么',
+    rawJson: {
+      type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+      template: '民用流量价格也涨了，视频网站的宽带费用能给升一点么',
+      content: '民用流量价格也涨了，视频网站的宽带费用能给升一点么',
+      from_uid: 'ordinary-user',
+      from_user: { id: 'ordinary-user', screen_name: '某群友' },
+    },
+  });
+
+  assert.deepEqual(classification, { isSystem: false, messageKind: 'user_message' });
+});
+
+test('does not classify a type-322 message with a real sender as system even with lifecycle language', () => {
+  const classification = classifyMessage({
+    senderUid: 'ordinary-user',
+    senderName: '某群友',
+    messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+    content: '我今天办了个联通，500m宽带，500分，100g',
+    rawJson: {
+      type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+      content: '我今天办了个联通，500m宽带，500分，100g',
+      from_uid: 'ordinary-user',
+      from_user: { id: 'ordinary-user', screen_name: '某群友' },
+    },
+  });
+
+  assert.deepEqual(classification, { isSystem: false, messageKind: 'user_message' });
+});
+
+test('still classifies genuine lifecycle notices without a real sender as system', () => {
+  const classification = classifyMessage({
+    messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+    content: '某群友加入了群',
+    rawJson: {
+      type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+      content: '某群友加入了群',
+    },
+  });
+
+  assert.deepEqual(classification, { isSystem: true, messageKind: 'system_notice' });
+});

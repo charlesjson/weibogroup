@@ -35,6 +35,24 @@ describe('Weibo message type descriptors', () => {
     assert.equal(redEnvelope.isSystem, false);
   });
 
+  test('does not treat a non-empty template without lifecycle language as system', () => {
+    const ordinary = describeWeiboMessage({
+      messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+      content: '民用流量价格也涨了',
+      rawJson: { type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE, template: '民用流量价格也涨了', content: '民用流量价格也涨了' },
+    });
+    assert.equal(ordinary.isSystem, false);
+    assert.notEqual(ordinary.category, 'system_notice');
+
+    const shareImage = describeWeiboMessage({
+      messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE,
+      content: '分享图片',
+      rawJson: { type: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE, template: '分享图片', content: '分享图片' },
+    });
+    assert.equal(shareImage.isSystem, false);
+    assert.notEqual(shareImage.category, 'system_notice');
+  });
+
   test('exposes the observed safety subtype as a shared enum', () => {
     assert.equal(WEIBO_SUB_TYPES.SAFETY_NOTICE, 101);
     assert.equal(WEIBO_SUB_TYPES.RECALL_PLACEHOLDER, WEIBO_SUB_TYPES.SAFETY_NOTICE);
