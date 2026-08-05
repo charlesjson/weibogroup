@@ -13,6 +13,9 @@ config/config.json
 # Vite build output
 public/
 
+# esbuild server bundle output
+dist/
+
 # Playwright test output
 playwright-report/
 test-results/
