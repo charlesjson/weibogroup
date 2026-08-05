@@ -85,6 +85,19 @@ export function sendMessageUrl(): URL {
   return new URL('https://api.weibo.com/webim/groupchat/send_message.json');
 }
 
+/** Preflight for uploading a group-chat attachment; returns the file token. */
+export function uploadInitUrl(): URL {
+  return new URL('https://api.weibo.com/webim/fileplatform/init.json');
+}
+
+/** Multipart upload of a group-chat attachment; returns the new fid. */
+export function uploadFileUrl(): URL {
+  const url = new URL('https://api.weibo.com/webim/uploadx.json');
+  url.searchParams.set('source', WEIBO_SOURCE);
+  url.searchParams.set('is_chunk', '1');
+  return url;
+}
+
 // ── User / profile API ───────────────────────────────────────────────────────
 
 export function queryUserShowUrl(uid: string): URL {

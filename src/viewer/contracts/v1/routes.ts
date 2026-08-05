@@ -59,6 +59,7 @@ export interface MessageListQuery {
 export interface AccountGroupParams { accountId: string; groupId: string }
 export interface UserParams { uid: string }
 export interface SendGroupMessageBody { content: string }
+export interface SendGroupImageBody { image: string; fileName: string }
 export interface PaginationQuery { limit?: number; offset?: number }
 export interface CursorPaginationQuery { limit?: number; cursor?: string }
 export interface GroupListRequestQuery extends CursorPaginationQuery { accountId?: string }
@@ -644,6 +645,27 @@ export const sendGroupMessageContract = defineRouteContract({
   },
 });
 
+export const sendGroupImageContract = defineRouteContract({
+  method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/image',
+  schema: {
+    hide: true,
+    operationId: 'sendGroupImage',
+    tags: ['messages'], summary: 'Upload and send an image to a group',
+    params: {
+      type: 'object', required: ['accountId', 'groupId'],
+      properties: { accountId: nonBlankIdentifierSchema, groupId: nonBlankIdentifierSchema },
+    },
+    body: {
+      type: 'object', required: ['image', 'fileName'],
+      properties: {
+        image: { type: 'string', description: 'Base64-encoded image bytes' },
+        fileName: { type: 'string', minLength: 1, maxLength: 255 },
+      },
+    },
+    response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } } },
+  },
+});
+
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET', path: '/analytics/stats',
   schema: {
@@ -788,4 +810,4 @@ export const aiV1Contracts = [
   marketQuoteContract,
 ] as const;
 
-export const v1Contracts = [...aiV1Contracts, sendGroupMessageContract] as const;
+export const v1Contracts = [...aiV1Contracts, sendGroupMessageContract, sendGroupImageContract] as const;

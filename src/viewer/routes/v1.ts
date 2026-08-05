@@ -10,9 +10,12 @@ import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseAccountGroupScope, parseDayRange, withActiveFlag,
 } from '../services/common.js';
-import { sendGroupTextMessage } from '../services/weibo/client.js';
+import { sendGroupImageMessage, sendGroupTextMessage, uploadGroupImage } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
 import { presentSearchRows } from '../services/search-presentation.js';
+
+/** Max image payload for viewer image sends (base64-decoded bytes). */
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
 import {
   InvalidSemanticCursorError,
   SemanticSearchUnavailableError,
@@ -37,6 +40,7 @@ import {
   listUserMessageStatsContract,
   listUsersContract,
   searchMessagesContract,
+  sendGroupImageContract,
   sendGroupMessageContract,
   resolveQueryRouteContract,
   type AccountGroupParams,
@@ -53,6 +57,7 @@ import {
   type PaginationQuery,
   type Period,
   type QueryRouteBoundary,
+  type SendGroupImageBody,
   type SendGroupMessageBody,
   type UserBatchBody,
   type UserListQuery,
@@ -590,6 +595,26 @@ export function registerQueryRoutes(
       }
       rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
       const event = await sendGroupTextMessage(context, accountId, groupId, content);
+      broadcast(event);
+      return { ok: true, event };
+    });
+
+    registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupImageBody }>(app, resolveQueryRouteContract(boundary, sendGroupImageContract), {}, async (request, reply) => {
+      const { accountId, groupId } = request.params;
+      const { image, fileName } = request.body;
+      if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      const buffer = Buffer.from(image, 'base64');
+      if (buffer.length === 0) {
+        return reply.code(400).send(apiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
+      }
+      if (buffer.length > MAX_IMAGE_BYTES) {
+        return reply.code(413).send(apiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
+      }
+      rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
+      const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
+      const event = await sendGroupImageMessage(context, accountId, groupId, fid);
       broadcast(event);
       return { ok: true, event };
     });

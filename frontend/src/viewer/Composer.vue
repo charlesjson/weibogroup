@@ -2,7 +2,9 @@
 import { computed, ref, watch } from 'vue';
 import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
-import { MAX_MESSAGE_CONTENT_LENGTH, type Message } from '../types';
+import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
+import { listGroupMembers } from '../api/accounts';
+import { sendGroupImage } from '../api/messages';
 import {
   buildReplyContent,
   replyDraftLimit,
@@ -42,11 +44,177 @@ watch([() => props.accountId, () => props.groupId, () => props.groupName, locale
   status.value = enabled() ? t('viewer.sendTo', { group: props.groupName }) : t('viewer.textOnly');
 }, { immediate: true });
 
+// ── @mention picker ──────────────────────────────────────────────────────
+// Weibo group chat has no dedicated mention field: an @mention travels as
+// plain "@昵称" text inside the message content. This picker only helps the
+// user insert that text; the send payload stays unchanged.
+const MEMBER_FETCH_LIMIT = 2000;
+const MENTION_QUERY_PATTERN = /(?:^|\s)@([^\s@]*)$/u;
+
+const memberCache = new Map<string, UserProfile[]>();
+const mentionQuery = ref('');
+const mentionActive = ref(false);
+const mentionIndex = ref(0);
+const mentionMembers = ref<UserProfile[]>([]);
+
+const mentionCandidates = computed(() => {
+  if (!mentionActive.value) return [];
+  const q = mentionQuery.value.trim().toLocaleLowerCase();
+  const named = mentionMembers.value.filter((m) => m.screenName && m.screenName.trim());
+  if (!q) return named;
+  return named.filter((m) => m.screenName!.toLocaleLowerCase().includes(q));
+});
+
+async function loadMembers(): Promise<void> {
+  const accountId = props.accountId;
+  const groupId = props.groupId;
+  if (!accountId || !groupId) return;
+  const cacheKey = `${accountId}\0${groupId}`;
+  if (memberCache.has(cacheKey)) {
+    mentionMembers.value = memberCache.get(cacheKey)!;
+    return;
+  }
+  try {
+    const params = new URLSearchParams({ limit: String(MEMBER_FETCH_LIMIT) });
+    const { members } = await listGroupMembers(accountId, groupId, params);
+    memberCache.set(cacheKey, members);
+    mentionMembers.value = members;
+  } catch {
+    mentionMembers.value = [];
+  }
+}
+
+function currentMentionMatch(text: string, caret: number): RegExpMatchArray | null {
+  const before = text.slice(0, caret);
+  const match = before.match(MENTION_QUERY_PATTERN);
+  if (!match) return null;
+  return match;
+}
+
+function refreshMention(text: string, caret: number): void {
+  const match = currentMentionMatch(text, caret);
+  if (!match) {
+    mentionActive.value = false;
+    mentionQuery.value = '';
+    return;
+  }
+  mentionQuery.value = match[1] ?? '';
+  mentionActive.value = true;
+  mentionIndex.value = 0;
+}
+
+function insertMention(name: string): void {
+  const el = textareaRef.value;
+  if (!el) return;
+  const caret = el.selectionStart;
+  const before = value.value.slice(0, caret);
+  const after = value.value.slice(el.selectionEnd);
+  const match = before.match(MENTION_QUERY_PATTERN);
+  if (!match) {
+    mentionActive.value = false;
+    return;
+  }
+  const prefix = before.slice(0, match.index);
+  const replacement = `@${name} `;
+  const next = `${prefix}${replacement}${after}`;
+  value.value = next;
+  mentionActive.value = false;
+  mentionQuery.value = '';
+  // Restore the caret just after the inserted mention.
+  const caretAfter = prefix.length + replacement.length;
+  requestAnimationFrame(() => {
+    el.focus();
+    el.setSelectionRange(caretAfter, caretAfter);
+  });
+}
+
+function onInput(event: Event): void {
+  const el = event.target as HTMLTextAreaElement;
+  refreshMention(el.value, el.selectionStart ?? el.value.length);
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (mentionActive.value && mentionCandidates.value.length > 0) {
+    const candidates = mentionCandidates.value;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const delta = event.key === 'ArrowDown' ? 1 : -1;
+      mentionIndex.value = (mentionIndex.value + delta + candidates.length) % candidates.length;
+      return;
+    }
+    if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault();
+      insertMention(candidates[mentionIndex.value]!.screenName!);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      mentionActive.value = false;
+      mentionQuery.value = '';
+      return;
+    }
+  }
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    void submit();
+  }
+}
+
 function focus(): void {
   textareaRef.value?.focus();
 }
 
 defineExpose({ focus });
+
+// ── image attach & send ──────────────────────────────────────────────────
+// Sending an image mirrors the Weibo webchat flow: the backend uploads the
+// image (getting a fid) and then sends it with media_type=1. This UI only
+// collects the local file, previews it, and calls sendGroupImage.
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const pendingImage = ref<{ blob: Blob; fileName: string; previewUrl: string } | null>(null);
+const sendingImage = ref(false);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+
+function onPickImage(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  if (file.size > MAX_IMAGE_BYTES) {
+    status.value = t('viewer.imageTooLarge', { max: Math.floor(MAX_IMAGE_BYTES / 1024 / 1024) });
+    return;
+  }
+  if (!file.type.startsWith('image/')) {
+    status.value = t('viewer.imageTypeInvalid');
+    return;
+  }
+  pendingImage.value = {
+    blob: file,
+    fileName: file.name,
+    previewUrl: URL.createObjectURL(file),
+  };
+  input.value = '';
+}
+
+function clearPendingImage(): void {
+  if (pendingImage.value) URL.revokeObjectURL(pendingImage.value.previewUrl);
+  pendingImage.value = null;
+}
+
+async function sendPendingImage(): Promise<void> {
+  if (!enabled() || !pendingImage.value || sendingImage.value || !props.accountId || !props.groupId) return;
+  sendingImage.value = true;
+  status.value = t('viewer.sendingImage');
+  try {
+    await sendGroupImage(props.accountId, props.groupId, pendingImage.value.blob, pendingImage.value.fileName);
+    clearPendingImage();
+    status.value = t('viewer.sent');
+    emit('sent');
+  } catch (error) {
+    status.value = t('viewer.sendFailed', { error: String(error) });
+  } finally {
+    sendingImage.value = false;
+  }
+}
 
 function outgoingContent(): string {
   const draft = value.value;
@@ -63,13 +231,6 @@ async function submit(): Promise<void> {
   if (!sent) return;
   emit('cancel-reply');
   emit('sent');
-}
-
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Enter' && !event.shiftKey) {
-    event.preventDefault();
-    void submit();
-  }
 }
 </script>
 
@@ -88,17 +249,59 @@ function onKeydown(event: KeyboardEvent): void {
         @click="emit('cancel-reply')"
       >✕</button>
     </div>
-    <textarea
-      ref="textareaRef"
-      v-model="value"
-      :disabled="!enabled() || sending"
-      :maxlength="draftMaxLength"
-      :placeholder="enabled() ? $t('viewer.sendTo', { group: groupName }) : $t('viewer.selectGroupToSend')"
-      @keydown="onKeydown"
-    />
+    <div class="composer-input-wrap">
+      <ul v-if="mentionActive && mentionCandidates.length" class="mention-popup" role="listbox">
+        <li
+          v-for="(member, index) in mentionCandidates"
+          :key="member.uid"
+          role="option"
+          :class="{ 'mention-active': index === mentionIndex }"
+          :aria-selected="index === mentionIndex"
+          @mousedown.prevent="insertMention(member.screenName!)"
+          @mouseenter="mentionIndex = index"
+        >
+          <span class="mention-avatar">{{ member.screenName?.slice(0, 1) ?? '?' }}</span>
+          <span class="mention-name">{{ member.screenName }}</span>
+        </li>
+      </ul>
+      <textarea
+        ref="textareaRef"
+        v-model="value"
+        :disabled="!enabled() || sending"
+        :maxlength="draftMaxLength"
+        :placeholder="enabled() ? $t('viewer.sendTo', { group: groupName }) : $t('viewer.selectGroupToSend')"
+        @input="onInput"
+        @keydown="onKeydown"
+      />
+      <div v-if="pendingImage" class="composer-image-preview">
+        <img :src="pendingImage.previewUrl" alt="pending image" />
+        <div class="composer-image-actions">
+          <button type="button" class="image-send" :disabled="sendingImage" @click="sendPendingImage">
+            {{ sendingImage ? $t('viewer.sendingImage') : $t('viewer.sendImage') }}
+          </button>
+          <button type="button" class="image-cancel" :disabled="sendingImage" @click="clearPendingImage">✕</button>
+        </div>
+      </div>
+    </div>
     <div class="composer-actions">
       <span class="composer-status">{{ status }}</span>
-      <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">{{ $t('viewer.send') }}</button>
+      <div class="composer-buttons">
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept="image/*"
+          class="composer-file-input"
+          @change="onPickImage"
+        />
+        <button type="button" class="image-pick" :disabled="!enabled() || sending" :title="$t('viewer.attachImage')" @click="fileInputRef?.click()">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="3" width="18" height="18" rx="3" />
+            <circle cx="8.5" cy="8.5" r="1.8" />
+            <path d="M21 15l-4.5-4.5L8 19" />
+          </svg>
+        </button>
+        <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">{{ $t('viewer.send') }}</button>
+      </div>
     </div>
   </form>
 </template>
@@ -165,6 +368,64 @@ function onKeydown(event: KeyboardEvent): void {
   color: var(--color-ink);
 }
 
+/* @mention picker */
+.composer-input-wrap {
+  position: relative;
+}
+
+.mention-popup {
+  position: absolute;
+  z-index: 20;
+  bottom: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-panel);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 12%);
+}
+
+.mention-popup li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.mention-popup li:hover,
+.mention-popup li.mention-active {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.mention-avatar {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mention-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 textarea {
   width: 100%;
   min-height: 70px;
@@ -194,6 +455,99 @@ textarea:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.composer-buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.composer-file-input {
+  display: none;
+}
+
+.image-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  cursor: pointer;
+}
+
+.image-pick:hover:not(:disabled) {
+  color: var(--color-ink);
+  border-color: var(--color-accent);
+}
+
+.image-pick:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.composer-image-preview {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+}
+
+.composer-image-preview img {
+  max-width: 140px;
+  max-height: 140px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.composer-image-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.image-send {
+  border: none;
+  border-radius: 7px;
+  padding: 6px 14px;
+  background: var(--color-accent);
+  color: white;
+  font-weight: 500;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.image-send:disabled {
+  opacity: 0.5;
+  cursor: wait;
+}
+
+.image-cancel {
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.image-cancel:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-ink) 8%, transparent);
+  color: var(--color-ink);
+}
+
+.image-cancel:disabled {
+  cursor: not-allowed;
+  opacity: 0.4;
 }
 
 .composer-status {

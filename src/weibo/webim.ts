@@ -3,7 +3,7 @@ const WEBIM_HANDSHAKE_ENDPOINT = 'https://web.im.weibo.com/im/handshake';
 export interface WebImHttpRequest {
   method: string;
   headers: Record<string, string>;
-  body?: string;
+  body?: string | FormData | Buffer;
 }
 
 export interface WebImHttpResponse {

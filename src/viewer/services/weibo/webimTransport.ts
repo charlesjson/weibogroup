@@ -22,7 +22,7 @@ export async function requestWebImHandshake(request: WebImHttpRequest): Promise<
     const response = await undiciFetch(webImHandshakeUrl(), {
       method: request.method,
       headers: request.headers,
-      body: request.body,
+      body: typeof request.body === 'string' ? request.body : undefined,
       dispatcher,
     });
     const raw = await response.text();

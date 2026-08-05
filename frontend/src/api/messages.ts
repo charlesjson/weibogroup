@@ -61,3 +61,28 @@ export async function sendGroupMessage(accountId: string, groupId: string, conte
     body: JSON.stringify({ content }),
   });
 }
+
+export async function sendGroupImage(accountId: string, groupId: string, image: Blob, fileName: string): Promise<void> {
+  const base64 = await blobToBase64(image);
+  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ image: base64, fileName }),
+  });
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === 'string') {
+        resolve(result.slice(result.indexOf(',') + 1));
+      } else {
+        reject(new Error('Failed to read image as base64'));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('Failed to read image'));
+    reader.readAsDataURL(blob);
+  });
+}

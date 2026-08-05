@@ -11,6 +11,7 @@ import {
   syncLatestGroupMessages,
   type WeiboTransport,
 } from './client.js';
+import type { WebImHttpRequest } from '../../../weibo/webim.js';
 
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
@@ -77,7 +78,7 @@ describe('viewer Weibo client characterization', () => {
     const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n'
       + '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n'
       + "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
-    const requests: Array<{ url: string; init?: RequestInit }> = [];
+    const requests: Array<{ url: string; init?: WebImHttpRequest }> = [];
     const transport: WeiboTransport = {
       request: async (input, init) => {
         const url = input.href;

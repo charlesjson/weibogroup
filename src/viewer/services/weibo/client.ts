@@ -1,6 +1,12 @@
+import { createHash } from 'node:crypto';
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
-import { sendMessageUrl, WEIBO_SOURCE } from '../../../weibo/urls.js';
+import {
+  sendMessageUrl,
+  uploadFileUrl,
+  uploadInitUrl,
+  WEIBO_SOURCE,
+} from '../../../weibo/urls.js';
 import {
   createWebImHandshakePayload,
   webImHandshakeUrl,
@@ -22,7 +28,7 @@ const WEBCHAT_REQUEST_HEADERS = {
 
 interface WeiboFetchInit {
   method?: string;
-  body?: string;
+  body?: string | FormData | Buffer;
   contentType?: string;
   headers?: Record<string, string>;
 }
@@ -36,7 +42,12 @@ const DEFAULT_WEIBO_TRANSPORT: WeiboTransport = {
     if (requestUrl.href === webImHandshakeUrl().href) {
       return requestWebImHandshake(init);
     }
-    return fetch(requestUrl, init);
+    const body: BodyInit | undefined = typeof init.body === 'string'
+      ? init.body
+      : init.body instanceof Uint8Array
+        ? new Uint8Array(init.body)
+        : init.body;
+    return fetch(requestUrl, { method: init.method, headers: init.headers, body });
   },
 };
 
@@ -215,6 +226,117 @@ export async function sendGroupTextMessage(
     ['media_type', '0'],
     ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
     ['is_encoded', '0'],
+    ['source', WEIBO_SOURCE],
+  ]);
+
+  const responseBody: unknown = await fetchWeiboJson(context, accountId, url, {
+    method: 'POST',
+    body,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
+
+  if (result?.error) throw new Error(String(result.error));
+  const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
+    newestMessageId: result?.mid == null ? undefined : String(result.mid),
+    lastMessageTime: undefined,
+  }));
+
+  return {
+    type: 'group-updated',
+    accountId,
+    groupId,
+    newestMessageId: synced.newestMessageId ?? (result?.mid == null ? undefined : String(result.mid)),
+    lastMessageTime: synced.lastMessageTime,
+    source: 'viewer-send',
+  };
+}
+
+const IMAGE_ATTACHMENT_TYPE = 'dm_attachment_pic';
+
+/**
+ * Upload an image to the group chat's file platform and return the new fid.
+ * Mirrors the webchat client flow: preflight (fileplatform/init.json) to get
+ * a file token, then a multipart chunk upload (uploadx.json) which returns the
+ * fid used by sendGroupImageMessage.
+ */
+export async function uploadGroupImage(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  image: Buffer,
+  fileName: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<string> {
+  const md5 = createHash('md5').update(image).digest('hex');
+  const extprops = JSON.stringify({ uploadType: 3, recipientId: groupId });
+
+  const initBody = encodeWebForm([
+    ['extprops', extprops],
+    ['length', String(image.length)],
+    ['name', fileName],
+    ['type', IMAGE_ATTACHMENT_TYPE],
+    ['md5', md5],
+    ['check', md5],
+    ['source', WEIBO_SOURCE],
+  ]);
+  const initResponse: unknown = await fetchWeiboJson(context, accountId, uploadInitUrl(), {
+    method: 'POST',
+    body: initBody,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
+  const fileToken = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
+  if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
+
+  const form = new FormData();
+  form.append('name', fileName);
+  form.append('chunk', '0');
+  form.append('chunks', '1');
+  form.append('source', WEIBO_SOURCE);
+  form.append('filelength', '');
+  form.append('filecheck', '');
+  form.append('filetoken', fileToken);
+  form.append('startloc', '0');
+  form.append('selectId', groupId);
+  form.append('percent', '');
+  form.append('file', new Blob([new Uint8Array(image)]), fileName);
+
+  const uploadResponse: unknown = await fetchWeiboJson(context, accountId, uploadFileUrl(), {
+    method: 'POST',
+    body: form,
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
+  const fid = typeof uploadResult.fid === 'string'
+    ? uploadResult.fid
+    : uploadResult.fid == null ? undefined : String(uploadResult.fid);
+  if (!fid) throw new Error('Weibo upload did not return a fid');
+  return fid;
+}
+
+/**
+ * Send a previously uploaded image (fid) as a group-chat message, exactly like
+ * the webchat client: media_type=1, content="分享图片", fids=<fid>.
+ */
+export async function sendGroupImageMessage(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  fid: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<GroupUpdateEvent> {
+  const clientId = await fetchWebchatClientId(context, accountId, transport);
+  const url = sendMessageUrl();
+  const body = encodeWebForm([
+    ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
+    ['content', '分享图片'],
+    ['fids', fid],
+    ['id', groupId],
+    ['return_detail', '1'],
+    ['media_type', '1'],
     ['source', WEIBO_SOURCE],
   ]);
 
