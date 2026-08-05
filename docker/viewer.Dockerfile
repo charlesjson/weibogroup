@@ -10,8 +10,11 @@ RUN npm run build:all
 
 FROM node:22-bookworm-slim
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# node_modules from the builder stage: includes dev deps (tsx, esbuild, vite),
+# which are unused at runtime, but avoids a second network-dependent npm ci in
+# the runtime stage and keeps the two stages' dependency trees identical.
+COPY --from=builder /app/node_modules ./node_modules
+COPY package.json ./
 COPY drizzle-pg ./drizzle-pg
 COPY src/weibo/certs ./src/weibo/certs
 COPY --from=builder /app/dist ./dist

@@ -12,8 +12,12 @@ RUN npm run build:server
 FROM mcr.microsoft.com/playwright:v1.60.0-noble
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npx playwright install chrome
+# node_modules from the builder stage to avoid a second network-dependent
+# npm ci; the real Google Chrome stable channel is installed below for a
+# closer-to-desktop runtime fingerprint.
+COPY --from=builder /app/node_modules ./node_modules
+COPY package.json ./
+RUN npx playwright install chrome
 
 COPY drizzle-pg ./drizzle-pg
 COPY src/weibo/certs ./src/weibo/certs
