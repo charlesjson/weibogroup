@@ -70,8 +70,8 @@ function parseAssetUrl(rawUrl: string): URL {
 // Bounded-concurrency gate for the complete upstream operation, including body
 // buffering. A handed-over slot remains counted, so timeouts cannot make the
 // active counter drift.
-const MAX_CONCURRENT_FETCHES = 3;
-const FETCH_SLOT_TIMEOUT_MS = 15_000;
+const MAX_CONCURRENT_FETCHES = 10;
+const FETCH_SLOT_TIMEOUT_MS = 30_000;
 
 interface FetchWaiter {
   settled: boolean;
