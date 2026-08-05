@@ -15,6 +15,8 @@ function onImageError(key: string): void {
 }
 
 const failedVideoKeys = ref<Set<string>>(new Set());
+const activatedVideos = ref<Set<string>>(new Set());
+
 function onVideoError(key: string): void {
   if (failedVideoKeys.value.has(key)) return;
   failedVideoKeys.value = new Set(failedVideoKeys.value).add(key);
@@ -25,6 +27,11 @@ function onVideoCanPlay(key: string): void {
   const next = new Set(failedVideoKeys.value);
   next.delete(key);
   failedVideoKeys.value = next;
+}
+
+function activateVideo(key: string): void {
+  if (activatedVideos.value.has(key)) return;
+  activatedVideos.value = new Set(activatedVideos.value).add(key);
 }
 
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
@@ -273,11 +280,20 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
     <!-- Video player -->
     <div v-for="item in videoItems" :key="item.key" class="video-player-wrap">
+      <div v-if="!activatedVideos.has(item.key)" class="video-placeholder" @click="activateVideo(item.key)">
+        <svg class="video-play-icon" viewBox="0 0 24 24" width="48" height="48">
+          <circle cx="12" cy="12" r="11" fill="rgba(0,0,0,0.6)" />
+          <path d="M9 7 L18 12 L9 17 Z" fill="#fff" />
+        </svg>
+        <span class="video-placeholder-text">{{ fidFilename(item.asset) }}</span>
+      </div>
       <video
+        v-else
         class="video-player"
         :src="item.displayUrl"
         controls
-        preload="metadata"
+        autoplay
+        preload="auto"
         playsinline
         tabindex="0"
         @canplay="onVideoCanPlay(item.key)"
@@ -558,6 +574,39 @@ function onVideoKeydown(event: KeyboardEvent): void {
   border-radius: 8px;
   background: #000;
   outline: none;
+}
+
+.video-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 400px;
+  height: 200px;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: #000;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.video-placeholder:hover {
+  background: #1a1a1a;
+}
+
+.video-play-icon {
+  filter: drop-shadow(0 1px 3px rgba(0,0,0,0.5));
+}
+
+.video-placeholder-text {
+  color: var(--color-muted);
+  font-size: 11px;
+  max-width: 90%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .video-player:focus {
