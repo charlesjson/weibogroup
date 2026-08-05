@@ -17,6 +17,12 @@ const ENTRY_POINTS = [
 ];
 
 const EXTERNAL = [
+  // Plugins that resolve their own assets via __dirname (swagger-ui serves
+  // logo.svg etc.) must stay in node_modules — bundling them breaks the paths.
+  '@fastify/static',
+  '@fastify/swagger',
+  '@fastify/swagger-ui',
+  '@fastify/websocket',
   'playwright',
   'playwright-core',
   'pg',
