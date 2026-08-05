@@ -2,6 +2,42 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-05]
+
+### Added
+
+- **`msgtype:` search filter.** The viewer search box now supports filtering by
+  message media type: `msgtype:img`, `msgtype:video`, `msgtype:file`,
+  `msgtype:audio`, `msgtype:link`, `msgtype:emoticon`, `msgtype:hongbao`,
+  `msgtype:system`, `msgtype:recall`, `msgtype:text`. Can be combined with
+  `from:` and text terms (e.g. `msgtype:file 报告` or
+  `from:自由的西瓜L msgtype:video`). Uses `WEIBO_MEDIA_TYPES` constants and
+  drizzle ORM operators; audio filtering uses an `EXISTS` subquery on
+  `message_assets`.
+- **Search pagination in search mode.** When a search query is active,
+  scrolling up now loads the next page of search results (via `listMessages`
+  + cursor) instead of loading unfiltered older messages.
+
+### Fixed
+
+- **User messages no longer misclassified as system notices.** The lifecycle
+  notice check previously treated any non-empty `template` field on a type-322
+  message as a lifecycle notice. Now it requires lifecycle language in the
+  template. Additionally, `classifyMessage` checks for a real `from_user`:
+  a type-322 message from a real sender (not the fans-group bot) is classified
+  as `user_message` regardless of template content. Migration 0049
+  reclassifies existing misclassified records.
+- **Video playback in the asset proxy.** The proxy had a 25 MiB size limit
+  (videos were rejected), an image-specific `Accept` header (the upstream
+  might not return video content), and no Range request support (no seeking).
+  Fixed: 200 MiB limit, `Accept: */*`, Range header forwarding with 206
+  Partial Content responses, `Accept-Ranges: bytes`, and 60s fetch timeout.
+- **Daily report prompt improved.** More detailed structure (1-10 topics,
+  2-5 paragraph discussion, inline background explanations, sub-bullet
+  evidence, categorized "other shares" section) and higher output token
+  budget (16,000 instead of 3,000). Map-reduce chunk digests now preserve
+  more detail (quotes, links, sender names, timeline markers).
+
 ## [2026-08-04]
 
 ### Fixed

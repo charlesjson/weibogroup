@@ -650,6 +650,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `0042_brave_nightmare.sql` | 新增 `market_data_settings` 单例表，持久化市场数据 Provider 路由和 API Key 配置。 |
 | `meta/0042_snapshot.json` | 当前完整 Drizzle schema snapshot；在既有 schema 基础上增加市场数据配置表。 |
 | `meta/0034_snapshot.json` | 注册用户完整性之后的历史 schema snapshot；市场数据表见 `meta/0042_snapshot.json`。 |
+| `0048_familiar_vivisector.sql` | 为 `accounts` 增加 `display_order` 字段和索引，支持账号拖放排序。 |
+| `0049_reclassify_misclassified_messages.sql` | 将有真实 `from_user` 但被误标记为 `is_system=1` 的消息重新分类为 `user_message`。 |
 
 ## 16. 文档文件
 

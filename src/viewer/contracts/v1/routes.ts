@@ -145,7 +145,7 @@ export const messageQueryProperties = {
   q: {
     type: 'string', minLength: 1, maxLength: 500,
     pattern: NO_CONTROL_CHARACTERS_PATTERN,
-    description: 'Non-blank full-text search over content and sender; supports from:<sender>',
+    description: 'Non-blank full-text search over content and sender; supports from:<sender> and msgtype:<img|video|file|audio|link|emoticon|hongbao|system|recall|text>',
   },
   from: fromDaySchema,
   to: toDaySchema,
