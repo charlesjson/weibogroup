@@ -70,7 +70,7 @@ services:
       # Prefer real Google Chrome Stable installed in the image over Playwright's
       # bundled Chrome for Testing; still runs headless on server Linux.
       WEIBO_CHROME_EXECUTABLE: /usr/bin/google-chrome-stable
-    command: ["node", "--import", "tsx", "src/app/collector.ts"]
+    command: ["node", "dist/app/collector.js"]
     volumes:
       - ./config:/app/config:ro
       - ./data:/app/data
@@ -97,7 +97,7 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       WEIBO_PROFILES_DIR: /app/profiles
-    command: ["node", "--import", "tsx", "src/app/viewer.ts"]
+    command: ["node", "dist/app/viewer.js"]
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 10s
@@ -123,7 +123,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: matcher
       LOG_DIR: /app/logs
-    command: ["node", "--import", "tsx", "src/app/matcher.ts"]
+    command: ["node", "dist/app/matcher.js"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/matcher:/app/logs
@@ -140,7 +140,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: telegram-worker
       LOG_DIR: /app/logs
-    command: ["node", "--import", "tsx", "src/app/telegram-worker.ts"]
+    command: ["node", "dist/app/telegram-worker.js"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/telegram-worker:/app/logs
@@ -157,7 +157,7 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: discord-worker
       LOG_DIR: /app/logs
-    command: ["node", "--import", "tsx", "src/app/discord-worker.ts"]
+    command: ["node", "dist/app/discord-worker.js"]
     volumes:
       - ./config:/app/config:ro
       - ./logs/discord-worker:/app/logs

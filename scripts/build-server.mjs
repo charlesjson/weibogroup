@@ -1,5 +1,5 @@
 import { build, context } from 'esbuild';
-import { readdir, mkdir, cp } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
@@ -50,18 +50,28 @@ async function main() {
 
   const isWatch = process.argv.includes('--watch');
 
-  const entries = {};
+  // Skip entry points whose source files are absent (e.g. src/tools is
+  // excluded from Docker build contexts).
+  const presentEntries = [];
   for (const entry of ENTRY_POINTS) {
-    const name = entry.replace(/^src\//, '').replace(/\.ts$/, '');
-    entries[entry] = path.join(outdir, name + '.js');
+    try {
+      await stat(entry);
+      presentEntries.push(entry);
+    } catch {
+      console.log(`skipping missing entry: ${entry}`);
+    }
   }
 
   const ctx = await context({
     ...sharedOptions,
-    entryPoints: ENTRY_POINTS,
+    entryPoints: presentEntries,
     outdir,
+    // Entry points live under src/; keep dist/ output at dist/app/*, dist/tools/*
+    // even when a subdirectory is missing from the build context (Docker).
+    outbase: 'src',
     outExtension: { '.js': '.js' },
-    entryNames: '[name]',
+    // Preserve the src/app, src/tools directory structure under dist/.
+    entryNames: '[dir]/[name]',
   });
 
   if (isWatch) {

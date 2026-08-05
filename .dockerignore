@@ -10,6 +10,7 @@ profiles
 captures
 logs
 public
+dist
 test-results
 config/config.json
 config/config.yaml
@@ -30,7 +31,8 @@ frontend/e2e
 docs
 scratchpad
 tests
-scripts
+scripts/db-generate.mjs
+scripts/check-migrations.mjs
 task*.md
 ARCHITECTURE_OPINION.md
 CRAWLER_ARCHITECTURE_REVIEW.md
