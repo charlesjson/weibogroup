@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-06]
+
+### Added
+
+- **Copy selected text from the message context menu.** When text in a chat
+  message is selected with the mouse, the message right-click menu now shows a
+  "复制选中文字" / "Copy selected text" entry that copies the selection to the
+  clipboard. The selection is captured when the menu opens (clicking a menu
+  item collapses it), and the entry only appears while a selection exists.
+
 ## [2026-08-05]
 
 ### Added

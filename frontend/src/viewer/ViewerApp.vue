@@ -293,7 +293,19 @@ function onGroupContextMenu(event: MouseEvent, group: Group): void {
 }
 
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
-  openContextMenu(event, [
+  const items: ContextMenuAction[] = [];
+  // Selection must be captured now: clicking a menu item collapses it.
+  // The copy uses the raw selection (trim only gates whether the item shows).
+  const selection = window.getSelection();
+  const selectedText = selection ? selection.toString() : '';
+  if (selectedText.trim()) {
+    items.push({
+      id: 'copy-selected-text',
+      label: t('viewer.copySelectedText'),
+      action: () => copyText(selectedText),
+    });
+  }
+  items.push(
     {
       id: 'reply-to-message',
       label: t('viewer.replyToMessage'),
@@ -321,7 +333,8 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       label: t('viewer.copyMessageLink'),
       action: () => copyText(buildMessageUrl(message.accountId, message.groupId, message.messageId)),
     },
-  ]);
+  );
+  openContextMenu(event, items);
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {

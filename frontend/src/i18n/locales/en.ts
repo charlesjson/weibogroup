@@ -63,6 +63,7 @@ export default {
       copyGroupName: 'Copy group name',
       copyGroupId: 'Copy group ID',
       copyMessageText: 'Copy message text',
+      copySelectedText: 'Copy selected text',
       copyMessageId: 'Copy message ID',
       copySenderId: 'Copy sender ID',
       copyMessageLink: 'Copy message link',

@@ -249,6 +249,34 @@ test('normalizes an image placeholder inside the native sender-prefixed quote', 
   });
 });
 
+test('copies mouse-selected text from the message context menu', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+
+  // Without a text selection the menu has no copy-selected-text entry.
+  await page.locator('#message-1004').click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '复制选中文字' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  const content = page.locator('#message-1001 .message-content');
+  const box = (await content.boundingBox())!;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(box.x + 8, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 120, y, { steps: 12 });
+  await page.mouse.up();
+
+  const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selectedText.trim()).not.toBe('');
+
+  // Right-click inside the selection, on plain text: a Playwright locator click
+  // targets the article center (the image button), whose mousedown steals focus
+  // and clears the document selection before the contextmenu event fires.
+  await page.mouse.click(box.x + 40, y, { button: 'right' });
+  await page.getByRole('menuitem', { name: '复制选中文字' }).click();
+
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(selectedText);
+});
+
 test('switches the complete viewer UI to English', async ({ page }) => {
   await page.getByRole('combobox', { name: '语言' }).selectOption('en');
   await expect(page.getByRole('link', { name: 'Messages' })).toBeVisible();

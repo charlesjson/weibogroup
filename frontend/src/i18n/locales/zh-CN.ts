@@ -63,6 +63,7 @@ export default {
       copyGroupName: '复制群名',
       copyGroupId: '复制群 ID',
       copyMessageText: '复制消息内容',
+      copySelectedText: '复制选中文字',
       copyMessageId: '复制消息 ID',
       copySenderId: '复制发送者 ID',
       copyMessageLink: '复制消息链接',
