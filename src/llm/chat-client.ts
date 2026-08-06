@@ -47,6 +47,8 @@ export interface LlmCompletionResponse {
 
 export const MAX_LLM_TOOL_CALLS: number = 64;
 const PARTIAL_EVIDENCE_NOTICE: string = '工具调用已达到安全保护上限，以下回答仅基于已获取的部分证据；证据不足时请明确说明。';
+const GENEROUS_REQUEST_TIMEOUT_MS: number = 300_000;
+const DEFAULT_WAIT_MAX_RETRIES: number = 10;
 
 export interface OpenAiChatClientOptions {
   baseUrl: string;
@@ -65,6 +67,8 @@ export interface OpenAiChatClientOptions {
   maxResponseBytes?: number;
   /** Keep waiting/retrying chat completions until the provider returns an explicit HTTP error. */
   waitForProviderResponse?: boolean;
+  /** Maximum retry attempts when waitForProviderResponse is true; defaults to 10. */
+  maxRetries?: number;
   /** Delay between open-ended provider retries. */
   retryDelayMs?: number;
   fetch?: typeof fetch;
@@ -355,7 +359,9 @@ export class OpenAiChatClient {
     maxOutputTokens: number = this.options.maxOutputTokens,
   ): Promise<LlmCompletionResponse> {
     const keepWaiting: boolean = this.options.waitForProviderResponse === true;
-    const maxAttempts: number = keepWaiting ? Number.POSITIVE_INFINITY : 3;
+    const maxAttempts: number = keepWaiting
+      ? 1 + Math.max(0, Math.floor(this.options.maxRetries ?? DEFAULT_WAIT_MAX_RETRIES))
+      : 3;
     const delayMs: number = Math.max(0, Math.floor(this.options.retryDelayMs ?? 1000));
     let tokenBudget: number = maxOutputTokens;
     for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
@@ -405,7 +411,7 @@ export class OpenAiChatClient {
         },
         {
           timeoutMs: this.options.waitForProviderResponse === true
-            ? this.options.requestTimeoutMs ?? undefined
+            ? this.options.requestTimeoutMs ?? GENEROUS_REQUEST_TIMEOUT_MS
             : this.options.requestTimeoutMs ?? DEFAULT_LLM_REQUEST_TIMEOUT_MS,
           maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES,
           // In open-ended mode an HTTP error status is already a terminal
