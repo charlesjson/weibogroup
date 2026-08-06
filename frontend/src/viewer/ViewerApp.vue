@@ -239,6 +239,33 @@ async function onJumpToDate(date: string): Promise<void> {
   await loadMessages();
 }
 
+async function onJumpToMessageId(messageId: string): Promise<void> {
+  const accountId = activeAccountId.value;
+  const groupId = activeGroupId.value;
+  if (!accountId || !groupId) return;
+  if (!/^\d+$/u.test(messageId)) {
+    setHint(t('viewer.invalidMessageId'));
+    return;
+  }
+  if (searchQuery.value) {
+    searchQuery.value = '';
+    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  }
+  focusMessageId.value = messageId;
+  syncToUrl();
+  reset();
+  try {
+    await loadMessages();
+  } catch (error) {
+    focusMessageId.value = null;
+    syncToUrl();
+    setHint(t('viewer.messageNotFound', { error: localizedError(error) }));
+    try {
+      await loadMessages();
+    } catch { /* best-effort fallback */ }
+  }
+}
+
 function onFocusConsumed(): void {
   focusMessageId.value = null;
   syncToUrl();
@@ -449,6 +476,7 @@ watchEffect(() => { document.title = t('viewer.title'); });
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
         @jump-to-date="onJumpToDate"
+        @jump-to-message-id="onJumpToMessageId"
       />
       <div class="main-grid">
         <GroupColumn
