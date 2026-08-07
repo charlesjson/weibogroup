@@ -4,7 +4,8 @@ import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
 import { listGroupMembers } from '../api/accounts';
-import { sendGroupImage } from '../api/messages';
+import { sendGroupImage, sendGroupVideo } from '../api/messages';
+import { weiboEmojiList } from '../utils/weibo-emoji';
 import {
   buildReplyContent,
   replyDraftLimit,
@@ -239,6 +240,68 @@ async function submit(): Promise<void> {
 onUnmounted(() => {
   clearPendingImage();
 });
+
+// ── Emoji picker ──────────────────────────────────────────────────────────
+const emojiList = weiboEmojiList();
+const showEmojiPicker = ref(false);
+
+function toggleEmojiPicker(): void {
+  showEmojiPicker.value = !showEmojiPicker.value;
+}
+
+function insertEmoji(code: string): void {
+  const ta = textareaRef.value;
+  if (!ta) { value.value += `[${code}]`; return; }
+  const start: number = ta.selectionStart ?? value.value.length;
+  const end: number = ta.selectionEnd ?? value.value.length;
+  const insert: string = `[${code}]`;
+  value.value = value.value.slice(0, start) + insert + value.value.slice(end);
+  showEmojiPicker.value = false;
+  void nextTickFocus(ta, start + insert.length);
+}
+
+function closeEmojiPicker(): void {
+  showEmojiPicker.value = false;
+}
+
+// ── Video upload ──────────────────────────────────────────────────────────
+const videoInputRef = ref<HTMLInputElement | null>(null);
+const pendingVideo = ref<File | null>(null);
+const sendingVideo = ref(false);
+
+function onPickVideo(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const file: File | undefined = input.files?.[0];
+  if (!file) return;
+  if (!file.type.startsWith('video/')) { status.value = t('viewer.invalidVideoFile'); return; }
+  if (file.size > 200 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
+  pendingVideo.value = file;
+  input.value = '';
+}
+
+function clearPendingVideo(): void {
+  pendingVideo.value = null;
+}
+
+async function sendPendingVideo(): Promise<void> {
+  if (!pendingVideo.value || !props.accountId || !props.groupId || sendingVideo.value) return;
+  sendingVideo.value = true;
+  status.value = t('viewer.sendingVideo');
+  try {
+    await sendGroupVideo(props.accountId, props.groupId, pendingVideo.value);
+    clearPendingVideo();
+    emit('sent');
+    status.value = t('viewer.videoSent');
+  } catch (error) {
+    status.value = t('viewer.videoSendFailed', { error: String(error) });
+  } finally {
+    sendingVideo.value = false;
+  }
+}
+
+function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
+  requestAnimationFrame((): void => { el.focus(); el.setSelectionRange(pos, pos); });
+}
 </script>
 
 <template>
@@ -280,13 +343,13 @@ onUnmounted(() => {
         @input="onInput"
         @keydown="onKeydown"
       />
-      <div v-if="pendingImage" class="composer-image-preview">
-        <img :src="pendingImage.previewUrl" alt="pending image" />
+      <div v-if="pendingVideo" class="composer-image-preview">
+        <div class="video-placeholder">🎬 {{ pendingVideo.name }} ({{ Math.round(pendingVideo.size / 1024 / 1024) }}MB)</div>
         <div class="composer-image-actions">
-          <button type="button" class="image-send" :disabled="sendingImage" @click="sendPendingImage">
-            {{ sendingImage ? $t('viewer.sendingImage') : $t('viewer.sendImage') }}
+          <button type="button" class="image-send" :disabled="sendingVideo" @click="sendPendingVideo">
+            {{ sendingVideo ? $t('viewer.sendingVideo') : $t('viewer.sendVideo') }}
           </button>
-          <button type="button" class="image-cancel" :disabled="sendingImage" @click="clearPendingImage">✕</button>
+          <button type="button" class="image-cancel" :disabled="sendingVideo" @click="clearPendingVideo">✕</button>
         </div>
       </div>
     </div>
@@ -300,6 +363,21 @@ onUnmounted(() => {
           class="composer-file-input"
           @change="onPickImage"
         />
+        <input
+          ref="videoInputRef"
+          type="file"
+          accept="video/*"
+          class="composer-file-input"
+          @change="onPickVideo"
+        />
+        <button type="button" class="emoji-pick" :disabled="!enabled() || sending" :title="$t('viewer.insertEmoji')" @click="toggleEmojiPicker">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M8 14s1.5 2 4 2 4-2 4-2" />
+            <circle cx="8.5" cy="10" r="0.8" fill="currentColor" />
+            <circle cx="15.5" cy="10" r="0.8" fill="currentColor" />
+          </svg>
+        </button>
         <button type="button" class="image-pick" :disabled="!enabled() || sending" :title="$t('viewer.attachImage')" @click="fileInputRef?.click()">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
             <rect x="3" y="3" width="18" height="18" rx="3" />
@@ -307,7 +385,25 @@ onUnmounted(() => {
             <path d="M21 15l-4.5-4.5L8 19" />
           </svg>
         </button>
+        <button type="button" class="image-pick" :disabled="!enabled() || sending" :title="$t('viewer.attachVideo')" @click="videoInputRef?.click()">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8">
+            <rect x="3" y="6" width="13" height="12" rx="2" />
+            <path d="M16 10l5-3v10l-5-3" />
+          </svg>
+        </button>
         <button class="send-button" type="submit" :disabled="!enabled() || sending || !value.trim()">{{ $t('viewer.send') }}</button>
+      </div>
+    </div>
+    <div v-if="showEmojiPicker" class="emoji-picker-overlay" @click.self="closeEmojiPicker">
+      <div class="emoji-picker">
+        <button
+          v-for="item in emojiList"
+          :key="item.code"
+          type="button"
+          class="emoji-item"
+          :title="`[${item.code}]`"
+          @click="insertEmoji(item.code)"
+        >{{ item.emoji }}</button>
       </div>
     </div>
   </form>
@@ -495,6 +591,79 @@ textarea:disabled {
 .image-pick:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.emoji-pick {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease;
+}
+
+.emoji-pick:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.emoji-pick:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.emoji-picker-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 80px;
+  background: rgb(0 0 0 / 20%);
+}
+
+.emoji-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: 2px;
+  width: min(420px, 90vw);
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  background: var(--color-panel);
+  box-shadow: 0 -4px 24px rgb(0 0 0 / 12%);
+}
+
+.emoji-item {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 18px;
+  cursor: pointer;
+  transition: background 100ms ease;
+}
+
+.emoji-item:hover {
+  background: var(--color-accent-soft);
+}
+
+.video-placeholder {
+  font-size: 12px;
+  color: var(--color-muted);
+  padding: 10px 14px;
 }
 
 .composer-image-preview {

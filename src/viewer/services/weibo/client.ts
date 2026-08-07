@@ -249,6 +249,7 @@ export async function sendGroupTextMessage(
 }
 
 const IMAGE_ATTACHMENT_TYPE = 'dm_attachment_pic';
+const VIDEO_ATTACHMENT_TYPE = 'dm_attachment_video';
 
 /**
  * Upload an image to the group chat's file platform and return the new fid.
@@ -349,6 +350,101 @@ export async function sendGroupImageMessage(
     lastMessageTime: undefined,
   }));
 
+  return {
+    type: 'group-updated',
+    accountId,
+    groupId,
+    newestMessageId: synced.newestMessageId ?? (result?.mid == null ? undefined : String(result.mid)),
+    lastMessageTime: synced.lastMessageTime,
+    source: 'viewer-send',
+  };
+}
+
+export async function uploadGroupVideo(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  video: Buffer,
+  fileName: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<string> {
+  const md5: string = createHash('md5').update(video).digest('hex');
+  const extprops: string = JSON.stringify({ uploadType: 3, recipientId: groupId });
+  const initBody: string = encodeWebForm([
+    ['extprops', extprops],
+    ['length', String(video.length)],
+    ['name', fileName],
+    ['type', VIDEO_ATTACHMENT_TYPE],
+    ['md5', md5],
+    ['check', md5],
+    ['source', WEIBO_SOURCE],
+  ]);
+  const initResponse: unknown = await fetchWeiboJson(context, accountId, uploadInitUrl(), {
+    method: 'POST',
+    body: initBody,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
+  const fileToken: string = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
+  if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
+
+  const form: FormData = new FormData();
+  form.append('name', fileName);
+  form.append('chunk', '0');
+  form.append('chunks', '1');
+  form.append('source', WEIBO_SOURCE);
+  form.append('filelength', '');
+  form.append('filecheck', '');
+  form.append('filetoken', fileToken);
+  form.append('startloc', '0');
+  form.append('selectId', groupId);
+  form.append('percent', '');
+  form.append('file', new Blob([new Uint8Array(video)]), fileName);
+
+  const uploadResponse: unknown = await fetchWeiboJson(context, accountId, uploadFileUrl(), {
+    method: 'POST',
+    body: form,
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
+  const fid: string | undefined = typeof uploadResult.fid === 'string'
+    ? uploadResult.fid
+    : uploadResult.fid == null ? undefined : String(uploadResult.fid);
+  if (!fid) throw new Error('Weibo upload did not return a fid');
+  return fid;
+}
+
+export async function sendGroupVideoMessage(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  fid: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+): Promise<GroupUpdateEvent> {
+  const clientId: string = await fetchWebchatClientId(context, accountId, transport);
+  const url: ReturnType<typeof sendMessageUrl> = sendMessageUrl();
+  const body: string = encodeWebForm([
+    ['annotations', JSON.stringify({ webchat: 1, clientid: clientId })],
+    ['content', '分享视频'],
+    ['fids', fid],
+    ['id', groupId],
+    ['return_detail', '1'],
+    ['media_type', '10'],
+    ['source', WEIBO_SOURCE],
+  ]);
+  const responseBody: unknown = await fetchWeiboJson(context, accountId, url, {
+    method: 'POST',
+    body,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
+  if (result?.error) throw new Error(String(result.error));
+  const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
+    newestMessageId: result?.mid == null ? undefined : String(result.mid),
+    lastMessageTime: undefined,
+  }));
   return {
     type: 'group-updated',
     accountId,

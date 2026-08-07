@@ -281,7 +281,11 @@ export async function proxyAsset(
   const isImage = contentType.startsWith('image/');
   const body = upstream.body;
   const contentRange = upstream.response.headers.get('content-range');
-  const isPartial = upstream.response.status === 206;
+  // Some upstream CDNs (e.g. Weibo msget) return 200 with a content-range
+  // header for range requests instead of the standard 206. Treat any response
+  // that carries a content-range as partial so the browser <video> element
+  // can seek correctly.
+  const isPartial = upstream.response.status === 206 || Boolean(contentRange);
 
   if (!upstream.response.ok && !isPartial) {
     const expired = /20345|does ?not exist/i.test(body.toString('utf8').slice(0, 300));

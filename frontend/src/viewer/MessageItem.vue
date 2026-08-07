@@ -6,6 +6,7 @@ import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import type { Message } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
+import { parseWeiboEmoji } from '../utils/weibo-emoji';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{
@@ -30,17 +31,18 @@ const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
 const contentSegments = computed<ContentSegment[]>(() => {
   const raw = props.message.content;
   if (!raw) return [];
+  const text = parseWeiboEmoji(raw);
   const segments: ContentSegment[] = [];
   let lastIndex = 0;
-  for (const match of raw.matchAll(URL_RE)) {
+  for (const match of text.matchAll(URL_RE)) {
     if (match.index! > lastIndex) {
-      segments.push({ text: raw.slice(lastIndex, match.index!) });
+      segments.push({ text: text.slice(lastIndex, match.index!) });
     }
     segments.push({ text: match[0], href: match[0] });
     lastIndex = match.index! + match[0].length;
   }
-  if (lastIndex < raw.length) {
-    segments.push({ text: raw.slice(lastIndex) });
+  if (lastIndex < text.length) {
+    segments.push({ text: text.slice(lastIndex) });
   }
   return segments;
 });

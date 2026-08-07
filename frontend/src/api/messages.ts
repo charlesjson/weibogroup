@@ -71,6 +71,15 @@ export async function sendGroupImage(accountId: string, groupId: string, image: 
   });
 }
 
+export async function sendGroupVideo(accountId: string, groupId: string, video: File): Promise<void> {
+  const formData = new FormData();
+  formData.append('video', video);
+  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`, {
+    method: 'POST',
+    body: formData,
+  });
+}
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

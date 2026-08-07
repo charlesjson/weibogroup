@@ -10,7 +10,7 @@ import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseAccountGroupScope, parseDayRange, withActiveFlag,
 } from '../services/common.js';
-import { sendGroupImageMessage, sendGroupTextMessage, uploadGroupImage } from '../services/weibo/client.js';
+import { sendGroupImageMessage, sendGroupTextMessage, sendGroupVideoMessage, uploadGroupImage, uploadGroupVideo } from '../services/weibo/client.js';
 import { isRecord } from '../../utils/helpers.js';
 import { presentSearchRows } from '../services/search-presentation.js';
 
@@ -614,6 +614,26 @@ export function registerQueryRoutes(
     rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
     const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
     const event = await sendGroupImageMessage(context, accountId, groupId, fid);
+    broadcast(event);
+    return { ok: true, event };
+  });
+
+  app.post('/api/ui/accounts/:accountId/groups/:groupId/messages/video', async (request, reply): Promise<{ ok: boolean; event?: RealtimeEvent } | unknown> => {
+    const { accountId, groupId } = request.params as { accountId: string; groupId: string };
+    if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+      return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
+    }
+    const file: File | undefined = (request.body as { video?: File } | undefined)?.video;
+    if (!file) {
+      return reply.code(400).send({ code: 'NO_FILE', error: 'No video file provided' });
+    }
+    const buffer = Buffer.from(await file.arrayBuffer());
+    if (buffer.length > 200 * 1024 * 1024) {
+      return reply.code(413).send({ code: 'VIDEO_TOO_LARGE', error: 'Video exceeds 200 MB limit' });
+    }
+    rootLogger.info({ accountId, groupId, bytes: buffer.length, name: file.name }, 'UI video send');
+    const fid = await uploadGroupVideo(context, accountId, groupId, buffer, file.name);
+    const event = await sendGroupVideoMessage(context, accountId, groupId, fid);
     broadcast(event);
     return { ok: true, event };
   });

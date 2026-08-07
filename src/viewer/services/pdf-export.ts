@@ -71,6 +71,38 @@ export interface PdfExportResult {
   filename: string;
 }
 
+interface TextSegment {
+  text: string;
+  bold: boolean;
+}
+
+function parseInlineMarkdown(text: string): TextSegment[] {
+  const segments: TextSegment[] = [];
+  const regex: RegExp = /\*\*(.+?)\*\*/gu;
+  let lastIndex: number = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ text: text.slice(lastIndex, match.index), bold: false });
+    }
+    segments.push({ text: match[1] ?? '', bold: true });
+    lastIndex = regex.lastIndex;
+  }
+  if (lastIndex < text.length) {
+    segments.push({ text: text.slice(lastIndex), bold: false });
+  }
+  return segments.length > 0 ? segments : [{ text, bold: false }];
+}
+
+function stripMarkdown(text: string): string {
+  return text.replace(/\*\*(.+?)\*\*/gu, '$1');
+}
+
+function styleForBlock(style: BlockStyle, config: StyleConfig): { font: 'NotoSansSC' | 'NotoSansSC-Bold'; boldOverride: boolean } {
+  if (config.font === FONT_BOLD) return { font: FONT_BOLD, boldOverride: true };
+  return { font: FONT_REGULAR, boldOverride: false };
+}
+
 export function createAiSummaryPdfStream(job: AiAnalysisJob, fontsDir: string): PdfExportResult {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const PDFDocument = require('pdfkit') as typeof import('pdfkit');
@@ -109,12 +141,31 @@ export function createAiSummaryPdfStream(job: AiAnalysisJob, fontsDir: string): 
     const config: StyleConfig = STYLE_CONFIG[block.style];
     cursorY += config.spaceBefore;
 
-    doc.font(config.font).fontSize(config.size).fillColor(config.color);
+    const plainText: string = stripMarkdown(block.text);
+    const segments: TextSegment[] = parseInlineMarkdown(block.text);
     const maxWidth: number = contentWidth - config.indent;
-    const height: number = doc.heightOfString(block.text, { width: maxWidth });
+    const height: number = doc.heightOfString(plainText, { width: maxWidth });
     ensureSpace(height + config.spaceAfter);
 
-    doc.text(block.text, MARGIN + config.indent, cursorY, { width: maxWidth, lineBreak: true });
+    const { font: baseFont, boldOverride } = styleForBlock(block.style, config);
+    const baseColor: string = config.color;
+    const indentX: number = MARGIN + config.indent;
+
+    for (let si: number = 0; si < segments.length; si += 1) {
+      const seg: TextSegment = segments[si]!;
+      const isLast: boolean = si === segments.length - 1;
+      const segFont: 'NotoSansSC' | 'NotoSansSC-Bold' = boldOverride || seg.bold ? FONT_BOLD : baseFont;
+      doc.font(segFont).fontSize(config.size).fillColor(baseColor);
+      if (si === 0) {
+        doc.text(seg.text, indentX, cursorY, { width: maxWidth, lineBreak: true, continued: !isLast });
+      } else {
+        doc.text(seg.text, { width: maxWidth, continued: !isLast });
+      }
+    }
+    if (segments.length === 0) {
+      doc.font(baseFont).fontSize(config.size).fillColor(baseColor);
+      doc.text('', indentX, cursorY, { width: maxWidth });
+    }
     cursorY = doc.y + config.spaceAfter;
   }
 

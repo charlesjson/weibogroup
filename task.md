@@ -1,8 +1,44 @@
-# Fix: recall envelope flips is_system on preserved user messages
+# Feature: parse and send Weibo emoji + send video
 
-**Date:** 2026-08-05 · **Branch:** `dev`
+**Date:** 2026-08-07 · **Branch:** `dev`
 
 ## Goal
+
+1. Display Weibo bracket-style emoji (`[打call]`, `[doge]`, `[笑cry]`) as Unicode emoji in the viewer
+2. Add emoji picker to Composer for inserting emoji codes into text
+3. Add video file upload + send support to Composer
+
+## Background
+
+- `frontend/src/viewer/MessageItem.vue:163-170` renders message content as plain text with `pre-wrap`; `[打call]` shows as literal brackets
+- `frontend/src/viewer/Composer.vue` only supports text and image; no emoji or video
+- Weibo text messages with `media_type=0` can contain `[emoji_code]` which Weibo converts to emoji
+- Animated stickers (`media_type=15`) have `pids` in `raw_json` for image URLs
+- Backend send API: `src/viewer/services/weibo/client.ts` only implements text (`media_type=0`) and image (`media_type=1`)
+- Upload endpoint: `src/weibo/urls.ts:95` `uploadFileUrl()` -> `/webim/uploadx.json`
+
+## Implementation steps
+
+### 1. Emoji parsing and display
+- [ ] Create `frontend/src/utils/weibo-emoji.ts` with mapping of ~100 common Weibo emoji codes -> Unicode
+- [ ] Add `parseWeiboEmoji(text)` that replaces `[code]` with Unicode, leaves unknown codes as-is
+- [ ] Integrate into `MessageItem.vue` `contentSegments` pipeline
+
+### 2. Emoji picker in Composer
+- [ ] Add emoji button + popover to `Composer.vue`
+- [ ] Show grid of common Weibo emoji
+- [ ] Insert `[code]` into textarea on click
+
+### 3. Video sending
+- [ ] Add video file input to `Composer.vue`
+- [ ] Add backend route `POST /api/ui/accounts/:id/groups/:id/messages/video`
+- [ ] Implement `uploadGroupVideo` + `sendGroupVideoMessage` in `src/viewer/services/weibo/client.ts`
+- [ ] Send with `media_type=10`
+
+## Verification
+- [ ] Messages with `[打call]` display emoji in viewer
+- [ ] Composer emoji picker inserts codes
+- [ ] Video file can be selected, uploaded, and sent
 
 用户消息被撤回后, 回撤信封 (type 344 / sub_type 101 / "撤回了一条消息") 覆盖原行时不再把该行标记为系统消息; 已入库的混合行 (`message_type=321` 等 + `is_system=1`) 修复回 `user_message`。
 
@@ -14,20 +50,22 @@
 
 ## Implementation steps
 
-1. [ ] `src/db/repo/messages.ts`: `isSystem`/`messageKind` 改为 `CASE WHEN incomingPreservesExistingContent THEN messages.<col> ELSE excluded.<col> END`。
-2. [ ] `src/db.test.ts` 回归断言: 回撤信封到达后 `isSystem=0`、`messageKind='user_message'` 保持不变, `isRecalled=1`。
-3. [ ] 修复线上 5 条混合行: `UPDATE messages SET is_system=0, message_kind='user_message' WHERE is_recalled=1 AND is_system=1 AND message_type IS DISTINCT FROM 344`。
-4. [ ] `npm test` 相关用例 + `npm run typecheck`。
+1. [x] `src/db/repo/messages.ts`: `isSystem`/`messageKind` 改为 `CASE WHEN incomingPreservesExistingContent THEN messages.<col> ELSE excluded.<col> END`, 并用解析后的值参与 `setWhere` 比较, 保证重复回撤信封仍幂等。
+2. [x] `src/db.test.ts` 回归断言: 回撤信封到达后 `isSystem=0`、`messageKind='user_message'` 保持不变, `isRecalled=1`。
+3. [x] 修复线上 5 条混合行: `UPDATE messages SET is_system=0, message_kind='user_message' WHERE is_recalled=1 AND is_system=1 AND (message_type IS NULL OR message_type <> 344)` → UPDATE 5。
+4. [x] `npm test` 相关用例 + `npm run typecheck`。
 
 ## Guardrails
 
 - 真实回撤占位行 (`message_type=344` 且无原正文) 仍保持 `system_notice`, 不动。
 - 生命周期/安全提醒的 isSystem 判定逻辑不变。
+- 撤回消息仍按原设计在 `MessageItem.vue:86` 右下角显示"已撤回"。
 
 ## Verification
 
-- [ ] `npx tsx --test src/db.test.ts`
-- [ ] `npm run typecheck`
+- [x] `npx tsx --test src/db.test.ts`：107/107 通过（含新增回归断言）。
+- [x] `npx tsx --test src/weibo/persist.test.ts src/weibo/normalizer.test.ts src/weibo/classifier.test.ts src/weibo/message-types.test.ts`：42/42 通过。
+- [x] `npm run typecheck`：通过。
 
 # Feature: reorder viewer accounts
 
