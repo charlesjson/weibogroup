@@ -42,6 +42,7 @@ import {
   searchMessagesContract,
   sendGroupImageContract,
   sendGroupMessageContract,
+  sendGroupVideoContract,
   resolveQueryRouteContract,
   type AccountGroupParams,
   type AssetBatchBody,
@@ -618,24 +619,32 @@ export function registerQueryRoutes(
     return { ok: true, event };
   });
 
-  app.post('/api/ui/accounts/:accountId/groups/:groupId/messages/video', async (request, reply): Promise<{ ok: boolean; event?: RealtimeEvent } | unknown> => {
-    const { accountId, groupId } = request.params as { accountId: string; groupId: string };
+  registerContractRoute<{ Params: AccountGroupParams }>(app, resolveQueryRouteContract(boundary, sendGroupVideoContract), {}, async (request, reply) => {
+    const { accountId, groupId } = request.params;
     if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
-      return reply.code(404).send({ code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' });
+      return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
     }
-    const file: File | undefined = (request.body as { video?: File } | undefined)?.video;
+    if (!request.isMultipart()) {
+      return reply.code(400).send(apiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
+    }
+    const file = await request.file();
     if (!file) {
-      return reply.code(400).send({ code: 'NO_FILE', error: 'No video file provided' });
+      return reply.code(400).send(apiError('NO_FILE', 'No video file provided'));
     }
-    const buffer = Buffer.from(await file.arrayBuffer());
-    if (buffer.length > 200 * 1024 * 1024) {
-      return reply.code(413).send({ code: 'VIDEO_TOO_LARGE', error: 'Video exceeds 200 MB limit' });
+    if (file.fieldname !== 'video' || !file.mimetype.startsWith('video/')) {
+      file.file.resume();
+      return reply.code(400).send(apiError('INVALID_VIDEO', 'The video field must contain a video file'));
     }
-    rootLogger.info({ accountId, groupId, bytes: buffer.length, name: file.name }, 'UI video send');
-    const fid = await uploadGroupVideo(context, accountId, groupId, buffer, file.name);
-    const event = await sendGroupVideoMessage(context, accountId, groupId, fid);
-    broadcast(event);
-    return { ok: true, event };
+    const uploaded = await uploadGroupVideo(context, accountId, groupId, file.file, file.filename, file.mimetype);
+    try {
+      rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: file.filename }, 'UI video send');
+      const fid = await uploaded.send();
+      const event = await sendGroupVideoMessage(context, accountId, groupId, fid);
+      broadcast(event);
+      return { ok: true, event };
+    } finally {
+      await uploaded.cleanup();
+    }
   });
 
   // ── Analytics ──────────────────────────────────────────────────────────────

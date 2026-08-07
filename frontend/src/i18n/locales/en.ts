@@ -125,7 +125,7 @@ export default {
       sendingVideo: 'Sending video…',
       videoSent: 'Video sent',
       videoSendFailed: 'Video send failed: {error}',
-      videoTooLarge: 'Video must not exceed 200 MB',
+      videoTooLarge: 'Video must not exceed 500 MB',
       invalidVideoFile: 'Only video files are supported',
       historySubmitFailed: 'Could not submit the history job. Try again later.',
       historyLoading: 'Fetching earlier messages…',

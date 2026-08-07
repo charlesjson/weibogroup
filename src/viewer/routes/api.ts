@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import fastifyMultipart from '@fastify/multipart';
 import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
 import { registerAccountRoutes } from './accounts.js';
@@ -26,6 +27,10 @@ export async function registerApiRoutes(
   context: ViewerContext,
   broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
 ): Promise<void> {
+  await app.register(fastifyMultipart, {
+    limits: { files: 1, fields: 0, parts: 1, fileSize: 500 * 1024 * 1024 },
+    throwFileSizeLimit: true,
+  });
   app.setErrorHandler((error, request, reply) => {
     const errorRecord = isRecord(error) ? error : undefined;
     if (errorRecord && 'validation' in errorRecord) {

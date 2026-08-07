@@ -125,7 +125,7 @@ export default {
       sendingVideo: '视频发送中…',
       videoSent: '视频已发送',
       videoSendFailed: '视频发送失败：{error}',
-      videoTooLarge: '视频不能超过 200 MB',
+      videoTooLarge: '视频不能超过 500 MB',
       invalidVideoFile: '仅支持视频文件',
       historySubmitFailed: '历史抓取任务提交失败，可稍后再试',
       historyLoading: '正在抓取更早的消息…',

@@ -680,6 +680,43 @@ export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
   },
 });
 
+export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
+  method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/video',
+  schema: {
+    tags: ['messages'], summary: 'Upload and send a video to a group',
+    description: 'Accepts one multipart video file (field name: video), up to 500 MiB, and sends it to the given owned group. '
+      + 'Only works for accounts owned by the authenticated user.',
+    consumes: ['multipart/form-data'],
+    params: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account to send from.' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group to send into.' },
+      },
+    },
+    response: {
+      200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } },
+      400: apiErrorSchema,
+      404: apiErrorSchema,
+      413: apiErrorSchema,
+    },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id' },
+    success: { ok: true, event: { type: 'group-updated', accountId: 'account-id', groupId: 'group-id', newestMessageId: '5000123456789012', source: 'viewer-send' } },
+    errors: {
+      404: {
+        description: 'The sending account does not exist or is not owned by the authenticated user.',
+        example: { code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' },
+      },
+      413: {
+        description: 'The uploaded video exceeds the 500 MiB limit.',
+        example: { code: 'FST_REQ_FILE_TOO_LARGE', error: 'request file too large' },
+      },
+    },
+  },
+});
+
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET', path: '/analytics/stats',
   schema: {
@@ -824,6 +861,7 @@ export const aiV1Contracts = [
   marketQuoteContract,
   sendGroupMessageContract,
   sendGroupImageContract,
+  sendGroupVideoContract,
 ] as const;
 
 export const v1Contracts = [...aiV1Contracts] as const;

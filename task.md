@@ -1,3 +1,41 @@
+# Fix: centralize video/PDF routes and make video uploads valid
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Restore the contract-owned HTTP route invariant for video sending and AI-job PDF export. Ensure video upload requests use a supported wire format with one effective upload limit, and make the route contract architecture test pass again.
+
+## Background
+
+- `src/viewer/contracts/contracts.test.ts:56-93` forbids production route adapters from calling `app.get/post/...`, redeclaring literal paths, or casting request wire values.
+- `src/viewer/routes/v1.ts:622` currently declares video POST directly and projects it across browser/external boundaries without a contract.
+- `frontend/src/api/messages.ts:74` sends multipart `FormData`, but Viewer does not register a multipart parser; `src/services/viewer-service.ts:37` also caps all bodies at 35 MB while UI/handler claim 200 MB.
+- `src/viewer/routes/admin.ts:197` directly declares the PDF export route, so it is absent from `adminContracts` and central uniqueness checks.
+
+## Implementation steps
+
+1. [x] Add `sendGroupVideoContract` beside text/image contracts and include it in the v1 contract manifest.
+2. [x] Register `@fastify/multipart` and keep video uploads as multipart streams; enforce a 500 MB file limit without base64 expansion.
+3. [x] Register video through `registerContractRoute(resolveQueryRouteContract(...))`; remove path construction and request casts from `routes/v1.ts`.
+4. [x] Add `exportAdminAiAnalysisJobPdfContract` to `contracts/admin.ts`, include it in `adminContracts`, and register through `registerContractRoute`.
+5. [x] Keep frontend multipart upload and update the matching 500 MB limit/error copy.
+6. [x] Run route contract tests, relevant route tests, frontend/server typecheck, and build.
+
+## Guardrails
+
+- Keep text/image send behavior and existing `/api/v1` + `/api/ui` dual-boundary projection unchanged.
+- Keep PDF export owner-scoped and hidden from external OpenAPI.
+- Do not weaken `contracts.test.ts`; remove the violations instead.
+- Do not include unrelated existing DB/message changes in the commit.
+
+## Verification
+
+- [x] `npx tsx --test src/viewer/contracts/contracts.test.ts`
+- [x] `npx tsx --test src/viewer/routes/api.test.ts`
+- [x] `npm run typecheck`
+- [x] `npm run build`
+
 # Feature: parse and send Weibo emoji + send video
 
 **Date:** 2026-08-07 · **Branch:** `dev`

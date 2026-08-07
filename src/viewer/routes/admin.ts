@@ -13,6 +13,7 @@ import { compactMessages } from '../../utils/helpers.js';
 import { requirePrincipal } from '../user-auth.js';
 import {
   deleteMessagesContract,
+  exportAdminAiAnalysisJobPdfContract,
   exportMessagesContract,
   getAdminKeywordStatsContract,
   getAdminStatsContract,
@@ -27,6 +28,7 @@ import {
   restoreTrashMessagesContract,
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
+  type AdminAiAnalysisJobParams,
   type AdminAiAnalysisJobsQuery,
   type AdminAiAnalysisJobResponse,
   type AdminHistoryJobsQuery,
@@ -194,9 +196,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     };
   });
 
-  app.get('/api/admin/ai-jobs/:id/export-pdf', async (request, reply): Promise<void> => {
+  registerContractRoute<{ Params: AdminAiAnalysisJobParams }>(app, exportAdminAiAnalysisJobPdfContract, {}, async (request, reply) => {
     const ownerUserId: string = requirePrincipal(request).userId;
-    const { id } = request.params as { id: string };
+    const { id } = request.params;
     const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
     if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
     if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }

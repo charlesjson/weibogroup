@@ -1,4 +1,10 @@
 import { createHash } from 'node:crypto';
+import { createWriteStream, openAsBlob } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import type { Readable } from 'node:stream';
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
 import {
@@ -364,55 +370,69 @@ export async function uploadGroupVideo(
   context: ViewerContext,
   accountId: string,
   groupId: string,
-  video: Buffer,
+  video: Readable,
   fileName: string,
+  contentType: string,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
-): Promise<string> {
-  const md5: string = createHash('md5').update(video).digest('hex');
+): Promise<{ bytes: number; send: () => Promise<string>; cleanup: () => Promise<void> }> {
+  const tempDir: string = await mkdtemp(join(tmpdir(), 'weibogroup-video-'));
+  const safeFileName: string = basename(fileName) || 'video.mp4';
+  const tempPath: string = join(tempDir, safeFileName);
+  const hash: ReturnType<typeof createHash> = createHash('md5');
+  video.on('data', (chunk: Buffer): void => { hash.update(chunk); });
+  try {
+    await pipeline(video, createWriteStream(tempPath, { flags: 'wx' }));
+  } catch (error: unknown) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+  const fileStats = await stat(tempPath);
+  const bytes: number = fileStats.size;
+  const md5: string = hash.digest('hex');
   const extprops: string = JSON.stringify({ uploadType: 3, recipientId: groupId });
-  const initBody: string = encodeWebForm([
-    ['extprops', extprops],
-    ['length', String(video.length)],
-    ['name', fileName],
-    ['type', VIDEO_ATTACHMENT_TYPE],
-    ['md5', md5],
-    ['check', md5],
-    ['source', WEIBO_SOURCE],
-  ]);
-  const initResponse: unknown = await fetchWeiboJson(context, accountId, uploadInitUrl(), {
-    method: 'POST',
-    body: initBody,
-    contentType: 'application/x-www-form-urlencoded',
-    headers: WEBCHAT_REQUEST_HEADERS,
-  }, transport);
-  const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
-  const fileToken: string = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
-  if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
+  const send = async (): Promise<string> => {
+    const initBody: string = encodeWebForm([
+      ['extprops', extprops],
+      ['length', String(bytes)],
+      ['name', safeFileName],
+      ['type', VIDEO_ATTACHMENT_TYPE],
+      ['md5', md5],
+      ['check', md5],
+      ['source', WEIBO_SOURCE],
+    ]);
+    const initResponse: unknown = await fetchWeiboJson(context, accountId, uploadInitUrl(), {
+      method: 'POST', body: initBody, contentType: 'application/x-www-form-urlencoded', headers: WEBCHAT_REQUEST_HEADERS,
+    }, transport);
+    const initResult: Record<string, unknown> = isRecord(initResponse) ? initResponse : {};
+    const fileToken: string = typeof initResult.fileToken === 'string' ? initResult.fileToken : '';
+    if (!fileToken) throw new Error('Weibo upload preflight did not return a file token');
 
-  const form: FormData = new FormData();
-  form.append('name', fileName);
-  form.append('chunk', '0');
-  form.append('chunks', '1');
-  form.append('source', WEIBO_SOURCE);
-  form.append('filelength', '');
-  form.append('filecheck', '');
-  form.append('filetoken', fileToken);
-  form.append('startloc', '0');
-  form.append('selectId', groupId);
-  form.append('percent', '');
-  form.append('file', new Blob([new Uint8Array(video)]), fileName);
+    const form: FormData = new FormData();
+    form.append('name', safeFileName);
+    form.append('chunk', '0');
+    form.append('chunks', '1');
+    form.append('source', WEIBO_SOURCE);
+    form.append('filelength', '');
+    form.append('filecheck', '');
+    form.append('filetoken', fileToken);
+    form.append('startloc', '0');
+    form.append('selectId', groupId);
+    form.append('percent', '');
+    const fileBlob: Blob = await openAsBlob(tempPath, { type: contentType || 'video/mp4' });
+    form.append('file', fileBlob, safeFileName);
 
-  const uploadResponse: unknown = await fetchWeiboJson(context, accountId, uploadFileUrl(), {
-    method: 'POST',
-    body: form,
-    headers: WEBCHAT_REQUEST_HEADERS,
-  }, transport);
-  const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
-  const fid: string | undefined = typeof uploadResult.fid === 'string'
-    ? uploadResult.fid
-    : uploadResult.fid == null ? undefined : String(uploadResult.fid);
-  if (!fid) throw new Error('Weibo upload did not return a fid');
-  return fid;
+    const uploadResponse: unknown = await fetchWeiboJson(context, accountId, uploadFileUrl(), {
+      method: 'POST', body: form, headers: WEBCHAT_REQUEST_HEADERS,
+    }, transport);
+    const uploadResult: Record<string, unknown> = isRecord(uploadResponse) ? uploadResponse : {};
+    const fid: string | undefined = typeof uploadResult.fid === 'string'
+      ? uploadResult.fid
+      : uploadResult.fid == null ? undefined : String(uploadResult.fid);
+    if (!fid) throw new Error('Weibo upload did not return a fid');
+    return fid;
+  };
+  const cleanup = (): Promise<void> => rm(tempDir, { recursive: true, force: true });
+  return { bytes, send, cleanup };
 }
 
 export async function sendGroupVideoMessage(

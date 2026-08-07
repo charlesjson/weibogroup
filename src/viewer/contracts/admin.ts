@@ -24,6 +24,7 @@ export interface AdminAiAnalysisJobsQuery {
   limit?: number;
   offset?: number;
 }
+export interface AdminAiAnalysisJobParams { id: string }
 export interface AdminAiAnalysisJobResponse extends AiAnalysisJobResponse {
   accountId: string;
   groupId: string;
@@ -189,6 +190,21 @@ export const listAdminAiAnalysisJobsContract = defineRouteContract({
   },
 });
 
+export const exportAdminAiAnalysisJobPdfContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/ai-jobs/:id/export-pdf',
+  schema: {
+    hide: true,
+    params: {
+      type: 'object', additionalProperties: false, required: ['id'],
+      properties: { id: { type: 'string', format: 'uuid' } },
+    },
+    response: {
+      404: apiErrorSchema,
+      409: apiErrorSchema,
+    },
+  },
+});
+
 export const listTrashMessagesContract = defineRouteContract({
   method: 'GET', path: '/api/admin/messages/trash',
   schema: {
@@ -272,6 +288,7 @@ export const adminContracts = [
   exportMessagesContract,
   listAdminHistoryJobsContract,
   listAdminAiAnalysisJobsContract,
+  exportAdminAiAnalysisJobPdfContract,
   listTrashMessagesContract,
   restoreTrashMessagesContract,
   purgeTrashMessagesContract,

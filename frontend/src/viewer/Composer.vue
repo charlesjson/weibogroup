@@ -274,7 +274,7 @@ function onPickVideo(event: Event): void {
   const file: File | undefined = input.files?.[0];
   if (!file) return;
   if (!file.type.startsWith('video/')) { status.value = t('viewer.invalidVideoFile'); return; }
-  if (file.size > 200 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
+  if (file.size > 500 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
   pendingVideo.value = file;
   input.value = '';
 }

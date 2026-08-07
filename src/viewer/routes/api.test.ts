@@ -285,13 +285,14 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 20);
+    assert.equal(catalog.tools.length, 21);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
     assert.ok(catalog.operations.has('getMessagesBatch'));
     assert.ok(catalog.operations.has('sendGroupMessage'));
     assert.ok(catalog.operations.has('sendGroupImage'));
+    assert.ok(catalog.operations.has('sendGroupVideo'));
     assert.ok(catalog.tools.every((tool) => tool.inputSchema.additionalProperties === false));
   });
 
@@ -419,11 +420,12 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(!paths.includes('/api/v1/analytics/export'), 'binary export is hidden from the AI tool surface');
     assert.ok(paths.includes('/api/v1/accounts/{accountId}/groups/{groupId}/messages'), 'message send is exposed to the AI tool surface');
     assert.ok(paths.includes('/api/v1/accounts/{accountId}/groups/{groupId}/messages/image'), 'image send is exposed to the AI tool surface');
+    assert.ok(paths.includes('/api/v1/accounts/{accountId}/groups/{groupId}/messages/video'), 'video send is exposed to the AI tool surface');
     assert.equal(spec.servers?.[0]?.url, '/');
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 20, 'AI OpenAPI tool count stays stable');
+    assert.equal(operations.length, 21, 'AI OpenAPI tool count stays stable');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
