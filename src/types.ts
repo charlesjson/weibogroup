@@ -156,6 +156,20 @@ export interface ApiSearchMatch {
   highlights: ApiSearchHighlight[];
 }
 
+/**
+ * Structured Weibo quote/reply data. Each node describes one quote envelope;
+ * `messageId`, when present, is the deterministic ID of that node's direct
+ * source message. The nested node is the quoted content carried by that
+ * source message and may itself contain another quote envelope.
+ */
+export interface ApiQuote {
+  sender: string | null;
+  text: string;
+  nested: ApiQuote | null;
+  quotedContent?: string;
+  messageId?: string | null;
+}
+
 export interface ApiMessage {
   messageId: string;
   accountId: string;
@@ -177,7 +191,7 @@ export interface ApiMessage {
   assets: ApiAsset[];
   search?: ApiSearchMatch;
   rawJson?: Record<string, unknown>;
-  quote?: unknown;
+  quote?: ApiQuote | null;
 }
 
 export interface ApiAccount {

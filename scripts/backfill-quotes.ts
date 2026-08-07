@@ -19,6 +19,18 @@ function escapeLike(value: string): string {
   return value.replace(/[%_\\]/g, '\\$&');
 }
 
+// Keep the one-off backfill's ordering identical to MessagesRepo. Weibo mids
+// are numeric strings larger than Number.MAX_SAFE_INTEGER, so plain text
+// comparison is not a valid chronology tie-breaker.
+function messageIdOrderSql(column: string): string {
+  const normalizedNumeric = `coalesce(nullif(ltrim(${column}::text, '0'), ''), '0')`;
+  return `CASE
+    WHEN ${column}::text <> '' AND translate(${column}::text, '0123456789', '') = ''
+    THEN '0:' || lpad(length(${normalizedNumeric})::text, 10, '0') || ':' || ${normalizedNumeric}
+    ELSE '1:' || ${column}::text
+  END`;
+}
+
 async function main(): Promise<void> {
   const connectionString = process.env.DATABASE_URL
     ?? 'postgres://postgres:5432/weibogroup';
@@ -36,18 +48,22 @@ async function main(): Promise<void> {
   for (;;) {
     const senderBackfill = await client.query(`
       WITH targets AS (
-        SELECT quoted.account_id, quoted.group_id, quoted.message_id, source.sender_name
+        SELECT quoted.account_id, quoted.group_id, quoted.message_id,
+               coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
         FROM messages AS quoted
         JOIN messages AS source
           ON source.account_id = quoted.account_id
           AND source.group_id = quoted.group_id
           AND source.message_id = quoted.quote->>'messageId'
+        LEFT JOIN users AS source_user
+          ON source_user.account_id = source.account_id
+          AND source_user.uid = source.sender_uid
         WHERE quoted.quote IS NOT NULL
           AND quoted.quote != 'null'::jsonb
           AND quoted.quote->>'messageId' IS NOT NULL
+          AND source.is_deleted = 0
           AND quoted.quote->>'sender' IS NULL
-          AND source.sender_name IS NOT NULL
-          AND source.sender_name <> ''
+          AND coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) IS NOT NULL
         ORDER BY quoted.account_id, quoted.group_id, quoted.message_id
         LIMIT $1
         FOR UPDATE OF quoted SKIP LOCKED
@@ -86,8 +102,10 @@ async function main(): Promise<void> {
         AND content LIKE '「%'
         AND content LIKE '%' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10) || '%'
         AND is_deleted = 0
-        AND ($2::text IS NULL OR (account_id, group_id, coalesce(message_time, 0), message_id) > ($2, $3, $4, $5))
-      ORDER BY account_id, group_id, coalesce(message_time, 0), message_id
+        AND ($2::text IS NULL OR (
+          account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id
+        ) > ($2, $3, $4, ${messageIdOrderSql('$5')}, $5))
+      ORDER BY account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id
       LIMIT $1
     `, [BATCH_SIZE, cursor?.accountId ?? null, cursor?.groupId ?? '', cursor?.messageTime ?? 0, cursor?.messageId ?? '']);
 
@@ -135,17 +153,29 @@ async function main(): Promise<void> {
           row.message_id,
         ];
         let linkQuery = `
-          SELECT message_id, sender_name FROM messages
-          WHERE account_id = $1 AND group_id = $2
-            AND content = $3
-            AND message_id <> $5
-            AND (coalesce(message_time, 0) < $4 OR (coalesce(message_time, 0) = $4 AND message_id < $5))
+          SELECT source.message_id,
+                 coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
+          FROM messages AS source
+          LEFT JOIN users AS source_user
+            ON source_user.account_id = source.account_id
+            AND source_user.uid = source.sender_uid
+          WHERE source.account_id = $1 AND source.group_id = $2
+            AND source.is_deleted = 0
+            AND source.content = $3
+            AND source.message_id <> $5
+            AND (
+              coalesce(source.message_time, 0) < $4
+              OR (
+                coalesce(source.message_time, 0) = $4
+                AND ${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}
+              )
+            )
         `;
         if (parsed.sender) {
-          linkQuery += ` AND sender_name = $${params.length + 1}`;
+          linkQuery += ` AND coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) = $${params.length + 1}`;
           params.push(parsed.sender);
         }
-        linkQuery += ` ORDER BY coalesce(message_time, 0) DESC, message_id DESC LIMIT 1`;
+        linkQuery += ` ORDER BY coalesce(source.message_time, 0) DESC, ${messageIdOrderSql('source.message_id')} DESC, source.message_id DESC LIMIT 1`;
 
         let linkResult = await client.query<{ message_id: string; sender_name: string | null }>(linkQuery, params);
 
@@ -155,17 +185,29 @@ async function main(): Promise<void> {
             row.account_id, row.group_id, `${escapeLike(quotedContent.slice(0, -1))}%`, row.message_time, row.message_id,
           ];
           let prefixQuery = `
-            SELECT message_id, sender_name FROM messages
-            WHERE account_id = $1 AND group_id = $2
-              AND content LIKE $3 ESCAPE '\\'
-              AND message_id <> $5
-              AND (coalesce(message_time, 0) < $4 OR (coalesce(message_time, 0) = $4 AND message_id < $5))
+            SELECT source.message_id,
+                   coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
+            FROM messages AS source
+            LEFT JOIN users AS source_user
+              ON source_user.account_id = source.account_id
+              AND source_user.uid = source.sender_uid
+            WHERE source.account_id = $1 AND source.group_id = $2
+              AND source.is_deleted = 0
+              AND source.content LIKE $3 ESCAPE '\\'
+              AND source.message_id <> $5
+              AND (
+                coalesce(source.message_time, 0) < $4
+                OR (
+                  coalesce(source.message_time, 0) = $4
+                  AND ${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}
+                )
+              )
           `;
           if (parsed.sender) {
-            prefixQuery += ` AND sender_name = $6`;
+            prefixQuery += ` AND coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) = $6`;
             prefixParams.push(parsed.sender);
           }
-          prefixQuery += ` ORDER BY coalesce(message_time, 0) DESC, message_id DESC LIMIT 1`;
+          prefixQuery += ` ORDER BY coalesce(source.message_time, 0) DESC, ${messageIdOrderSql('source.message_id')} DESC, source.message_id DESC LIMIT 1`;
           linkResult = await client.query<{ message_id: string; sender_name: string | null }>(prefixQuery, prefixParams);
         }
 

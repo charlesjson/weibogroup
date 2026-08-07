@@ -1,3 +1,36 @@
+# Follow-up review: quote sender and historical-link integrity
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+Review the quote-navigation commits after the initial implementation, verify
+sender-name resolution and history ingestion, and lock any discovered defects
+with regression tests.
+
+## Findings and design decisions
+
+- A source message can have a blank `messages.sender_name` while its canonical
+  `users.screen_name` is available; quote matching and sender fallback must use
+  the same canonical name used by message-list responses.
+- Reverse history linking must consider explicit trailing-`…` prefixes, not
+  only exact `quotedContent` equality.
+- Source navigation is valid only for a live source row. Deleted messages stay
+  unresolved because the viewer cannot load them through its normal context
+  window.
+- The quote tree is now a shared API type. The arrow remains attached to the
+  directly referenced message; nested quote text is display-only until each
+  nested node has its own deterministic source identity.
+
+## Verification
+
+- [x] Red regression tests reproduced canonical sender and truncated reverse-link failures.
+- [x] Persistence quote suite passes, including history, sender fallback, deleted-source, and media-placeholder cases.
+- [x] Viewer tests cover both in-window and context-window quote navigation.
+- [x] Typecheck, production build, migration check, and backfill-script typecheck pass.
+- [ ] Full repository test suite still has one pre-existing i18n guard failure in `viewer/Composer.vue`.
+- [ ] Full Viewer suite still has two pre-existing password-field locator failures.
+
 # Bug/feature: consistent quote layout and source navigation
 
 **Date:** 2026-08-08 · **Branch:** `dev`

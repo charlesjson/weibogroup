@@ -14,6 +14,8 @@
  * quoted, what they said, and (optionally) what they themselves quoted.
  */
 
+import type { ApiQuote } from '../types.js';
+
 const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n';
 
 /** Match `@sender:` prefix at the start of quoted content. */
@@ -22,18 +24,7 @@ const SENDER_PREFIX_RE = /^@([^:]{1,80}):/;
 /** Safety limit to prevent stack overflow on pathological input. */
 const MAX_DEPTH = 10;
 
-export interface ParsedQuote {
-  /** Display name extracted from the `@sender:` prefix, or null if absent. */
-  sender: string | null;
-  /** The reply text at this quote level (what the quoter said). */
-  text: string;
-  /** The quoted message parsed recursively, or null at the innermost level. */
-  nested: ParsedQuote | null;
-  /** Raw content of the referenced message (without @sender: prefix), used for DB linking. */
-  quotedContent?: string;
-  /** ID of the actual referenced message in the database, populated by backfill. */
-  messageId?: string | null;
-}
+export type ParsedQuote = ApiQuote;
 
 /**
  * Parse a message `content` string into a structured quote tree.

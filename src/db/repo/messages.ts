@@ -452,7 +452,13 @@ export class MessagesRepo {
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
         sql`${messages.quote}->>'messageId' IS NULL`,
-        inArray(sql<string>`${messages.quote}->>'quotedContent'`, insertedContent),
+        or(
+          inArray(sql<string>`${messages.quote}->>'quotedContent'`, insertedContent),
+          // A quote ending in `…` is an explicit prefix match. Include those
+          // candidates in the reverse pass even though their stored text can
+          // never equal the complete source content.
+          sql`${messages.quote}->>'quotedContent' LIKE '%…'`,
+        ),
       )).execute();
       for (const row of rows) {
         if (!row.quote || typeof row.quote !== 'object') continue;
@@ -517,21 +523,27 @@ export class MessagesRepo {
       : sql`(
           coalesce(${messages.messageTime}, 0) < ${quotingMessageTime}
           OR (
-            ${messages.messageTime} = ${quotingMessageTime}
+            coalesce(${messages.messageTime}, 0) = ${quotingMessageTime}
             AND ${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}
           )
         )`;
     const contentCondition = quotedContent.endsWith('…')
       ? sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`
       : eq(messages.content, quotedContent);
-    const rows = await this.db.select({ messageId: messages.messageId, senderName: messages.senderName })
+    const sourceSenderName = sql<string | null>`coalesce(
+      nullif(${messages.senderName}, ''),
+      nullif(${users.screenName}, '')
+    )`;
+    const rows = await this.db.select({ messageId: messages.messageId, senderName: sourceSenderName })
       .from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
+        eq(messages.isDeleted, 0),
         ne(messages.messageId, quotingMessageId),
         contentCondition,
-        quotedSender ? eq(messages.senderName, quotedSender) : undefined,
+        quotedSender ? eq(sourceSenderName, quotedSender) : undefined,
         previous,
       ))
       .orderBy(

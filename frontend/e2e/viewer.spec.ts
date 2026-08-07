@@ -47,6 +47,16 @@ test('renders a quoted sender inline and jumps to the linked source', async ({ p
   await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
 });
 
+test('loads a quoted source through the context window when it is outside the current history window', async ({ page }) => {
+  await page.goto('/?accountId=acc-1&groupId=group-1&messageId=1005');
+  const quote = page.locator('#message-1005 .quote-block');
+  await expect(quote).toBeVisible();
+  await expect(page.locator('#message-1001')).toHaveCount(0);
+
+  await quote.getByRole('link', { name: '跳转到被引用的消息' }).click();
+  await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
+});
+
 test('reorders accounts by dragging the account rail', async ({ page }) => {
   const api = await installMockApi(page);
   const rows = page.locator('.account-row');

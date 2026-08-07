@@ -26,6 +26,7 @@ export type {
   HistoryJobUpdateEvent,
   AccountStatusEvent,
   RealtimeEvent,
+  ApiQuote as Quote,
   ApiAsset as Asset,
   ApiAccount as Account,
   ManagedApiAccount as ManagedAccount,

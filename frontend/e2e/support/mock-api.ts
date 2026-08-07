@@ -612,6 +612,9 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { messages, nextCursor: null } });
     }
     if (path === '/api/ui/messages/window' || path === '/api/ui/messages/context') {
+      if (path === '/api/ui/messages/context' && url.searchParams.get('messageId') === '1005') {
+        return route.fulfill({ json: { messages: messages.filter((message) => message.messageId === '1005') } });
+      }
       return route.fulfill({ json: { messages } });
     }
     if (path === '/api/ui/messages/jump') return route.fulfill({ json: { messageId: '1001' } });

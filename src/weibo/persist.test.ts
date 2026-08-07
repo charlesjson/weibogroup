@@ -301,6 +301,121 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('uses the canonical user nickname when the source message row has no sender name', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await db.messages.upsertUser({
+      accountId: 'acc1',
+      uid: 'alice',
+      screenName: 'Alice',
+      rawJson: { id: 'alice', screen_name: 'Alice' },
+    });
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'alice',
+      'ignored by the override',
+      'original',
+      { from_user: { id: 'alice' } },
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'bob',
+      'Bob',
+      '「original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, 'Alice');
+    await db.close();
+  });
+
+  test('matches an explicit quote sender against the canonical user nickname', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await db.messages.upsertUser({
+      accountId: 'acc1',
+      uid: 'alice',
+      screenName: 'Alice',
+      rawJson: { id: 'alice', screen_name: 'Alice' },
+    });
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'alice',
+      'ignored by the override',
+      'original',
+      { from_user: { id: 'alice' } },
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'bob',
+      'Bob',
+      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, 'Alice');
+    await db.close();
+  });
+
+  test('does not create a navigable link to a deleted source message', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+    await rawPool(db).query(
+      `UPDATE messages SET is_deleted = 1 WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '100'`,
+    );
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'bob',
+      'Bob',
+      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    await db.close();
+  });
+
+  test('reverse-links an explicitly truncated quote when the source arrives from history later', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'bob',
+      'Bob',
+      '「@Alice:original…」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'alice',
+      'Alice',
+      'original with more historical text',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
   test('same-second quote links to the preceding message ID', async () => {
     const db = await makeDb();
     await seedAccount(db);

@@ -1,17 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { parseWeiboEmoji } from '../utils/weibo-emoji';
-
-export interface ParsedQuote {
-  sender: string | null;
-  text: string;
-  nested: ParsedQuote | null;
-  messageId?: string | null;
-}
+import type { Quote } from '../types';
 
 const props = defineProps<{
   quotedBy: string | null;
-  quote: ParsedQuote;
+  quote: Quote;
   sourceMessageId?: string | null;
   sourceHref?: string;
 }>();
@@ -49,10 +43,10 @@ const bodySegments = computed<TextSegment[]>(() => {
       <span v-if="quotedBy" class="quote-sender">@{{ quotedBy }}</span>
       <span v-if="quotedBy"> </span>
       <span class="quote-body">
-      <template v-for="(seg, i) in bodySegments" :key="i">
-        <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
-        <template v-else>{{ seg.text }}</template>
-      </template>
+        <template v-for="(seg, i) in bodySegments" :key="i">
+          <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+          <template v-else>{{ seg.text }}</template>
+        </template>
       </span>
       <a
         v-if="sourceMessageId && sourceHref"

@@ -4,8 +4,8 @@ import { formatTime, fallbackAvatar } from '../utils/format';
 import { buildMessageUrl } from '../composables/useUrlState';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
-import QuoteBlock, { type ParsedQuote } from './QuoteBlock.vue';
-import type { Message } from '../types';
+import QuoteBlock from './QuoteBlock.vue';
+import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
 import { parseWeiboEmoji } from '../utils/weibo-emoji';
 
@@ -16,7 +16,7 @@ const emit = defineEmits<{
 }>();
 
 const showRecalled = computed(() => Boolean(props.message.isRecalled));
-const parsedQuote = computed<ParsedQuote | null>(() => (props.message.quote as ParsedQuote | undefined) ?? null);
+const parsedQuote = computed<Quote | null>(() => props.message.quote ?? null);
 
 function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
@@ -60,7 +60,7 @@ const contentSegments = computed<ContentSegment[]>(() => {
   return segmentsFromText(raw);
 });
 
-const quoteNested = computed<ParsedQuote | null>(() => parsedQuote.value?.nested ?? null);
+const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? null);
 const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? null);
 </script>
 
