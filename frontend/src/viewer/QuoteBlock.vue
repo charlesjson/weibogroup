@@ -7,7 +7,6 @@ const props = defineProps<{
   quotedBy: string | null;
   quote: Quote;
   sourceMessageId?: string | null;
-  sourceHref?: string;
 }>();
 const emit = defineEmits<{
   (e: 'source-click', messageId: string): void;
@@ -48,19 +47,20 @@ const bodySegments = computed<TextSegment[]>(() => {
           <template v-else>{{ seg.text }}</template>
         </template>
       </span>
-      <a
-        v-if="sourceMessageId && sourceHref"
+      <button
+        v-if="sourceMessageId"
+        type="button"
         class="quote-source"
-        :href="sourceHref"
         :title="$t('viewer.quotedMessageLink')"
         :aria-label="$t('viewer.quotedMessageLink')"
         @click="onSourceClick"
-      >↗</a>
+      >↗</button>
     </div>
     <div v-if="quote.nested" class="quote-nested">
       <QuoteBlock
         :quoted-by="quote.sender"
         :quote="quote.nested"
+        :source-message-id="quote.messageId"
         @source-click="emit('source-click', $event)"
       />
     </div>
@@ -102,12 +102,17 @@ const bodySegments = computed<TextSegment[]>(() => {
 
 .quote-source {
   display: inline-block;
+  padding: 0;
+  border: 0;
+  background: transparent;
   margin-left: 5px;
   color: var(--color-accent);
+  font-family: inherit;
   font-size: 12px;
   font-weight: 700;
   line-height: 1;
   text-decoration: none;
+  cursor: pointer;
 }
 
 .quote-source:hover {

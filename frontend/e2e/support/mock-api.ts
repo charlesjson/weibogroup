@@ -180,7 +180,12 @@ export const messages = [
       text: '引用后的回复',
       quotedContent: '服务运行正常 https://example.com',
       messageId: '1001',
-      nested: { sender: null, text: '服务运行正常 https://example.com', nested: null },
+      nested: {
+        sender: '李四',
+        text: '服务运行正常 https://example.com',
+        messageId: '1002',
+        nested: { sender: null, text: '服务运行正常 https://example.com', nested: null },
+      },
     },
   },
 ];

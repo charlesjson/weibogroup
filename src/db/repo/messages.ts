@@ -25,6 +25,7 @@ import type {
   StoredMessage,
   StoredUser,
 } from '../types.js';
+import type { ApiQuote } from '../../types.js';
 import {
   escapeLikePattern,
   hydrateMessageRows,
@@ -36,18 +37,15 @@ import {
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
 import { WEIBO_MESSAGE_TYPES, WEIBO_MEDIA_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
+import {
+  quoteNeedsResolution,
+  quoteSourceTexts,
+  quoteTreeMatchesTexts,
+  resolveQuoteTree,
+  type QuoteSource,
+} from '../../weibo/quote-tree.js';
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
-
-const MEDIA_QUOTE_PLACEHOLDERS = new Set([
-  '图片',
-  '文件',
-  '视频',
-  '链接',
-  '微博',
-  '表情',
-  '动画表情',
-]);
 
 const MSGTYPE_ALIASES: Record<string, string> = {
   img: 'image', image: 'image',
@@ -408,13 +406,15 @@ export class MessagesRepo {
    * After a batch of messages is upserted, resolve quote links in both
    * directions:
    *
-   * 1. Forward: for each new message that itself contains a quote, try to find
-   *    the referenced message and set `quote.messageId`.
+   * 1. Forward: for each changed message that contains a quote, try to find
+   *    every referenced message in its quote tree.
    * 2. Reverse: for each new message that was inserted, find existing messages
-   *    whose `quote.quotedContent` matches this message's content and link them.
+   *    whose quote tree matches this message's content or visible reply text.
    *
-   * Only messages with `quote->>'messageId' IS NULL` are updated, so repeated
-   * calls are safe and idempotent.
+   * Each child quote is bounded by its parent's resolved source, so repeated
+   * message text cannot jump across a quote chain. Updates compare the JSON
+   * observed before resolution, which keeps concurrent collector/history
+   * writers from clobbering a newer quote tree.
    */
   async resolveQuotesForBatch(
     accountId: string,
@@ -428,22 +428,27 @@ export class MessagesRepo {
       quote: unknown;
     }>,
   ): Promise<{ forwardLinked: number; reverseLinked: number }> {
-    type QuoteShape = { quotedContent?: string; sender?: string | null; messageId?: string | null };
-    type QuoteCandidate = { messageId: string; messageTime: number | null; quote: QuoteShape };
+    type QuoteCandidate = {
+      messageId: string;
+      messageTime: number | null;
+      quote: ApiQuote;
+      inserted: boolean;
+    };
     const candidates = new Map<string, QuoteCandidate>();
+    const insertedIds = new Set(batch.filter((item) => item.inserted).map((item) => item.messageId));
+    const changedIds = batch.filter((item) => item.changed).map((item) => item.messageId);
 
-    for (const item of batch) {
-      if (!item.changed || !item.quote || typeof item.quote !== 'object') continue;
-      const quote = item.quote as QuoteShape;
-      if (quote.quotedContent && !quote.messageId) {
-        candidates.set(item.messageId, { messageId: item.messageId, messageTime: item.messageTime, quote });
-      }
-    }
+    const addCandidate = (candidate: QuoteCandidate): void => {
+      const existing = candidates.get(candidate.messageId);
+      candidates.set(candidate.messageId, existing
+        ? { ...candidate, inserted: existing.inserted || candidate.inserted }
+        : candidate);
+    };
 
-    const insertedContent = [...new Set(batch
-      .filter((item) => item.inserted && item.content)
-      .map((item) => item.content!))];
-    if (insertedContent.length > 0) {
+    // Read the stored quote after upsertMessage has applied its idempotent
+    // merge. The incoming parser tree does not include messageIds already
+    // persisted by an earlier crawl, but its nested nodes may still need work.
+    if (changedIds.length > 0) {
       const rows = await this.db.select({
         messageId: messages.messageId,
         messageTime: messages.messageTime,
@@ -451,63 +456,129 @@ export class MessagesRepo {
       }).from(messages).where(and(
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
-        sql`${messages.quote}->>'messageId' IS NULL`,
-        or(
-          inArray(sql<string>`${messages.quote}->>'quotedContent'`, insertedContent),
-          // A quote ending in `…` is an explicit prefix match. Include those
-          // candidates in the reverse pass even though their stored text can
-          // never equal the complete source content.
-          sql`${messages.quote}->>'quotedContent' LIKE '%…'`,
-        ),
+        inArray(messages.messageId, changedIds),
       )).execute();
       for (const row of rows) {
         if (!row.quote || typeof row.quote !== 'object') continue;
-        const quote = row.quote as QuoteShape;
-        if (quote.quotedContent) {
-          candidates.set(row.messageId, { messageId: row.messageId, messageTime: row.messageTime, quote });
+        const quote = row.quote as ApiQuote;
+        if (quoteNeedsResolution(quote)) {
+          addCandidate({
+            messageId: row.messageId,
+            messageTime: row.messageTime,
+            quote,
+            inserted: insertedIds.has(row.messageId),
+          });
         }
       }
     }
 
-    const insertedIds = new Set(batch.filter((item) => item.inserted).map((item) => item.messageId));
+    const insertedMatchTexts = [...new Set(batch
+      .filter((item) => item.inserted)
+      .flatMap((item) => quoteSourceTexts(item.content, item.quote)))];
+    if (insertedMatchTexts.length > 0) {
+      // PostgreSQL does not offer a useful simple index for a recursive JSONB
+      // walk. Quote depth is bounded by the parser, so enumerate the paths and
+      // keep the expensive part bounded to rows whose tree mentions a new
+      // source text (or an explicit trailing-ellipsis prefix).
+      const quoteTextPaths = Array.from({ length: 11 }, (_, depth) => this.quoteTextPath(depth));
+      const reverseMatch = or(...quoteTextPaths.flatMap((path) => [
+        inArray(path, insertedMatchTexts),
+        sql`${path} LIKE '%…'`,
+      ]));
+      const rows = await this.db.select({
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+        quote: messages.quote,
+      }).from(messages).where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        sql`${messages.quote} IS NOT NULL AND ${messages.quote} != 'null'::jsonb`,
+        reverseMatch,
+      )).execute();
+      const insertedTextSet = new Set(insertedMatchTexts);
+      for (const row of rows) {
+        if (!row.quote || typeof row.quote !== 'object') continue;
+        const quote = row.quote as ApiQuote;
+        if (!quoteNeedsResolution(quote) || !quoteTreeMatchesTexts(quote, insertedTextSet)) continue;
+        addCandidate({
+          messageId: row.messageId,
+          messageTime: row.messageTime,
+          quote,
+          inserted: insertedIds.has(row.messageId),
+        });
+      }
+    }
+
     let forwardLinked = 0;
     let reverseLinked = 0;
     for (const candidate of candidates.values()) {
-      if (MEDIA_QUOTE_PLACEHOLDERS.has(candidate.quote.quotedContent!)) continue;
-      const linked = await this.findQuotedMessage(
-        accountId,
-        groupId,
-        candidate.messageId,
-        candidate.messageTime,
-        candidate.quote.quotedContent!,
-        candidate.quote.sender ?? null,
-      );
-      if (!linked) continue;
-      const linkedQuote = linked.senderName && !candidate.quote.sender
-        ? sql`jsonb_set(
-            jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linked.messageId}::text)),
-            '{sender}', to_jsonb(${linked.senderName}::text)
-          )`
-        : sql`jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linked.messageId}::text))`;
+      const resolved = await resolveQuoteTree(candidate.quote, {
+        messageId: candidate.messageId,
+        messageTime: candidate.messageTime,
+      }, {
+        findById: (messageId) => this.findMessageSource(accountId, groupId, messageId),
+        findByContent: (quotedContent, quotedSender, before) => this.findQuotedMessage(
+          accountId,
+          groupId,
+          before.messageId,
+          before.messageTime,
+          quotedContent,
+          quotedSender,
+        ),
+      });
+      if (!resolved.changed) continue;
       const updated = await this.db.update(messages)
         .set({
-          quote: linkedQuote,
+          quote: resolved.quote,
           updatedAt: nowEpochSql,
         })
         .where(and(
           eq(messages.accountId, accountId),
           eq(messages.groupId, groupId),
           eq(messages.messageId, candidate.messageId),
-          sql`${messages.quote}->>'messageId' IS NULL`,
+          sql`${messages.quote} = ${JSON.stringify(candidate.quote)}::jsonb`,
         ))
         .returning({ messageId: messages.messageId })
         .execute();
       if (updated.length === 0) continue;
-      if (insertedIds.has(candidate.messageId)) forwardLinked++;
+      if (candidate.inserted) forwardLinked++;
       else reverseLinked++;
     }
 
     return { forwardLinked, reverseLinked };
+  }
+
+  private quoteTextPath(depth: number): SQL<string | null> {
+    let node: SQL<unknown> = sql`${messages.quote}`;
+    for (let index = 0; index < depth; index += 1) {
+      node = sql`${node}->'nested'`;
+    }
+    return sql`${node}->>'quotedContent'`;
+  }
+
+  private async findMessageSource(
+    accountId: string,
+    groupId: string,
+    messageId: string,
+  ): Promise<QuoteSource | undefined> {
+    const sourceSenderName = sql<string | null>`coalesce(
+      nullif(${messages.senderName}, ''),
+      nullif(${users.screenName}, '')
+    )`;
+    const rows = await this.db.select({
+      messageId: messages.messageId,
+      messageTime: messages.messageTime,
+      senderName: sourceSenderName,
+    }).from(messages)
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+      .where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        eq(messages.messageId, messageId),
+      ))
+      .limit(1)
+      .execute();
+    return rows[0];
   }
 
   private async findQuotedMessage(
@@ -517,7 +588,7 @@ export class MessagesRepo {
     quotingMessageTime: number | null,
     quotedContent: string,
     quotedSender: string | null,
-  ): Promise<{ messageId: string; senderName: string | null } | undefined> {
+  ): Promise<QuoteSource | undefined> {
     const previous = quotingMessageTime == null
       ? sql`${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}`
       : sql`(
@@ -527,14 +598,22 @@ export class MessagesRepo {
             AND ${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}
           )
         )`;
+    const sourceVisibleText = sql`${messages.quote}->>'text'`;
     const contentCondition = quotedContent.endsWith('…')
-      ? sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`
-      : eq(messages.content, quotedContent);
+      ? or(
+        sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`,
+        sql`${sourceVisibleText} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`,
+      )
+      : or(eq(messages.content, quotedContent), eq(sourceVisibleText, quotedContent));
     const sourceSenderName = sql<string | null>`coalesce(
       nullif(${messages.senderName}, ''),
       nullif(${users.screenName}, '')
     )`;
-    const rows = await this.db.select({ messageId: messages.messageId, senderName: sourceSenderName })
+    const rows = await this.db.select({
+      messageId: messages.messageId,
+      messageTime: messages.messageTime,
+      senderName: sourceSenderName,
+    })
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(

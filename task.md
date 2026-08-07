@@ -18,9 +18,9 @@ with regression tests.
 - Source navigation is valid only for a live source row. Deleted messages stay
   unresolved because the viewer cannot load them through its normal context
   window.
-- The quote tree is now a shared API type. The arrow remains attached to the
-  directly referenced message; nested quote text is display-only until each
-  nested node has its own deterministic source identity.
+- The quote tree is now a shared API type. Every nested node is independently
+  resolved when its source can be identified deterministically; unresolved
+  nodes remain display-only.
 
 ## Verification
 
@@ -59,7 +59,9 @@ Render the quoted sender inline with the quoted message text, add a small source
 
 - Show the arrow only when `quote.messageId` is present; unresolved quotes remain plain display blocks.
 - Emit the current account/group plus the linked message ID as a `Message` navigation target so the existing context-window fetch and highlight behavior remains the single navigation implementation.
-- Attach the arrow to the directly referenced quote block represented by the outer quote's `messageId`; nested historical text remains display-only unless its own link model is added later.
+- Attach each arrow to the quote block represented by its parent node's
+  `messageId`; nested historical nodes receive their own sender and source ID
+  when the same account/group and chronology rules resolve them.
 - Treat all media placeholders as non-linkable guesses. Text quotes continue to match exact content, or an escaped prefix only when Weibo explicitly truncates with `…`.
 
 ## Guardrails

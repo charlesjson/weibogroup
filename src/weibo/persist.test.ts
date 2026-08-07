@@ -285,6 +285,60 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('links to the visible reply text when the quoted source is itself a quote', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '5255816578078281',
+      1_768_590_000,
+      '7533599423',
+      '铜冰鉴43228',
+      '「微博」\n- - - - - - - - - - - - - - -\n这个事情与TK问马云为什么在外滩说那些话的本质一样，因为贾就是那样的人',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '5255825947109934',
+      1_768_590_100,
+      'reply-author',
+      '回复者',
+      '「这个事情与TK问马云为什么在外滩说那些话的本质一样，因为贾就是那样的人」\n- - - - - - - - - - - - - - -\n@铜冰鉴43228 90年代好大哥的感觉...',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '5255825947109934');
+    const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '5255816578078281');
+    assert.equal(quote?.sender, '铜冰鉴43228');
+    await db.close();
+  });
+
+  test('resolves sender names and source IDs at every nested quote level', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const innerContent = '这是最里层的原文';
+    const middleContent = `「${innerContent}」\n- - - - - - - - - - - - - - -\n中间回复`;
+
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('100', 1000, '1823418263', '春天小羚羊', innerContent),
+      rawMsg('200', 2000, 'middle', '中间昵称', middleContent),
+      rawMsg('300', 3000, 'outer', '外层昵称', `「${middleContent}」\n- - - - - - - - - - - - - - -\n最外层回复`),
+    ]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as {
+      messageId?: string;
+      sender?: string;
+      nested?: { messageId?: string; sender?: string } | null;
+    } | undefined;
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.sender, '中间昵称');
+    assert.equal(quote?.nested?.messageId, '100');
+    assert.equal(quote?.nested?.sender, '春天小羚羊');
+    await db.close();
+  });
+
   test('reverse links an existing quote when older history arrives later', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -298,6 +352,60 @@ describe('persistBatch quote linking', () => {
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     const reply = rows.find((row) => row.messageId === '200');
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('reverse-links nested quote senders when historical sources arrive one level at a time', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const innerContent = '历史最里层';
+    const middleContent = `「${innerContent}」\n- - - - - - - - - - - - - - -\n历史中间层`;
+
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('300', 3000, 'outer', '外层', `「${middleContent}」\n- - - - - - - - - - - - - - -\n外层回复`),
+    ]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'middle', '中间', middleContent)]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'inner', '春天小羚羊', innerContent)]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as {
+      messageId?: string;
+      sender?: string;
+      nested?: { messageId?: string; sender?: string } | null;
+    } | undefined;
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.sender, '中间');
+    assert.equal(quote?.nested?.messageId, '100');
+    assert.equal(quote?.nested?.sender, '春天小羚羊');
+    await db.close();
+  });
+
+  test('reverse-links a quote against the visible text of a historical quoted source', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '300',
+      3000,
+      'outer',
+      '外层',
+      '「可见回复」\n- - - - - - - - - - - - - - -\n再次回复',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'source',
+      '春天小羚羊',
+      '「被引用的旧原文」\n- - - - - - - - - - - - - - -\n可见回复',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.sender, '春天小羚羊');
     await db.close();
   });
 

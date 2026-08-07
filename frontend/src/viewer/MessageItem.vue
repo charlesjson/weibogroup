@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { formatTime, fallbackAvatar } from '../utils/format';
-import { buildMessageUrl } from '../composables/useUrlState';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
@@ -82,12 +81,12 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
         <span class="sender">{{ message.senderName ?? message.senderUid ?? $t('common.unknownSender') }}</span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span class="muted">{{ message.groupName ?? '' }}</span>
-        <a
+        <button
+          type="button"
           class="message-anchor"
-          :href="buildMessageUrl(message.accountId, message.groupId, message.messageId)"
           :title="$t('viewer.messageLink')"
           @click="onAnchorClick"
-        >#</a>
+        >#</button>
       </div>
       <div class="message-content">
         <QuoteBlock
@@ -95,7 +94,6 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
           :quoted-by="quoteSender"
           :quote="quoteNested"
           :source-message-id="parsedQuote.messageId"
-          :source-href="parsedQuote.messageId ? buildMessageUrl(message.accountId, message.groupId, parsedQuote.messageId) : undefined"
           @source-click="onQuoteSourceClick"
         />
         <template v-if="contentSegments.length">
@@ -169,13 +167,18 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
 }
 
 .message-anchor {
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--color-accent);
+  font-family: inherit;
   text-decoration: none;
   font-size: 12px;
   font-weight: 500;
   opacity: 0;
   transition: opacity 140ms ease;
   margin-left: 1px;
+  cursor: pointer;
 }
 
 .message:hover .message-anchor {

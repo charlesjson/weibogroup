@@ -77,7 +77,7 @@ watch(
       requestAnimationFrame(() => {
         const target = el.querySelector<HTMLElement>(`#message-${CSS.escape(focusId)}`);
         if (target) {
-          target.scrollIntoView({ block: 'center', behavior: 'instant' });
+          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
           target.classList.add('message-highlight');
           setTimeout(() => target.classList.remove('message-highlight'), 3000);
         }

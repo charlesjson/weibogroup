@@ -937,12 +937,16 @@ deterministic preceding source message in the same account and group. Text
 matching uses exact content, with escaped prefix matching only for an explicit
 trailing `…`; an explicit quoted sender remains authoritative, and a missing
 sender may be filled only from the exact selected source row. Same-second
-ordering uses message ID as the tie-breaker.
+ordering uses message ID as the tie-breaker. When a source message is itself a
+quote envelope, its visible reply text is also a deterministic source match;
+the same rules are applied recursively to nested quote nodes, with each child
+bounded by its parent's resolved source.
 
 Media placeholder bodies (`图片`, `文件`, `视频`, `链接`, `微博`, `表情`, and
 `动画表情`) are an intentional non-linkable case. They must not be matched by
 media type or by literal placeholder text, because neither identifies the
 original message. Viewer therefore shows a source arrow only for an existing
-`quote.messageId`; clicking it reuses the normal message context-window,
-scroll, URL, and highlight path rather than introducing a second navigation
-implementation.
+`quote.messageId`; each nested node may expose its own arrow when its own source
+ID exists. Clicking an arrow uses an internal button and reuses the normal
+message context-window, smooth-scroll, URL, and highlight path rather than
+introducing a second navigation implementation.

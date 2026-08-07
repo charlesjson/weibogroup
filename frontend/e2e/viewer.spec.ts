@@ -31,29 +31,31 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
 });
 
 test('renders a quoted sender inline and jumps to the linked source', async ({ page }) => {
-  const quote = page.locator('#message-1005 .quote-block');
-  const sender = quote.locator('.quote-sender');
-  const body = quote.locator('.quote-body');
+  const quote = page.locator('#message-1005 .message-content > .quote-block');
+  const sender = quote.locator(':scope > .quote-line .quote-sender');
+  const body = quote.locator(':scope > .quote-line .quote-body');
 
   await expect(sender).toHaveText('@张三');
   await expect(body).toContainText('服务运行正常 https://example.com');
+  await expect(quote.locator('.quote-nested .quote-sender')).toHaveText('@李四');
+  await expect(quote.getByRole('button', { name: '跳转到被引用的消息' })).toHaveCount(2);
   const senderBox = await sender.boundingBox();
   const bodyBox = await body.boundingBox();
   expect(senderBox).not.toBeNull();
   expect(bodyBox).not.toBeNull();
   expect(Math.abs(senderBox!.y - bodyBox!.y)).toBeLessThan(3);
 
-  await quote.getByRole('link', { name: '跳转到被引用的消息' }).click();
+  await quote.getByRole('button', { name: '跳转到被引用的消息' }).first().click();
   await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
 });
 
 test('loads a quoted source through the context window when it is outside the current history window', async ({ page }) => {
   await page.goto('/?accountId=acc-1&groupId=group-1&messageId=1005');
-  const quote = page.locator('#message-1005 .quote-block');
+  const quote = page.locator('#message-1005 .message-content > .quote-block');
   await expect(quote).toBeVisible();
   await expect(page.locator('#message-1001')).toHaveCount(0);
 
-  await quote.getByRole('link', { name: '跳转到被引用的消息' }).click();
+  await quote.getByRole('button', { name: '跳转到被引用的消息' }).first().click();
   await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
 });
 
