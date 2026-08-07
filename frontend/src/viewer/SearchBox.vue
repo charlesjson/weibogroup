@@ -29,7 +29,12 @@ function onFocus(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') { hideDropdown(); inputRef.value?.blur(); }
+  if (event.key === 'Escape') { hideDropdown(); inputRef.value?.blur(); return; }
+  if (event.key === 'Enter' && query.value.trim()) {
+    event.preventDefault();
+    emit('query-change', query.value);
+    hideDropdown();
+  }
 }
 
 function onResultClick(result: SearchResult): void {

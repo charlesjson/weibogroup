@@ -133,7 +133,7 @@ const FONT_BOLD = 'NotoSansSC-Bold';
 const REGULAR_URL = '/fonts/NotoSansSC-Regular.ttf';
 const BOLD_URL = '/fonts/NotoSansSC-Bold.ttf';
 
-let fontLoadPromise: Promise<void> | null = null;
+let fontLoadPromise: Promise<{ regular: string; bold: string }> | null = null;
 
 async function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
   const bytes: Uint8Array = new Uint8Array(buffer);
@@ -152,17 +152,12 @@ async function fetchFont(url: string): Promise<string> {
   return arrayBufferToBase64(await response.arrayBuffer());
 }
 
-async function ensureFonts(): Promise<void> {
+function ensureFonts(): Promise<{ regular: string; bold: string }> {
   if (fontLoadPromise) return fontLoadPromise;
-  fontLoadPromise = (async (): Promise<void> => {
-    const [regular, bold]: readonly string[] = await Promise.all([fetchFont(REGULAR_URL), fetchFont(BOLD_URL)]);
-    const vfs = { [`${FONT_REGULAR}.ttf`]: regular, [`${FONT_BOLD}.ttf`]: bold };
-    jsPDF.API.events?.push?.(['addFonts', (): void => {
-      // no-op; fonts registered via addFileToVFS/addFont on each doc instance
-    }]);
-    // Store on the default prototype so every new jsPDF instance can access them.
-    (jsPDF as unknown as { _vfs?: Record<string, string> })._vfs = vfs;
-  })();
+  fontLoadPromise = (async (): Promise<{ regular: string; bold: string }> => ({
+    regular: await fetchFont(REGULAR_URL),
+    bold: await fetchFont(BOLD_URL),
+  }))();
   return fontLoadPromise;
 }
 
@@ -201,7 +196,17 @@ function parseContent(answer: string): ContentBlock[] {
   return blocks;
 }
 
-const STYLE_CONFIG: Record<BlockStyle, { font: string; size: number; color: [number, number, number]; indent: number; spaceBefore: number; spaceAfter: number; lineHeight: number }> = {
+interface StyleConfig {
+  font: string;
+  size: number;
+  color: [number, number, number];
+  indent: number;
+  spaceBefore: number;
+  spaceAfter: number;
+  lineHeight: number;
+}
+
+const STYLE_CONFIG: Record<BlockStyle, StyleConfig> = {
   title:       { font: FONT_BOLD,   size: 17, color: [30, 30, 30],  indent: 0, spaceBefore: 0,  spaceAfter: 4,  lineHeight: 24 },
   subtitle:    { font: FONT_REGULAR, size: 11, color: [120, 120, 120], indent: 0, spaceBefore: 0,  spaceAfter: 2,  lineHeight: 16 },
   disclaimer:  { font: FONT_REGULAR, size: 9,  color: [150, 150, 150], indent: 0, spaceBefore: 0,  spaceAfter: 12, lineHeight: 14 },
@@ -222,18 +227,15 @@ export async function createAnswerPdfBlob(
   document: AnswerExportDocument,
   labels: Partial<AnswerExportLabels> = {},
 ): Promise<Blob> {
-  await ensureFonts();
+  const fonts: { regular: string; bold: string } = await ensureFonts();
   const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
   const blocks: ContentBlock[] = parseContent(resolved.answer);
 
   const doc: jsPDF = new jsPDF({ unit: 'pt', format: 'a4' });
-  const vfs = (jsPDF as unknown as { _vfs?: Record<string, string> })._vfs;
-  if (vfs) {
-    doc.addFileToVFS(`${FONT_REGULAR}.ttf`, vfs[`${FONT_REGULAR}.ttf`] ?? '');
-    doc.addFileToVFS(`${FONT_BOLD}.ttf`, vfs[`${FONT_BOLD}.ttf`] ?? '');
-    doc.addFont(`${FONT_REGULAR}.ttf`, FONT_REGULAR, 'normal');
-    doc.addFont(`${FONT_BOLD}.ttf`, FONT_BOLD, 'normal');
-  }
+  doc.addFileToVFS(`${FONT_REGULAR}.ttf`, fonts.regular);
+  doc.addFileToVFS(`${FONT_BOLD}.ttf`, fonts.bold);
+  doc.addFont(`${FONT_REGULAR}.ttf`, FONT_REGULAR, 'normal');
+  doc.addFont(`${FONT_BOLD}.ttf`, FONT_BOLD, 'normal');
 
   const pageWidth: number = doc.internal.pageSize.getWidth();
   const pageHeight: number = doc.internal.pageSize.getHeight();
@@ -260,7 +262,7 @@ export async function createAnswerPdfBlob(
   }
 
   function drawBlock(block: ContentBlock): void {
-    const config = STYLE_CONFIG[block.style];
+    const config: StyleConfig = STYLE_CONFIG[block.style];
     const indent: number = config.indent;
     const maxWidth: number = contentWidth - indent;
     const wrapped: string[] = doc.splitTextToSize(block.text, maxWidth) as string[];
