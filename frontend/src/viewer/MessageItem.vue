@@ -23,6 +23,10 @@ function onAnchorClick(event: MouseEvent): void {
   emit('anchor-click', props.message);
 }
 
+function onQuoteSourceClick(messageId: string): void {
+  emit('anchor-click', { ...props.message, messageId });
+}
+
 interface ContentSegment {
   text: string;
   href?: string;
@@ -90,6 +94,9 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
           v-if="parsedQuote && quoteNested"
           :quoted-by="quoteSender"
           :quote="quoteNested"
+          :source-message-id="parsedQuote.messageId"
+          :source-href="parsedQuote.messageId ? buildMessageUrl(message.accountId, message.groupId, parsedQuote.messageId) : undefined"
+          @source-click="onQuoteSourceClick"
         />
         <template v-if="contentSegments.length">
           <template v-for="(seg, i) in contentSegments" :key="i">

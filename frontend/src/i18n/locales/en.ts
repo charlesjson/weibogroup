@@ -89,6 +89,7 @@ export default {
       scrollLatest: 'Jump to latest message',
       sender: 'Sender',
       messageLink: 'Copy or open a link to this message',
+      quotedMessageLink: 'Jump to the quoted message',
       recalled: 'Recalled',
       systemNotice: 'System notice',
       systemFallback: '[System notice]',

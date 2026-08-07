@@ -104,7 +104,7 @@ export function requestJson(request: Request): Record<string, unknown> {
   return payload;
 }
 
-const MESSAGE_COUNT = 4;
+const MESSAGE_COUNT = 5;
 const GENERATED_API_TOKEN = `wg_ai_${'Z'.repeat(43)}`;
 
 function mockApiTokenScopes(value: unknown): MockApiTokenScope[] {
@@ -171,6 +171,17 @@ export const messages = [
     messageId: '1004', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
     messageTime: 1_700_000_400, senderUid: '80003', senderName: '楼雨晴Lo', content: '分享图片', mediaType: 1,
     assets: [{ assetKey: 'image-2', assetType: 'image', url: 'https://wx1.sinaimg.cn/reply.jpg', title: '回复目标图片' }],
+  },
+  {
+    messageId: '1005', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
+    messageTime: 1_700_000_500, senderUid: '80004', senderName: '王五', content: '引用后的回复',
+    quote: {
+      sender: '张三',
+      text: '引用后的回复',
+      quotedContent: '服务运行正常 https://example.com',
+      messageId: '1001',
+      nested: { sender: null, text: '服务运行正常 https://example.com', nested: null },
+    },
   },
 ];
 

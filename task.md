@@ -1,3 +1,126 @@
+# Bug/feature: consistent quote layout and source navigation
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+Render the quoted sender inline with the quoted message text, add a small source arrow that navigates to a deterministically linked quoted message, and stop guessing source links for images, emoticons, animated emoticons, and other media placeholders.
+
+## Background
+
+- `frontend/src/viewer/QuoteBlock.vue:36-45` currently renders a structured sender in a block-level header above the quote body. When the parser did not extract a sender, an `@name` left in the body naturally stays inline, which creates the inconsistent layout reported by the user.
+- `frontend/src/viewer/MessageItem.vue:89-93` receives the linked source ID in `quote.messageId`, but does not expose an interaction for it.
+- `frontend/src/viewer/ViewerApp.vue:169-184` already owns the correct load/scroll/highlight path for message navigation; quote navigation should reuse it instead of duplicating window-loading logic.
+- `src/db/repo/messages.ts:42-55,449-564` currently contains uncommitted media-placeholder matching that guesses a source by media type. The requested behavior is to leave media quotes unresolved rather than force a potentially wrong match.
+
+## Implementation
+
+1. [x] Add a browser regression proving the quoted sender and quoted text share one line and a linked quote exposes a source arrow.
+2. [x] Route quote-arrow clicks through `MessageItem` and `MessageList` to the existing Viewer message navigation handler.
+3. [x] Render the sender inline before the quote body while preserving URL linkification and nested quote rendering.
+4. [x] Remove media-placeholder forward/reverse matching and retain deterministic text matching, sender constraints, chronology, and sender fallback.
+5. [x] Add persistence regressions proving image, emoticon, animated-emoticon, and other media placeholders remain unresolved even when compatible media exists.
+6. [x] Run targeted persistence/E2E tests, typecheck, build, and `git diff --check`.
+
+## Design Decisions
+
+- Show the arrow only when `quote.messageId` is present; unresolved quotes remain plain display blocks.
+- Emit the current account/group plus the linked message ID as a `Message` navigation target so the existing context-window fetch and highlight behavior remains the single navigation implementation.
+- Attach the arrow to the directly referenced quote block represented by the outer quote's `messageId`; nested historical text remains display-only unless its own link model is added later.
+- Treat all media placeholders as non-linkable guesses. Text quotes continue to match exact content, or an escaped prefix only when Weibo explicitly truncates with `…`.
+
+## Guardrails
+
+- Never navigate to an inferred media source.
+- Never link across accounts/groups, to a later message, or to the quoting message itself.
+- Preserve an explicit sender from Weibo and existing deterministic sender fallback for linked text quotes.
+- Do not revert or rewrite unrelated changes in `src/db.test.ts`, generated PDFs, `commit.txt`, or other dirty files.
+
+## Verification
+
+- [x] Targeted and full persistence quote-link tests pass; `src/weibo/persist.test.ts` is 33/33.
+- [x] Targeted Viewer quote display/navigation test passes; all 15 Viewer tests unrelated to the known registration-locator issue pass.
+- [x] `npm run typecheck`
+- [x] `npm run build`
+- [x] `git diff --check`
+- [ ] Full Viewer file has two pre-existing registration failures because `/密码/` now matches both password and confirm-password fields.
+
+## Documentation And Commit
+
+1. [x] Document Viewer quote layout/navigation and unresolved media behavior in `README.md`.
+2. [x] Record the deterministic quote-link contract in `design.md` and component ownership in `docs/CODE_MAP.md`.
+3. [x] Add the 2026-08-08 user-visible changes to `CHANGELOG.md`.
+4. [ ] Re-run verification, stage only quote-related code/docs, inspect the staged diff, and commit using the repository's conventional commit style.
+
+# Bug: media quote placeholders link to old literal text
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+**Superseded:** The requested behavior changed: media placeholders must remain unresolved rather than selecting a nearby media message. The active plan above replaces this section.
+
+## Goal
+
+Resolve media-placeholder quotes such as `「微博」` to the nearest preceding compatible media message in the same account/group, rather than an older ordinary message whose literal content happens to be `微博`.
+
+## Evidence
+
+- Reply `5329413035790501` at 2026-08-07 22:55:46 has `quotedContent=微博`.
+- It was incorrectly linked to old literal-text message `5303900272068909` from `Aurora白White-little-hajimi`.
+- The nearest preceding Weibo-status message is `5329410430337939` at 22:45:25 from `茴字的1970种写法`; it has `media_type=14` and a `weibo_status` asset.
+- The quote payload itself has no source message ID or URL, so nearest preceding compatible media is the available deterministic rule.
+
+## Implementation
+
+1. [x] Add a regression reproducing an old literal `微博` message competing with a newer Weibo-status message.
+2. [x] Match recognized media placeholders by compatible media type while retaining same-account/group, preceding chronology, optional explicit sender, and nearest-first ordering.
+3. [x] Make reverse linking recognize newly inserted media messages whose body differs from the placeholder.
+4. [x] Update the historical backfill to recompute media-placeholder links and sender names using the same nearest-compatible rule.
+5. [ ] Run targeted/full verification, deploy Collector, repair production rows, and verify `5329413035790501` links to `5329410430337939` with sender `茴字的1970种写法`.
+
+## Guardrails
+
+- Do not treat ordinary literal text `微博`, `图片`, `视频`, `文件`, or `链接` as media candidates.
+- Never link across accounts/groups or to a later message.
+- Keep an explicit sender from Weibo authoritative when selecting candidates and displaying the quote.
+- Prefer the nearest preceding compatible message; same-second ordering uses message ID.
+- Do not modify unrelated `src/db.test.ts`, PDF files, or `commit.txt`.
+
+# Bug: linked quotes can omit the quoted sender name
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+When Weibo omits the optional `@sender:` prefix inside quote plaintext but the quote matcher resolves a source `messageId`, populate the quote display sender from that source message.
+
+## Evidence
+
+- Reply `5329416160810970` quotes source `5329414704595470` and links correctly, but its parsed `quote.sender` is null because Weibo returned `「原文」` rather than `「@春天小羚羊:原文」`.
+- The linked source row has `sender_name=春天小羚羊`.
+- `frontend/src/viewer/MessageItem.vue:60` and `QuoteBlock.vue:37-38` display only `quote.sender`, so the quote block has no nickname.
+
+## Steps
+
+1. [x] Return the matched source sender together with message ID.
+2. [x] When `quote.sender` is absent, atomically add the source sender during forward/reverse linking; preserve a sender supplied by Weibo.
+3. [x] Add regressions for sender fallback and explicit-sender preservation.
+4. [x] Backfill linked production quotes whose sender is missing, deploy, and verify the reported message.
+
+## Verification
+
+- [x] Six quote-linking regressions pass, including sender fallback and explicit sender preservation.
+- [x] Sender backfill runs in 500-row `FOR UPDATE SKIP LOCKED` batches and can coexist with Collector writes.
+- [x] Backfilled 55,715 linked quote senders; a post-deploy pass added 7 rows that the old Collector had overwritten during the deployment window.
+- [x] Reply `5329416160810970` now has `quote.sender=春天小羚羊`.
+- [x] Reply `5329412134011172` now has `quote.sender=古拉TE`.
+- [x] Typecheck, build, `git diff --check`, deployment, Viewer health, and ongoing latest polling passed with no quote-resolution errors.
+
+## Guardrails
+
+- Do not replace an explicit `quote.sender` from the source plaintext.
+- Only derive a sender from the exact message already selected by deterministic quote matching.
+- Do not guess names for unresolved quotes.
+
 # Analysis: classify unresolved quote links
 
 **Date:** 2026-08-07 · **Branch:** `dev`

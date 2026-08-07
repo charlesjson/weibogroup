@@ -13,9 +13,9 @@ test.beforeEach(async ({ page }) => {
 
 test('loads accounts, groups, messages, links and recalled state', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
-  await expect(page.getByText('测试账号 · 4 条消息')).toBeVisible();
-  await expect(page.getByText('服务运行正常')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'https://example.com' })).toHaveAttribute('target', '_blank');
+  await expect(page.getByText('测试账号 · 5 条消息')).toBeVisible();
+  await expect(page.locator('#message-1001').getByText('服务运行正常')).toBeVisible();
+  await expect(page.locator('#message-1001').getByRole('link', { name: 'https://example.com' })).toHaveAttribute('target', '_blank');
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
   await expect(page.getByText('系统提示', { exact: true })).toBeVisible();
   await expect(page.getByText('张三加入群聊')).toBeVisible();
@@ -28,6 +28,23 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect(page.locator('.account-rail')).toHaveClass(/collapsed/);
   await expect(page.locator('.app-shell')).toHaveClass(/rail-collapsed/);
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
+});
+
+test('renders a quoted sender inline and jumps to the linked source', async ({ page }) => {
+  const quote = page.locator('#message-1005 .quote-block');
+  const sender = quote.locator('.quote-sender');
+  const body = quote.locator('.quote-body');
+
+  await expect(sender).toHaveText('@张三');
+  await expect(body).toContainText('服务运行正常 https://example.com');
+  const senderBox = await sender.boundingBox();
+  const bodyBox = await body.boundingBox();
+  expect(senderBox).not.toBeNull();
+  expect(bodyBox).not.toBeNull();
+  expect(Math.abs(senderBox!.y - bodyBox!.y)).toBeLessThan(3);
+
+  await quote.getByRole('link', { name: '跳转到被引用的消息' }).click();
+  await expect(page.locator('#message-1001')).toHaveClass(/message-highlight/);
 });
 
 test('reorders accounts by dragging the account rail', async ({ page }) => {

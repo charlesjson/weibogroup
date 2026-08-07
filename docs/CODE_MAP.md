@@ -97,7 +97,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `src/db/repo/accounts.ts` | 账户 CRUD、管理列表和 keyset 分页、归档/恢复/清理、session 状态、账户 lease、cookie/profile 元数据。 |
 | `src/db/repo/groups.ts` | 群、crawl state/session/gap、历史任务队列、租约 fencing、暂停/恢复/重试、profile-sync/catch-up 调度；数据层最复杂的控制面文件。 |
-| `src/db/repo/messages.ts` | 用户/消息/附件 upsert，消息过滤/搜索/分页/context/window/batch，导出/抽样/回收站、媒体缓存和统计。 |
+| `src/db/repo/messages.ts` | 用户/消息/附件 upsert，消息过滤/搜索/分页/context/window/batch，确定性文本引用链接与 sender 回填，导出/抽样/回收站、媒体缓存和统计；媒体占位引用保持未解析。 |
 | `src/db/repo/users.ts` | 抓取用户资料、按 UID 批量读取、账户/群成员作用域列表与计数、成员关系和待抓取 UID。 |
 | `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
 | `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
@@ -517,7 +517,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `TopBar.vue` | 当前群标题、搜索、语言等顶部操作。 |
 | `SearchBox.vue` | 搜索输入、结果下拉和结果定位。 |
 | `MessageList.vue` | 消息虚拟/滚动容器、加载旧消息和 scroll snapshot。 |
-| `MessageItem.vue` | 普通消息气泡、头像、链接、搜索高亮和附件。 |
+| `MessageItem.vue` | 普通消息气泡、头像、链接、搜索高亮和附件；把已解析引用的来源跳转复用到现有消息导航链路。 |
+| `QuoteBlock.vue` | 递归引用展示、引用昵称同行布局、URL linkify，以及仅对确定 `messageId` 显示的小箭头。 |
 | `SystemMessage.vue` | 系统消息独立展示。 |
 | `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
 | `Composer.vue` | 文本发送、reply quote、长度显示和快捷键。 |
@@ -570,7 +571,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper；包含公开/管理账户 DTO、Application User、安全审计和改密 mock 状态。 |
-| `frontend/e2e/viewer.spec.ts` | viewer 主流程：列表、搜索、跳转、发送、回复、错误和移动端。 |
+| `frontend/e2e/viewer.spec.ts` | viewer 主流程：列表、搜索、跳转、发送、回复、引用同行布局/来源跳转、错误和移动端。 |
 | `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/注册用户/账户安全与改密/微博用户数据库/统计/导出/i18n/Token/语义搜索/市场数据/回收站。 |
 | `frontend/e2e/admin-operations.spec.ts` | 真实操作流：backfill、规则、频道、账户归档、profile sync、任务暂停。 |
 | `frontend/e2e/notify-center.spec.ts` | 通知中心各 section、modal、CRUD 和统计交互。 |

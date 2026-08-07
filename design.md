@@ -928,3 +928,21 @@ of shipped behavior changes (it must match the phase's documented list).
 | Non-transactional page persist (persist.ts; messages.ts) | §18 per-page txn | Phase 4; matcher compensating backfill retained as a net |
 | No heartbeats/health anywhere | §19 | Phases 2 + 5, additive only |
 | `history_jobs` name vs generalized kinds | §6 item 3 | Keep the name; document the misnomer (renaming a live queue table has cost, no benefit) |
+
+## Appendix C — Quote Link Contract
+
+**Added 2026-08-08.** Quote parsing preserves Weibo's nested reply structure,
+while source navigation is available only when persistence can resolve a
+deterministic preceding source message in the same account and group. Text
+matching uses exact content, with escaped prefix matching only for an explicit
+trailing `…`; an explicit quoted sender remains authoritative, and a missing
+sender may be filled only from the exact selected source row. Same-second
+ordering uses message ID as the tie-breaker.
+
+Media placeholder bodies (`图片`, `文件`, `视频`, `链接`, `微博`, `表情`, and
+`动画表情`) are an intentional non-linkable case. They must not be matched by
+media type or by literal placeholder text, because neither identifies the
+original message. Viewer therefore shows a source arrow only for an existing
+`quote.messageId`; clicking it reuses the normal message context-window,
+scroll, URL, and highlight path rather than introducing a second navigation
+implementation.

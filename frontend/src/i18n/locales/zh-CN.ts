@@ -89,6 +89,7 @@ export default {
       scrollLatest: '跳到最新消息',
       sender: '发送人',
       messageLink: '复制或打开这条消息的链接',
+      quotedMessageLink: '跳转到被引用的消息',
       recalled: '已撤回',
       systemNotice: '系统提示',
       systemFallback: '[系统提示]',

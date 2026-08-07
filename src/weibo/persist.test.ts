@@ -11,6 +11,7 @@ import { createTestDatabase } from '../db/testing.js';
 import { persistBatch } from './persist.js';
 import type { WeiboMessage } from '../weibo/api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
+import { WEIBO_MEDIA_TYPES } from './message-types.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -273,12 +274,14 @@ describe('persistBatch quote linking', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
     await persistBatch(db, 'acc1', 'g1', [rawMsg(
       '200', 2000, 'bob', 'Bob',
-      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+      '「original」\n- - - - - - - - - - - - - - -\nreply',
     )]);
 
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     const reply = rows.find((row) => row.messageId === '200');
-    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, 'Alice');
     await db.close();
   });
 
@@ -330,6 +333,58 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('does not force media placeholders to match media or literal-text messages', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const cases = [
+      { placeholder: '图片', mediaType: WEIBO_MEDIA_TYPES.IMAGE },
+      { placeholder: '表情', mediaType: WEIBO_MEDIA_TYPES.EMOTICON_CARD },
+      { placeholder: '动画表情', mediaType: WEIBO_MEDIA_TYPES.ANIMATED_EMOJI },
+      { placeholder: '微博', mediaType: WEIBO_MEDIA_TYPES.WEIBO_STATUS },
+    ];
+    let id = 100;
+    for (const item of cases) {
+      await persistBatch(db, 'acc1', 'g1', [
+        rawMsg(String(id), id, 'literal', 'Literal', item.placeholder),
+        rawMsg(String(id + 10), id + 10, 'media', 'Media', `media-${item.placeholder}`, { media_type: item.mediaType }),
+        rawMsg(
+          String(id + 20),
+          id + 20,
+          'reply',
+          'Reply',
+          `「${item.placeholder}」\n- - - - - - - - - - - - - - -\nreply`,
+        ),
+      ]);
+      id += 100;
+    }
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const replies = rows.filter((row) => row.senderName === 'Reply');
+    assert.equal(replies.length, cases.length);
+    for (const reply of replies) {
+      assert.equal((reply.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    }
+    await db.close();
+  });
+
+  test('does not reverse-link a media placeholder when media arrives later', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200', 2000, 'dream', '梦星河200602', '「图片」\n- - - - - - - - - - - - - - -\n这张图不错',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '180', 1800, 'hui', '茴字的1970种写法', 'image-source', { media_type: WEIBO_MEDIA_TYPES.IMAGE },
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    await db.close();
+  });
+
   test('recrawling a linked quote preserves messageId and remains unchanged', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -346,6 +401,22 @@ describe('persistBatch quote linking', () => {
     const reply = rows.find((row) => row.messageId === '200');
     assert.equal(recrawl.saved, 0);
     assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('source sender fallback does not replace an explicit quote sender', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200', 2000, 'bob', 'Bob',
+      '「@Alice Alias:original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+
+    const pool = rawPool(db);
+    const row = await pool.query(`SELECT quote FROM messages WHERE account_id='acc1' AND group_id='g1' AND message_id='200'`);
+    assert.equal((row.rows[0]?.quote as { sender?: string } | undefined)?.sender, 'Alice Alias');
     await db.close();
   });
 });

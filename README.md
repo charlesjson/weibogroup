@@ -81,6 +81,15 @@ deduplicated `sync-latest` crawl command; Viewer broadcasts `group-updated` only
 after collector persistence completes, so clients refresh against committed data
 without keeping the composer blocked for the collector round trip.
 
+Viewer renders Weibo reply quotes with the quoted sender and text on one line.
+When ingestion has deterministically resolved the referenced text message, a
+small arrow beside the quote opens that message through the existing context
+window, scroll, and highlight flow. The arrow is intentionally absent for
+unresolved quotes. Generic media placeholders such as `图片`, `视频`, `微博`,
+`表情`, and `动画表情` are not guessed from nearby media messages or same-named
+text messages, because Weibo does not provide enough identity information to
+make that link reliable.
+
 ```
 src/
 ├── app/                    # Entry points

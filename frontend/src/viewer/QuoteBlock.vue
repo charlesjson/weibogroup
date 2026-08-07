@@ -12,7 +12,18 @@ export interface ParsedQuote {
 const props = defineProps<{
   quotedBy: string | null;
   quote: ParsedQuote;
+  sourceMessageId?: string | null;
+  sourceHref?: string;
 }>();
+const emit = defineEmits<{
+  (e: 'source-click', messageId: string): void;
+}>();
+
+function onSourceClick(event: MouseEvent): void {
+  if (!props.sourceMessageId) return;
+  event.preventDefault();
+  emit('source-click', props.sourceMessageId);
+}
 
 const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
 
@@ -34,17 +45,30 @@ const bodySegments = computed<TextSegment[]>(() => {
 
 <template>
   <div class="quote-block">
-    <div v-if="quotedBy" class="quote-header">
-      <span class="quote-sender">@{{ quotedBy }}</span>
-    </div>
-    <div class="quote-body">
+    <div class="quote-line">
+      <span v-if="quotedBy" class="quote-sender">@{{ quotedBy }}</span>
+      <span v-if="quotedBy"> </span>
+      <span class="quote-body">
       <template v-for="(seg, i) in bodySegments" :key="i">
         <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
         <template v-else>{{ seg.text }}</template>
       </template>
+      </span>
+      <a
+        v-if="sourceMessageId && sourceHref"
+        class="quote-source"
+        :href="sourceHref"
+        :title="$t('viewer.quotedMessageLink')"
+        :aria-label="$t('viewer.quotedMessageLink')"
+        @click="onSourceClick"
+      >↗</a>
     </div>
     <div v-if="quote.nested" class="quote-nested">
-      <QuoteBlock :quoted-by="quote.sender" :quote="quote.nested" />
+      <QuoteBlock
+        :quoted-by="quote.sender"
+        :quote="quote.nested"
+        @source-click="emit('source-click', $event)"
+      />
     </div>
   </div>
 </template>
@@ -61,8 +85,9 @@ const bodySegments = computed<TextSegment[]>(() => {
   overflow-wrap: anywhere;
 }
 
-.quote-header {
-  margin-bottom: 2px;
+.quote-line {
+  color: var(--color-muted);
+  white-space: pre-wrap;
 }
 
 .quote-sender {
@@ -72,12 +97,26 @@ const bodySegments = computed<TextSegment[]>(() => {
 }
 
 .quote-body {
-  color: var(--color-muted);
-  white-space: pre-wrap;
+  display: inline;
 }
 
 .quote-body a {
   color: var(--color-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.quote-source {
+  display: inline-block;
+  margin-left: 5px;
+  color: var(--color-accent);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.quote-source:hover {
   text-decoration: underline;
   text-underline-offset: 2px;
 }

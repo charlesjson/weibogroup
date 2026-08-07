@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-08]
+
+### Added
+
+- **Linked quotes can navigate to their source message.** Deterministically
+  resolved text quotes now show a small arrow that loads the existing message
+  context, scrolls to the source, and highlights it.
+
+### Changed
+
+- **Quoted sender names render inline with quoted text.** Structured sender
+  metadata no longer creates a separate header line, so quotes have consistent
+  layout whether the sender came from Weibo or deterministic source fallback.
+- **Media quote placeholders remain unresolved.** Images, files, videos,
+  links, Weibo status cards, emoticons, and animated emoticons are no longer
+  force-matched to nearby media or literal placeholder text. The historical
+  quote backfill also removes those inferred links.
+
 ## [2026-08-07]
 
 ### Added

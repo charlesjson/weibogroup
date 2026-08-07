@@ -39,6 +39,16 @@ import { WEIBO_MESSAGE_TYPES, WEIBO_MEDIA_TYPES, WEIBO_SUB_TYPES } from '../../w
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
 
+const MEDIA_QUOTE_PLACEHOLDERS = new Set([
+  '图片',
+  '文件',
+  '视频',
+  '链接',
+  '微博',
+  '表情',
+  '动画表情',
+]);
+
 const MSGTYPE_ALIASES: Record<string, string> = {
   img: 'image', image: 'image',
   video: 'video',
@@ -262,8 +272,13 @@ export class MessagesRepo {
     const effectiveIncomingQuote = sql`CASE
       WHEN ${messages.quote}->>'messageId' IS NOT NULL
         AND ${messages.quote}->>'quotedContent' IS NOT DISTINCT FROM excluded.quote->>'quotedContent'
-        AND ${messages.quote}->>'sender' IS NOT DISTINCT FROM excluded.quote->>'sender'
-      THEN excluded.quote || jsonb_build_object('messageId', ${messages.quote}->'messageId')
+      THEN excluded.quote
+        || jsonb_build_object('messageId', ${messages.quote}->'messageId')
+        || CASE
+          WHEN excluded.quote->>'sender' IS NULL AND ${messages.quote}->>'sender' IS NOT NULL
+          THEN jsonb_build_object('sender', ${messages.quote}->'sender')
+          ELSE '{}'::jsonb
+        END
       ELSE excluded.quote
     END`;
     const result = await this.db
@@ -452,7 +467,8 @@ export class MessagesRepo {
     let forwardLinked = 0;
     let reverseLinked = 0;
     for (const candidate of candidates.values()) {
-      const linkedMessageId = await this.findQuotedMessageId(
+      if (MEDIA_QUOTE_PLACEHOLDERS.has(candidate.quote.quotedContent!)) continue;
+      const linked = await this.findQuotedMessage(
         accountId,
         groupId,
         candidate.messageId,
@@ -460,10 +476,16 @@ export class MessagesRepo {
         candidate.quote.quotedContent!,
         candidate.quote.sender ?? null,
       );
-      if (!linkedMessageId) continue;
+      if (!linked) continue;
+      const linkedQuote = linked.senderName && !candidate.quote.sender
+        ? sql`jsonb_set(
+            jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linked.messageId}::text)),
+            '{sender}', to_jsonb(${linked.senderName}::text)
+          )`
+        : sql`jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linked.messageId}::text))`;
       const updated = await this.db.update(messages)
         .set({
-          quote: sql`jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linkedMessageId}::text))`,
+          quote: linkedQuote,
           updatedAt: nowEpochSql,
         })
         .where(and(
@@ -482,14 +504,14 @@ export class MessagesRepo {
     return { forwardLinked, reverseLinked };
   }
 
-  private async findQuotedMessageId(
+  private async findQuotedMessage(
     accountId: string,
     groupId: string,
     quotingMessageId: string,
     quotingMessageTime: number | null,
     quotedContent: string,
     quotedSender: string | null,
-  ): Promise<string | undefined> {
+  ): Promise<{ messageId: string; senderName: string | null } | undefined> {
     const previous = quotingMessageTime == null
       ? sql`${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}`
       : sql`(
@@ -502,7 +524,7 @@ export class MessagesRepo {
     const contentCondition = quotedContent.endsWith('…')
       ? sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`
       : eq(messages.content, quotedContent);
-    const rows = await this.db.select({ messageId: messages.messageId })
+    const rows = await this.db.select({ messageId: messages.messageId, senderName: messages.senderName })
       .from(messages)
       .where(and(
         eq(messages.accountId, accountId),
@@ -519,7 +541,7 @@ export class MessagesRepo {
       )
       .limit(1)
       .execute();
-    return rows[0]?.messageId;
+    return rows[0];
   }
 
   // ── Assets ────────────────────────────────────────────────────────────────
