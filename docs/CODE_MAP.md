@@ -372,6 +372,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
+| `src/viewer/services/pdf-export.ts` | 服务端 AI 日报/问答 PDF 导出：pdfkit + Noto Sans SC 子集字体，内容解析器区分标题/章节/话题/列表等样式，自动分页和页码。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |

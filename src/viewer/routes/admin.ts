@@ -5,6 +5,8 @@ import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { exportFilenameBase, sendMessageExport } from '../services/export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
+import { createAiSummaryPdfStream } from '../services/pdf-export.js';
+import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
 import type { MessageTrashTarget } from '../../db/repo/messages.js';
 import { compactMessages } from '../../utils/helpers.js';
@@ -190,6 +192,19 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       total: result.total,
       jobs: result.jobs.map(publicAdminAiAnalysisJob),
     };
+  });
+
+  app.get('/api/admin/ai-jobs/:id/export-pdf', async (request, reply): Promise<void> => {
+    const ownerUserId: string = requirePrincipal(request).userId;
+    const { id } = request.params as { id: string };
+    const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
+    if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
+    if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
+    const fontsDir: string = join(context.publicDir, 'fonts');
+    const { stream, filename } = createAiSummaryPdfStream(job, fontsDir);
+    reply.header('content-type', 'application/pdf');
+    reply.header('content-disposition', `attachment; filename="${filename}"`);
+    return reply.send(stream);
   });
 
   registerContractRoute<{ Querystring: AdminTrashQuery }>(app, listTrashMessagesContract, {}, async (request, reply) => {

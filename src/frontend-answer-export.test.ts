@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import {
   buildAnswerMarkdown,
   buildAnswerText,
-  createAnswerPdfBlob,
   type AnswerExportDocument,
 } from '../frontend/src/utils/answer-export.js';
 
@@ -27,16 +26,4 @@ test('answer exports share metadata while PDF uses readable plain text', () => {
   assert.match(text, /^提问 · 总结昨天\n/u);
   assert.doesNotMatch(text, /^\|/mu);
   assert.doesNotMatch(text, /^#/mu);
-});
-
-test('PDF export returns a blob when fonts are available (browser-only)', async () => {
-  try {
-    const blob: Blob = await createAnswerPdfBlob(document);
-    const pdf: string = new TextDecoder().decode(await blob.arrayBuffer());
-    assert.match(pdf, /^%PDF-/u);
-    assert.equal(blob.type, 'application/pdf');
-  } catch (error) {
-    // Font fetching via relative URL only works in a browser; skip in Node.
-    assert.match((error as Error).message, /Failed to parse URL|fetch/u);
-  }
 });

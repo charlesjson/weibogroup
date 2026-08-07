@@ -34,6 +34,7 @@ const EXTERNAL = [
   'sharp',
   'canvas',
   'pino-pretty',
+  'pdfkit',
 ];
 
 const sharedOptions = {

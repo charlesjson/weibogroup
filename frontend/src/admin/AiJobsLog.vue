@@ -11,8 +11,6 @@ import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
 import {
   buildAnswerMarkdown,
-  buildAnswerText,
-  createAnswerPdfBlob,
   type AnswerExportDocument,
   type AnswerExportLabels,
 } from '../utils/answer-export';
@@ -139,12 +137,17 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
   exportingJobId.value = job.id;
   exportingFormat.value = extension;
   try {
-    const document: AnswerExportDocument = exportDocument(job);
-    const labels: Partial<AnswerExportLabels> = exportLabels();
-    const blob: Blob = extension === 'md'
-      ? new Blob([buildAnswerMarkdown(document, labels)], { type: 'text/markdown;charset=utf-8' })
-      : await createAnswerPdfBlob(document, labels);
-    downloadBlob(blob, exportFilename(job, extension));
+    if (extension === 'md') {
+      const document: AnswerExportDocument = exportDocument(job);
+      const labels: Partial<AnswerExportLabels> = exportLabels();
+      const blob: Blob = new Blob([buildAnswerMarkdown(document, labels)], { type: 'text/markdown;charset=utf-8' });
+      downloadBlob(blob, exportFilename(job, extension));
+    } else {
+      const response: Response = await fetch(`/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf`);
+      if (!response.ok) throw new Error(await response.text());
+      const blob: Blob = await response.blob();
+      downloadBlob(blob, exportFilename(job, extension));
+    }
   } catch (error) {
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');
   } finally {
