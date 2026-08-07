@@ -160,6 +160,7 @@ export async function queryMessages(
     isSystem: messages.isSystem,
     messageKind: messages.messageKind,
     rawJson: messages.rawJson,
+    quote: messages.quote,
     ...(options.searchScore ? { _searchScore: options.searchScore } : {}),
     ...(options.includeDeletedAt ? { deletedAt: messages.deletedAt } : {}),
   };

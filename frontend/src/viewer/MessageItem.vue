@@ -4,6 +4,7 @@ import { formatTime, fallbackAvatar } from '../utils/format';
 import { buildMessageUrl } from '../composables/useUrlState';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
+import QuoteBlock, { type ParsedQuote } from './QuoteBlock.vue';
 import type { Message } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
 import { parseWeiboEmoji } from '../utils/weibo-emoji';
@@ -15,6 +16,7 @@ const emit = defineEmits<{
 }>();
 
 const showRecalled = computed(() => Boolean(props.message.isRecalled));
+const parsedQuote = computed<ParsedQuote | null>(() => (props.message.quote as ParsedQuote | undefined) ?? null);
 
 function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
@@ -28,24 +30,34 @@ interface ContentSegment {
 
 const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
 
-const contentSegments = computed<ContentSegment[]>(() => {
-  const raw = props.message.content;
-  if (!raw) return [];
-  const text = parseWeiboEmoji(raw);
+function segmentsFromText(text: string): ContentSegment[] {
+  const parsed = parseWeiboEmoji(text);
   const segments: ContentSegment[] = [];
   let lastIndex = 0;
-  for (const match of text.matchAll(URL_RE)) {
+  for (const match of parsed.matchAll(URL_RE)) {
     if (match.index! > lastIndex) {
-      segments.push({ text: text.slice(lastIndex, match.index!) });
+      segments.push({ text: parsed.slice(lastIndex, match.index!) });
     }
     segments.push({ text: match[0], href: match[0] });
     lastIndex = match.index! + match[0].length;
   }
-  if (lastIndex < text.length) {
-    segments.push({ text: text.slice(lastIndex) });
+  if (lastIndex < parsed.length) {
+    segments.push({ text: parsed.slice(lastIndex) });
   }
   return segments;
+}
+
+const contentSegments = computed<ContentSegment[]>(() => {
+  if (parsedQuote.value) {
+    return segmentsFromText(parsedQuote.value.text);
+  }
+  const raw = props.message.content;
+  if (!raw) return [];
+  return segmentsFromText(raw);
 });
+
+const quoteNested = computed<ParsedQuote | null>(() => parsedQuote.value?.nested ?? null);
+const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? null);
 </script>
 
 <template>
@@ -74,13 +86,18 @@ const contentSegments = computed<ContentSegment[]>(() => {
         >#</a>
       </div>
       <div class="message-content">
+        <QuoteBlock
+          v-if="parsedQuote && quoteNested"
+          :quoted-by="quoteSender"
+          :quote="quoteNested"
+        />
         <template v-if="contentSegments.length">
           <template v-for="(seg, i) in contentSegments" :key="i">
             <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
             <template v-else>{{ seg.text }}</template>
           </template>
         </template>
-        <template v-else>
+        <template v-else-if="!parsedQuote">
           <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>
         </template>
       </div>

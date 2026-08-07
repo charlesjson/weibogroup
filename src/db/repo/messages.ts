@@ -165,6 +165,23 @@ const incomingPreservesExistingContent: SQL = sql`
   ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
 `;
 
+// Classification columns a recall envelope must not clobber when it lands on an
+// existing real user message (the row keeps its user classification).
+const resolvedIncomingIsSystem: SQL = sql`
+  CASE
+    WHEN ${incomingPreservesExistingContent}
+    THEN ${messages.isSystem}
+    ELSE excluded.is_system
+  END
+`;
+const resolvedIncomingMessageKind: SQL = sql`
+  CASE
+    WHEN ${incomingPreservesExistingContent}
+    THEN ${messages.messageKind}
+    ELSE excluded.message_kind
+  END
+`;
+
 const incomingAvatarIsMeaningfullyDifferent: SQL = sql`
   excluded.avatar_url IS NOT NULL
   AND (
@@ -262,6 +279,7 @@ export class MessagesRepo {
         source: message.source ?? 'unknown',
         alertEligible: message.alertEligible ? 1 : 0,
         rawJson: message.rawJson,
+        quote: message.quote ?? null,
         insertedAt: nowEpochSql,
         updatedAt: nowEpochSql,
       })
@@ -307,12 +325,15 @@ export class MessagesRepo {
               ELSE ${messages.isRecalled}
             END
           `,
-          isSystem: sql`excluded.is_system`,
-          messageKind: sql`excluded.message_kind`,
+          // A recall envelope over an existing real message keeps the original
+          // user classification too — the row still is that user message.
+          isSystem: sql`${resolvedIncomingIsSystem}`,
+          messageKind: sql`${resolvedIncomingMessageKind}`,
           // Provenance keeps the first writer; eligibility only upgrades (a later
           // realtime sighting may enable alerts, a re-crawl must never disable them).
           alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
           rawJson: sql`excluded.raw_json`,
+          quote: sql`excluded.quote`,
           embeddingRevision: sql`
             CASE
               WHEN NOT (${incomingPreservesExistingContent})
@@ -344,8 +365,9 @@ export class MessagesRepo {
             AND coalesce(${messages.mediaType}::text, '__null__') <> coalesce(excluded.media_type::text, '__null__')
           )
           OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
-          OR coalesce(${messages.isSystem}::text, '__null__') <> coalesce(excluded.is_system::text, '__null__')
-          OR coalesce(${messages.messageKind}::text, '__null__') <> coalesce(excluded.message_kind::text, '__null__')
+          OR coalesce((${resolvedIncomingIsSystem})::text, '__null__') <> coalesce(${messages.isSystem}::text, '__null__')
+          OR coalesce((${resolvedIncomingMessageKind})::text, '__null__') <> coalesce(${messages.messageKind}::text, '__null__')
+          OR coalesce(${messages.quote}::text, '__null__') <> coalesce(excluded.quote::text, '__null__')
           -- raw_json contains volatile sender/profile metadata. It is refreshed
           -- whenever a stable message field changes, but raw-only differences do
           -- not make an otherwise identical API page a database update.
@@ -358,6 +380,88 @@ export class MessagesRepo {
 
     const row = result[0];
     return { changed: Boolean(row), inserted: Boolean(row?.inserted) };
+  }
+
+  /**
+   * After a batch of messages is upserted, resolve quote links in both
+   * directions:
+   *
+   * 1. Forward: for each new message that itself contains a quote, try to find
+   *    the referenced message and set `quote.messageId`.
+   * 2. Reverse: for each new message that was inserted, find existing messages
+   *    whose `quote.quotedContent` matches this message's content and link them.
+   *
+   * Only messages with `quote->>'messageId' IS NULL` are updated, so repeated
+   * calls are safe and idempotent.
+   */
+  async resolveQuotesForBatch(
+    accountId: string,
+    groupId: string,
+    batch: Array<{
+      messageId: string;
+      content: string | null;
+      messageTime: number | null;
+      inserted: boolean;
+      quote: unknown;
+    }>,
+  ): Promise<{ forwardLinked: number; reverseLinked: number }> {
+    let forwardLinked = 0;
+    let reverseLinked = 0;
+
+    for (const msg of batch) {
+      // Forward: this message has a quote, try to find the referenced message.
+      if (msg.quote && typeof msg.quote === 'object') {
+        const q = msg.quote as { quotedContent?: string; sender?: string | null; messageId?: string | null };
+        if (q.quotedContent && !q.messageId) {
+          const params: unknown[] = [accountId, groupId, q.quotedContent, msg.messageTime ?? 0];
+          let query = `SELECT message_id FROM messages WHERE account_id = $1 AND group_id = $2 AND content = $3 AND message_time < $4`;
+          if (q.sender) { query += ` AND sender_name = $5`; params.push(q.sender); }
+          query += ` ORDER BY message_time DESC LIMIT 1`;
+          const found = await this.db.execute(sql.raw(query));
+          const rows = found.rows as Array<{ message_id: string }>;
+          if (rows.length > 0) {
+            await this.db.update(messages)
+              .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${rows[0].message_id}::text))`, updatedAt: nowEpochSql })
+              .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.messageId, msg.messageId)))
+              .execute();
+            forwardLinked++;
+            continue; // If forward linked, skip reverse for this message
+          }
+          // Fallback: prefix match
+          const prefixParams: unknown[] = [accountId, groupId, q.quotedContent + '%', msg.messageTime ?? 0];
+          let prefixQuery = `SELECT message_id FROM messages WHERE account_id = $1 AND group_id = $2 AND content LIKE $3 AND message_time < $4`;
+          if (q.sender) { prefixQuery += ` AND sender_name = $5`; prefixParams.push(q.sender); }
+          prefixQuery += ` ORDER BY message_time DESC LIMIT 1`;
+          const prefixFound = await this.db.execute(sql.raw(prefixQuery));
+          const prefixRows = prefixFound.rows as Array<{ message_id: string }>;
+          if (prefixRows.length > 0) {
+            await this.db.update(messages)
+              .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${prefixRows[0].message_id}::text))`, updatedAt: nowEpochSql })
+              .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.messageId, msg.messageId)))
+              .execute();
+            forwardLinked++;
+            continue;
+          }
+        }
+      }
+
+      // Reverse: this message was newly inserted, find messages that quote it.
+      if (msg.inserted && msg.content) {
+        const result = await this.db.update(messages)
+          .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${msg.messageId}::text))`, updatedAt: nowEpochSql })
+          .where(and(
+            eq(messages.accountId, accountId),
+            eq(messages.groupId, groupId),
+            sql`quote IS NOT NULL AND quote != 'null'::jsonb`,
+            sql`quote->>'messageId' IS NULL`,
+            sql`quote->>'quotedContent' = ${msg.content}`,
+          ))
+          .execute();
+        reverseLinked += result.rowCount ?? 0;
+      }
+    }
+
+    return { forwardLinked, reverseLinked };
   }
 
   // ── Assets ────────────────────────────────────────────────────────────────

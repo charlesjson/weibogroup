@@ -177,6 +177,7 @@ export interface ApiMessage {
   assets: ApiAsset[];
   search?: ApiSearchMatch;
   rawJson?: Record<string, unknown>;
+  quote?: unknown;
 }
 
 export interface ApiAccount {

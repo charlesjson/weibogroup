@@ -16,6 +16,7 @@ import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
+import { parseQuoteContent } from './quote-parser.js';
 
 const log = rootLogger.child({ module: 'persist' });
 
@@ -73,6 +74,7 @@ export async function persistBatch(
   let newestMid: string | undefined;
   let oldestMid: string | undefined;
   let lastMessageTime: number | undefined;
+  const quoteBatch: Array<{ messageId: string; content: string | null; messageTime: number | null; inserted: boolean; quote: unknown }> = [];
 
   const normalizedMessages: NormalizedMessage[] = [];
   const usersByUid = new Map<string, NonNullable<NormalizedMessage['user']>>();
@@ -117,6 +119,16 @@ export async function persistBatch(
       if (write.inserted) savedMessageIds.add(normalized.message.messageId);
     }
 
+    // Track for quote resolution: forward (this message quotes someone) and
+    // reverse (this message is newly inserted and might be quoted by others).
+    quoteBatch.push({
+      messageId: normalized.message.messageId,
+      content: normalized.message.content ?? null,
+      messageTime: normalized.message.messageTime ?? null,
+      inserted: write.inserted,
+      quote: normalized.message.quote,
+    });
+
     for (const asset of normalized.assets) {
       await boundedDatabaseWrite(
         `persistBatch upsertAsset failed for ${accountId}/${groupId}/${normalized.message.messageId}/${asset.assetType}`,
@@ -134,6 +146,20 @@ export async function persistBatch(
     for (const fid of normalized.fids) {
       if (!fidOwners.has(fid)) fidOwners.set(fid, new Set());
       fidOwners.get(fid)!.add(mid);
+    }
+  }
+
+  // After persisting, resolve quote links bidirectionally (forward + reverse).
+  // This catches both new messages that quote existing ones and existing
+  // messages whose quoted content was just inserted in this batch.
+  if (quoteBatch.length > 0) {
+    try {
+      await db.messages.resolveQuotesForBatch(accountId, groupId, quoteBatch);
+    } catch (error) {
+      log.warn(
+        { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
+        'quote resolution failed for batch',
+      );
     }
   }
 

@@ -451,6 +451,7 @@ export const messages = pgTable(
     source: text('source').notNull().default('unknown'),
     alertEligible: integer('alert_eligible').notNull().default(0),
     rawJson: jsonb('raw_json').notNull(),
+    quote: jsonb('quote'),
     embeddingRevision: bigint('embedding_revision', { mode: 'number' }).notNull().default(1),
     insertedAt: integer('inserted_at').notNull(),
     updatedAt: integer('updated_at').notNull(),

@@ -1,3 +1,39 @@
+# Maintenance: migrate manual profile directory to UID
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Move the existing profile for Weibo account `8014516591` (陈陈想吃西瓜) from `/app/profiles/chnut` to `/app/profiles/8014516591` without changing its identity, ownership, groups, messages, or immutable `configId`.
+
+## Background
+
+- `docker-compose.yml:67-77` mounts the persistent `weibogroup_weibo-profiles` volume at `/app/profiles` for Collector.
+- `src/services/collector/accounts.ts:13-23` loads the browser path from `accounts.profile_dir`; `configId` remains the worker/lease identity.
+- The production account row currently has `account_id=8014516591`, `config_id=default`, `profile_dir=/app/profiles/chnut`, `enabled=1`, and `session_status=active`.
+
+## Steps
+
+1. [x] Verify the source directory exists and the UID target directory does not.
+2. [x] Gracefully stop Collector and confirm its browser/lease owner has exited.
+3. [x] Rename the persistent volume directory from `chnut` to `8014516591`.
+4. [x] Conditionally update only account `8014516591` whose current path is `/app/profiles/chnut`.
+5. [x] Restart Collector and verify it launches the account from the UID directory, confirms login, and returns online.
+
+## Verification
+
+- [x] The volume contains `/app/profiles/8014516591`; `/app/profiles/chnut` no longer exists.
+- [x] The account row retains `account_id=8014516591`, `owner_user_id=legacy-owner`, `config_id=default`, and `enabled=1`; only `profile_dir` changed.
+- [x] Collector launched Chromium with `profileDir=/app/profiles/8014516591`, confirmed UID `8014516591`, synchronized two groups, and restored realtime subscription.
+- [x] Post-migration state is `session_status=active`, with 2 groups and 317,486 existing messages still linked to the account.
+
+## Guardrails
+
+- Do not overwrite an existing `/app/profiles/8014516591` directory.
+- Keep `account_id`, `owner_user_id`, `config_id`, enabled state, groups, messages, and other account-linked records unchanged.
+- If the database update fails after the rename, move the directory back before restarting Collector.
+- Do not use or persist the supplied admin password; this maintenance is performed directly against the owned deployment.
+
 # Bug: abandoned onboarding sessions block new logins
 
 **Date:** 2026-08-07 · **Branch:** `dev`

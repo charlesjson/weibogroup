@@ -4,6 +4,7 @@ import type { WeiboMessage } from './api.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { describeRawWeiboMessage } from './message-types.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
+import { parseQuoteContent } from './quote-parser.js';
 
 export interface NormalizedMessage {
   user?: StoredUser;
@@ -66,6 +67,7 @@ export function normalizeMessage(accountId: string, groupId: string, raw: WeiboM
       isSystem: classification.isSystem,
       messageKind: classification.messageKind,
       rawJson: raw,
+      quote: (() => { const c = asStr(raw.content); return c ? parseQuoteContent(c) : null; })(),
     },
     assets: assets.map((asset) => ({ ...asset, accountId })),
     fids: [...fids],

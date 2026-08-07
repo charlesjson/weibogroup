@@ -86,6 +86,7 @@ export interface StoredMessage {
   /** Durable alert policy: may this message ever raise an alert? Only ever upgrades 0 → 1. */
   alertEligible?: boolean;
   rawJson: unknown;
+  quote?: unknown;
 }
 
 export interface StoredUserProfile {

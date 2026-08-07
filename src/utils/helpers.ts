@@ -5,6 +5,8 @@
  * here instead of defining its own copy.
  */
 
+import { parseQuoteContent } from '../weibo/quote-parser.js';
+
 /** Check if a value is a non-null, non-array object. */
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -56,6 +58,7 @@ export function compactMessages(messages: Array<Record<string, unknown>>, includ
     ...message,
     isRecalled: message.isRecalled === true || message.isRecalled === 1,
     isSystem: message.isSystem === true || message.isSystem === 1,
+    quote: message.quote ?? (typeof message.content === 'string' ? parseQuoteContent(message.content) : null),
     ...(includeRaw ? { rawJson } : {}),
   }));
 }

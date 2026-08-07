@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { parseQuoteContent } from './quote-parser.js';
+
+test('returns null for non-quote content', () => {
+  assert.equal(parseQuoteContent('普通消息'), null);
+  assert.equal(parseQuoteContent(''), null);
+  assert.equal(parseQuoteContent('「引用」但没有分隔符'), null);
+});
+
+test('parses a single-level quote without sender', () => {
+  const content = '「海南橡胶我前一阵建仓的」\n- - - - - - - - - - - - - - -\n@蓦回溯光 我感觉你要是涨了就后悔';
+  const result = parseQuoteContent(content);
+  assert.equal(result?.sender, null);
+  assert.equal(result?.text, '@蓦回溯光 我感觉你要是涨了就后悔');
+  assert.equal(result?.nested?.sender, null);
+  assert.equal(result?.nested?.text, '海南橡胶我前一阵建仓的');
+  assert.equal(result?.nested?.nested, null);
+});
+
+test('parses a single-level quote with sender', () => {
+  const content = '「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit';
+  const result = parseQuoteContent(content);
+  assert.equal(result?.sender, '拱bot');
+  assert.equal(result?.text, '对，还需要 exploit');
+  assert.equal(result?.nested?.text, '焊电容只是破解的一环');
+  assert.equal(result?.nested?.nested, null);
+});
+
+test('parses a two-level nested quote', () => {
+  const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n- - - - - - - - - - - - - - -\n对，还需要 exploit」\n- - - - - - - - - - - - - - -\n刚犹豫了半天要不要买';
+  const result = parseQuoteContent(content);
+  assert.equal(result?.sender, '阿尼亚是安妮亞');
+  assert.equal(result?.text, '刚犹豫了半天要不要买');
+  assert.equal(result?.nested?.sender, '拱bot');
+  assert.equal(result?.nested?.text, '对，还需要 exploit');
+  assert.equal(result?.nested?.nested?.text, '焊电容只是破解的一环');
+  assert.equal(result?.nested?.nested?.nested, null);
+});
+
+test('parses a three-level nested quote', () => {
+  const content = '「@alice:「@bob:「@carol:deepest」\n- - - - - - - - - - - - - - -\nbobReply」\n- - - - - - - - - - - - - - -\naliceReply」\n- - - - - - - - - - - - - - -\nouterReply';
+  const result = parseQuoteContent(content);
+  assert.equal(result?.sender, 'alice');
+  assert.equal(result?.text, 'outerReply');
+  assert.equal(result?.nested?.sender, 'bob');
+  assert.equal(result?.nested?.text, 'aliceReply');
+  assert.equal(result?.nested?.nested?.sender, 'carol');
+  assert.equal(result?.nested?.nested?.text, 'bobReply');
+  assert.equal(result?.nested?.nested?.nested?.text, 'deepest');
+  assert.equal(result?.nested?.nested?.nested?.nested, null);
+});
+
+test('handles content with 「 used as regular quotation marks but no separator', () => {
+  const content = '他说「你好」然后走了';
+  assert.equal(parseQuoteContent(content), null);
+});
+
+test('handles deeply nested input without stack overflow', () => {
+  let content = 'deepest';
+  for (let i = 0; i < 15; i++) {
+    content = `「@user${i}:${content}」\n- - - - - - - - - - - - - - -\nreply${i}`;
+  }
+  const result = parseQuoteContent(content);
+  assert.ok(result);
+  assert.equal(result!.text, 'reply14');
+});
+
+test('handles quote content that itself contains the separator in plain text', () => {
+  const content = '「测试 - - - - - - - - - - - - - - - 这种情况」\n- - - - - - - - - - - - - - -\nreply';
+  const result = parseQuoteContent(content);
+  assert.ok(result);
+  assert.equal(result!.text, 'reply');
+});
