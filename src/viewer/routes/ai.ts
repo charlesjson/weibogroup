@@ -103,7 +103,7 @@ async function resolveLlmConfig(context: ViewerContext): Promise<ResolvedLlmConf
   };
 }
 
-const REASONING_MODEL_PATTERN: RegExp = /deepseek-v4(?:[-_.]|$)|deepseek-reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|reasoner|thinking|claude-3.*thinking|qwq/iu;
+const REASONING_MODEL_PATTERN: RegExp = /gpt-5\.6-luna|deepseek-v4(?:[-_.]|$)|deepseek-reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|reasoner|thinking|claude-3.*thinking|qwq/iu;
 const SEARCH_RESULT_BUDGET_PARTITIONS: number = 7;
 
 function isReasoningModel(model: string): boolean {
@@ -135,9 +135,11 @@ function createConversationAiService(
 ): ConversationAiService {
   const reasoning: boolean = isReasoningModel(llmConfig.model);
   const client: OpenAiChatClient = new OpenAiChatClient({
+    provider: llmConfig.provider,
     baseUrl: llmConfig.baseUrl,
     apiKey: llmConfig.apiKey,
     model: llmConfig.model,
+    effort: llmConfig.effort,
     maxOutputTokens: reasoning ? Math.max(llmConfig.maxOutputTokens, 6000) : llmConfig.maxOutputTokens,
     // Interactive analysis should tolerate a slow but healthy provider response,
     // but not hang forever on an unreachable endpoint. Each request gets a

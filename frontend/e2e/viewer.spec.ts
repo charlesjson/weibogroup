@@ -36,6 +36,7 @@ test('renders a quoted sender inline and jumps to the linked source', async ({ p
   const body = quote.locator(':scope > .quote-line .quote-body');
 
   await expect(sender).toHaveText('@张三');
+  await expect(quote.locator(':scope > .quote-line')).toContainText('@张三：服务运行正常');
   await expect(body).toContainText('服务运行正常 https://example.com');
   await expect(quote.locator('.quote-nested .quote-sender')).toHaveText('@李四');
   await expect(quote.getByRole('button', { name: '跳转到被引用的消息' })).toHaveCount(2);

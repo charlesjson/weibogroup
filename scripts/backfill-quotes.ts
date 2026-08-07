@@ -55,6 +55,7 @@ async function findMessageSource(
       AND source_user.uid = source.sender_uid
     WHERE source.account_id = $1
       AND source.group_id = $2
+      AND source.is_deleted = 0
       AND source.message_id = $3
     LIMIT 1
   `, [accountId, groupId, messageId]);
@@ -82,6 +83,15 @@ async function findQuotedMessage(
     ? `(source.content LIKE $3 ESCAPE '\\' OR source.quote->>'text' LIKE $3 ESCAPE '\\')`
     : `(source.content = $3 OR source.quote->>'text' = $3)`;
   const params: unknown[] = [accountId, groupId, contentValue, before.messageTime ?? 0, before.messageId];
+  const chronologyCondition = before.messageTime == null
+    ? `${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}`
+    : `(
+        coalesce(source.message_time, 0) < $4
+        OR (
+          coalesce(source.message_time, 0) = $4
+          AND ${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}
+        )
+      )`;
   let query = `
     SELECT source.message_id, source.message_time,
            coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
@@ -94,13 +104,7 @@ async function findQuotedMessage(
       AND source.is_deleted = 0
       AND ${contentCondition}
       AND source.message_id <> $5
-      AND (
-        coalesce(source.message_time, 0) < $4
-        OR (
-          coalesce(source.message_time, 0) = $4
-          AND ${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}
-        )
-      )
+      AND (${chronologyCondition})
   `;
   if (quotedSender) {
     query += ` AND coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) = $${params.length + 1}`;
@@ -178,7 +182,6 @@ async function main(): Promise<void> {
             )
             OR (
               quote->>'messageId' IS NOT NULL
-              AND quote->>'sender' IS NULL
             )
           )
           AND content LIKE '「%'

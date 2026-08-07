@@ -74,6 +74,7 @@ describe('loadConfig', () => {
     const previousProvider: string | undefined = process.env.LLM_PROVIDER;
     const previousBaseUrl: string | undefined = process.env.LLM_BASE_URL;
     const previousModel: string | undefined = process.env.LLM_MODEL;
+    const previousEffort: string | undefined = process.env.LLM_EFFORT;
     const previousArkApiKey: string | undefined = process.env.ARK_API_KEY;
     const previousVolcengineApiKey: string | undefined = process.env.VOLCENGINE_API_KEY;
     const previousOpenCodeGoApiKey: string | undefined = process.env.OPENCODE_GO_API_KEY;
@@ -82,6 +83,7 @@ describe('loadConfig', () => {
       delete process.env.LLM_PROVIDER;
       delete process.env.LLM_BASE_URL;
       delete process.env.LLM_MODEL;
+      delete process.env.LLM_EFFORT;
       delete process.env.ARK_API_KEY;
       delete process.env.VOLCENGINE_API_KEY;
       const defaults: AppConfig = loadConfig(writeConfig({}));
@@ -111,11 +113,13 @@ describe('loadConfig', () => {
       process.env.LLM_ENABLED = 'true';
       process.env.LLM_BASE_URL = 'http://llm.internal/v1';
       process.env.LLM_MODEL = 'local-chat-model';
+      process.env.LLM_EFFORT = 'high';
       const config: AppConfig = loadConfig(writeConfig({ llm: { maxMessages: 100 } }));
       assert.equal(config.llm.enabled, true);
       assert.equal(config.llm.provider, 'deepseek');
       assert.equal(config.llm.baseUrl, 'http://llm.internal/v1');
       assert.equal(config.llm.model, 'local-chat-model');
+      assert.equal(config.llm.effort, 'high');
       assert.equal(config.llm.maxMessages, 100);
       assert.equal(config.llm.requestsPerWindow, 10);
       assert.equal(config.llm.rateLimitWindowSeconds, 60);
@@ -132,6 +136,8 @@ describe('loadConfig', () => {
       else process.env.LLM_BASE_URL = previousBaseUrl;
       if (previousModel == null) delete process.env.LLM_MODEL;
       else process.env.LLM_MODEL = previousModel;
+      if (previousEffort == null) delete process.env.LLM_EFFORT;
+      else process.env.LLM_EFFORT = previousEffort;
       if (previousArkApiKey == null) delete process.env.ARK_API_KEY;
       else process.env.ARK_API_KEY = previousArkApiKey;
       if (previousVolcengineApiKey == null) delete process.env.VOLCENGINE_API_KEY;
@@ -212,6 +218,17 @@ describe('loadConfig', () => {
       () => loadConfig(writeConfig({ llm: { maxQueuedJobsPerUser: 0 } })),
       /llm\.maxQueuedJobsPerUser/,
     );
+  });
+
+  test('rejects unsupported LLM reasoning effort levels', () => {
+    const previous = process.env.LLM_EFFORT;
+    try {
+      process.env.LLM_EFFORT = 'xhigh';
+      assert.throws(() => loadConfig(writeConfig({})), /LLM_EFFORT must be one of low, medium, or high/u);
+    } finally {
+      if (previous == null) delete process.env.LLM_EFFORT;
+      else process.env.LLM_EFFORT = previous;
+    }
   });
 
   test('rejects query_messages page sizes above the upstream limit', () => {

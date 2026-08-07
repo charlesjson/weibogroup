@@ -4,6 +4,7 @@ import {
   listOpenAiCompatibleModels,
   OpenAiChatClient,
   LlmProviderError,
+  resolveLlmTransportProtocol,
   type LlmChatMessage,
   type LlmToolCall,
   type LlmToolDefinition,
@@ -42,6 +43,158 @@ describe('OpenAiChatClient', () => {
       max_tokens: 400,
     });
     assert.equal(result, 'A concise answer.');
+  });
+
+  test('routes OpenCode Go model families to their documented protocols', () => {
+    assert.equal(resolveLlmTransportProtocol('opencodego', 'deepseek-v4-flash'), 'chat-completions');
+    assert.equal(resolveLlmTransportProtocol('opencodego', 'opencode-go/gpt-5.6-luna'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('opencodego', 'qwen3.8-max'), 'anthropic-messages');
+    assert.equal(resolveLlmTransportProtocol('opencodego', 'minimax-m3'), 'anthropic-messages');
+    assert.equal(resolveLlmTransportProtocol('custom', 'gpt-5.6-luna'), 'chat-completions');
+  });
+
+  test('sends OpenCode Go Responses requests with the API model id', async () => {
+    let requestUrl: string = '';
+    let requestInit: RequestInit | undefined;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'opencodego',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      apiKey: 'secret',
+      model: 'opencode-go/gpt-5.6-luna',
+      effort: 'high',
+      maxOutputTokens: 400,
+      fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestUrl = String(input);
+        requestInit = init;
+        return new Response(JSON.stringify({
+          output: [{
+            type: 'message',
+            content: [{ type: 'output_text', text: 'Responses answer.' }],
+          }],
+        }), { status: 200 });
+      },
+    });
+
+    const result: string = await client.complete([{ role: 'user', content: 'Summarize this.' }]);
+
+    assert.equal(requestUrl, 'https://opencode.ai/zen/go/v1/responses');
+    assert.equal((requestInit?.headers as Record<string, string>).authorization, 'Bearer secret');
+    assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+      model: 'gpt-5.6-luna',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'Summarize this.' }] }],
+      max_output_tokens: 400,
+      reasoning: { effort: 'high' },
+    });
+    assert.equal(result, 'Responses answer.');
+  });
+
+  test('converts OpenCode Go Responses function calls into the next input', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    let requestCount: number = 0;
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'opencodego',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      model: 'gpt-5.6-luna',
+      maxOutputTokens: 400,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        const responseBody: Record<string, unknown> = requestCount === 1
+          ? {
+            output: [
+              { type: 'reasoning', id: 'reasoning-1', summary: [] },
+              { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+            ],
+          }
+          : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'Responses tool answer.' }] }] };
+        return new Response(JSON.stringify(responseBody), { status: 200 });
+      },
+    });
+
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: 'Summarize 甲.' }],
+      [tool],
+      async (): Promise<string> => 'tool-result',
+    );
+
+    assert.equal(result, 'Responses tool answer.');
+    assert.deepEqual((requests[1]?.input as unknown[]).slice(-3), [
+      { type: 'reasoning', id: 'reasoning-1', summary: [] },
+      { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+      { type: 'function_call_output', call_id: 'call-1', output: 'tool-result' },
+    ]);
+  });
+
+  test('sends OpenCode Go Anthropic messages and resumes tool calls', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    const requestHeaders: Array<Headers> = [];
+    let requestCount: number = 0;
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'opencodego',
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      apiKey: 'secret',
+      model: 'qwen3.8-max',
+      maxOutputTokens: 400,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        requestHeaders.push(new Headers(init?.headers));
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        const responseBody: Record<string, unknown> = requestCount === 1
+          ? {
+            content: [{ type: 'tool_use', id: 'tool-1', name: 'search_chat_messages', input: { sender: '甲' } }],
+          }
+          : { content: [{ type: 'text', text: 'Anthropic answer.' }] };
+        return new Response(JSON.stringify(responseBody), { status: 200 });
+      },
+    });
+
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: 'Summarize 甲.' }],
+      [tool],
+      async (): Promise<string> => JSON.stringify({ messages: [{ messageId: 'm-1' }] }),
+    );
+
+    assert.equal(result, 'Anthropic answer.');
+    assert.equal(requestCount, 2);
+    assert.equal(requestHeaders[0]?.get('x-api-key'), 'secret');
+    assert.equal(requestHeaders[0]?.get('anthropic-version'), '2023-06-01');
+    assert.equal(requestHeaders[0]?.get('authorization'), null);
+    assert.deepEqual(requests[0], {
+      model: 'qwen3.8-max',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Summarize 甲.' }] }],
+      max_tokens: 400,
+      temperature: 0.2,
+      tools: [{
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        input_schema: { type: 'object', additionalProperties: false, properties: {} },
+      }],
+    });
+    const secondMessages = requests[1]?.messages as Array<{ role: string; content: unknown[] }>;
+    assert.deepEqual(secondMessages[1], {
+      role: 'assistant',
+      content: [{ type: 'tool_use', id: 'tool-1', name: 'search_chat_messages', input: { sender: '甲' } }],
+    });
+    assert.deepEqual(secondMessages[2], {
+      role: 'user',
+      content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: JSON.stringify({ messages: [{ messageId: 'm-1' }] }) }],
+    });
   });
 
   test('rejects provider failures and malformed responses', async () => {

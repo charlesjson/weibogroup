@@ -271,13 +271,14 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.provider` | `openai` | Legacy/bootstrap default only. The live provider and per-provider profiles are stored in the database. |
 | `llm.baseUrl` | `https://api.openai.com/v1` | Legacy/bootstrap default only; live Base URLs are edited without restarting the container. |
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
+| `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
 | `llm.maxInputCharacters` | `120000` | Maximum serialized evidence characters processed for one analysis; oversized message content is clipped before JSON serialization and marked. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Maximum in-flight AI analysis requests per viewer process. |
 | `llm.requestTimeoutMs` | `60000` | Deadline for provider model-list/connection checks. Interactive AI analysis keeps waiting for a response and retries failures without an explicit provider HTTP error. |
-| `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one OpenAI-compatible provider response. |
+| `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one provider response, including OpenCode Go Responses or Anthropic Messages responses. |
 | `llm.maxQueuedJobsPerUser` | `8` | Maximum queued or running analysis jobs retained for one signed-in user; identical active requests are reused. |
 | `marketData.enabled` | `false` | Enables the read-only `market_quote` tool and `/api/v1/market/quote`; the admin setting is persisted in Postgres. `MARKET_DATA_ENABLED` overrides it. |
 | `marketData.routes` | stock/gold → `twelvedata`, future → `massive`, crypto → `binance` | Route each asset class to a compatible provider. Gold is spot `XAU/USD`; futures require an expiring contract symbol. |
@@ -330,7 +331,7 @@ matching legacy environment variable can initialize an empty database row
 (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ARK_API_KEY`, or
 `OPENCODE_GO_API_KEY`; the legacy `VOLCENGINE_API_KEY` alias is also accepted) so that the key
 never reaches the browser. After that, save multiple named configurations,
-switch the active configuration, fetch its OpenAI-compatible model list, or
+switch the active configuration, fetch its provider model list, or
 run a minimal connection test from the admin page without restarting the
 container. For example, the supplied test provider
 can be used for the initial bootstrap without putting its key in a config file:
@@ -347,10 +348,20 @@ npm run viewer
 Built-in presets use these defaults: DeepSeek → `https://api.deepseek.com`,
 Volcano Engine Ark Coding → `https://ark.cn-beijing.volces.com/api/coding/v3`
 with model `doubao-seed-2.1-turbo`, and OpenCode Go →
-`https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. OpenCode Go uses the
-OpenAI-compatible chat-completions endpoint; fetch its current model list from
-the admin page before choosing a different model. The admin page pre-fills all
-of these values when you select a provider.
+`https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. OpenCode Go's model
+list is available at `/models`; the backend selects the documented endpoint by
+model: ordinary Go models use `/chat/completions`, `gpt-5.6-luna` uses
+`/responses`, and MiniMax/Qwen models use Anthropic-compatible `/messages`.
+The API receives the raw model ID, so an optional OpenCode config prefix such as
+`opencode-go/deepseek-v4-flash` is removed before sending. Fetch the current
+model list from the admin page before choosing a model. The admin page pre-fills
+all provider values when you select one.
+
+For OpenCode Go's Responses-backed reasoning models, set the optional effort
+level in `llm.effort` (or `LLM_EFFORT=low|medium|high`). The backend sends it as
+`reasoning: { effort: ... }` only to `/responses`; leaving it unset keeps the
+provider's default. Chat Completions and Anthropic Messages requests do not
+receive this field.
 
 The Viewer AI panel only sends the selected account/group's collected messages
 to the configured provider. Browser session ownership checks are applied before

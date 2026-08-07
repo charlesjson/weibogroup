@@ -61,6 +61,7 @@ export interface SemanticSearchConfig {
 }
 
 export type LlmProvider = 'openai' | 'deepseek' | 'volcengine' | 'opencodego' | 'custom';
+export type LlmReasoningEffort = 'low' | 'medium' | 'high';
 
 export interface LlmProviderPreset {
   baseUrl: string;
@@ -87,9 +88,8 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
     apiKeyAliases: ['VOLCENGINE_API_KEY'],
   },
   opencodego: {
-    // OpenCode Go exposes the listed chat-completions models through this
-    // OpenAI-compatible /v1 base URL. Do not use its Anthropic/Responses-only
-    // model endpoints with the application's chat-completions client.
+    // OpenCode Go exposes all documented model protocols below one /v1 service
+    // base URL; chat-client.ts selects the endpoint from the model family.
     baseUrl: 'https://opencode.ai/zen/go/v1',
     model: 'deepseek-v4-flash',
     apiKeyEnv: 'OPENCODE_GO_API_KEY',
@@ -105,6 +105,10 @@ export function isLlmProvider(value: unknown): value is LlmProvider {
   return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'opencodego' || value === 'custom';
 }
 
+export function isLlmReasoningEffort(value: unknown): value is LlmReasoningEffort {
+  return value === 'low' || value === 'medium' || value === 'high';
+}
+
 export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | undefined {
   const environmentNames: readonly string[] = [preset.apiKeyEnv, ...(preset.apiKeyAliases ?? [])];
   for (let environmentIndex: number = 0; environmentIndex < environmentNames.length; environmentIndex += 1) {
@@ -118,10 +122,12 @@ export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | un
 export interface LlmConfig {
   enabled: boolean;
   provider: LlmProvider;
-  /** OpenAI-compatible base URL; the client appends /chat/completions. */
+  /** Provider service base URL; the client selects the provider endpoint per model. */
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /** Optional reasoning intensity; currently emitted only for Responses API models. */
+  effort?: LlmReasoningEffort;
   maxMessages: number;
   maxInputCharacters: number;
   maxOutputTokens: number;
@@ -130,7 +136,7 @@ export interface LlmConfig {
   maxConcurrentRequests: number;
   /** Maximum time allowed for an LLM request, including streamed body reads. */
   requestTimeoutMs: number;
-  /** Maximum bytes buffered from one OpenAI-compatible provider response. */
+  /** Maximum bytes buffered from one provider response. */
   maxResponseBytes: number;
   /** Maximum queued or running analysis jobs retained for one application user. */
   maxQueuedJobsPerUser: number;
@@ -223,6 +229,13 @@ export function loadConfig(path?: string): AppConfig {
   }
   const provider: LlmProvider = rawProvider;
   const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
+  const rawEffort: unknown = process.env.LLM_EFFORT ?? rawLlm.effort;
+  const effort: LlmReasoningEffort | undefined = rawEffort === undefined || rawEffort === null || rawEffort === ''
+    ? undefined
+    : String(rawEffort).trim().toLowerCase() as LlmReasoningEffort;
+  if (effort !== undefined && !isLlmReasoningEffort(effort)) {
+    throw new Error(`LLM_EFFORT must be one of low, medium, or high; got ${String(rawEffort)}`);
+  }
   const configuredBaseUrl: string | undefined = process.env.LLM_BASE_URL
     || (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
   const providerApiKey: string | undefined = resolveLlmProviderApiKey(providerPreset);
@@ -241,6 +254,7 @@ export function loadConfig(path?: string): AppConfig {
     model: (process.env.LLM_MODEL
       || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
       || providerPreset.model).trim(),
+    effort,
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
     maxInputCharacters: Number(process.env.LLM_MAX_INPUT_CHARACTERS ?? rawLlm.maxInputCharacters ?? 120_000),
     maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? 3_000),

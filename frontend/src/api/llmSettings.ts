@@ -52,6 +52,7 @@ export interface CreateLlmSavedProfileInput {
 }
 
 export interface ListLlmModelsInput {
+  provider?: LlmProvider;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;

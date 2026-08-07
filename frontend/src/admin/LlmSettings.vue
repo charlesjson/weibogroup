@@ -183,6 +183,7 @@ async function fetchModels(): Promise<void> {
   feedback.value = '';
   try {
     modelOptions.value = await listLlmModels({
+      provider: provider.value,
       baseUrl: baseUrl.value.trim(),
       ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
       ...(selectedProfileId.value ? { profileId: selectedProfileId.value } : {}),
@@ -202,6 +203,7 @@ async function testConnection(): Promise<void> {
   feedback.value = '';
   try {
     await testLlmConnection({
+      provider: provider.value,
       baseUrl: baseUrl.value.trim(),
       ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
       ...(selectedProfileId.value ? { profileId: selectedProfileId.value } : {}),

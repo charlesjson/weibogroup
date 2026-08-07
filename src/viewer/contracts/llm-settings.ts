@@ -58,6 +58,7 @@ export interface LlmProfileIdParams {
 }
 
 export interface ListLlmModelsBody {
+  provider?: LlmProvider;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;
@@ -195,6 +196,7 @@ export const listLlmModelsContract = defineRouteContract({
       additionalProperties: false,
       required: ['baseUrl'],
       properties: {
+        provider: { type: 'string', enum: providerEnum },
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
         profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
@@ -222,6 +224,7 @@ export const testLlmConnectionContract = defineRouteContract({
       additionalProperties: false,
       required: ['baseUrl', 'model'],
       properties: {
+        provider: { type: 'string', enum: providerEnum },
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
         profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },

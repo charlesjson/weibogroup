@@ -1,7 +1,9 @@
 import {
   DEFAULT_LLM_MAX_RESPONSE_BYTES,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+  type LlmReasoningEffort,
 } from '../config.js';
+import type { LlmProvider } from '../config.js';
 import { boundedFetch, BoundedFetchError } from '../http/bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
 
@@ -11,6 +13,8 @@ export interface LlmChatMessage {
   role: LlmMessageRole;
   content: string;
   tool_calls?: readonly LlmToolCall[];
+  /** Raw Responses output items that must be replayed for reasoning-model tool turns. */
+  responsesOutput?: readonly Record<string, unknown>[];
 }
 
 export interface LlmToolDefinition {
@@ -43,6 +47,8 @@ export type LlmToolExecutor = (toolCall: LlmToolCall) => Promise<string>;
 export interface LlmCompletionResponse {
   content: string;
   toolCalls: LlmToolCall[];
+  /** Full Responses output, including reasoning items required on the next turn. */
+  responsesOutput?: readonly Record<string, unknown>[];
 }
 
 export const MAX_LLM_TOOL_CALLS: number = 64;
@@ -51,9 +57,15 @@ const GENEROUS_REQUEST_TIMEOUT_MS: number = 300_000;
 const DEFAULT_WAIT_MAX_RETRIES: number = 10;
 
 export interface OpenAiChatClientOptions {
+  /** Selects the provider-specific wire protocol when a provider has more than one API. */
+  provider?: LlmProvider;
+  /** Explicit protocol override, primarily useful for provider adapters and tests. */
+  protocol?: LlmTransportProtocol;
   baseUrl: string;
   apiKey?: string;
   model: string;
+  /** Responses API reasoning intensity; ignored by chat/messages transports. */
+  effort?: LlmReasoningEffort;
   maxOutputTokens: number;
   /** Guardrail for model-directed tool loops; defaults to four for generic callers. */
   maxToolRounds?: number;
@@ -75,6 +87,7 @@ export interface OpenAiChatClientOptions {
 }
 
 export interface ListLlmModelsOptions {
+  provider?: LlmProvider;
   baseUrl: string;
   apiKey: string;
   requestTimeoutMs?: number;
@@ -88,6 +101,8 @@ export type LlmProviderErrorCode =
   | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
   | 'LLM_PROVIDER_REQUEST_FAILED'
   | 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+
+export type LlmTransportProtocol = 'chat-completions' | 'responses' | 'anthropic-messages';
 
 export class LlmProviderError extends Error {
   constructor(
@@ -116,23 +131,55 @@ export function llmTransportErrorCode(error: unknown): LlmTransportErrorCode | u
     : undefined;
 }
 
-function chatCompletionsEndpoint(baseUrl: string): URL {
+const PROVIDER_ENDPOINT_SUFFIXES: readonly string[] = ['/chat/completions', '/responses', '/messages', '/models'];
+
+function providerServiceBase(baseUrl: string): { url: URL; path: string } {
   const url: URL = new URL(baseUrl);
   const normalizedPath: string = url.pathname.replace(/\/+$/, '');
-  url.pathname = normalizedPath.endsWith('/chat/completions')
-    ? normalizedPath
-    : `${normalizedPath}/chat/completions`.replace(/^\/+/, '/');
+  const suffix: string | undefined = PROVIDER_ENDPOINT_SUFFIXES.find(
+    (candidate: string): boolean => normalizedPath.endsWith(candidate),
+  );
+  return {
+    url,
+    path: suffix ? normalizedPath.slice(0, -suffix.length) : normalizedPath,
+  };
+}
+
+function providerEndpoint(baseUrl: string, suffix: string): URL {
+  const { url, path } = providerServiceBase(baseUrl);
+  url.pathname = `${path}/${suffix}`.replace(/^\/+/, '/');
   return url;
 }
 
+function chatCompletionsEndpoint(baseUrl: string): URL {
+  return providerEndpoint(baseUrl, 'chat/completions');
+}
+
 function modelsEndpoint(baseUrl: string): URL {
-  const url: URL = new URL(baseUrl);
-  const normalizedPath: string = url.pathname.replace(/\/+$/, '');
-  const servicePath: string = normalizedPath.endsWith('/chat/completions')
-    ? normalizedPath.slice(0, -'/chat/completions'.length)
-    : normalizedPath;
-  url.pathname = `${servicePath}/models`.replace(/^\/+/, '/');
-  return url;
+  return providerEndpoint(baseUrl, 'models');
+}
+
+function responsesEndpoint(baseUrl: string): URL {
+  return providerEndpoint(baseUrl, 'responses');
+}
+
+function anthropicMessagesEndpoint(baseUrl: string): URL {
+  return providerEndpoint(baseUrl, 'messages');
+}
+
+export function normalizeOpenCodeGoModel(model: string): string {
+  return model.trim().replace(/^opencode-go\//iu, '');
+}
+
+export function resolveLlmTransportProtocol(
+  provider: LlmProvider | undefined,
+  model: string,
+): LlmTransportProtocol {
+  if (provider !== 'opencodego') return 'chat-completions';
+  const modelId: string = normalizeOpenCodeGoModel(model).toLocaleLowerCase();
+  if (modelId === 'gpt-5.6-luna') return 'responses';
+  if (modelId.startsWith('minimax-') || modelId.startsWith('qwen')) return 'anthropic-messages';
+  return 'chat-completions';
 }
 
 function providerErrorDetail(text: string): string {
@@ -210,6 +257,194 @@ function parseToolCall(value: unknown, index: number): LlmToolCall {
   };
 }
 
+function parseStructuredToolArguments(value: unknown): string {
+  if (typeof value === 'string') return value;
+  return JSON.stringify(value ?? {}) ?? '{}';
+}
+
+function parseResponsesToolCall(value: Record<string, unknown>, index: number): LlmToolCall {
+  const name: unknown = value.name;
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new LlmProviderError('LLM provider returned a Responses tool call without a function name');
+  }
+  const callId: unknown = value.call_id ?? value.id;
+  return {
+    id: typeof callId === 'string' && callId.trim() ? callId : `tool_call_${index + 1}`,
+    type: 'function',
+    function: {
+      name: name.trim(),
+      arguments: parseStructuredToolArguments(value.arguments),
+    },
+  };
+}
+
+function parseAnthropicToolCall(value: Record<string, unknown>, index: number): LlmToolCall {
+  const name: unknown = value.name;
+  if (typeof name !== 'string' || !name.trim()) {
+    throw new LlmProviderError('LLM provider returned an Anthropic tool call without a function name');
+  }
+  const id: unknown = value.id;
+  return {
+    id: typeof id === 'string' && id.trim() ? id : `tool_call_${index + 1}`,
+    type: 'function',
+    function: {
+      name: name.trim(),
+      arguments: parseStructuredToolArguments(value.input),
+    },
+  };
+}
+
+function responsesToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Record<string, unknown>> {
+  return tools.map((tool: LlmToolDefinition): Record<string, unknown> => ({
+    type: 'function',
+    name: tool.function.name,
+    description: tool.function.description,
+    parameters: tool.function.parameters,
+  }));
+}
+
+function anthropicToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Record<string, unknown>> {
+  return tools.map((tool: LlmToolDefinition): Record<string, unknown> => ({
+    name: tool.function.name,
+    description: tool.function.description,
+    input_schema: tool.function.parameters,
+  }));
+}
+
+function responsesInput(messages: readonly LlmCompletionMessage[]): Array<Record<string, unknown>> {
+  const input: Array<Record<string, unknown>> = [];
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      input.push({ type: 'function_call_output', call_id: message.tool_call_id, output: message.content });
+      continue;
+    }
+    if (message.role === 'assistant') {
+      if (message.responsesOutput) {
+        input.push(...message.responsesOutput);
+        continue;
+      }
+      if (message.content) {
+        input.push({
+          role: 'assistant',
+          content: [{ type: 'output_text', text: message.content }],
+        });
+      }
+      for (const toolCall of message.tool_calls ?? []) {
+        input.push({
+          type: 'function_call',
+          call_id: toolCall.id,
+          name: toolCall.function.name,
+          arguments: toolCall.function.arguments,
+        });
+      }
+      continue;
+    }
+    input.push({
+      role: message.role,
+      content: [{ type: 'input_text', text: message.content }],
+    });
+  }
+  return input;
+}
+
+interface AnthropicMessage {
+  role: 'user' | 'assistant';
+  content: Array<Record<string, unknown>>;
+}
+
+function anthropicMessages(messages: readonly LlmCompletionMessage[]): {
+  system: string;
+  messages: AnthropicMessage[];
+} {
+  const systemParts: string[] = [];
+  const result: AnthropicMessage[] = [];
+  const append = (role: AnthropicMessage['role'], blocks: Array<Record<string, unknown>>): void => {
+    if (blocks.length === 0) return;
+    const previous: AnthropicMessage | undefined = result.at(-1);
+    if (previous?.role === role) {
+      previous.content.push(...blocks);
+      return;
+    }
+    result.push({ role, content: blocks });
+  };
+
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      append('user', [{
+        type: 'tool_result',
+        tool_use_id: message.tool_call_id,
+        content: message.content,
+      }]);
+      continue;
+    }
+    if (message.role === 'system') {
+      if (message.content) systemParts.push(message.content);
+      continue;
+    }
+    const blocks: Array<Record<string, unknown>> = [];
+    if (message.content) blocks.push({ type: 'text', text: message.content });
+    if (message.role === 'assistant') {
+      for (const toolCall of message.tool_calls ?? []) {
+        let input: unknown;
+        try {
+          input = JSON.parse(toolCall.function.arguments);
+        } catch {
+          input = {};
+        }
+        blocks.push({
+          type: 'tool_use',
+          id: toolCall.id,
+          name: toolCall.function.name,
+          input,
+        });
+      }
+    }
+    append(message.role, blocks);
+  }
+  return { system: systemParts.join('\n\n'), messages: result };
+}
+
+function responseTextBlocks(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((block: unknown): string[] => {
+    if (!isRecord(block)) return [];
+    return typeof block.text === 'string' ? [block.text] : [];
+  });
+}
+
+function parseResponsesResponse(body: unknown): LlmCompletionResponse {
+  if (!isRecord(body) || !Array.isArray(body.output)) {
+    throw new LlmProviderError('LLM provider returned no Responses output');
+  }
+  const outputItems: Array<Record<string, unknown>> = body.output.filter(isRecord);
+  const contentParts: string[] = [];
+  const toolCalls: LlmToolCall[] = [];
+  for (const item of outputItems) {
+    if (item.type === 'message') contentParts.push(...responseTextBlocks(item.content));
+    if (item.type === 'function_call') toolCalls.push(parseResponsesToolCall(item, toolCalls.length));
+  }
+  const fallbackText: string = typeof body.output_text === 'string' ? body.output_text : '';
+  return {
+    content: (contentParts.join('') || fallbackText).trim(),
+    toolCalls,
+    responsesOutput: outputItems,
+  };
+}
+
+function parseAnthropicResponse(body: unknown): LlmCompletionResponse {
+  if (!isRecord(body) || !Array.isArray(body.content)) {
+    throw new LlmProviderError('LLM provider returned no Anthropic message content');
+  }
+  const contentParts: string[] = [];
+  const toolCalls: LlmToolCall[] = [];
+  for (const item of body.content) {
+    if (!isRecord(item)) continue;
+    if (item.type === 'text' && typeof item.text === 'string') contentParts.push(item.text);
+    if (item.type === 'tool_use') toolCalls.push(parseAnthropicToolCall(item, toolCalls.length));
+  }
+  return { content: contentParts.join('').trim(), toolCalls };
+}
+
 export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions): Promise<string[]> {
   let response: Response;
   let text: string;
@@ -258,10 +493,16 @@ export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions):
 
 export class OpenAiChatClient {
   private readonly endpoint: URL;
+  private readonly protocol: LlmTransportProtocol;
   private readonly fetchFn: typeof fetch;
 
   constructor(private readonly options: OpenAiChatClientOptions) {
-    this.endpoint = chatCompletionsEndpoint(options.baseUrl);
+    this.protocol = options.protocol ?? resolveLlmTransportProtocol(options.provider, options.model);
+    this.endpoint = this.protocol === 'responses'
+      ? responsesEndpoint(options.baseUrl)
+      : this.protocol === 'anthropic-messages'
+        ? anthropicMessagesEndpoint(options.baseUrl)
+        : chatCompletionsEndpoint(options.baseUrl);
     this.fetchFn = options.fetch ?? globalThis.fetch;
   }
 
@@ -314,6 +555,7 @@ export class OpenAiChatClient {
         role: 'assistant',
         content: response.content,
         tool_calls: response.toolCalls,
+        ...(response.responsesOutput ? { responsesOutput: response.responsesOutput } : {}),
       });
       completedToolCalls += response.toolCalls.length;
       for (const toolCall of response.toolCalls) {
@@ -389,15 +631,45 @@ export class OpenAiChatClient {
   ): Promise<LlmCompletionResponse> {
     if (messages.length === 0) throw new LlmProviderError('chat messages must not be empty');
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (this.options.apiKey) headers.authorization = `Bearer ${this.options.apiKey}`;
+    if (this.options.apiKey) {
+      if (this.protocol === 'anthropic-messages') {
+        headers['x-api-key'] = this.options.apiKey;
+        headers['anthropic-version'] = '2023-06-01';
+      } else {
+        headers.authorization = `Bearer ${this.options.apiKey}`;
+      }
+    }
 
-    const requestBody: Record<string, unknown> = {
-      model: this.options.model,
-      messages,
-      temperature: 0.2,
-      max_tokens: maxOutputTokens,
-      ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
-    };
+    const model: string = this.options.provider === 'opencodego'
+      ? normalizeOpenCodeGoModel(this.options.model)
+      : this.options.model;
+    const requestBody: Record<string, unknown> = this.protocol === 'responses'
+      ? {
+        model,
+        input: responsesInput(messages),
+        max_output_tokens: maxOutputTokens,
+        ...(this.options.effort ? { reasoning: { effort: this.options.effort } } : {}),
+        ...(tools.length > 0 ? { tools: responsesToolDefinitions(tools) } : {}),
+      }
+      : this.protocol === 'anthropic-messages'
+        ? (() => {
+          const converted = anthropicMessages(messages);
+          return {
+            model,
+            ...(converted.system ? { system: converted.system } : {}),
+            messages: converted.messages,
+            max_tokens: maxOutputTokens,
+            temperature: 0.2,
+            ...(tools.length > 0 ? { tools: anthropicToolDefinitions(tools) } : {}),
+          };
+        })()
+        : {
+          model,
+          messages,
+          temperature: 0.2,
+          max_tokens: maxOutputTokens,
+          ...(tools.length > 0 ? { tools, tool_choice: 'auto' } : {}),
+        };
 
     let response: Response;
     let text: string;
@@ -423,7 +695,12 @@ export class OpenAiChatClient {
         },
       ));
     } catch (error: unknown) {
-      throw boundedFetchFailure(error, 'chat completion');
+      const operation: string = this.protocol === 'responses'
+        ? 'Responses completion'
+        : this.protocol === 'anthropic-messages'
+          ? 'Anthropic message completion'
+          : 'chat completion';
+      throw boundedFetchFailure(error, operation);
     }
 
     if (!response.ok) {
@@ -440,6 +717,8 @@ export class OpenAiChatClient {
     } catch {
       throw new LlmProviderError('LLM provider returned invalid JSON');
     }
+    if (this.protocol === 'responses') return parseResponsesResponse(body);
+    if (this.protocol === 'anthropic-messages') return parseAnthropicResponse(body);
     if (!isRecord(body) || !Array.isArray(body.choices) || body.choices.length === 0) {
       throw new LlmProviderError('LLM provider returned no chat choices');
     }

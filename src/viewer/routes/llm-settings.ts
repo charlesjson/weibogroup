@@ -195,6 +195,7 @@ async function storedApiKey(
 }
 
 interface LlmCredentialInput {
+  provider?: LlmProvider;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;
@@ -203,12 +204,12 @@ interface LlmCredentialInput {
 async function connectionInput(
   context: ViewerContext,
   body: LlmCredentialInput,
-): Promise<{ baseUrl: string; apiKey: string } | { error: string }> {
+): Promise<{ provider?: LlmProvider; baseUrl: string; apiKey: string } | { error: string }> {
   const baseUrl: string | undefined = validateHttpUrl(body.baseUrl.trim());
   const apiKey: string = body.apiKey?.trim() || (baseUrl ? await storedApiKey(context, baseUrl, body.profileId) ?? '' : '');
   if (!baseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
   if (!apiKey) return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
-  return { baseUrl, apiKey };
+  return { provider: body.provider, baseUrl, apiKey };
 }
 
 async function saveProfileInput(
@@ -328,6 +329,7 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       const client = new OpenAiChatClient({
         ...input,
         model,
+        effort: context.config.llm.effort,
         maxOutputTokens: 16,
         requestTimeoutMs: context.config.llm.requestTimeoutMs,
         maxResponseBytes: context.config.llm.maxResponseBytes,

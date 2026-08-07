@@ -270,6 +270,7 @@ export class MessagesRepo {
     const effectiveIncomingQuote = sql`CASE
       WHEN ${messages.quote}->>'messageId' IS NOT NULL
         AND ${messages.quote}->>'quotedContent' IS NOT DISTINCT FROM excluded.quote->>'quotedContent'
+        AND excluded.quote->>'quotedContent' NOT IN ('图片', '文件', '视频', '链接', '微博', '表情', '动画表情')
       THEN excluded.quote
         || jsonb_build_object('messageId', ${messages.quote}->'messageId')
         || CASE
@@ -436,7 +437,15 @@ export class MessagesRepo {
     };
     const candidates = new Map<string, QuoteCandidate>();
     const insertedIds = new Set(batch.filter((item) => item.inserted).map((item) => item.messageId));
-    const changedIds = batch.filter((item) => item.changed).map((item) => item.messageId);
+    // A historical quote can be unchanged at the message-row level while its
+    // stored quote tree is unresolved or points at a source that was later
+    // deleted. Re-crawling that row must validate the stored source tree;
+    // restricting this read to changed rows leaves stale arrows permanently.
+    const candidateIds = batch
+      .filter((item) => item.changed || (
+        item.quote && typeof item.quote === 'object'
+      ))
+      .map((item) => item.messageId);
 
     const addCandidate = (candidate: QuoteCandidate): void => {
       const existing = candidates.get(candidate.messageId);
@@ -448,7 +457,7 @@ export class MessagesRepo {
     // Read the stored quote after upsertMessage has applied its idempotent
     // merge. The incoming parser tree does not include messageIds already
     // persisted by an earlier crawl, but its nested nodes may still need work.
-    if (changedIds.length > 0) {
+    if (candidateIds.length > 0) {
       const rows = await this.db.select({
         messageId: messages.messageId,
         messageTime: messages.messageTime,
@@ -456,7 +465,7 @@ export class MessagesRepo {
       }).from(messages).where(and(
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
-        inArray(messages.messageId, changedIds),
+        inArray(messages.messageId, candidateIds),
       )).execute();
       for (const row of rows) {
         if (!row.quote || typeof row.quote !== 'object') continue;
@@ -575,6 +584,7 @@ export class MessagesRepo {
         eq(messages.accountId, accountId),
         eq(messages.groupId, groupId),
         eq(messages.messageId, messageId),
+        eq(messages.isDeleted, 0),
       ))
       .limit(1)
       .execute();
@@ -1171,7 +1181,7 @@ export class MessagesRepo {
         messageId: messages.messageId,
         messageTime: messages.messageTime,
         senderUid: messages.senderUid,
-        senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+        senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
         content: messages.content,
         messageKind: messages.messageKind,
       })

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { persistBatch } from './persist.js';
+import { normalizeMessage } from './normalizer.js';
 import type { WeiboMessage } from '../weibo/api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
 import { WEIBO_MEDIA_TYPES } from './message-types.js';
@@ -312,6 +313,39 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('repairs an existing unlinked quote when the same historical message is crawled again', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const sourceContent = '「微博」\n- - - - - - - - - - - - - - -\n@古拉TE 我靠，你吃不下怎么不打电话叫我吃';
+    const quoteContent = '「@古拉TE 我靠，你吃不下怎么不打电话叫我吃」\n- - - - - - - - - - - - - - -\n@小大饼 怕你心疼路费';
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '5329372853833261', 1000, 'source', '古拉TE', sourceContent,
+    )]);
+
+    // Simulate a row written before quote resolution was available. The source
+    // already exists, but this direct upsert intentionally bypasses the batch
+    // resolver and leaves the quote tree without a messageId.
+    await db.messages.upsertMessage(normalizeMessage(
+      'acc1', 'g1', rawMsg('5329373655474464', 2000, 'reply', '小大饼', quoteContent),
+    ).message);
+    const before = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal((before.find((row) => row.messageId === '5329373655474464')?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '5329373655474464', 2000, 'reply', '小大饼', quoteContent,
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const quote = rows.find((row) => row.messageId === '5329373655474464')?.quote as {
+      messageId?: string;
+      sender?: string;
+    } | undefined;
+    assert.equal(quote?.messageId, '5329372853833261');
+    assert.equal(quote?.sender, '古拉TE');
+    await db.close();
+  });
+
   test('resolves sender names and source IDs at every nested quote level', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -427,6 +461,10 @@ describe('persistBatch quote linking', () => {
       'original',
       { from_user: { id: 'alice' } },
     )]);
+    await rawPool(db).query(
+      `UPDATE messages SET sender_name = ''
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '100'`,
+    );
     await persistBatch(db, 'acc1', 'g1', [rawMsg(
       '200',
       2000,
@@ -436,6 +474,7 @@ describe('persistBatch quote linking', () => {
     )]);
 
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    assert.equal(rows.find((row) => row.messageId === '100')?.senderName, 'Alice');
     const reply = rows.find((row) => row.messageId === '200');
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '100');
@@ -492,6 +531,46 @@ describe('persistBatch quote linking', () => {
       'Bob',
       '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
     )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    await db.close();
+  });
+
+  test('removes a stale link when an already-linked source is deleted', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply';
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
+    await rawPool(db).query(
+      `UPDATE messages SET is_deleted = 1
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '100'`,
+    );
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    await db.close();
+  });
+
+  test('removes a source link that points to a later message', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「@Alice:later source」\n- - - - - - - - - - - - - - -\nreply';
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('300', 3000, 'alice', 'Alice', 'later source')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
+    await rawPool(db).query(
+      `UPDATE messages SET quote = jsonb_set(quote, '{messageId}', to_jsonb('300'::text))
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '200'`,
+    );
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
 
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     const reply = rows.find((row) => row.messageId === '200');
@@ -601,6 +680,25 @@ describe('persistBatch quote linking', () => {
     await persistBatch(db, 'acc1', 'g1', [rawMsg(
       '180', 1800, 'hui', '茴字的1970种写法', 'image-source', { media_type: WEIBO_MEDIA_TYPES.IMAGE },
     )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, undefined);
+    await db.close();
+  });
+
+  test('clears a stale source link from a media placeholder on recrawl', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「微博」\n- - - - - - - - - - - - - - -\n继续聊天';
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
+    await rawPool(db).query(
+      `UPDATE messages SET quote = jsonb_set(quote, '{messageId}', to_jsonb('100'::text))
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '200'`,
+    );
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'bob', 'Bob', quoted)]);
 
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
     const reply = rows.find((row) => row.messageId === '200');

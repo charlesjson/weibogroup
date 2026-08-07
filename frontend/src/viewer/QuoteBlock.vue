@@ -40,7 +40,7 @@ const bodySegments = computed<TextSegment[]>(() => {
   <div class="quote-block">
     <div class="quote-line">
       <span v-if="quotedBy" class="quote-sender">@{{ quotedBy }}</span>
-      <span v-if="quotedBy"> </span>
+      <span v-if="quotedBy" class="quote-separator">：</span>
       <span class="quote-body">
         <template v-for="(seg, i) in bodySegments" :key="i">
           <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
@@ -88,6 +88,11 @@ const bodySegments = computed<TextSegment[]>(() => {
   color: var(--color-accent);
   font-weight: 600;
   font-size: 11.5px;
+}
+
+.quote-separator {
+  color: var(--color-muted);
+  font-weight: 500;
 }
 
 .quote-body {

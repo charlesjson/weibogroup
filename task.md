@@ -728,6 +728,54 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 
 ---
 
+# Feature: OpenCode Go multi-protocol LLM provider
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+让后台 AI 分析真正适配 OpenCode Go 官方文档列出的三类接口，而不是把所有模型都发到 OpenAI Chat Completions。
+
+## Background
+
+- `src/llm/chat-client.ts:482-716` 原先只有 Chat Completions 的请求、工具循环和响应解析；OpenCode Go 官方文档把模型分到 `/chat/completions`、`/responses` 和 Anthropic-compatible `/messages` 三种协议。
+- `src/config.ts:63-142` 是 provider/bootstrap 配置边界；`src/viewer/routes/ai.ts:88-149` 从数据库 profile 解析 Viewer 实际使用的 provider、model 和 effort。
+- `frontend/src/admin/LlmSettings.vue:176-218` 的模型读取和连接测试必须把 provider 传到后端，否则管理端测试会错误地落到 Chat Completions。
+- `src/db/repo/messages.ts:262-280` 与 `scripts/backfill-quotes.ts:149-235` 还需要保持引用回填和媒体占位符清理的历史数据契约，不让本次 provider 改动掩盖已有引用数据缺口。
+
+## Implementation
+
+- [x] 保留 `https://opencode.ai/zen/go/v1` 作为 provider service base URL，并从 `/models` 读取当前模型列表。
+- [x] 按模型 ID 路由：普通 Go 模型使用 `/chat/completions`，`gpt-5.6-luna` 使用 `/responses`，MiniMax/Qwen 使用 Anthropic-compatible `/messages`。
+- [x] 支持可选 `llm.effort`/`LLM_EFFORT`（`low`、`medium`、`high`），仅向 Responses 模型发送 `reasoning.effort`。
+- [x] 统一转换系统消息、工具调用、工具结果和文本响应；向 API 发送模型 ID 时移除可选的 `opencode-go/` 配置前缀。
+- [x] 管理端的模型读取、连接测试和 Viewer AI 分析都传递 provider；修复后端 credential helper 丢失 provider 的问题，避免 OpenCode Go 选中非 Chat Completions 模型后请求协议错误。
+- [x] 将 `gpt-5.6-luna` 识别为推理模型，使用更大的分析输出预算，避免高 effort 时预算被思考过程耗尽。
+- [x] 重新抓取时清除媒体占位符上遗留的错误 `messageId`，并让历史回填使用同一清理规则。
+- [x] 覆盖三类请求/响应、工具循环、密钥头和模型路由回归测试，并更新使用说明。
+
+## Design decisions / guardrails
+
+- 只有 `provider=opencodego` 才启用按模型路由；其它 provider 继续使用原有 Chat Completions 行为。发送前只移除 OpenCode 配置前缀，不改写模型 ID 的其它部分。
+- `/chat/completions` 和 `/responses` 使用 Bearer；Anthropic-compatible `/messages` 使用 `x-api-key` 与 `anthropic-version`，请求体分别遵循对应协议。`effort` 只写入 Responses 的 `reasoning.effort`。
+- `llm.effort` 是服务配置/YAML/环境变量设置，数据库中保存的 provider profile 不复制 API key 或 effort；未设置时交给 provider 默认值。
+- 媒体占位符（`图片`、`文件`、`视频`、`链接`、`微博`、`表情`、`动画表情`）不产生可导航来源；回填只在同账号/群组、前序时间和确定发送者约束下链接文本引用。
+- 历史回填只更新 `messages.quote` 与 `updated_at`，并以旧 JSON 的 `IS NOT DISTINCT FROM` 条件防止覆盖并发采集。
+
+## Source
+
+- OpenCode Go 官方文档：<https://opencode.ai/docs/go/>
+
+## Verification
+
+- [x] OpenCode Go/config/LLM 路由 focused tests：全部通过。
+- [x] 引用持久化回归（包括 5329372853833261、5329373655474464、嵌套发送者、媒体清理）：全部通过。
+- [x] `npm run typecheck`、`npm run build`、`npm run db:check`、`git diff --check`：通过。
+- [x] 完整后端测试：815 项通过、1 项失败；唯一失败是既有 `viewer/Composer.vue` i18n guard。
+- [x] 运行生产库历史引用回填并核验用户报告消息：扫描 77,447 条候选，更新 35,170 行，建立 26,591 个链接；`5255825947109934`、`5329373655474464` 和 `5255731663080914` 的引用链已核验，媒体占位符残留根链接为 0，直接指向已删除来源的链接为 0。
+
+---
+
 # Feature: configurable AI group-message summaries
 
 **Date:** 2026-08-02 · **Branch:** `dev`
@@ -742,12 +790,10 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 - `src/db/repo/ai-analysis-jobs.ts:127` 已有 summary job 的幂等、队列限制和状态持久化，但尚无“何时自动创建 job”的 durable schedule。
 - `src/app/viewer.ts:4` 是当前部署中始终运行的 Viewer 入口；调度器需可在重启后 catch up，且不能因多个 Viewer 实例重复生成同一日任务。
 - `frontend/src/viewer/AiPanel.vue:269` 已经按当前账号/群展示 AI 操作，适合作为定时总结任务的配置入口；`frontend/src/admin/LlmSettings.vue:20` 管理提供商配置。
-- OpenCode Go 官方文档列出 OpenAI-compatible 的 chat-completions API 为
-  `https://opencode.ai/zen/go/v1/chat/completions`，模型列表为
-  `https://opencode.ai/zen/go/v1/models`；模板应保存 base URL
-  `https://opencode.ai/zen/go/v1`，并默认选用该接口兼容的
-  `deepseek-v4-flash`，不能把 Anthropic `/messages` 或 Responses-only 模型伪装成
-  OpenAI chat-completions。
+- OpenCode Go 官方文档列出共享 service base URL
+  `https://opencode.ai/zen/go/v1`、模型列表 `/models`，以及按模型分流的
+  `/chat/completions`、`/responses` 和 Anthropic `/messages`；模板默认选用
+  `deepseek-v4-flash`，不能把非 Chat Completions 模型伪装成该协议。
 
 ## Implementation steps
 
@@ -755,7 +801,7 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 2. [x] 抽取现有 AI summary job 的可复用提交/执行服务，新增单实例/多实例安全的 scheduler：按任务本地日期计算到期窗口，默认 `00:10` 生成前一天的 summary job，服务重启后补跑遗漏日期，并遵循 LLM/用户队列限制。
 3. [x] 增加 owner-scoped REST contract/routes：列出、创建、更新、删除、启停和手动触发 schedule；所有输入严格校验，默认时间为 `00:10`，日期范围始终为任务运行日的前一个本地自然日。
 4. [x] 增加管理 UI：选择已同步群、配置时间/时区/提示词、管理任务和最近结果，明确展示默认“每日 00:10 总结前一天”。
-5. [x] 将 OpenCode Go 增加为 LLM provider 模板，预填 OpenAI-compatible base URL 和 chat-completions 兼容默认模型；覆盖保存、模型读取、连接测试和前端选择。
+5. [x] 将 OpenCode Go 增加为 LLM provider 模板，预填 service base URL 和默认模型；由模型选择对应协议，覆盖保存、模型读取、连接测试和前端选择。
 6. [x] 覆盖时区/跨日、幂等、重启补跑、禁用、所有权和 API/UI 回归；运行 typecheck、相关测试、完整测试、build、db check 和 diff check。
 7. [x] 按 `code-review` skill 对改动做 Standards/Spec 复核，修复确定问题并提交任务相关文件。
 

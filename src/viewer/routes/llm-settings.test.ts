@@ -46,9 +46,11 @@ describe('LLM settings routes', () => {
   let cookie: string;
   let provider: Server;
   let providerBaseUrl: string;
+  const providerRequests: string[] = [];
 
   before(async () => {
     provider = createServer((request: IncomingMessage, response: ServerResponse): void => {
+      providerRequests.push(request.url ?? '');
       if (request.headers.authorization !== 'Bearer connection-test-key') {
         response.statusCode = 401;
         response.end(JSON.stringify({ error: 'invalid key' }));
@@ -62,6 +64,11 @@ describe('LLM settings routes', () => {
       if (request.method === 'POST' && request.url === '/v1/chat/completions') {
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }));
+        return;
+      }
+      if (request.method === 'POST' && request.url === '/v1/responses') {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] }));
         return;
       }
       response.statusCode = 404;
@@ -276,25 +283,40 @@ describe('LLM settings routes', () => {
     assert.equal(missingEdit.json().code, 'LLM_PROFILE_NOT_FOUND');
   });
 
-  test('lists models and tests an OpenAI-compatible connection', async () => {
+  test('lists models and tests a provider connection', async () => {
     const models: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/models', headers: { cookie },
-      payload: { baseUrl: providerBaseUrl },
+      payload: { provider: 'custom', baseUrl: providerBaseUrl },
     });
     assert.equal(models.statusCode, 200, models.body);
     assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });
 
     const tested: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
+      payload: { provider: 'custom', baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
     });
     assert.deepEqual(tested.json(), { ok: true, model: 'model-a' });
 
     const rejected: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
+      payload: { provider: 'custom', baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
     });
     assert.equal(rejected.statusCode, 502);
     assert.equal(rejected.json().code, 'LLM_CONNECTION_FAILED');
+  });
+
+  test('passes the selected provider through connection tests', async () => {
+    providerRequests.length = 0;
+    const tested: LightMyRequestResponse = await app.inject({
+      method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
+      payload: {
+        provider: 'opencodego',
+        baseUrl: providerBaseUrl,
+        apiKey: 'connection-test-key',
+        model: 'gpt-5.6-luna',
+      },
+    });
+    assert.deepEqual(tested.json(), { ok: true, model: 'gpt-5.6-luna' });
+    assert.deepEqual(providerRequests, ['/v1/responses']);
   });
 });

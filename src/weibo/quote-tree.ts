@@ -1,4 +1,5 @@
 import type { ApiQuote } from '../types.js';
+import { compareMessageId } from '../utils/message-id.js';
 import { isMediaQuotePlaceholder } from './quote-parser.js';
 
 export interface QuoteBoundary {
@@ -44,17 +45,31 @@ export function quoteSourceTexts(content: string | null, quote: unknown): string
   return [...new Set(values)];
 }
 
-/** True when any quote node still has a deterministic source/name to resolve. */
+/** True when any quote node needs source validation, linking, or sender fallback. */
 export function quoteNeedsResolution(quote: ApiQuote | null | undefined): boolean {
   if (!quote) return false;
+  if (quote.quotedContent && isMediaQuotePlaceholder(quote.quotedContent)) {
+    return Boolean(quote.messageId) || quoteNeedsResolution(quote.nested);
+  }
+  if (quote.messageId) return true;
   if (
     quote.quotedContent
-    && !isMediaQuotePlaceholder(quote.quotedContent)
     && (!quote.messageId || !quote.sender)
   ) {
     return true;
   }
   return quoteNeedsResolution(quote.nested);
+}
+
+function sourcePrecedes(source: QuoteSource, boundary: QuoteBoundary): boolean {
+  if (source.messageId === boundary.messageId) return false;
+  if (boundary.messageTime === null) {
+    return compareMessageId(source.messageId, boundary.messageId) < 0;
+  }
+  const sourceTime: number = source.messageTime ?? 0;
+  return sourceTime < boundary.messageTime
+    || (sourceTime === boundary.messageTime
+      && compareMessageId(source.messageId, boundary.messageId) < 0);
 }
 
 /** True when a quote tree contains a content match for a newly inserted source. */
@@ -86,18 +101,27 @@ export async function resolveQuoteTree(
     before: QuoteBoundary,
   ): Promise<QuoteTreeResolution> {
     let source: QuoteSource | undefined;
-    if (node.messageId) {
-      source = await resolver.findById(node.messageId);
-    } else if (
-      node.quotedContent
-      && !isMediaQuotePlaceholder(node.quotedContent)
-    ) {
-      source = await resolver.findByContent(node.quotedContent, node.sender ?? null, before);
-    }
-
     let changed = false;
     let linkedCount = 0;
     let resolvedNode = node;
+    if (node.quotedContent && isMediaQuotePlaceholder(node.quotedContent)) {
+      if (node.messageId) {
+        const { messageId: _staleMessageId, ...withoutMessageId } = node;
+        resolvedNode = withoutMessageId;
+        changed = true;
+      }
+    } else if (node.messageId) {
+      source = await resolver.findById(node.messageId);
+      if (source && !sourcePrecedes(source, before)) source = undefined;
+      if (!source) {
+        const { messageId: _staleMessageId, ...withoutMessageId } = resolvedNode;
+        resolvedNode = withoutMessageId;
+        changed = true;
+      }
+    } else if (node.quotedContent) {
+      source = await resolver.findByContent(node.quotedContent, node.sender ?? null, before);
+    }
+
     if (source) {
       const next: ApiQuote = { ...node };
       if (!next.messageId) {

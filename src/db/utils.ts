@@ -148,7 +148,7 @@ export async function queryMessages(
     messageId: messages.messageId,
     messageTime: messages.messageTime,
     senderUid: messages.senderUid,
-    senderName: sql<string | null>`coalesce(${messages.senderName}, ${users.screenName})`,
+    senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
     senderAvatarUrl: users.avatarUrl,
     senderProfileUrl: users.profileUrl,
     content: messages.content,
