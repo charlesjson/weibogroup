@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-07]
+
+### Added
+
+- **MP4 video sending for browser, REST, and MCP clients.** Video routes are
+  contract-owned on both `/api/ui` and `/api/v1`, use multipart streaming, and
+  follow Weibo WebChat's multimedia protocol: multimedia init, `X-Up-Auth`, raw
+  chunks, whole-file MD5, and per-chunk MD5. Weibo's actual constraints are
+  enforced and documented: MP4 only, under 100 MiB, and shorter than 5 minutes.
+
+### Changed
+
+- **Message sends return when Weibo accepts them.** Text, image, and video send
+  requests no longer block on the collector's 2-4 second `sync-latest` round
+  trip. Archive reconciliation runs through the durable command queue in the
+  background, and Viewer broadcasts a refresh only after the message has been
+  committed to PostgreSQL. This keeps the composer responsive without exposing
+  stale reads or dropping eventual archive synchronization. The remaining
+  authenticated WebIM handshake measured about 317 ms in the deployed
+  environment; it remains uncached to avoid stale client IDs.
+
+### Fixed
+
+- **Abandoned account logins no longer leave later QR/SMS sessions pending.**
+  Starting a login now atomically supersedes the same user's previous active
+  onboarding session, including concurrent starts. Closing or leaving the add
+  account modal best-effort cancels its session, and collector shutdown of a
+  canceled browser flow preserves `canceled` instead of rewriting it as
+  `failed`. The collector remains globally serial to avoid competing login
+  browsers.
+- **Video uploads no longer use the ordinary attachment endpoint.** The prior
+  implementation marked files as video while sending them through
+  `fileplatform/init.json` and multipart `uploadx.json`, causing Weibo to reject
+  both WebM and MP4 uploads. Video now uses the official multimedia endpoints;
+  unsupported WebM files are rejected with an explicit MP4-only message.
+- **Already-open Viewer tabs can still send MP4 video after deployment.** Older
+  frontend bundles omit width, height, and duration multipart fields. Viewer now
+  derives those values from the streamed temporary MP4 with `mp4box`, preserving
+  the low-memory upload path and avoiding `INVALID_VIDEO_METADATA` responses.
+
 ## [2026-08-06]
 
 ### Added

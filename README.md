@@ -70,7 +70,16 @@ flowchart LR
 
     UI --> VIEW
     VIEW --> UI
+    VIEW -->|"interactive text/image/video send"| API
+    VIEW -->|"enqueue sync-latest after Weibo accepts"| PG
 ```
+
+Interactive message sending uses a latency-sensitive write path. Viewer performs
+the WebIM handshake and sends directly to Weibo, then returns as soon as Weibo
+accepts the message. Archive reconciliation runs asynchronously through a
+deduplicated `sync-latest` crawl command; Viewer broadcasts `group-updated` only
+after collector persistence completes, so clients refresh against committed data
+without keeping the composer blocked for the collector round trip.
 
 ```
 src/
@@ -427,6 +436,12 @@ modal — the collector performs the browser login headlessly, stores the profil
 in the `weibo-profiles` volume, and begins monitoring the account with no
 restart. No `config.yaml` account entry or pre-existing profile directory is
 required.
+
+The collector intentionally drives one login browser at a time. Starting a new
+QR or SMS login automatically cancels that user's previous unfinished login;
+closing or leaving the modal also cancels it on a best-effort basis. A session
+should therefore advance beyond `pending` once the current browser flow exits,
+instead of waiting behind an abandoned QR scan.
 
 <details>
 <summary>Legacy manual login (optional)</summary>

@@ -85,19 +85,28 @@ export class OnboardingRepo {
     mode: OnboardingMode;
     phone?: string;
   }): Promise<OnboardingSession> {
-    const rows = await this.db
-      .insert(accountOnboardingSessions)
-      .values({
-        ownerUserId: input.ownerUserId,
-        label: input.label ?? '',
-        mode: input.mode,
-        phone: input.phone ?? null,
-        status: 'pending',
-        createdAt: nowEpochSql,
-        updatedAt: nowEpochSql,
-      })
-      .returning(COLUMNS);
-    return mapRow(rows[0])!;
+    return this.db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:onboarding:${input.ownerUserId}`}))`);
+      await tx.update(accountOnboardingSessions)
+        .set({ status: 'canceled', updatedAt: nowEpochSql })
+        .where(and(
+          eq(accountOnboardingSessions.ownerUserId, input.ownerUserId),
+          inArray(accountOnboardingSessions.status, ACTIVE_STATUSES),
+        ));
+      const rows = await tx
+        .insert(accountOnboardingSessions)
+        .values({
+          ownerUserId: input.ownerUserId,
+          label: input.label ?? '',
+          mode: input.mode,
+          phone: input.phone ?? null,
+          status: 'pending',
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .returning(COLUMNS);
+      return mapRow(rows[0])!;
+    });
   }
 
   async getSession(id: number, ownerUserId?: string): Promise<OnboardingSession | undefined> {

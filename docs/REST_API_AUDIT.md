@@ -3,7 +3,7 @@
 > 审查日期：2026-07-31；2026-08-01、2026-08-04、2026-08-05 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 20 个操作（18 个查询 + 2 个发送）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息发送（`sendGroupMessage`/`sendGroupImage`）是仅有的两个写操作，要求 `api:write` scope 且只能作用于 Token owner 名下的群。剩余问题主要是分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 21 个操作（18 个查询 + 3 个发送）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息发送（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`）是仅有的三个写操作，要求 `api:write` scope 且只能作用于 Token owner 名下的群。发送响应表示微博已接受，归档同步随后由 collector 后台完成。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 2026-08-01 / 2026-08-04 follow-up
 
@@ -97,6 +97,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `marketQuote` | `GET /api/v1/market/quote` | 单个股票、XAU/USD 现货、期货合约或加密货币报价 | 单一 symbol；只读 `api:read` |
 | `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | 向 Token owner 名下的群发送文本消息 | 写操作，需 `api:write` |
 | `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | 上传 base64 图片并发送到 Token owner 名下的群 | 写操作，需 `api:write`；图片 ≤ 25 MiB |
+| `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | 上传 MP4 并发送到 Token owner 名下的群 | 写操作，需 `api:write`；视频 < 100 MiB 且 < 5 分钟 |
 
 推荐模型调用顺序仍然合理：
 
@@ -178,7 +179,7 @@ OpenAPI/MCP。
 
 - `src/viewer/api-token-auth.ts` 删除 `required` 旁路；所有 `/api/v1/*` 请求即使 route 不存在，也先要求 Bearer API Token，避免部署配置误把 AI 数据公开。
 - 删除 `apiTokenRequired`/`API_TOKEN_REQUIRED` 配置、示例和 Compose 注入，运行时不再有“声明了 Bearer、实际匿名放行”的模式。
-- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。消息发送（文本 `sendGroupMessage`、图片 `sendGroupImage`）注册在两个 namespace，外部调用要求 Token 具备 `api:write` scope 且目标 account 属于 Token 所有者。
+- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。消息发送（文本 `sendGroupMessage`、图片 `sendGroupImage`、视频 `sendGroupVideo`）注册在两个 namespace，外部调用要求 Token 具备 `api:write` scope 且目标 account 属于 Token 所有者。微博接受发送后 HTTP 请求立即完成；后台 `sync-latest` 持久化后再广播刷新事件。
 - 新增 `app_users`、`user_sessions`、异步 scrypt 密码 hash 和 opaque Session；`/api/ui/*`、`/api/admin/*` 与 `/ws` 解析同一 Application User。
 - 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
 - Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
@@ -240,7 +241,7 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 总体合理：
 
 - 资源读取用 GET；复杂复合 key batch 用 POST，但明确 read scope，避免超长 query string。
-- 查询操作只读；两个显式发送写操作（`sendGroupMessage`/`sendGroupImage`）要求 `api:write`，MCP annotations 对写操作声明 `readOnlyHint=false`/`idempotentHint=false`。
+- 查询操作只读；三个显式发送写操作（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`）要求 `api:write`，MCP annotations 对写操作声明 `readOnlyHint=false`/`idempotentHint=false`。
 - 404 用于单资源不存在；列表不存在返回空列表，语义一致。
 - 日期是明确的 inclusive calendar day；排序、fallback、truncation、missing keys 都在 envelope 中，不依赖 HTTP header 猜测。
 - error envelope `{code,error}` 适合模型分支。

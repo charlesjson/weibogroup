@@ -156,6 +156,11 @@ export async function runOnboardingLoop(
       log.info({ id: session.id, mode: session.mode }, 'claimed onboarding session');
       await driveOnboarding({ db, config, onReady }, session, shouldStop, log).catch(async (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
+        const current = await db.onboarding.getSession(session.id).catch(() => undefined);
+        if (current?.status === 'canceled') {
+          log.info({ id: session.id }, 'onboarding session canceled');
+          return;
+        }
         log.warn({ id: session.id, err: message }, 'onboarding session failed');
         await db.onboarding.update(session.id, { status: 'failed', error: message }).catch(() => undefined);
       });

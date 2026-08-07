@@ -321,13 +321,16 @@ Components:
    the inline profile-sync loops are deleted; startup *enqueues* jobs.
    Recurring profile sync = re-enqueue with `next_run_at = now + interval` on
    completion (no cron machinery).
-4. **Crawl commands** (new table `crawl_commands`): the viewer inserts a
-   command row (`sync-latest | fetch-older`) and awaits its completion; the
-   collector claims commands at the top of its fair loop and executes them
-   through the governor. This is exactly the onboarding handoff pattern
-   already proven in this codebase (account_onboarding_sessions).
-   `send-message` stays a direct viewer call (interactive write, low volume)
-   but reports its usage so the governor can account for it (§14).
+4. **Crawl commands** (new table `crawl_commands`): the viewer inserts command
+   rows (`sync-latest | fetch-older`) and the collector claims them at the top
+   of its fair loop and executes them through the governor. Read operations
+   that require fresh data await command completion. `send-message` stays a
+   direct viewer call (interactive write, low volume) and reports its usage so
+   the governor can account for it (§14); after Weibo accepts a send, Viewer
+   returns immediately and reconciles the archive through a background
+   `sync-latest` command. Realtime refresh is emitted only after that command
+   persists the message. This is exactly the onboarding handoff pattern already
+   proven in this codebase (account_onboarding_sessions).
    **Completion note 2026-07-11:** `repair-fids` is also a collector command.
    It replaces the viewer's cookie-backed fid repair path and hands work to
    the governed per-account fid queue; this closes the residual acquisition

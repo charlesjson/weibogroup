@@ -19,21 +19,29 @@ describe('OnboardingRepo', () => {
     assert.equal(fetched?.id, s.id);
   });
 
-  test('claimNextPending claims the oldest pending exactly once', async () => {
+  test('a new owner session supersedes the previous active session', async () => {
     const first = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
     const second = await db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' });
 
-    const claimedA = await db.onboarding.claimNextPending();
-    assert.equal(claimedA?.id, first.id);
-    assert.equal(claimedA?.status, 'launching');
-    assert.ok(claimedA?.claimedAt);
+    assert.equal((await db.onboarding.getSession(first.id))?.status, 'canceled');
+    const claimed = await db.onboarding.claimNextPending();
+    assert.equal(claimed?.id, second.id);
+    assert.equal(claimed?.status, 'launching');
+    assert.ok(claimed?.claimedAt);
+    assert.equal(await db.onboarding.claimNextPending(), undefined);
+  });
 
-    const claimedB = await db.onboarding.claimNextPending();
-    assert.equal(claimedB?.id, second.id);
+  test('concurrent owner sessions leave only the newest active', async () => {
+    const sessions = await Promise.all([
+      db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'qr' }),
+      db.onboarding.createSession({ ownerUserId: BOOTSTRAP_OWNER_ID, mode: 'sms', phone: '13800000000' }),
+    ]);
 
-    // Nothing left pending.
-    const claimedC = await db.onboarding.claimNextPending();
-    assert.equal(claimedC, undefined);
+    const active = await db.onboarding.listActiveSessions();
+    assert.equal(active.length, 1);
+    assert.ok(sessions.some((session) => session.id === active[0]?.id));
+    const stored = await Promise.all(sessions.map((session) => db.onboarding.getSession(session.id)));
+    assert.equal(stored.filter((session) => session?.status === 'canceled').length, 1);
   });
 
   test('SMS code relay is stored then cleared on consume', async () => {

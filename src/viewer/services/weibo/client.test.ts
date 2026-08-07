@@ -16,6 +16,8 @@ import {
 } from './client.js';
 import type { WebImHttpRequest } from '../../../weibo/webim.js';
 
+const MP4_METADATA_FIXTURE_BASE64 = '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';
+
 describe('viewer Weibo client characterization', () => {
   let db: ChatDatabase;
 
@@ -77,7 +79,7 @@ describe('viewer Weibo client characterization', () => {
     assert.deepEqual(await pending, { fetched: 2, oldestMid: '050', exhausted: false });
   });
 
-  test('direct viewer send reports external request usage and refreshes through a command', async () => {
+  test('direct viewer send reports external request usage and broadcasts after background synchronization', async () => {
     const content = '「@阿尼亚是安妮亞:「@拱bot:焊电容只是破解的一环」\n'
       + '- - - - - - - - - - - - - - -\n对， 还需要 exploit。」\n'
       + "- - - - - - - - - - - - - - -\n刚犹豫了半天&=+%!'()*";
@@ -99,7 +101,14 @@ describe('viewer Weibo client characterization', () => {
       },
     };
 
-    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', content, transport);
+    const synchronizedEvents: Array<{ newestMessageId?: string; lastMessageTime?: number }> = [];
+    const event = await sendGroupTextMessage(
+      context(), 'acc-viewer', 'group-viewer', content, transport,
+      (synced): void => { synchronizedEvents.push(synced); },
+    );
+    assert.equal(event.source, 'viewer-send');
+    assert.equal(event.newestMessageId, '777');
+    assert.deepEqual(synchronizedEvents, []);
     await new Promise((resolve) => setImmediate(resolve));
 
     let claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
@@ -113,9 +122,13 @@ describe('viewer Weibo client characterization', () => {
       lastMessageTime: 7770,
     });
 
-    const event = await pending;
-    assert.equal(event.source, 'viewer-send');
-    assert.equal(event.newestMessageId, '777');
+    for (let i = 0; synchronizedEvents.length === 0 && i < 100; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(synchronizedEvents, [{
+      type: 'group-updated', accountId: 'acc-viewer', groupId: 'group-viewer',
+      newestMessageId: '777', lastMessageTime: 7770, source: 'viewer-send',
+    }]);
     const heartbeat = await db.heartbeats.getHeartbeat('acc-viewer');
     assert.equal(heartbeat?.externalRequestsPending, 2);
 
@@ -161,6 +174,34 @@ describe('viewer Weibo client characterization', () => {
     assert.equal(headers.cookie, 'SUB=cookie; SUBP=cookie2');
   });
 
+  test('message send completion does not wait for collector synchronization', async () => {
+    const transport: WeiboTransport = {
+      request: async (input) => {
+        if (input.href === 'https://web.im.weibo.com/im/handshake') {
+          return new Response(JSON.stringify([{
+            id: '1', channel: '/meta/handshake', successful: true, clientId: 'fast-client-id',
+          }]), { status: 200 }) as never;
+        }
+        if (input.href === 'https://api.weibo.com/webim/groupchat/send_message.json') {
+          return new Response(JSON.stringify({ mid: 'fast-mid' }), { status: 200 }) as never;
+        }
+        throw new Error(`Unexpected fetch: ${input.href}`);
+      },
+    };
+    const pending = sendGroupTextMessage(context(), 'acc-viewer', 'group-viewer', 'fast', transport);
+    const outcome = await Promise.race([
+      pending.then(() => 'returned' as const),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 100)),
+    ]);
+    if (outcome === 'waiting') {
+      const claimed = await db.commands.claimDueCommand('acc-viewer', 'collector#test');
+      assert.ok(claimed);
+      await db.commands.completeCommand(claimed.id, 'collector#test', { newestMessageId: 'fast-mid' });
+      await pending;
+    }
+    assert.equal(outcome, 'returned');
+  });
+
   test('video upload honors the preflight pieceSplitLength', async () => {
     const uploadedPieces: Array<{ chunk: string; chunks: string; startloc: string; size: number }> = [];
     const transport: WeiboTransport = {
@@ -196,6 +237,35 @@ describe('viewer Weibo client characterization', () => {
         { chunk: '1', chunks: '3', startloc: '3', size: 3 },
         { chunk: '2', chunks: '3', startloc: '6', size: 2 },
       ]);
+    } finally {
+      await upload.cleanup();
+    }
+  });
+
+  test('video upload derives metadata when an older browser omits multipart fields', async () => {
+    let initBody = '';
+    const transport: WeiboTransport = {
+      request: async (input, init) => {
+        if (input.pathname.endsWith('/2/multimedia/init.json')) {
+          initBody = String(init.body);
+          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', length: 1024 }), { status: 200 }) as never;
+        }
+        if (input.pathname.endsWith('/2/multimedia/upload.json')) {
+          return new Response(JSON.stringify({ fid: 'video-fid' }), { status: 200 }) as never;
+        }
+        throw new Error(`Unexpected fetch: ${input.href}`);
+      },
+    };
+    const bytes: Buffer = Buffer.from(MP4_METADATA_FIXTURE_BASE64, 'base64');
+    const upload = await uploadGroupVideo(
+      context(), 'acc-viewer', 'group-viewer', Readable.from(bytes), 'video.mp4', 'video/mp4', undefined, transport,
+    );
+    try {
+      assert.equal(await upload.send(), 'video-fid');
+      const fields = new URLSearchParams(initBody);
+      const mediaprops = JSON.parse(String(fields.get('mediaprops'))) as { width: number; height: number; duration: number };
+      assert.deepEqual({ width: mediaprops.width, height: mediaprops.height }, { width: 16, height: 16 });
+      assert.ok(mediaprops.duration > 0.9 && mediaprops.duration < 1.1);
     } finally {
       await upload.cleanup();
     }

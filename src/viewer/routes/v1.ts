@@ -596,8 +596,7 @@ export function registerQueryRoutes(
       return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
     }
     rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
-    const event = await sendGroupTextMessage(context, accountId, groupId, content);
-    broadcast(event);
+    const event = await sendGroupTextMessage(context, accountId, groupId, content, undefined, broadcast);
     return { ok: true, event };
   });
 
@@ -616,8 +615,7 @@ export function registerQueryRoutes(
     }
     rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
     const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
-    const event = await sendGroupImageMessage(context, accountId, groupId, fid);
-    broadcast(event);
+    const event = await sendGroupImageMessage(context, accountId, groupId, fid, undefined, broadcast);
     return { ok: true, event };
   });
 
@@ -640,19 +638,17 @@ export function registerQueryRoutes(
     const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
     const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);
     const duration: number = Number((file.fields.duration as { value?: unknown } | undefined)?.value);
-    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0
-      || !Number.isFinite(duration) || duration <= 0 || duration >= MAX_VIDEO_DURATION_SECONDS) {
-      file.file.resume();
-      return reply.code(400).send(apiError('INVALID_VIDEO_METADATA', 'Video metadata is invalid or duration is at least 5 minutes'));
-    }
+    const metadata = Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0
+      && Number.isFinite(duration) && duration > 0 && duration < MAX_VIDEO_DURATION_SECONDS
+      ? { width, height, duration }
+      : undefined;
     const uploaded = await uploadGroupVideo(
-      context, accountId, groupId, file.file, file.filename, file.mimetype, { width, height, duration },
+      context, accountId, groupId, file.file, file.filename, file.mimetype, metadata,
     );
     try {
       rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: file.filename }, 'UI video send');
       const fid = await uploaded.send();
-      const event = await sendGroupVideoMessage(context, accountId, groupId, fid);
-      broadcast(event);
+      const event = await sendGroupVideoMessage(context, accountId, groupId, fid, undefined, broadcast);
       return { ok: true, event };
     } finally {
       await uploaded.cleanup();

@@ -1,3 +1,173 @@
+# Bug: abandoned onboarding sessions block new logins
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Prevent stale QR/SMS onboarding sessions from monopolizing the collector's serial login loop and leaving newer sessions indefinitely `pending`.
+
+## Evidence
+
+- Session 19 remained pending because session 16 was already `awaiting_scan`; the collector intentionally drives only one onboarding browser at a time.
+- Sessions 17-19 were canceled, but session 16 survived page navigation and continued refreshing its QR image.
+- `AddAccountModal` cancels only through its explicit `close()` handler; component unmount/page refresh merely stops polling and leaves the server session active.
+
+## Steps
+
+1. [x] Confirm the previously blocking session 16 reached a terminal state and the queue was released.
+2. [x] Supersede an owner's prior active onboarding session whenever a new session starts, serialized by an owner-scoped transaction lock.
+3. [x] Best-effort cancel active sessions when the modal closes indirectly or unmounts.
+4. [x] Preserve `canceled` status when the collector unwinds an interrupted browser flow.
+5. [x] Add repository/route/frontend coverage, update docs/changelog, run verification, and deploy collector + Viewer.
+
+## Root cause
+
+- The collector deliberately runs one onboarding browser globally. Session 16 was still in `awaiting_scan`, so session 19 remained queued in `pending` and was never claimed.
+- The frontend canceled only through the modal's explicit close button. Navigation, parent-driven close, or component unmount stopped polling without canceling the server-side session.
+- New sessions now atomically supersede active sessions belonging to the same Application User. Concurrent starts are serialized with an owner-scoped PostgreSQL advisory transaction lock.
+
+## Verification
+
+- [x] Production sessions 16-19 are terminal; session 16 is `failed` after expiry and sessions 17-19 are `canceled`.
+- [x] Repository regression covers sequential supersede.
+- [x] Repository regression covers concurrent starts leaving exactly one active session.
+- [x] Collector error unwind checks persisted state and preserves `canceled`.
+- [x] Frontend close, parent close, and unmount paths use the same best-effort cancel helper.
+- [x] Targeted tests: 93 passed.
+- [x] `npm run typecheck`
+- [x] `npm run build`
+- [x] `git diff --check`
+- [x] Rebuilt and deployed collector, Viewer, and Nginx; Viewer is healthy and collector onboarding loop started without errors.
+- [x] No active onboarding sessions remain after deployment.
+
+## Guardrails
+
+- Canceling onboarding must not modify accounts, profiles, groups, or archived messages.
+- Only sessions owned by the same Application User may be superseded.
+- Keep the globally serial onboarding browser invariant.
+- Do not include unrelated DB changes or generated files.
+
+# Bug: expose Weibo HTTP 418 send throttling
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Diagnose text-send failures currently returned as generic `500 INTERNAL_ERROR` and expose a stable, actionable upstream throttle/risk-control response.
+
+## Evidence
+
+- Sends at 10:54:18 and 10:54:27 both reached the owned group route and failed before any background `sync-latest` command was created.
+- Viewer logs show `fetchWeiboJson` received `HTTP 418` from Weibo; the route error handler then collapsed it to `INTERNAL_ERROR`.
+- The JSON body and the non-blocking reconciliation change are not implicated because Weibo rejected the synchronous upstream phase.
+
+## Steps
+
+1. [ ] Safely probe the authenticated WebIM handshake to identify whether 418 occurs before or during `send_message.json`.
+2. [ ] Add a typed upstream Weibo error with endpoint-safe context and stable status/code mapping.
+3. [ ] Add regression tests for HTTP 418 and preserve internal-detail redaction.
+4. [ ] Update API docs/changelog, run tests/typecheck/build, and deploy Viewer.
+
+## Guardrails
+
+- Do not retry or resend the user's message automatically; send operations are non-idempotent.
+- Never expose cookies, client IDs, request bodies, tokens, or full upstream URLs.
+- Keep HTTP responses explicit enough for the UI to distinguish risk control from internal failures.
+
+# Performance: return message sends before collector sync
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Remove the visible 1-4 second pause after sending a text, image, or video message while preserving prompt database ingestion and realtime refresh.
+
+## Evidence
+
+- Every send currently waits for WebIM handshake, Weibo `send_message.json`, and then a cross-process `sync-latest` command.
+- Recent production `crawl_commands` show `sync-latest` total times of 2-4 seconds, with 0-1 second waiting for collector claim and 1-3 seconds querying/persisting.
+- The collector command stores its result but does not publish a group event, so simply dropping the wait would delay UI refresh until normal polling.
+
+## Steps
+
+1. [x] Add a deterministic test proving send completion does not wait for collector command completion.
+2. [x] Return immediately after Weibo accepts the message and move `sync-latest` to a background helper.
+3. [x] Broadcast only after the background sync persists messages, avoiding stale/duplicate immediate refreshes.
+4. [x] Run related tests, typecheck, build, deploy Viewer, and compare the remaining request latency.
+
+## Documentation
+
+- [x] `README.md`: interactive send fast path and asynchronous archive reconciliation.
+- [x] `design.md`: crawl-command awaiting semantics versus send-message background reconciliation.
+- [x] `docs/CODE_MAP.md`: `client.ts` ownership and realtime timing.
+- [x] `docs/REST_API_AUDIT.md`: 21 operations, three writes, video limits, and send response semantics.
+- [x] OpenAPI contracts: successful send means Weibo accepted; archive reconciliation is asynchronous.
+- [x] `CHANGELOG.md`: multimedia video fixes, old-tab metadata compatibility, and non-blocking send reconciliation.
+
+## Verification
+
+- [x] Latency regression was red before the change (`waiting` after 100 ms; ~1.88 s total in the isolated run).
+- [x] Latency regression is green after the change (send promise returns within 100 ms).
+- [x] Background callback fires only after command completion with the persisted message ID/time.
+- [x] Related contract/API/client tests: 81 passed.
+- [x] `npm run typecheck`
+- [x] `npm run build`
+- [x] `git diff --check`
+- [x] Deployed Viewer is healthy.
+- [x] Real authenticated WebIM handshake measured at 317 ms; caching it was rejected because the small gain does not justify stale-clientId risk.
+- [x] Production `sync-latest` history showed the removed blocking portion was 2-4 seconds.
+
+## Guardrails
+
+- Keep ownership, Weibo error handling, and response event shape unchanged.
+- Do not cache WebIM client IDs until their lifetime and invalidation behavior are measured.
+- Background failures must be logged but must not create unhandled rejections.
+- Do not include unrelated DB changes or generated files.
+
+# Bug: preserve video metadata through multipart parsing
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Fix the browser video-send request returning `400 INVALID_VIDEO_METADATA` for a valid 22.9-second MP4.
+
+## Evidence
+
+- Nginx recorded repeated complete multipart POSTs to the `tt` video route; every request returned the same 103-byte 400 response.
+- The exact MP4 previously uploaded successfully through the lower-level multimedia client with metadata `3072x1920`, duration `22.933333`.
+- Therefore the failure is between browser FormData construction and route metadata extraction, before the Weibo client runs.
+
+## Steps
+
+1. [x] Reproduce the FormData/request.file field shape with Fastify multipart in isolation.
+2. [x] Add a regression test for an older browser request that omits metadata fields.
+3. [x] Fix metadata extraction without buffering the video in memory.
+4. [x] Run targeted tests, typecheck, build, deploy Viewer, and retry the browser-equivalent request.
+
+## Root cause
+
+- The open browser tab was still running the pre-metadata frontend bundle after Viewer had been rebuilt. It sent only the `video` multipart part, while the new route initially required `width`, `height`, and `duration`.
+- Fresh FormData was verified to expose all fields correctly through `request.file().fields`; the parser was not dropping them.
+- The server now derives MP4 metadata from the streamed temporary file whenever fields are missing or invalid, so already-open tabs remain compatible without buffering the video in memory.
+
+## Verification
+
+- [x] Fastify isolation showed new FormData fields arrive as `width=3072`, `height=1920`, `duration=22.933333`.
+- [x] Missing-metadata MP4 regression test passes.
+- [x] Related contract/API/client tests: 80 passed.
+- [x] `npm run typecheck`
+- [x] `npm run build`
+- [x] Deployed Viewer is healthy.
+- [x] Exact file `CVE-2018-17246.mp4` auto-parses as `3072x1920`, duration `22.934s` with no upstream upload or group message.
+
+## Guardrails
+
+- Keep MP4, <100 MiB, and <5 minute product constraints.
+- Preserve streaming upload and the official Weibo multimedia protocol.
+- Do not send another group message during parser verification.
+- Do not include unrelated DB changes or generated files.
+
 # Bug: diagnose and fix Weibo video upload response
 
 **Date:** 2026-08-07 · **Branch:** `dev`

@@ -632,7 +632,8 @@ export const sendGroupMessageContract = defineAiRouteContract('sendGroupMessage'
   schema: {
     tags: ['messages'], summary: 'Send a text message to a group',
     description: 'Sends a text message to the given owned group through the archived account session. '
-      + 'Only works for accounts owned by the API token user. The message appears in the group immediately.',
+      + 'A successful response means Weibo accepted the message; archive reconciliation completes asynchronously. '
+      + 'Only works for accounts owned by the API token user.',
     params: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
       properties: {
@@ -657,7 +658,8 @@ export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
   schema: {
     tags: ['messages'], summary: 'Upload and send an image to a group',
     description: 'Uploads a base64-encoded image and sends it to the given owned group through the archived account session. '
-      + 'Only works for accounts owned by the API token user. The image appears in the group immediately.',
+      + 'A successful response means Weibo accepted the message; archive reconciliation completes asynchronously. '
+      + 'Only works for accounts owned by the API token user.',
     params: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
       properties: {
@@ -684,8 +686,9 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/video',
   schema: {
     tags: ['messages'], summary: 'Upload and send a video to a group',
-    description: 'Accepts one MP4 video plus width, height, and duration multipart fields. Weibo requires videos under 100 MiB '
-      + 'and shorter than 5 minutes. Only works for accounts owned by the authenticated user.',
+    description: 'Accepts one MP4 video plus optional width, height, and duration multipart fields. Weibo requires videos under 100 MiB '
+      + 'and shorter than 5 minutes. A successful response means Weibo accepted the message; archive reconciliation completes '
+      + 'asynchronously. Only works for accounts owned by the authenticated user.',
     consumes: ['multipart/form-data'],
     params: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],

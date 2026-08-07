@@ -249,15 +249,27 @@ function showCodeValidationError(event: Event): void {
 }
 
 async function close(): Promise<void> {
-  if (session.value && !['success', 'failed', 'expired', 'canceled'].includes(session.value.status)) {
-    await cancelOnboardingSession(session.value.id).catch(() => undefined);
-  }
+  await cancelActiveSession();
   reset();
   emit('close');
 }
 
-watch(() => props.open, (open) => { if (!open) reset(); });
-onBeforeUnmount(stopPolling);
+async function cancelActiveSession(): Promise<void> {
+  const active = session.value;
+  if (!active || ['success', 'failed', 'expired', 'canceled'].includes(active.status)) return;
+  await cancelOnboardingSession(active.id).catch(() => undefined);
+}
+
+watch(() => props.open, (open) => {
+  if (!open) {
+    void cancelActiveSession();
+    reset();
+  }
+});
+onBeforeUnmount(() => {
+  stopPolling();
+  void cancelActiveSession();
+});
 </script>
 
 <template>

@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
-import { createWriteStream, openAsBlob } from 'node:fs';
+import { createWriteStream } from 'node:fs';
 import { mkdtemp, open, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
+import { createFile, type MP4BoxBuffer } from 'mp4box';
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
 import {
@@ -24,6 +25,7 @@ import {
 import { isRecord } from '../../../utils/helpers.js';
 import { cookieHeaderFor } from './cookies.js';
 import { requestWebImHandshake } from './webimTransport.js';
+import { rootLogger } from '../../../logger.js';
 
 const DEFAULT_COMMAND_WAIT_TIMEOUT_MS = 5000;
 const HEARTBEAT_STALE_SECONDS = 90;
@@ -46,6 +48,16 @@ export interface VideoMetadata {
   width: number;
   height: number;
   duration: number;
+}
+
+export class InvalidVideoMetadataError extends Error {
+  readonly statusCode = 400;
+  readonly code = 'INVALID_VIDEO_METADATA';
+
+  constructor(message: string) {
+    super(message);
+    this.name = 'InvalidVideoMetadataError';
+  }
 }
 
 export interface WeiboTransport {
@@ -204,6 +216,31 @@ export async function syncLatestGroupMessages(context: ViewerContext, accountId:
   return await waitForCommandResult(context, command.id, accountId) as { newestMessageId?: string; lastMessageTime?: number };
 }
 
+type SendSyncCallback = (event: GroupUpdateEvent) => void;
+
+function syncSentMessageInBackground(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  fallbackMessageId: string | undefined,
+  onSynced?: SendSyncCallback,
+): void {
+  void syncLatestGroupMessages(context, accountId, groupId)
+    .then((synced): void => {
+      onSynced?.({
+        type: 'group-updated',
+        accountId,
+        groupId,
+        newestMessageId: synced.newestMessageId ?? fallbackMessageId,
+        lastMessageTime: synced.lastMessageTime,
+        source: 'viewer-send',
+      });
+    })
+    .catch((error: unknown): void => {
+      rootLogger.warn({ err: error, accountId, groupId }, 'background sent-message sync failed');
+    });
+}
+
 export async function fetchOlderGroupMessages(
   context: ViewerContext,
   accountId: string,
@@ -226,6 +263,7 @@ export async function sendGroupTextMessage(
   groupId: string,
   content: string,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+  onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
   const clientId = await fetchWebchatClientId(context, accountId, transport);
   const url = sendMessageUrl();
@@ -248,17 +286,14 @@ export async function sendGroupTextMessage(
   const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
 
   if (result?.error) throw new Error(String(result.error));
-  const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
-    newestMessageId: result?.mid == null ? undefined : String(result.mid),
-    lastMessageTime: undefined,
-  }));
+  const newestMessageId: string | undefined = result?.mid == null ? undefined : String(result.mid);
+  syncSentMessageInBackground(context, accountId, groupId, newestMessageId, onSynced);
 
   return {
     type: 'group-updated',
     accountId,
     groupId,
-    newestMessageId: synced.newestMessageId ?? (result?.mid == null ? undefined : String(result.mid)),
-    lastMessageTime: synced.lastMessageTime,
+    newestMessageId,
     source: 'viewer-send',
   };
 }
@@ -280,6 +315,40 @@ function describeUploadFailure(response: Record<string, unknown>): string {
 function positiveInteger(value: unknown): number | undefined {
   const parsed: number = typeof value === 'number' ? value : Number(value);
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+async function readMp4Metadata(filePath: string, bytes: number): Promise<VideoMetadata> {
+  const parser = createFile();
+  const handle = await open(filePath, 'r');
+  let metadata: VideoMetadata | undefined;
+  parser.onReady = (info): void => {
+    const track = info.videoTracks[0];
+    const width: number = track?.video?.width ?? track?.track_width ?? 0;
+    const height: number = track?.video?.height ?? track?.track_height ?? 0;
+    metadata = { width, height, duration: info.timescale > 0 ? info.duration / info.timescale : 0 };
+  };
+  try {
+    const chunkBytes = 1024 * 1024;
+    for (let offset = 0; offset < bytes && !metadata; offset += chunkBytes) {
+      const length: number = Math.min(chunkBytes, bytes - offset);
+      const chunk: Buffer = Buffer.allocUnsafe(length);
+      await handle.read(chunk, 0, length, offset);
+      const arrayBuffer = chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength) as MP4BoxBuffer;
+      arrayBuffer.fileStart = offset;
+      parser.appendBuffer(arrayBuffer, offset + length >= bytes);
+    }
+  } finally {
+    await handle.close();
+    parser.stop();
+  }
+  if (!metadata) throw new InvalidVideoMetadataError('Could not read MP4 metadata');
+  return metadata;
+}
+
+function validVideoMetadata(metadata: VideoMetadata): boolean {
+  return Number.isFinite(metadata.width) && metadata.width > 0
+    && Number.isFinite(metadata.height) && metadata.height > 0
+    && Number.isFinite(metadata.duration) && metadata.duration > 0 && metadata.duration < 300;
 }
 
 /**
@@ -354,6 +423,7 @@ export async function sendGroupImageMessage(
   groupId: string,
   fid: string,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+  onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
   const clientId = await fetchWebchatClientId(context, accountId, transport);
   const url = sendMessageUrl();
@@ -376,17 +446,14 @@ export async function sendGroupImageMessage(
   const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
 
   if (result?.error) throw new Error(String(result.error));
-  const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
-    newestMessageId: result?.mid == null ? undefined : String(result.mid),
-    lastMessageTime: undefined,
-  }));
+  const newestMessageId: string | undefined = result?.mid == null ? undefined : String(result.mid);
+  syncSentMessageInBackground(context, accountId, groupId, newestMessageId, onSynced);
 
   return {
     type: 'group-updated',
     accountId,
     groupId,
-    newestMessageId: synced.newestMessageId ?? (result?.mid == null ? undefined : String(result.mid)),
-    lastMessageTime: synced.lastMessageTime,
+    newestMessageId,
     source: 'viewer-send',
   };
 }
@@ -398,7 +465,7 @@ export async function uploadGroupVideo(
   video: Readable,
   fileName: string,
   contentType: string,
-  metadata: VideoMetadata,
+  metadata: VideoMetadata | undefined,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
 ): Promise<{ bytes: number; send: () => Promise<string>; cleanup: () => Promise<void> }> {
   const tempDir: string = await mkdtemp(join(tmpdir(), 'weibogroup-video-'));
@@ -414,15 +481,28 @@ export async function uploadGroupVideo(
   }
   const fileStats = await stat(tempPath);
   const bytes: number = fileStats.size;
+  let resolvedMetadata: VideoMetadata;
+  try {
+    resolvedMetadata = metadata && validVideoMetadata(metadata)
+      ? metadata
+      : await readMp4Metadata(tempPath, bytes);
+  } catch (error: unknown) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw error;
+  }
+  if (!validVideoMetadata(resolvedMetadata)) {
+    await rm(tempDir, { recursive: true, force: true });
+    throw new InvalidVideoMetadataError('Video metadata is invalid or duration is at least 5 minutes');
+  }
   const md5: string = hash.digest('hex');
   const extprops: string = JSON.stringify({ uploadType: 3, recipientId: groupId });
   const mediaprops: string = JSON.stringify({
     raw_md5: md5,
     video_type: 'dm_video',
     screenshot: 1,
-    width: metadata.width,
-    height: metadata.height,
-    duration: metadata.duration,
+    width: resolvedMetadata.width,
+    height: resolvedMetadata.height,
+    duration: resolvedMetadata.duration,
     dm_video_props: { togid: groupId, touid: 0, gid: 0 },
   });
   const send = async (): Promise<string> => {
@@ -496,6 +576,7 @@ export async function sendGroupVideoMessage(
   groupId: string,
   fid: string,
   transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+  onSynced?: SendSyncCallback,
 ): Promise<GroupUpdateEvent> {
   const clientId: string = await fetchWebchatClientId(context, accountId, transport);
   const url: ReturnType<typeof sendMessageUrl> = sendMessageUrl();
@@ -516,16 +597,13 @@ export async function sendGroupVideoMessage(
   }, transport);
   const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
   if (result?.error) throw new Error(String(result.error));
-  const synced = await syncLatestGroupMessages(context, accountId, groupId).catch(() => ({
-    newestMessageId: result?.mid == null ? undefined : String(result.mid),
-    lastMessageTime: undefined,
-  }));
+  const newestMessageId: string | undefined = result?.mid == null ? undefined : String(result.mid);
+  syncSentMessageInBackground(context, accountId, groupId, newestMessageId, onSynced);
   return {
     type: 'group-updated',
     accountId,
     groupId,
-    newestMessageId: synced.newestMessageId ?? (result?.mid == null ? undefined : String(result.mid)),
-    lastMessageTime: synced.lastMessageTime,
+    newestMessageId,
     source: 'viewer-send',
   };
 }

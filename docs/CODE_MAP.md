@@ -102,7 +102,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
 | `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
 | `src/db/repo/auth.ts` | Application User 首次管理员激活、后续注册、原子登录发 Session、自助改密、Session/prune 和安全审计；还提供 admin 管理用户、统计资源、重置密码和停用撤销。首注册、登录/改密及管理员互相变更都有事务锁保护。 |
-| `src/db/repo/onboarding.ts` | QR/SMS 登录 onboarding session 的创建、领取、code/resend/人工验证 relay、取消与过期。 |
+| `src/db/repo/onboarding.ts` | QR/SMS 登录 onboarding session 的创建、领取、code/resend/人工验证 relay、取消与过期；同 owner 创建由事务锁串行化，并原子取消旧活跃 session，避免废弃登录阻塞新请求。 |
 | `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
 | `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
 | `src/db/repo/alerts.ts` | `alert_events` outbox 插入、补偿回填、领取、完成和 dead-letter。 |
@@ -127,7 +127,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/commands.test.ts` | FIFO、活跃命令去重、stale pending/running 过期。 |
 | `src/db/repo/heartbeats.test.ts` | session 状态、heartbeat、realtime 时间和外部请求计数。 |
 | `src/db/repo/notify.test.ts` | Discord/target/rule/whitelist/push job/activity repo 的集成行为。 |
-| `src/db/repo/onboarding.test.ts` | onboarding 状态机、code/resend/人工验证和终态。 |
+| `src/db/repo/onboarding.test.ts` | onboarding 状态机、同 owner 顺序/并发 session supersede、code/resend/人工验证和终态。 |
 
 ### 4.3 Market data domain `src/market-data/`
 
@@ -192,7 +192,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `commands.ts` | 执行 viewer 发来的 sync-latest/fetch-older/repair-fids command quantum。 |
 | `fid-queue.ts` | 缺失附件 fid 元数据的有界去重队列与 deadline drain。 |
 | `realtime-worker.ts` | 启动单账户 realtime listener，将认证/网络结果反馈给 governor。 |
-| `onboarding.ts` | 驱动 QR/SMS 登录 session；对新/旧 UID 都先取 account lease、锁内重查 owner，清理已提交 purge 的旧 tombstone，再交换 profile 目录并创建正式账户。 |
+| `onboarding.ts` | 串行驱动 QR/SMS 登录 session；取消的浏览器流程 unwind 时保留 `canceled`。对新/旧 UID 都先取 account lease、锁内重查 owner，清理已提交 purge 的旧 tombstone，再交换 profile 目录并创建正式账户。 |
 
 对应测试：
 
@@ -381,7 +381,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
-| `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；发送消息时执行受控直连。 |
+| `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
 | `src/viewer/services/weibo/webimTransport.ts` | 发送消息所需 WebIM handshake transport。 |
@@ -391,7 +391,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 对应测试：共享的 `src/services/account-profile.test.ts`、`src/market-data/request.test.ts`，以及本目录的
 `export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、
 `weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
-代理 SSRF/大小限制和 viewer→collector command 行为。
+代理 SSRF/大小限制、viewer→collector command 行为，以及发送快路径不等待后台同步但在持久化后通知刷新。
 
 ## 10. LLM/MCP 适配层 `src/llm/`、`src/mcp/`
 
@@ -533,7 +533,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `AccountSecurity.vue` | 所有注册用户的自助改密页面；admin 额外查看最近身份/权限安全审计。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
 | `AccountGroupList.vue` | 账户下群列表、资料同步和成员面板入口。 |
-| `AddAccountModal.vue` | QR/SMS onboarding UI、轮询、验证码和人工验证交互。 |
+| `AddAccountModal.vue` | QR/SMS onboarding UI、轮询、验证码和人工验证交互；显式关闭、间接关闭和组件卸载都会 best-effort 取消未完成 session。 |
 | `UsersView.vue` | 用户数据库的账户/群过滤、分页和详情。 |
 | `GroupMembersPanel.vue` | 单群成员资料分页。 |
 | `UserProfileModal.vue` | 用户详细资料弹窗。 |
