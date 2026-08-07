@@ -98,6 +98,14 @@ export function uploadFileUrl(): URL {
   return url;
 }
 
+export function uploadVideoInitUrl(): URL {
+  return new URL('https://api.weibo.com/webim/2/multimedia/init.json');
+}
+
+export function uploadVideoChunkUrl(): URL {
+  return new URL('https://up.video.weibocdn.com/2/multimedia/upload.json');
+}
+
 // ── User / profile API ───────────────────────────────────────────────────────
 
 export function queryUserShowUrl(uid: string): URL {

@@ -1,5 +1,7 @@
 import { BOOTSTRAP_OWNER_ID } from '../../../db/ownership.js';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../../db/index.js';
 import { createTestDatabase } from '../../../db/testing.js';
@@ -9,6 +11,7 @@ import {
   fetchOlderGroupMessages,
   sendGroupTextMessage,
   syncLatestGroupMessages,
+  uploadGroupVideo,
   type WeiboTransport,
 } from './client.js';
 import type { WebImHttpRequest } from '../../../weibo/webim.js';
@@ -156,6 +159,46 @@ describe('viewer Weibo client characterization', () => {
     assert.equal(headers['accept-language'], 'zh-CN,zh;q=0.9');
     assert.equal(headers.referer, 'https://api.weibo.com/chat');
     assert.equal(headers.cookie, 'SUB=cookie; SUBP=cookie2');
+  });
+
+  test('video upload honors the preflight pieceSplitLength', async () => {
+    const uploadedPieces: Array<{ chunk: string; chunks: string; startloc: string; size: number }> = [];
+    const transport: WeiboTransport = {
+      request: async (input, init) => {
+        if (input.pathname.endsWith('/2/multimedia/init.json')) {
+          return new Response(JSON.stringify({ fileToken: 'token', auth: 'auth', pieceSplitLength: 3 }), { status: 200 }) as never;
+        }
+        if (input.pathname.endsWith('/2/multimedia/upload.json')) {
+          const body: Buffer = init.body as Buffer;
+          uploadedPieces.push({
+            chunk: String(input.searchParams.get('chunk')),
+            chunks: String(input.searchParams.get('chunks')),
+            startloc: String(input.searchParams.get('startloc')),
+            size: body.length,
+          });
+          assert.equal(init.headers['X-Up-Auth'], 'auth');
+          assert.equal(input.searchParams.get('sectioncheck'), createHash('md5').update(body).digest('hex'));
+          const finalChunk: boolean = input.searchParams.get('chunk') === '2';
+          return new Response(JSON.stringify(finalChunk ? { fid: 'video-fid' } : { uploaded: true }), { status: 200 }) as never;
+        }
+        throw new Error(`Unexpected fetch: ${input.href}`);
+      },
+    };
+
+    const upload = await uploadGroupVideo(
+      context(), 'acc-viewer', 'group-viewer', Readable.from(Buffer.from('12345678')), 'video.mp4', 'video/mp4',
+      { width: 320, height: 240, duration: 2 }, transport,
+    );
+    try {
+      assert.equal(await upload.send(), 'video-fid');
+      assert.deepEqual(uploadedPieces, [
+        { chunk: '0', chunks: '3', startloc: '0', size: 3 },
+        { chunk: '1', chunks: '3', startloc: '3', size: 3 },
+        { chunk: '2', chunks: '3', startloc: '6', size: 2 },
+      ]);
+    } finally {
+      await upload.cleanup();
+    }
   });
 
   test('viewer command timeout is a 504 with collector heartbeat context', async () => {

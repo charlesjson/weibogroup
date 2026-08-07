@@ -16,6 +16,8 @@ import { presentSearchRows } from '../services/search-presentation.js';
 
 /** Max image payload for viewer image sends (base64-decoded bytes). */
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_VIDEO_DURATION_SECONDS = 300;
 import {
   InvalidSemanticCursorError,
   SemanticSearchUnavailableError,
@@ -627,15 +629,25 @@ export function registerQueryRoutes(
     if (!request.isMultipart()) {
       return reply.code(400).send(apiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
     }
-    const file = await request.file();
+    const file = await request.file({ limits: { files: 1, fields: 3, parts: 4, fileSize: MAX_VIDEO_BYTES } });
     if (!file) {
       return reply.code(400).send(apiError('NO_FILE', 'No video file provided'));
     }
-    if (file.fieldname !== 'video' || !file.mimetype.startsWith('video/')) {
+    if (file.fieldname !== 'video' || file.mimetype !== 'video/mp4' || !file.filename.toLowerCase().endsWith('.mp4')) {
       file.file.resume();
-      return reply.code(400).send(apiError('INVALID_VIDEO', 'The video field must contain a video file'));
+      return reply.code(400).send(apiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
     }
-    const uploaded = await uploadGroupVideo(context, accountId, groupId, file.file, file.filename, file.mimetype);
+    const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
+    const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);
+    const duration: number = Number((file.fields.duration as { value?: unknown } | undefined)?.value);
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0
+      || !Number.isFinite(duration) || duration <= 0 || duration >= MAX_VIDEO_DURATION_SECONDS) {
+      file.file.resume();
+      return reply.code(400).send(apiError('INVALID_VIDEO_METADATA', 'Video metadata is invalid or duration is at least 5 minutes'));
+    }
+    const uploaded = await uploadGroupVideo(
+      context, accountId, groupId, file.file, file.filename, file.mimetype, { width, height, duration },
+    );
     try {
       rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: file.filename }, 'UI video send');
       const fid = await uploaded.send();

@@ -684,8 +684,8 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/video',
   schema: {
     tags: ['messages'], summary: 'Upload and send a video to a group',
-    description: 'Accepts one multipart video file (field name: video), up to 500 MiB, and sends it to the given owned group. '
-      + 'Only works for accounts owned by the authenticated user.',
+    description: 'Accepts one MP4 video plus width, height, and duration multipart fields. Weibo requires videos under 100 MiB '
+      + 'and shorter than 5 minutes. Only works for accounts owned by the authenticated user.',
     consumes: ['multipart/form-data'],
     params: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
@@ -710,7 +710,7 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
         example: { code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' },
       },
       413: {
-        description: 'The uploaded video exceeds the 500 MiB limit.',
+        description: 'The uploaded video exceeds Weibo chat\'s 100 MiB limit.',
         example: { code: 'FST_REQ_FILE_TOO_LARGE', error: 'request file too large' },
       },
     },

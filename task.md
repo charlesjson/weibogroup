@@ -1,3 +1,46 @@
+# Bug: diagnose and fix Weibo video upload response
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Reproduce the failed video send to the `tt` group with a local Kooha video, identify the exact Weibo upload response, and make video sending complete successfully.
+
+## Evidence
+
+- Viewer logs at 09:29:39 and 09:30:00 show `屏幕录像_20250624_093054.webm` was parsed successfully at 619,006 bytes.
+- The upload preflight returned a `fileToken`; failure occurred only after `uploadx.json`, where the current client expected a top-level `fid`.
+- A later 2,258,637-byte MP4 failed at the same point, ruling out WebM and file size as the primary cause.
+
+## Steps
+
+1. [x] Build a one-shot local reproduction using a small video under `/home/chnut/视频/Kooha/` and the real `tt` account/group scope.
+2. [x] Capture only the shape and non-secret error fields of the Weibo upload response.
+3. [x] Add a regression test for the observed response/parameter requirement.
+4. [x] Apply the smallest upload protocol fix and send one test video successfully.
+5. [x] Run targeted tests, typecheck, build, and remove temporary instrumentation.
+
+## Verification
+
+- [x] `npx tsx --test src/viewer/services/weibo/client.test.ts src/viewer/contracts/contracts.test.ts src/viewer/routes/api.test.ts` (79 passed)
+- [x] `npm run typecheck`
+- [x] `npm run build`
+- [x] Real multimedia upload returned fid `5329338990072309`
+- [x] Real `tt` group send returned message ID `5329339100956820`
+
+## Root cause
+
+- The failed WebM and MP4 requests used the ordinary attachment API (`fileplatform/init.json` + multipart `uploadx.json`) while marking the attachment as video.
+- Weibo's official chat client recognizes only MP4 video and uses `2/multimedia/init.json` plus raw chunks sent to `up.video.weibocdn.com/2/multimedia/upload.json` with `X-Up-Auth`, whole-file MD5, and per-chunk MD5.
+- Playwright against the authenticated Weibo WebChat confirmed the exact production protocol. A 2,258,637-byte Kooha MP4 then uploaded successfully as fid `5329338990072309` and was sent to `tt` as message `5329339100956820`.
+
+## Guardrails
+
+- Never print or persist cookies, file tokens, or authorization headers.
+- Send only one successful test message to the explicitly requested `tt` group.
+- Preserve the 500 MB multipart limit and streaming temporary-file behavior.
+- Do not modify or commit unrelated existing DB changes or generated PDF files.
+
 # Fix: centralize video/PDF routes and make video uploads valid
 
 **Date:** 2026-08-07 · **Branch:** `dev`

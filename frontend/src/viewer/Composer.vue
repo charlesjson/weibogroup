@@ -4,7 +4,7 @@ import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
 import { listGroupMembers } from '../api/accounts';
-import { sendGroupImage, sendGroupVideo } from '../api/messages';
+import { sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
 import {
   buildReplyContent,
@@ -267,28 +267,52 @@ function closeEmojiPicker(): void {
 // ── Video upload ──────────────────────────────────────────────────────────
 const videoInputRef = ref<HTMLInputElement | null>(null);
 const pendingVideo = ref<File | null>(null);
+const pendingVideoMetadata = ref<VideoMetadata | null>(null);
 const sendingVideo = ref(false);
 
-function onPickVideo(event: Event): void {
+function readVideoMetadata(file: File): Promise<VideoMetadata> {
+  return new Promise((resolve, reject): void => {
+    const video: HTMLVideoElement = document.createElement('video');
+    const url: string = URL.createObjectURL(file);
+    video.preload = 'metadata';
+    video.onloadedmetadata = (): void => {
+      const metadata: VideoMetadata = { width: video.videoWidth, height: video.videoHeight, duration: video.duration };
+      URL.revokeObjectURL(url);
+      resolve(metadata);
+    };
+    video.onerror = (): void => { URL.revokeObjectURL(url); reject(new Error('Could not read MP4 metadata')); };
+    video.src = url;
+  });
+}
+
+async function onPickVideo(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file: File | undefined = input.files?.[0];
   if (!file) return;
-  if (!file.type.startsWith('video/')) { status.value = t('viewer.invalidVideoFile'); return; }
-  if (file.size > 500 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
-  pendingVideo.value = file;
   input.value = '';
+  if (file.type !== 'video/mp4' || !file.name.toLowerCase().endsWith('.mp4')) { status.value = t('viewer.invalidVideoFile'); return; }
+  if (file.size >= 100 * 1024 * 1024) { status.value = t('viewer.videoTooLarge'); return; }
+  try {
+    const metadata: VideoMetadata = await readVideoMetadata(file);
+    if (!Number.isFinite(metadata.duration) || metadata.duration >= 300) { status.value = t('viewer.videoTooLong'); return; }
+    pendingVideo.value = file;
+    pendingVideoMetadata.value = metadata;
+  } catch {
+    status.value = t('viewer.invalidVideoFile');
+  }
 }
 
 function clearPendingVideo(): void {
   pendingVideo.value = null;
+  pendingVideoMetadata.value = null;
 }
 
 async function sendPendingVideo(): Promise<void> {
-  if (!pendingVideo.value || !props.accountId || !props.groupId || sendingVideo.value) return;
+  if (!pendingVideo.value || !pendingVideoMetadata.value || !props.accountId || !props.groupId || sendingVideo.value) return;
   sendingVideo.value = true;
   status.value = t('viewer.sendingVideo');
   try {
-    await sendGroupVideo(props.accountId, props.groupId, pendingVideo.value);
+    await sendGroupVideo(props.accountId, props.groupId, pendingVideo.value, pendingVideoMetadata.value);
     clearPendingVideo();
     emit('sent');
     status.value = t('viewer.videoSent');
@@ -366,7 +390,7 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
         <input
           ref="videoInputRef"
           type="file"
-          accept="video/*"
+          accept="video/mp4,.mp4"
           class="composer-file-input"
           @change="onPickVideo"
         />
