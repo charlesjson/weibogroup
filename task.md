@@ -50,7 +50,7 @@ Render the quoted sender inline with the quoted message text, add a small source
 1. [x] Document Viewer quote layout/navigation and unresolved media behavior in `README.md`.
 2. [x] Record the deterministic quote-link contract in `design.md` and component ownership in `docs/CODE_MAP.md`.
 3. [x] Add the 2026-08-08 user-visible changes to `CHANGELOG.md`.
-4. [ ] Re-run verification, stage only quote-related code/docs, inspect the staged diff, and commit using the repository's conventional commit style.
+4. [x] Re-run verification, stage only quote-related code/docs, inspect the staged diff, and commit using the repository's conventional commit style (`a6802f3`).
 
 # Bug: media quote placeholders link to old literal text
 
