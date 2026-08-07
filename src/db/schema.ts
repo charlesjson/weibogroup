@@ -461,6 +461,9 @@ export const messages = pgTable(
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
+    index('idx_messages_unlinked_quote_content')
+      .on(t.accountId, t.groupId, sql`(${t.quote}->>'quotedContent')`)
+      .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'messageId' IS NULL`),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],

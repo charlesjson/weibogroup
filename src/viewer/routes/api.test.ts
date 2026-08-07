@@ -733,6 +733,33 @@ describe('viewer API + OpenAPI', () => {
     assert.ok('nextCursor' in res.json());
   });
 
+  test('GET /api/v1/messages preserves structured quote data', async () => {
+    const accountId = 'api-quote-account';
+    const groupId = 'api-quote-group';
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}`,
+    });
+    await db.groups.upsertGroup(accountId, groupId, 'Quote group');
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId: '2', messageTime: 2,
+      senderUid: 'bob', senderName: 'Bob',
+      content: '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+      quote: {
+        sender: 'Alice', text: 'reply', quotedContent: 'original', messageId: '1',
+        nested: { sender: null, text: 'original', nested: null },
+      },
+      rawJson: {},
+    });
+
+    const response = await app.inject({
+      method: 'GET', url: `/api/v1/messages?accountId=${accountId}&groupId=${groupId}&limit=5`,
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    const message = response.json().messages[0];
+    assert.equal(message.quote.messageId, '1');
+    assert.equal(message.quote.nested.text, 'original');
+  });
+
   test('GET /api/v1/messages accepts a date range', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/v1/messages?from=2026-01-01&to=2026-01-31&senderUid=u1' });
     assert.equal(res.statusCode, 200);

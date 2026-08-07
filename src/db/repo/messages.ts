@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notExists, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import {
@@ -259,6 +259,13 @@ export class MessagesRepo {
     const isSystem = message.isSystem ?? classification.isSystem;
     const messageKind = message.messageKind ?? classification.messageKind;
     const isRecalled = message.isRecalled ?? isRecallPlaceholderMessage(message);
+    const effectiveIncomingQuote = sql`CASE
+      WHEN ${messages.quote}->>'messageId' IS NOT NULL
+        AND ${messages.quote}->>'quotedContent' IS NOT DISTINCT FROM excluded.quote->>'quotedContent'
+        AND ${messages.quote}->>'sender' IS NOT DISTINCT FROM excluded.quote->>'sender'
+      THEN excluded.quote || jsonb_build_object('messageId', ${messages.quote}->'messageId')
+      ELSE excluded.quote
+    END`;
     const result = await this.db
       .insert(messages)
       .values({
@@ -333,7 +340,7 @@ export class MessagesRepo {
           // realtime sighting may enable alerts, a re-crawl must never disable them).
           alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
           rawJson: sql`excluded.raw_json`,
-          quote: sql`excluded.quote`,
+          quote: effectiveIncomingQuote,
           embeddingRevision: sql`
             CASE
               WHEN NOT (${incomingPreservesExistingContent})
@@ -367,7 +374,7 @@ export class MessagesRepo {
           OR coalesce(${messages.recallStatus}::text, '__null__') <> coalesce(excluded.recall_status::text, '__null__')
           OR coalesce((${resolvedIncomingIsSystem})::text, '__null__') <> coalesce(${messages.isSystem}::text, '__null__')
           OR coalesce((${resolvedIncomingMessageKind})::text, '__null__') <> coalesce(${messages.messageKind}::text, '__null__')
-          OR coalesce(${messages.quote}::text, '__null__') <> coalesce(excluded.quote::text, '__null__')
+          OR coalesce(${messages.quote}::text, '__null__') <> coalesce((${effectiveIncomingQuote})::text, '__null__')
           -- raw_json contains volatile sender/profile metadata. It is refreshed
           -- whenever a stable message field changes, but raw-only differences do
           -- not make an otherwise identical API page a database update.
@@ -402,66 +409,117 @@ export class MessagesRepo {
       content: string | null;
       messageTime: number | null;
       inserted: boolean;
+      changed: boolean;
       quote: unknown;
     }>,
   ): Promise<{ forwardLinked: number; reverseLinked: number }> {
-    let forwardLinked = 0;
-    let reverseLinked = 0;
+    type QuoteShape = { quotedContent?: string; sender?: string | null; messageId?: string | null };
+    type QuoteCandidate = { messageId: string; messageTime: number | null; quote: QuoteShape };
+    const candidates = new Map<string, QuoteCandidate>();
 
-    for (const msg of batch) {
-      // Forward: this message has a quote, try to find the referenced message.
-      if (msg.quote && typeof msg.quote === 'object') {
-        const q = msg.quote as { quotedContent?: string; sender?: string | null; messageId?: string | null };
-        if (q.quotedContent && !q.messageId) {
-          const params: unknown[] = [accountId, groupId, q.quotedContent, msg.messageTime ?? 0];
-          let query = `SELECT message_id FROM messages WHERE account_id = $1 AND group_id = $2 AND content = $3 AND message_time < $4`;
-          if (q.sender) { query += ` AND sender_name = $5`; params.push(q.sender); }
-          query += ` ORDER BY message_time DESC LIMIT 1`;
-          const found = await this.db.execute(sql.raw(query));
-          const rows = found.rows as Array<{ message_id: string }>;
-          if (rows.length > 0) {
-            await this.db.update(messages)
-              .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${rows[0].message_id}::text))`, updatedAt: nowEpochSql })
-              .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.messageId, msg.messageId)))
-              .execute();
-            forwardLinked++;
-            continue; // If forward linked, skip reverse for this message
-          }
-          // Fallback: prefix match
-          const prefixParams: unknown[] = [accountId, groupId, q.quotedContent + '%', msg.messageTime ?? 0];
-          let prefixQuery = `SELECT message_id FROM messages WHERE account_id = $1 AND group_id = $2 AND content LIKE $3 AND message_time < $4`;
-          if (q.sender) { prefixQuery += ` AND sender_name = $5`; prefixParams.push(q.sender); }
-          prefixQuery += ` ORDER BY message_time DESC LIMIT 1`;
-          const prefixFound = await this.db.execute(sql.raw(prefixQuery));
-          const prefixRows = prefixFound.rows as Array<{ message_id: string }>;
-          if (prefixRows.length > 0) {
-            await this.db.update(messages)
-              .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${prefixRows[0].message_id}::text))`, updatedAt: nowEpochSql })
-              .where(and(eq(messages.accountId, accountId), eq(messages.groupId, groupId), eq(messages.messageId, msg.messageId)))
-              .execute();
-            forwardLinked++;
-            continue;
-          }
-        }
-      }
-
-      // Reverse: this message was newly inserted, find messages that quote it.
-      if (msg.inserted && msg.content) {
-        const result = await this.db.update(messages)
-          .set({ quote: sql`jsonb_set(quote, '{messageId}', to_jsonb(${msg.messageId}::text))`, updatedAt: nowEpochSql })
-          .where(and(
-            eq(messages.accountId, accountId),
-            eq(messages.groupId, groupId),
-            sql`quote IS NOT NULL AND quote != 'null'::jsonb`,
-            sql`quote->>'messageId' IS NULL`,
-            sql`quote->>'quotedContent' = ${msg.content}`,
-          ))
-          .execute();
-        reverseLinked += result.rowCount ?? 0;
+    for (const item of batch) {
+      if (!item.changed || !item.quote || typeof item.quote !== 'object') continue;
+      const quote = item.quote as QuoteShape;
+      if (quote.quotedContent && !quote.messageId) {
+        candidates.set(item.messageId, { messageId: item.messageId, messageTime: item.messageTime, quote });
       }
     }
 
+    const insertedContent = [...new Set(batch
+      .filter((item) => item.inserted && item.content)
+      .map((item) => item.content!))];
+    if (insertedContent.length > 0) {
+      const rows = await this.db.select({
+        messageId: messages.messageId,
+        messageTime: messages.messageTime,
+        quote: messages.quote,
+      }).from(messages).where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        sql`${messages.quote}->>'messageId' IS NULL`,
+        inArray(sql<string>`${messages.quote}->>'quotedContent'`, insertedContent),
+      )).execute();
+      for (const row of rows) {
+        if (!row.quote || typeof row.quote !== 'object') continue;
+        const quote = row.quote as QuoteShape;
+        if (quote.quotedContent) {
+          candidates.set(row.messageId, { messageId: row.messageId, messageTime: row.messageTime, quote });
+        }
+      }
+    }
+
+    const insertedIds = new Set(batch.filter((item) => item.inserted).map((item) => item.messageId));
+    let forwardLinked = 0;
+    let reverseLinked = 0;
+    for (const candidate of candidates.values()) {
+      const linkedMessageId = await this.findQuotedMessageId(
+        accountId,
+        groupId,
+        candidate.messageId,
+        candidate.messageTime,
+        candidate.quote.quotedContent!,
+        candidate.quote.sender ?? null,
+      );
+      if (!linkedMessageId) continue;
+      const updated = await this.db.update(messages)
+        .set({
+          quote: sql`jsonb_set(${messages.quote}, '{messageId}', to_jsonb(${linkedMessageId}::text))`,
+          updatedAt: nowEpochSql,
+        })
+        .where(and(
+          eq(messages.accountId, accountId),
+          eq(messages.groupId, groupId),
+          eq(messages.messageId, candidate.messageId),
+          sql`${messages.quote}->>'messageId' IS NULL`,
+        ))
+        .returning({ messageId: messages.messageId })
+        .execute();
+      if (updated.length === 0) continue;
+      if (insertedIds.has(candidate.messageId)) forwardLinked++;
+      else reverseLinked++;
+    }
+
     return { forwardLinked, reverseLinked };
+  }
+
+  private async findQuotedMessageId(
+    accountId: string,
+    groupId: string,
+    quotingMessageId: string,
+    quotingMessageTime: number | null,
+    quotedContent: string,
+    quotedSender: string | null,
+  ): Promise<string | undefined> {
+    const previous = quotingMessageTime == null
+      ? sql`${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}`
+      : sql`(
+          coalesce(${messages.messageTime}, 0) < ${quotingMessageTime}
+          OR (
+            ${messages.messageTime} = ${quotingMessageTime}
+            AND ${messageIdOrderExpr(messages.messageId)} < ${messageIdOrderExpr(quotingMessageId)}
+          )
+        )`;
+    const contentCondition = quotedContent.endsWith('…')
+      ? sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`
+      : eq(messages.content, quotedContent);
+    const rows = await this.db.select({ messageId: messages.messageId })
+      .from(messages)
+      .where(and(
+        eq(messages.accountId, accountId),
+        eq(messages.groupId, groupId),
+        ne(messages.messageId, quotingMessageId),
+        contentCondition,
+        quotedSender ? eq(messages.senderName, quotedSender) : undefined,
+        previous,
+      ))
+      .orderBy(
+        desc(sql`coalesce(${messages.messageTime}, 0)`),
+        sql`${messageIdOrderExpr(messages.messageId)} DESC`,
+        desc(messages.messageId),
+      )
+      .limit(1)
+      .execute();
+    return rows[0]?.messageId;
   }
 
   // ── Assets ────────────────────────────────────────────────────────────────

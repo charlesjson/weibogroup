@@ -148,6 +148,7 @@ export const messageSchema = {
     isRecalled: { type: 'boolean' },
     isSystem: { type: 'boolean' },
     messageKind: { type: 'string' },
+    quote: { anyOf: [openObjectSchema, { type: 'null' }] },
     rawJson: openObjectSchema,
     assets: { type: 'array', items: assetSchema },
     search: searchMatchSchema,

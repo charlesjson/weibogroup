@@ -16,7 +16,6 @@ import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
-import { parseQuoteContent } from './quote-parser.js';
 
 const log = rootLogger.child({ module: 'persist' });
 
@@ -74,7 +73,10 @@ export async function persistBatch(
   let newestMid: string | undefined;
   let oldestMid: string | undefined;
   let lastMessageTime: number | undefined;
-  const quoteBatch: Array<{ messageId: string; content: string | null; messageTime: number | null; inserted: boolean; quote: unknown }> = [];
+  const quoteBatch: Array<{
+    messageId: string; content: string | null; messageTime: number | null;
+    inserted: boolean; changed: boolean; quote: unknown;
+  }> = [];
 
   const normalizedMessages: NormalizedMessage[] = [];
   const usersByUid = new Map<string, NonNullable<NormalizedMessage['user']>>();
@@ -126,6 +128,7 @@ export async function persistBatch(
       content: normalized.message.content ?? null,
       messageTime: normalized.message.messageTime ?? null,
       inserted: write.inserted,
+      changed: write.changed,
       quote: normalized.message.quote,
     });
 

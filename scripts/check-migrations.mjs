@@ -29,6 +29,13 @@ export function checkMigrations() {
     previousWhen = entry.when;
   }
 
+  const numberedSql = fs.readdirSync(migrationsDir)
+    .filter((name) => /^\d{4}_.+\.sql$/.test(name))
+    .map((name) => name.slice(0, -4));
+  for (const tag of numberedSql) {
+    if (!tags.has(tag)) throw new Error(`migration SQL is not registered in journal: drizzle-pg/${tag}.sql`);
+  }
+
   const snapshots = fs.readdirSync(metaDir)
     .filter((name) => /^\d{4}_snapshot\.json$/.test(name))
     .sort();

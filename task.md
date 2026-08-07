@@ -1,3 +1,88 @@
+# Analysis: classify unresolved quote links
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Classify production messages whose structured quote has no deterministic `messageId`, separating media/recall placeholders, ambiguous repeated text, sender mismatches, chronology conflicts, truncation, nested quotes, and genuinely absent archive sources.
+
+## Steps
+
+1. [x] Count unresolved quotes and classify obvious placeholder/content shapes.
+2. [x] Check exact/prefix candidates within the same account/group under progressively relaxed sender and chronology constraints.
+3. [x] Report mutually exclusive categories, percentages, representative examples, and what can or cannot be resolved safely.
+
+## Results
+
+- Total unresolved structured quotes: 10,643.
+- Mutually exclusive reason categories: 8,349 same-group archive has no exact source content; 1,596 media placeholders; 597 prior exact-text candidates fail sender identity; 94 recall placeholders; 7 exact text exists only later in time.
+- Sender-conflict split: 400 candidate source rows have no sender name; 197 have another nickname/user.
+- Explicit truncation overlap: 76 quotes end in `…`; 75 have no same-group literal-prefix source, one has a prefix candidate but fails sender/chronology.
+- Nested quote overlap: 398 unresolved rows contain another quote payload.
+- No unresolved row had an exact candidate satisfying account, group, sender, and preceding chronology, so the current matcher is not leaving safe exact links behind.
+
+## Guardrails
+
+- Run read-only SQL only.
+- Do not infer a link from content alone when sender or chronology contradicts it.
+- Keep categories mutually exclusive where possible and disclose overlaps separately.
+
+# Refactor: reliable quote linking during realtime and history ingestion
+
+**Date:** 2026-08-07 · **Branch:** `dev`
+
+## Goal
+
+Make Weibo quote/reply parsing and message linking correct, idempotent, and bounded for both normal collection and out-of-order historical crawling.
+
+## Required behavior
+
+- Forward matching: when a newly persisted message contains a quote, find the nearest matching prior message in the same account/group using `quotedContent`, sender when available, and deterministic time/message ordering; store its ID in `quote.messageId`.
+- Reverse matching: when an older source message is newly inserted later, resolve existing unlinked quote messages in the same account/group that match its content, sender, and chronology.
+- Recrawling an unchanged quote must preserve an existing `quote.messageId` and remain an unchanged upsert.
+- Matching must support same-second messages, null timestamps, nested quote payloads, and the frontend truncation ellipsis without treating literal `%`/`_` as wildcards.
+
+## Background
+
+- `src/db/repo/messages.ts:416-435` built `$1...$5` SQL but discarded its parameter arrays, so forward matching always failed.
+- `src/db/repo/messages.ts:336,370` overwrote linked JSON with the normalizer's unlinked parse on every recrawl.
+- `src/db/repo/messages.ts:448-458` reverse-linked solely by content and ignored sender/chronology, allowing false links.
+- `drizzle-pg/0050_message_quote_column.sql` was not registered in `meta/_journal.json`, so fresh/test databases lacked the column.
+- `src/viewer/contracts/v1/resources.ts:112-154` omitted `quote` from a strict response schema, so Fastify stripped it.
+- `scripts/backfill-quotes.ts:31-51` could loop forever on candidates rejected by the parser.
+
+## Steps
+
+1. [x] Register migration 0050 and make migration checks reject unregistered numbered SQL files.
+2. [x] Add integration regressions for forward, reverse, same-second, duplicate-content sender isolation, recrawl preservation, and batch ordering.
+3. [x] Replace raw/per-message SQL with parameterized repository matching and preserve resolved IDs in upsert merge semantics.
+4. [x] Add quote to the strict API contract and verify serialization.
+5. [x] Make the backfill keyset-based, resumable, terminating, and migration-dependent.
+6. [x] Run related/full tests, typecheck, build, migration checks, deploy, and verify production linking.
+
+## Verification
+
+- [x] Forward match: a newly ingested quote links to an existing source in the same group.
+- [x] Reverse match: a later historical insert resolves an existing unlinked quote.
+- [x] Same-second messages use message ID as the deterministic preceding tie-breaker.
+- [x] Duplicate text is disambiguated by quoted sender and nearest preceding order.
+- [x] Recrawling a linked quote preserves `messageId` and reports zero saved changes.
+- [x] Strict API serialization returns nested `quote` data.
+- [x] 112 related persistence/parser/contract/API tests passed.
+- [x] `npm run typecheck`, `npm run build`, `npm run db:check`, and `git diff --check` passed.
+- [x] Migrations 0050/0051 are journaled; production has `idx_messages_unlinked_quote_content`.
+- [x] Keyset backfill terminated after 10,646 rows and recovered 3 additional deterministic links.
+- [x] Deployed Collector and Viewer are healthy; realtime/latest and four catch-up history pages ran without quote-resolution errors.
+- [x] Production linked count increased from 65,119 to 65,131; 10,642 unresolved quotes remain because no deterministic source exists in the archive.
+
+## Guardrails
+
+- Never link across accounts or groups.
+- Never link a quote to a later message or to itself; same-second ordering uses message ID as the tie-breaker.
+- Prefer exact content; prefix matching is allowed only for explicit trailing `…` truncation and must treat `%`/`_` literally.
+- Matching failure must not block message persistence, but SQL/programming failures must be covered by tests rather than silently accepted.
+- Do not include unrelated `src/db.test.ts` or generated PDF changes.
+
 # Maintenance: migrate manual profile directory to UID
 
 **Date:** 2026-08-07 · **Branch:** `dev`

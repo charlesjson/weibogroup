@@ -265,6 +265,91 @@ describe('persistBatch', () => {
   });
 });
 
+describe('persistBatch quote linking', () => {
+  test('forward links a new quote to an existing message', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200', 2000, 'bob', 'Bob',
+      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('reverse links an existing quote when older history arrives later', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200', 2000, 'bob', 'Bob',
+      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('same-second quote links to the preceding message ID', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('100', 1000, 'alice', 'Alice', 'same second'),
+      rawMsg('200', 1000, 'bob', 'Bob', '「@Alice:same second」\n- - - - - - - - - - - - - - -\nreply'),
+    ]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('duplicate text uses the quoted sender and nearest preceding message', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('100', 1000, 'alice', 'Alice', '好的'),
+      rawMsg('110', 1100, 'carol', 'Carol', '好的'),
+      rawMsg('120', 1200, 'alice', 'Alice', '好的'),
+      rawMsg('200', 2000, 'bob', 'Bob', '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply'),
+    ]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '120');
+    await db.close();
+  });
+
+  test('recrawling a linked quote preserves messageId and remains unchanged', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = rawMsg(
+      '200', 2000, 'bob', 'Bob',
+      '「@Alice:original」\n- - - - - - - - - - - - - - -\nreply',
+    );
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'alice', 'Alice', 'original')]);
+    await persistBatch(db, 'acc1', 'g1', [quoted]);
+    const recrawl = await persistBatch(db, 'acc1', 'g1', [quoted]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal(recrawl.saved, 0);
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+});
+
 describe('group persistence idempotency', () => {
   test('re-syncing an unchanged contact group does not rewrite its row', async () => {
     const db = await makeDb();

@@ -1,0 +1,1 @@
+CREATE INDEX "idx_messages_unlinked_quote_content" ON "messages" USING btree ("account_id","group_id",("quote"->>'quotedContent')) WHERE "messages"."quote" IS NOT NULL AND "messages"."quote"->>'messageId' IS NULL;
