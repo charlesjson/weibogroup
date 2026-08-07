@@ -134,18 +134,16 @@ function exportLabels(): Partial<AnswerExportLabels> {
   };
 }
 
-function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): void {
+async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Promise<void> {
   if (!job.content || exportingJobId.value) return;
   exportingJobId.value = job.id;
   exportingFormat.value = extension;
   try {
     const document: AnswerExportDocument = exportDocument(job);
     const labels: Partial<AnswerExportLabels> = exportLabels();
-    const markdown: string = buildAnswerMarkdown(document, labels);
-    const text: string = buildAnswerText(document, labels);
     const blob: Blob = extension === 'md'
-      ? new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
-      : createAnswerPdfBlob(text);
+      ? new Blob([buildAnswerMarkdown(document, labels)], { type: 'text/markdown;charset=utf-8' })
+      : await createAnswerPdfBlob(document, labels);
     downloadBlob(blob, exportFilename(job, extension));
   } catch (error) {
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');

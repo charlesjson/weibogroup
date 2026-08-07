@@ -153,6 +153,19 @@ async function onLoadNewer(forceBottom = false): Promise<void> {
   if (forceBottom) await loadGroups(accountId);
 }
 
+async function onViewInContext(message: Message): Promise<void> {
+  if (searchQuery.value) {
+    searchQuery.value = '';
+    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  }
+  activeAccountId.value = message.accountId;
+  activeGroupId.value = message.groupId;
+  focusMessageId.value = String(message.messageId);
+  reset();
+  syncToUrl();
+  await loadMessages();
+}
+
 async function onAnchorClick(message: Message): Promise<void> {
   const anchor = document.querySelector<HTMLElement>(`#message-${CSS.escape(String(message.messageId))}`);
   if (anchor) {
@@ -333,6 +346,11 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
     });
   }
   items.push(
+    {
+      id: 'view-in-context',
+      label: t('viewer.viewInContext'),
+      action: () => onViewInContext(message),
+    },
     {
       id: 'reply-to-message',
       label: t('viewer.replyToMessage'),

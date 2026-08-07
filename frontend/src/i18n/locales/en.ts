@@ -68,6 +68,7 @@ export default {
       copySenderId: 'Copy sender ID',
       copyMessageLink: 'Copy message link',
       replyToMessage: 'Reply to message',
+      viewInContext: 'View in context',
       replyingTo: 'Replying to {sender}',
       cancelReply: 'Cancel reply',
       replyMediaFallback: 'Media message',

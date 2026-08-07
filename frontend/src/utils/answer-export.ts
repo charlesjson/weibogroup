@@ -1,3 +1,5 @@
+import { jsPDF } from 'jspdf';
+
 export interface AnswerExportLabels {
   kind: string;
   question: string;
@@ -33,18 +35,8 @@ const DEFAULT_LABELS: AnswerExportLabels = {
   finishedAt: 'Finished',
   answer: 'Answer',
   noQuestion: 'Scheduled/daily summary',
-  unknown: '—',
+  unknown: '-',
 };
-
-const PDF_PAGE_WIDTH: number = 595;
-const PDF_PAGE_HEIGHT: number = 842;
-const PDF_PAGE_MARGIN: number = 50;
-const PDF_CONTENT_WIDTH: number = PDF_PAGE_WIDTH - PDF_PAGE_MARGIN * 2;
-const PDF_FONT_SIZE: number = 10;
-const PDF_LATIN_CHARACTER_WIDTH: number = PDF_FONT_SIZE * 0.55;
-const PDF_WIDE_CHARACTER_WIDTH: number = PDF_FONT_SIZE;
-const PDF_LINE_HEIGHT: number = 15;
-const PDF_LINES_PER_PAGE: number = 49;
 
 function oneLine(value: string | null | undefined, fallback: string): string {
   const normalized: string = (value ?? '').replace(/[\r\n]+/gu, ' ').replace(/\s+/gu, ' ').trim();
@@ -136,116 +128,163 @@ export function buildAnswerText(
   ].join('\n');
 }
 
-function utf16Hex(value: string): string {
-  let result: string = 'FEFF';
-  for (const character of value) {
-    const codePoint: number = character.codePointAt(0) ?? 0x20;
-    if (codePoint <= 0xFFFF) {
-      result += codePoint.toString(16).padStart(4, '0');
-      continue;
-    }
-    const adjusted: number = codePoint - 0x10000;
-    const high: number = 0xD800 + (adjusted >> 10);
-    const low: number = 0xDC00 + (adjusted & 0x3FF);
-    result += high.toString(16).padStart(4, '0');
-    result += low.toString(16).padStart(4, '0');
+const FONT_REGULAR = 'NotoSansSC';
+const FONT_BOLD = 'NotoSansSC-Bold';
+const REGULAR_URL = '/fonts/NotoSansSC-Regular.ttf';
+const BOLD_URL = '/fonts/NotoSansSC-Bold.ttf';
+
+let fontLoadPromise: Promise<void> | null = null;
+
+async function arrayBufferToBase64(buffer: ArrayBuffer): Promise<string> {
+  const bytes: Uint8Array = new Uint8Array(buffer);
+  const chunkSize: number = 0x8000;
+  const parts: string[] = [];
+  for (let i: number = 0; i < bytes.length; i += chunkSize) {
+    const chunk: string = String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    parts.push(chunk);
   }
-  return result.toUpperCase();
+  return btoa(parts.join(''));
 }
 
-function pdfCharacterWidth(character: string): number {
-  if (character === '\t') return PDF_LATIN_CHARACTER_WIDTH * 4;
-  const codePoint: number = character.codePointAt(0) ?? 0x20;
-  return codePoint <= 0x7F ? PDF_LATIN_CHARACTER_WIDTH : PDF_WIDE_CHARACTER_WIDTH;
+async function fetchFont(url: string): Promise<string> {
+  const response: Response = await fetch(url);
+  if (!response.ok) throw new Error(`Failed to load font: ${url}`);
+  return arrayBufferToBase64(await response.arrayBuffer());
 }
 
-function wrapLine(line: string): string[] {
-  const characters: string[] = Array.from(line);
-  if (characters.length === 0) return [''];
-  const result: string[] = [];
-  let current: string = '';
-  let currentWidth: number = 0;
-  for (const character of characters) {
-    const characterWidth: number = pdfCharacterWidth(character);
-    if (current && currentWidth + characterWidth > PDF_CONTENT_WIDTH) {
-      result.push(current);
-      current = '';
-      currentWidth = 0;
-    }
-    current += character;
-    currentWidth += characterWidth;
-  }
-  if (current) result.push(current);
-  return result;
+async function ensureFonts(): Promise<void> {
+  if (fontLoadPromise) return fontLoadPromise;
+  fontLoadPromise = (async (): Promise<void> => {
+    const [regular, bold]: readonly string[] = await Promise.all([fetchFont(REGULAR_URL), fetchFont(BOLD_URL)]);
+    const vfs = { [`${FONT_REGULAR}.ttf`]: regular, [`${FONT_BOLD}.ttf`]: bold };
+    jsPDF.API.events?.push?.(['addFonts', (): void => {
+      // no-op; fonts registered via addFileToVFS/addFont on each doc instance
+    }]);
+    // Store on the default prototype so every new jsPDF instance can access them.
+    (jsPDF as unknown as { _vfs?: Record<string, string> })._vfs = vfs;
+  })();
+  return fontLoadPromise;
 }
 
-function wrappedLines(text: string): string[] {
-  const result: string[] = [];
-  for (const line of text.replace(/\r\n?/gu, '\n').split('\n')) {
-    result.push(...wrapLine(line));
-  }
-  return result.length > 0 ? result : [''];
+type BlockStyle = 'title' | 'subtitle' | 'disclaimer' | 'section' | 'topic' | 'subheader' | 'bullet' | 'subbullet' | 'body' | 'spacer';
+
+interface ContentBlock {
+  text: string;
+  style: BlockStyle;
 }
 
-function pageContent(lines: readonly string[]): string {
-  const content: string[] = [
-    'BT',
-    `/F1 ${PDF_FONT_SIZE} Tf`,
-    `${PDF_PAGE_MARGIN} ${PDF_PAGE_HEIGHT - PDF_PAGE_MARGIN} Td`,
-  ];
-  for (const line of lines) {
-    content.push(`<${utf16Hex(line)}> Tj`);
-    content.push(`0 -${PDF_LINE_HEIGHT} Td`);
+function classifyLine(line: string, index: number, allLines: readonly string[]): BlockStyle {
+  const trimmed: string = line.trim();
+  if (trimmed === '') return 'spacer';
+  if (index < 3) {
+    if (trimmed.includes('本日报由') || trimmed.includes('AI 总结')) return 'disclaimer';
+    if (allLines[index - 1]?.trim() === '' && allLines[index + 1]?.trim() === '') return 'subtitle';
+    return 'title';
   }
-  content.push('ET');
-  return content.join('\n');
+  if (/^核心讨论话题$|^其他分享与讨论$|^补充说明$/u.test(trimmed)) return 'section';
+  if (/^话题\d+[：:]/u.test(trimmed)) return 'topic';
+  if (/^[·・]/u.test(trimmed)) return 'bullet';
+  if (/^[-—]\s/u.test(trimmed)) return 'subbullet';
+  if (trimmed.length <= 30 && trimmed.endsWith(':')) return 'subheader';
+  if (trimmed.length <= 20 && !/[，。！？\u3001-\u303f]/u.test(trimmed) && allLines[index + 1]?.trim().startsWith('·')) return 'subheader';
+  return 'body';
 }
+
+function parseContent(answer: string): ContentBlock[] {
+  const lines: string[] = answer.replace(/\r\n?/gu, '\n').split('\n');
+  const blocks: ContentBlock[] = [];
+  for (let i: number = 0; i < lines.length; i += 1) {
+    const style: BlockStyle = classifyLine(lines[i] ?? '', i, lines);
+    if (style === 'spacer') continue;
+    blocks.push({ text: lines[i] ?? '', style });
+  }
+  return blocks;
+}
+
+const STYLE_CONFIG: Record<BlockStyle, { font: string; size: number; color: [number, number, number]; indent: number; spaceBefore: number; spaceAfter: number; lineHeight: number }> = {
+  title:       { font: FONT_BOLD,   size: 17, color: [30, 30, 30],  indent: 0, spaceBefore: 0,  spaceAfter: 4,  lineHeight: 24 },
+  subtitle:    { font: FONT_REGULAR, size: 11, color: [120, 120, 120], indent: 0, spaceBefore: 0,  spaceAfter: 2,  lineHeight: 16 },
+  disclaimer:  { font: FONT_REGULAR, size: 9,  color: [150, 150, 150], indent: 0, spaceBefore: 0,  spaceAfter: 12, lineHeight: 14 },
+  section:     { font: FONT_BOLD,   size: 13, color: [40, 40, 40],  indent: 0, spaceBefore: 14, spaceAfter: 6,  lineHeight: 20 },
+  topic:       { font: FONT_BOLD,   size: 11, color: [50, 50, 50],  indent: 0, spaceBefore: 10, spaceAfter: 3,  lineHeight: 17 },
+  subheader:   { font: FONT_BOLD,   size: 10, color: [60, 60, 60],  indent: 0, spaceBefore: 6,  spaceAfter: 2,  lineHeight: 15 },
+  bullet:      { font: FONT_REGULAR, size: 10, color: [50, 50, 50],  indent: 6, spaceBefore: 1,  spaceAfter: 1,  lineHeight: 15 },
+  subbullet:   { font: FONT_REGULAR, size: 10, color: [80, 80, 80],  indent: 12, spaceBefore: 0, spaceAfter: 0, lineHeight: 15 },
+  body:        { font: FONT_REGULAR, size: 10, color: [50, 50, 50],  indent: 0, spaceBefore: 1,  spaceAfter: 1,  lineHeight: 15 },
+  spacer:      { font: FONT_REGULAR, size: 10, color: [0, 0, 0],    indent: 0, spaceBefore: 0,  spaceAfter: 0,  lineHeight: 10 },
+};
 
 /**
- * Creates a small self-contained PDF using the standard Adobe-GB1 CJK font.
- * Keeping the text stream hexadecimal avoids corrupting Chinese characters
- * while keeping the export dependency-free in the browser bundle.
+ * Creates a styled PDF using jsPDF with dynamically loaded Noto Sans SC fonts.
+ * Fonts are fetched lazily on first export and cached by the browser.
  */
-export function createAnswerPdfBlob(text: string): Blob {
-  const lines: string[] = wrappedLines(text);
-  const pageLines: string[][] = [];
-  for (let index: number = 0; index < lines.length; index += PDF_LINES_PER_PAGE) {
-    pageLines.push(lines.slice(index, index + PDF_LINES_PER_PAGE));
-  }
-  if (pageLines.length === 0) pageLines.push(['']);
+export async function createAnswerPdfBlob(
+  document: AnswerExportDocument,
+  labels: Partial<AnswerExportLabels> = {},
+): Promise<Blob> {
+  await ensureFonts();
+  const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
+  const blocks: ContentBlock[] = parseContent(resolved.answer);
 
-  const pageObjectNumbers: number[] = pageLines.map((_page: string[], index: number): number => 5 + index * 2);
-  const objects = new Map<number, string>();
-  objects.set(1, '<< /Type /Catalog /Pages 2 0 R >>');
-  objects.set(2, `<< /Type /Pages /Kids [${pageObjectNumbers.map((value) => `${value} 0 R`).join(' ')}] /Count ${pageLines.length} >>`);
-  objects.set(3, '<< /Type /Font /Subtype /Type0 /BaseFont /STSong-Light /Encoding /UniGB-UCS2-H /DescendantFonts [4 0 R] >>');
-  objects.set(4, '<< /Type /Font /Subtype /CIDFontType0 /BaseFont /STSong-Light /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /DW 1000 >>');
-
-  pageLines.forEach((page: string[], index: number): void => {
-    const pageObject: number = pageObjectNumbers[index]!;
-    const contentObject: number = pageObject + 1;
-    const stream: string = pageContent(page);
-    objects.set(pageObject, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_PAGE_WIDTH} ${PDF_PAGE_HEIGHT}] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObject} 0 R >>`);
-    objects.set(contentObject, `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
-  });
-
-  const objectCount: number = Math.max(...objects.keys()) + 1;
-  const output: string[] = ['%PDF-1.4\n'];
-  const offsets: number[] = [0];
-  let offset: number = output[0]!.length;
-  for (let objectNumber: number = 1; objectNumber < objectCount; objectNumber += 1) {
-    const object: string | undefined = objects.get(objectNumber);
-    if (!object) continue;
-    const serialized: string = `${objectNumber} 0 obj\n${object}\nendobj\n`;
-    offsets[objectNumber] = offset;
-    output.push(serialized);
-    offset += serialized.length;
+  const doc: jsPDF = new jsPDF({ unit: 'pt', format: 'a4' });
+  const vfs = (jsPDF as unknown as { _vfs?: Record<string, string> })._vfs;
+  if (vfs) {
+    doc.addFileToVFS(`${FONT_REGULAR}.ttf`, vfs[`${FONT_REGULAR}.ttf`] ?? '');
+    doc.addFileToVFS(`${FONT_BOLD}.ttf`, vfs[`${FONT_BOLD}.ttf`] ?? '');
+    doc.addFont(`${FONT_REGULAR}.ttf`, FONT_REGULAR, 'normal');
+    doc.addFont(`${FONT_BOLD}.ttf`, FONT_BOLD, 'normal');
   }
-  const xrefOffset: number = offset;
-  output.push(`xref\n0 ${objectCount}\n0000000000 65535 f \n`);
-  for (let objectNumber: number = 1; objectNumber < objectCount; objectNumber += 1) {
-    output.push(`${String(offsets[objectNumber] ?? 0).padStart(10, '0')} 00000 n \n`);
+
+  const pageWidth: number = doc.internal.pageSize.getWidth();
+  const pageHeight: number = doc.internal.pageSize.getHeight();
+  const margin: number = 50;
+  const contentWidth: number = pageWidth - margin * 2;
+  let cursorY: number = margin;
+
+  function addPageNumber(): void {
+    const pageNum: number = doc.getCurrentPageInfo().pageNumber;
+    doc.setFont(FONT_REGULAR, 'normal');
+    doc.setFontSize(9);
+    doc.setTextColor(160, 160, 160);
+    const text: string = String(pageNum);
+    const textWidth: number = doc.getTextWidth(text);
+    doc.text(text, (pageWidth - textWidth) / 2, pageHeight - 20);
   }
-  output.push(`trailer\n<< /Size ${objectCount} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
-  return new Blob([output.join('')], { type: 'application/pdf' });
+
+  function ensureSpace(height: number): void {
+    if (cursorY + height > pageHeight - margin - 20) {
+      addPageNumber();
+      doc.addPage();
+      cursorY = margin;
+    }
+  }
+
+  function drawBlock(block: ContentBlock): void {
+    const config = STYLE_CONFIG[block.style];
+    const indent: number = config.indent;
+    const maxWidth: number = contentWidth - indent;
+    const wrapped: string[] = doc.splitTextToSize(block.text, maxWidth) as string[];
+    const totalHeight: number = wrapped.length * config.lineHeight + config.spaceBefore + config.spaceAfter;
+
+    ensureSpace(totalHeight);
+    cursorY += config.spaceBefore;
+
+    doc.setFont(config.font, 'normal');
+    doc.setFontSize(config.size);
+    doc.setTextColor(...config.color);
+
+    for (const line of wrapped) {
+      doc.text(line, margin + indent, cursorY);
+      cursorY += config.lineHeight;
+      ensureSpace(config.lineHeight);
+    }
+    cursorY += config.spaceAfter - config.lineHeight;
+  }
+
+  for (const block of blocks) {
+    drawBlock(block);
+  }
+
+  addPageNumber();
+  return doc.output('blob');
 }

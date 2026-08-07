@@ -68,6 +68,7 @@ export default {
       copySenderId: '复制发送者 ID',
       copyMessageLink: '复制消息链接',
       replyToMessage: '回复该消息',
+      viewInContext: '查看上下文',
       replyingTo: '回复 {sender}',
       cancelReply: '取消回复',
       replyMediaFallback: '媒体消息',

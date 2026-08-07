@@ -12,6 +12,7 @@ config/config.json
 
 # Vite build output
 public/
+!frontend/public/
 
 # esbuild server bundle output
 dist/
