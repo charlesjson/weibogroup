@@ -6,6 +6,11 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Official Weibo emoji set (537 images).** Message content, quoted text and
+  the composer emoji picker now render real Weibo emoji images downloaded from
+  Sina's CDN (localized under `frontend/public/emoji/`); `scripts/fetch-weibo-emojis.mjs`
+  regenerates the asset pack and the `[code]` → image mapping.
+
 - **Telegram rules can fan out across multiple Bots and chats.** Monitor
   conditions are stored once and bind to one or more delivery destinations,
   each with durable deduplication, retry state, template and push policy.

@@ -322,3 +322,11 @@ h2 {
   font-size: 14px;
   font-weight: 600;
 }
+
+.weibo-emoji {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  vertical-align: -3px;
+  display: inline-block;
+}

@@ -6,7 +6,7 @@ import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
 import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import { parseWeiboEmoji } from '../utils/weibo-emoji';
+import { parseWeiboEmojiSegments, type WeiboEmojiSegment } from '../utils/weibo-emoji';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{
@@ -26,37 +26,13 @@ function onQuoteSourceClick(messageId: string): void {
   emit('anchor-click', { ...props.message, messageId });
 }
 
-interface ContentSegment {
-  text: string;
-  href?: string;
-}
-
-const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
-
-function segmentsFromText(text: string): ContentSegment[] {
-  const parsed = parseWeiboEmoji(text);
-  const segments: ContentSegment[] = [];
-  let lastIndex = 0;
-  for (const match of parsed.matchAll(URL_RE)) {
-    if (match.index! > lastIndex) {
-      segments.push({ text: parsed.slice(lastIndex, match.index!) });
-    }
-    segments.push({ text: match[0], href: match[0] });
-    lastIndex = match.index! + match[0].length;
-  }
-  if (lastIndex < parsed.length) {
-    segments.push({ text: parsed.slice(lastIndex) });
-  }
-  return segments;
-}
-
-const contentSegments = computed<ContentSegment[]>(() => {
+const contentSegments = computed<WeiboEmojiSegment[]>(() => {
   if (parsedQuote.value) {
-    return segmentsFromText(parsedQuote.value.text);
+    return parseWeiboEmojiSegments(parsedQuote.value.text);
   }
   const raw = props.message.content;
   if (!raw) return [];
-  return segmentsFromText(raw);
+  return parseWeiboEmojiSegments(raw);
 });
 
 const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? null);
@@ -99,6 +75,7 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
         <template v-if="contentSegments.length">
           <template v-for="(seg, i) in contentSegments" :key="i">
             <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+            <img v-else-if="seg.img" class="weibo-emoji" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
             <template v-else>{{ seg.text }}</template>
           </template>
         </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { parseWeiboEmoji } from '../utils/weibo-emoji';
+import { parseWeiboEmojiSegments, type WeiboEmojiSegment } from '../utils/weibo-emoji';
 import type { Quote } from '../types';
 
 const props = defineProps<{
@@ -18,22 +18,7 @@ function onSourceClick(event: MouseEvent): void {
   emit('source-click', props.sourceMessageId);
 }
 
-const URL_RE = /https?:\/\/[^\s"'<>）)]+/g;
-
-interface TextSegment { text: string; href?: string }
-
-const bodySegments = computed<TextSegment[]>(() => {
-  const text = parseWeiboEmoji(props.quote.text);
-  const segments: TextSegment[] = [];
-  let lastIndex = 0;
-  for (const match of text.matchAll(URL_RE)) {
-    if (match.index! > lastIndex) segments.push({ text: text.slice(lastIndex, match.index!) });
-    segments.push({ text: match[0], href: match[0] });
-    lastIndex = match.index! + match[0].length;
-  }
-  if (lastIndex < text.length) segments.push({ text: text.slice(lastIndex) });
-  return segments;
-});
+const bodySegments = computed<WeiboEmojiSegment[]>(() => parseWeiboEmojiSegments(props.quote.text));
 </script>
 
 <template>
@@ -44,6 +29,7 @@ const bodySegments = computed<TextSegment[]>(() => {
       <span class="quote-body">
         <template v-for="(seg, i) in bodySegments" :key="i">
           <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+          <img v-else-if="seg.img" class="weibo-emoji" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
           <template v-else>{{ seg.text }}</template>
         </template>
       </span>

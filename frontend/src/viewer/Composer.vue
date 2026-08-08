@@ -428,7 +428,10 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
           class="emoji-item"
           :title="`[${item.code}]`"
           @click="insertEmoji(item.code)"
-        >{{ item.emoji }}</button>
+        >
+          <img v-if="item.img" class="emoji-item-img" :src="item.img" :alt="`[${item.code}]`" loading="lazy" />
+          <template v-else>{{ item.emoji }}</template>
+        </button>
       </div>
     </div>
   </form>
@@ -679,6 +682,12 @@ textarea:disabled {
   font-size: 18px;
   cursor: pointer;
   transition: background 100ms ease;
+}
+
+.emoji-item-img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
 }
 
 .emoji-item:hover {

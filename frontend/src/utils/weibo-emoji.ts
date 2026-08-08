@@ -1,3 +1,7 @@
+import weiboEmojiImagesJson from './weibo-emoji-images.json';
+
+const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
+
 const WEIBO_EMOJI_MAP: Record<string, string> = {
   doge: '🐶', nosweat: '😅', smile: '🙂', funny: '😄', happy: '😀', haha: '😆',
   '笑cry': '😂', '偷笑': '🤭', '微笑': '🙂', '可爱': '😘', '色': '😍',
@@ -35,13 +39,54 @@ const WEIBO_EMOJI_MAP: Record<string, string> = {
 
 const EMOJI_PATTERN: RegExp = /\[([^\[\]]{1,20})\]/gu;
 
-export function parseWeiboEmoji(text: string): string {
-  return text.replace(EMOJI_PATTERN, (match: string, code: string): string => {
-    const emoji: string | undefined = WEIBO_EMOJI_MAP[code];
-    return emoji ?? match;
-  });
+export interface WeiboEmojiSegment {
+  text: string;
+  href?: string;
+  img?: string;
+  alt?: string;
 }
 
-export function weiboEmojiList(): { code: string; emoji: string }[] {
-  return Object.entries(WEIBO_EMOJI_MAP).map(([code, emoji]): { code: string; emoji: string } => ({ code, emoji }));
+const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,20})\]/gu;
+
+export function parseWeiboEmojiSegments(text: string): WeiboEmojiSegment[] {
+  const segments: WeiboEmojiSegment[] = [];
+  let lastIndex = 0;
+  for (const match of text.matchAll(CONTENT_PATTERN)) {
+    const index = match.index!;
+    if (index > lastIndex) segments.push({ text: text.slice(lastIndex, index) });
+    const [full, url, code] = match;
+    if (url) {
+      segments.push({ text: url, href: url });
+      lastIndex = index + full.length;
+      continue;
+    }
+    const img = weiboEmojiImages[code];
+    if (img) {
+      segments.push({ text: full, img, alt: full });
+    } else {
+      const unicode = WEIBO_EMOJI_MAP[code];
+      segments.push({ text: unicode ?? full });
+    }
+    lastIndex = index + full.length;
+  }
+  if (lastIndex < text.length) segments.push({ text: text.slice(lastIndex) });
+  return segments;
+}
+
+export interface WeiboEmojiItem {
+  code: string;
+  emoji: string;
+  img?: string;
+}
+
+export function weiboEmojiList(): WeiboEmojiItem[] {
+  const items: WeiboEmojiItem[] = [];
+  for (const [code, img] of Object.entries(weiboEmojiImages)) {
+    items.push({ code, emoji: `[${code}]`, img });
+  }
+  for (const [code, emoji] of Object.entries(WEIBO_EMOJI_MAP)) {
+    if (weiboEmojiImages[code]) continue;
+    items.push({ code, emoji });
+  }
+  return items;
 }
