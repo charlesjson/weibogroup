@@ -14,6 +14,25 @@ function writeConfig(body: Record<string, unknown>): string {
 }
 
 describe('loadConfig', () => {
+  test('loads and validates the public browser base URL', () => {
+    const previous = process.env.WEIBOGROUP_PUBLIC_BASE_URL;
+    try {
+      delete process.env.WEIBOGROUP_PUBLIC_BASE_URL;
+      assert.equal(loadConfig(writeConfig({ webPort: 9000 })).publicBaseUrl, 'http://localhost:9000/');
+      assert.equal(
+        loadConfig(writeConfig({ publicBaseUrl: 'https://chat.example.test/weibogroup' })).publicBaseUrl,
+        'https://chat.example.test/weibogroup/',
+      );
+      process.env.WEIBOGROUP_PUBLIC_BASE_URL = 'https://env.example.test';
+      assert.equal(loadConfig(writeConfig({ publicBaseUrl: 'https://file.example.test' })).publicBaseUrl, 'https://env.example.test/');
+      delete process.env.WEIBOGROUP_PUBLIC_BASE_URL;
+      assert.throws(() => loadConfig(writeConfig({ publicBaseUrl: 'file:///tmp/chat' })), /publicBaseUrl/);
+    } finally {
+      if (previous == null) delete process.env.WEIBOGROUP_PUBLIC_BASE_URL;
+      else process.env.WEIBOGROUP_PUBLIC_BASE_URL = previous;
+    }
+  });
+
   test('keeps intranet registration open by default and accepts explicit overrides', () => {
     const previous = process.env.REGISTRATION_ENABLED;
     try {

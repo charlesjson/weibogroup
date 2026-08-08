@@ -7,7 +7,5 @@ defineProps<{ accounts: Account[] }>();
 </script>
 
 <template>
-  <div class="tg-config">
-    <NotifyPhase1 />
-  </div>
+  <div class="tg-config"><NotifyPhase1 /></div>
 </template>

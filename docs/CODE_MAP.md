@@ -106,16 +106,17 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
 | `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
 | `src/db/repo/alerts.ts` | `alert_events` outbox 插入、补偿回填、领取、完成和 dead-letter。 |
-| `src/db/repo/rules.ts` | 平台级监控规则与多 Destination CRUD、Target/owner 作用域校验、rule hit/push job、路由级推送策略计数及统计查询；旧单 `targetId` 写入在此兼容。 |
+| `src/db/repo/rules.ts` | 平台级监控规则与多 Destination CRUD、Target/owner 作用域校验、rule hit/push job、路由级推送策略计数及统计查询；`sending → delivering` 短事务栅栏确保外部 I/O 不占数据库事务；旧单 `targetId` 写入在此兼容。 |
 | `src/db/repo/targets.ts` | Telegram/Discord 推送目标 CRUD 和远端元数据回填。 |
 | `src/db/repo/whitelist.ts` | 聊天/用户授权 grant、权限查询、一次性绑定 auth code。 |
-| `src/db/repo/telegram.ts` | Telegram bot/channel 配置的读取、写入、启停和删除。 |
+| `src/db/repo/telegram.ts` | Telegram bot/channel 配置的读取、写入、启停和删除；owner 私聊可原子填充空管理员收件箱，删除时清理 AI Scope 并终止未发送 publication。 |
 | `src/db/repo/discord.ts` | Discord bot/application 配置的公开/秘密字段读取、写入和删除。 |
-| `src/db/repo/channel-lifecycle.ts` | Telegram/Discord 共用的 channel parent 注册、启停与归档；归档取消该 channel 的可运行 job，删除 Target/Grant/对应 Destination，只在规则已无其他 Destination 时删除 Monitor Rule。 |
+| `src/db/repo/channel-lifecycle.ts` | Telegram/Discord 共用 channel parent 注册、启停与归档；与 delivery-start 共享短 advisory lock，取消尚未发送的 Job，允许已进入 `delivering` 的外部请求完成。 |
 | `src/db/repo/activity.ts` | 管理活动日志写入、过滤列表和保留期清理。 |
 | `src/db/repo/keywords.ts` | 对消息内容做字面量关键词时序统计。 |
-| `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、owner-scoped 状态迁移，以及带事务 advisory lock 的活动任务去重和每用户队列上限。 |
+| `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、读写能力位、owner-scoped 状态迁移、活动任务去重/每用户队列上限，以及 PostgreSQL 锁串行化的集群级并发 claim；持久 claim token/run attempts 防止 stale worker 覆盖新执行者，并让只读 worker 跳过写能力任务。 |
 | `src/db/repo/ai-summary-schedules.ts` | owner-scoped 每日总结定义与 logical run/retry 状态；事务锁和 `(schedule_id, run_date)` 约束保证多 Viewer 实例只创建一次日报。 |
+| `src/db/repo/ai-publications.ts` | Telegram 会话默认微博群与 AI publication outbox：owner/channel 原子订阅、仅选择已登记私聊的管理员收件箱、`sending→delivering` 渠道栅栏、分段游标和 retry/sent/dead 状态。 |
 | `src/db/repo/market-data-settings.ts` | 单例市场数据配置的初始化、事务锁更新、Provider/API Key 持久化和 fallback 合并。 |
 
 对应测试：
@@ -260,9 +261,11 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight；matcher repo 会分页读完全部 enabled rules，不在 5000 条截断。 |
 | `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight 和 reconciliation 周期。 |
-| `src/services/telegram-worker-service.ts` | Telegram polling、命令路由、绑定、权限和 Telegram push job 消费。 |
+| `src/services/telegram-worker-service.ts` | Telegram poller/配置生命周期的 composition root；装配绑定、监控命令、AI Runtime、AI publication pump 和普通 push job pump。 |
 | `src/services/telegram-worker-service.test.ts` | shutdown 时对 stalled promise 的有界等待。 |
-| `src/services/telegram-notifier.ts` | Telegram Bot API token 验证、getChat 元数据和实际消息发送。 |
+| `src/services/telegram-notifier.ts` | Telegram Bot API token 验证、10 秒 getChat 元数据、30 秒验证/HTML 消息 deadline，以及包含完整代理凭据身份、延迟销毁 Agent 的 64 项 LRU。 |
+| `src/services/telegram/ai-commands.ts` | `/groups`、`/usegroup`、`/ask`、`/daily` 的无 Telegraf 领域适配：owner scope、默认群选择、只读 AI Job 提交和 publication 订阅。 |
+| `src/services/ai-publication-service.ts` | AI terminal job → Telegram 的持久 outbox pump；安全分段、逐段 checkpoint、`[msgid]` 公网链接、原消息回复、渠道 fence 和重试/dead-letter。 |
 | `src/services/telegram/targets.ts` | 解析 `@username`、t.me 链接、数字 chat ID，去重并返回 warning。 |
 | `src/services/telegram/binding.ts` | 使用一次性 code 把私聊/群聊绑定为 grant 和推送 target。 |
 | `src/services/telegram/admin-override.ts` | 环境配置的 Telegram admin ID/username override。 |
@@ -326,7 +329,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `history.ts` | Viewer 历史页任务及 admin backfill/pause/resume/retry/profile-sync Contract。 |
 | `onboarding.ts` | QR/SMS onboarding 状态机的 HTTP Contract。 |
 | `semantic-search.ts` | 语义索引状态/run/reindex Contract。 |
-| `ai.ts` | Viewer 时段 AI context、日报/问答后台任务、持久化每日总结任务/运行记录 Contract；不进入外部 OpenAPI/MCP。 |
+| `ai.ts` | Viewer 时段 AI context、日报/问答 Job 和持久化每日总结任务/运行记录 Contract；执行委托给独立 Runtime，不进入外部 OpenAPI/MCP。 |
 | `llm-settings.ts` | 管理端 LLM provider、模型列表和连接测试 Contract；provider 选择必须随请求传到后端。 |
 | `notify.ts` | channel、target、grant/auth-code、rule、统计、push job 和 activity log Contract；通知领域解析不放在这里。 |
 | `assets.ts` | UI 媒体代理 Contract。 |
@@ -353,12 +356,12 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
-| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行、每日总结任务配置/结果，以及日报固定范围与自然语言历史问答工具策略；解析实际 provider/model/effort 并交给 LLM client。 |
+| `ai.ts` | owner-scoped AI HTTP adapter：时段 context、Job submit/poll、每日总结配置与结果；不再拥有 LLM 执行循环。 |
 | `llm-settings.ts` | 管理端 LLM 配置读取、provider/model/effort 合并、模型列表和连接测试；credential helper 保持 provider 一致。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
-| `static.ts` | SPA fallback、admin 路由映射、静态文件路径穿越防护和 HTML cache control。 |
+| `static.ts` | SPA fallback、admin 路由映射、静态文件路径穿越防护、HTML cache control，以及未认证页面的 `/login?callback=` 302 和登录后安全回跳。 |
 | `api.test.ts` | route/OpenAPI 主契约测试：18 个 AI tools、市场行情/Provider 密钥脱敏、鉴权、分页、搜索、batch、错误封装、管理 API、onboarding 及手工账户创建/UID lease/tombstone recovery。 |
 | `auth.test.ts` | 首位 admin setup、后续注册开关、登录/me/logout/改密、Session 过期、限速、单层代理 IP 防伪和 Cookie 契约。 |
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
@@ -382,6 +385,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-send-tool.ts` | 内置 AI 对话的 `send_chat_message` 工具：向当前分析群发送文本（账号/群由服务端固定，仅限 owner 名下 account）。 |
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
+| `src/viewer/services/ai-analysis-context.ts` | HTTP/定时任务/Telegram 共用的最小 AI Runtime 依赖端口，避免后台 worker 构造 Fastify 假对象。 |
+| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置、集群 claim、heartbeat/recovery、工具能力装配、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
@@ -419,6 +424,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 |---|---|
 | `src/utils/helpers.ts` | `isRecord`、安全数字/字符串解析、limit 和公开消息 compact。 |
 | `src/utils/message-id.ts` | 用 BigInt-safe 语义比较超长 message ID。 |
+| `src/utils/message-links.ts` | 解析单个/成组 `[msgid]` citation、构造 `publicBaseUrl` Viewer URL，并为 Telegram 输出转义后的 HTML anchor。 |
+| `src/auth/continuation.ts` | 浏览器页面认证 continuation：只接受同源绝对路径，拒绝协议相对地址、反斜杠、控制字符和 login loop。 |
 | `src/utils/backoff.ts` | 指数/线性退避纯函数。 |
 | `src/utils/navigation.ts` | Playwright `goto` 重试和可中断 sleep。 |
 | `src/utils/random.ts` | 小型随机整数 helper。 |
@@ -534,7 +541,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`，并把当前 Application User 传给后台路由。 |
-| `AdminApp.vue` | 当前用户的管理后台路由/tab 和数据编排；只向 admin 显示注册用户页，普通用户直访该路径会回退到账户页。 |
+| `AdminApp.vue` | 当前用户的管理后台路由和数据编排；按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
+| `navigation.ts` | 后台“采集/数据/自动化/系统”信息架构、路由、角色可见性、图标和数据加载元数据。 |
+| `AdminIcon.vue` | 后台统一的 16px 线性 SVG 图标库。 |
 | `ApplicationUserManager.vue` | admin 的双语注册用户管理表单：列表/资源计数、创建、角色/状态编辑、密码重置和 Session 撤销；当前 admin 行只读。 |
 | `AccountSecurity.vue` | 所有注册用户的自助改密页面；admin 额外查看最近身份/权限安全审计。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
@@ -556,8 +565,14 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `TrashManager.vue` | 软删除消息筛选、选择、恢复和永久删除。 |
 | `ApiTokenManager.vue` | Token 创建/一次性 secret 展示、撤销/销毁、审计和语义索引管理。 |
 | `MarketDataSettings.vue` | 管理员市场数据开关、资产路由、Provider Base URL、API Key 复用/清除和脱敏状态。 |
-| `TelegramConfig.vue` | 通知中心薄壳，挂载统一 Telegram/Discord `NotifyPhase1`。 |
-| `telegram/NotifyPhase1.vue` | 通知中心大型页面：channel/target/grant/rule/stat/job/log 全部交互。 |
+| `NotificationCenter.vue` | 通知中心薄壳，挂载统一 Telegram/Discord 工作区与全局样式。 |
+| `telegram/NotifyPhase1.vue` | 通知中心容器：按当前平台/渠道装载状态、编排 mutation 和 modal；渠道、目标、权限、规则与统计视图均下沉。 |
+| `telegram/ChannelSection.vue` | Telegram/Discord 渠道卡片、管理员收件箱和渠道动作。 |
+| `telegram/TargetSection.vue` | 私聊/群组/频道会话展示和启停/删除动作；识别后端统一的 `user` 私聊类型。 |
+| `telegram/AccessSection.vue` | 授权码、访问授权和授权作用域详情；只通过 typed events 请求容器执行 mutation。 |
+| `telegram/RuleSection.vue` | 多 Destination 监控规则卡、选择和批量动作。 |
+| `telegram/StatsSection.vue` | 渠道/会话/规则/关键词统计、失败队列和活动流水。 |
+| `telegram/labels.ts` | 通知领域状态、来源、平台、权限和统计的共享中文/英文展示映射。 |
 | `telegram/model.ts` | 通知中心实体类型、解析/格式化和默认模板纯函数。 |
 | `telegram/telegram.css` | 通知中心专用样式。 |
 | `ModalDialog.vue` | 基于原生 `<dialog>` 的可复用确认/表单弹窗。 |
@@ -570,6 +585,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/utils/assets.ts` | 决定附件/头像是否走受 session 保护的 `/api/ui/assets/proxy`，并构建 fid/proxy URL。 |
 | `frontend/src/utils/format.ts` | 时间和头像 fallback 格式化。 |
 | `frontend/src/utils/messageReply.ts` | 从消息生成回复目标、引用前缀和剩余草稿长度。 |
+| `frontend/src/utils/auth-continuation.ts` | Vite fallback 登录完成后的 same-origin callback 回跳。 |
+| `frontend/src/utils/message-links.ts` | 复用后端 citation parser 的浏览器边界重导出。 |
+| `frontend/src/components/AiAnswer.vue` | 不使用 `v-html`，按 segment 将 AI `[msgid]` 渲染为 Viewer 消息链接。 |
 | `frontend/src/utils/telegram.ts` | 前端唯一允许导入后端 Telegram target resolver 的边界重导出。 |
 
 ### 13.7 E2E
@@ -664,6 +682,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `0052_ambiguous_steve_rogers.sql` | 新增 `user_message_stats` 持久化用户发言计数，回填历史有效用户消息，并以 `messages` 触发器维护新增、更新、软删除、恢复、发送者/时间变更。 |
 | `meta/0052_snapshot.json` | `user_message_stats` 迁移后的完整 schema snapshot。 |
 | `0053_fat_junta.sql` | 拆分 Monitor Rule 与 Delivery Destination；自动迁移旧单目标规则并为 Push Job 增加 Destination 去重键，支持一条规则跨 Bot/群组扇出。 |
+| `0054_condemned_joseph.sql` | 增加 AI Job `allow_send`、持久执行租约/次数、Telegram 会话 AI Scope，以及带渠道 fence 与分段 checkpoint 的 AI Publication outbox。 |
+| `meta/0054_snapshot.json` | AI Runtime/Telegram publication 迁移后的完整 schema snapshot。 |
 | `meta/0053_snapshot.json` | 多 Destination 通知模型迁移后的完整 schema snapshot。 |
 
 ## 16. 文档文件

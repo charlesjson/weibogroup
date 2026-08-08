@@ -34,6 +34,8 @@ catchupIntervalMsRange: [3000, 8000]
 timezone: Asia/Shanghai
 
 webPort: 8787
+# 对外访问地址；AI 日报和 Telegram 引用链接使用它生成消息 URL。
+publicBaseUrl: https://weibogroup.example.com/
 headless: true
 
 # 指定 Chromium 路径（留空则由 Playwright 自动查找）

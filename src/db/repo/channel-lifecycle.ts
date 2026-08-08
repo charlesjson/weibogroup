@@ -15,10 +15,9 @@ import { nowEpochSql } from '../shared.js';
 export type NotificationPlatform = 'telegram' | 'discord';
 
 /**
- * Serialize channel enable/delete changes with the external send critical
- * section. Delivery holds the same transaction-scoped lock from its final
- * active-channel check through recording the result, so deletion is
- * linearizable with respect to an in-flight send.
+ * Serialize channel enable/delete changes with the short delivery-start
+ * transaction. Once a job reaches `delivering`, its external request owns the
+ * right to finish without keeping this lock or a database connection open.
  */
 export async function lockNotificationChannel(
   db: NodePgDatabase<typeof schema>,
@@ -72,9 +71,8 @@ export async function updateNotificationChannel(
     isNull(notificationChannels.deletedAt),
   )).returning({ channelConfigId: notificationChannels.channelConfigId });
   if (row && input.enabled === false) {
-    // No delivery can be inside its send critical section while this lock is
-    // held. Return any claimed-but-not-yet-sent work to the queue so enabling
-    // the channel later can resume it without waiting for the stale timeout.
+    // Return claimed work that has not started external I/O to the queue.
+    // `delivering` jobs already crossed the fence and are allowed to finish.
     await db.update(pushJobs).set({
       status: 'queued',
       claimedAt: null,

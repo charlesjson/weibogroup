@@ -46,7 +46,7 @@ test.describe('notification center', () => {
     }
     await page.getByRole('tab', { name: '推送目标' }).click();
     await page.getByRole('button', { name: '添加推送目标' }).click();
-    await expect(page.getByRole('dialog', { name: '添加推送目标' }).getByPlaceholder(/@name/)).toBeVisible();
+    await expect(page.getByRole('dialog', { name: '添加推送目标' }).getByPlaceholder(/@用户名/)).toBeVisible();
 
     expect(errors, `browser errors: ${errors.join('; ')}`).toEqual([]);
   });
@@ -82,7 +82,7 @@ test.describe('notification center', () => {
     const dialog = page.getByRole('dialog', { name: '添加推送目标' });
     await expect(dialog).toBeVisible();
 
-    await dialog.getByPlaceholder(/@name/).fill('@tester');
+    await dialog.getByPlaceholder(/@用户名/).fill('@tester');
     await dialog.getByRole('button', { name: '添加' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/targets/parse').length).toBe(1);
@@ -113,7 +113,7 @@ test.describe('notification center', () => {
 
     await dialog.getByPlaceholder('规则名').fill('新告警');
     await dialog.getByPlaceholder('关键词，逗号或换行分隔').fill('新故障');
-    await dialog.getByLabel('throttleSec').fill('30');
+    await dialog.getByLabel('最短推送间隔（秒）').fill('30');
     await dialog.getByLabel('每小时上限').fill('12');
     await dialog.getByLabel('停机断档补爬').check();
     await dialog.getByLabel(/备用机器人.*备用群/).check();
@@ -217,8 +217,8 @@ test.describe('notification center', () => {
     const dialog = page.getByRole('dialog', { name: '添加白名单' });
     await expect(dialog).toBeVisible();
 
-    await dialog.getByPlaceholder('chat_id').fill('8258536521');
-    await dialog.getByPlaceholder('user_id（可选）').fill('999');
+    await dialog.getByPlaceholder('会话 ID').fill('8258536521');
+    await dialog.getByPlaceholder('Telegram 用户 ID（可选）').fill('999');
     await dialog.getByRole('button', { name: '添加' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/whitelist').length).toBe(1);

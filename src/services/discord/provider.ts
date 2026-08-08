@@ -83,6 +83,7 @@ export class DiscordProvider implements NotificationProvider {
       const response = await undiciFetch(apiBase(this.options.apiBase || '') + '/users/@me', {
         headers: { authorization: botAuth(this.options.botToken) },
         dispatcher,
+        signal: AbortSignal.timeout(30_000),
       });
       if (!response.ok) return { ok: false, error: 'discord ' + response.status };
       return { ok: true };
@@ -135,6 +136,7 @@ export class DiscordProvider implements NotificationProvider {
       rest: {
         api: apiBase(this.options.apiBase || ''),
         agent: dispatcher,
+        timeout: 30_000,
       },
     };
     const client: Client = new Client(clientOptions);

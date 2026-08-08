@@ -15,7 +15,7 @@ import {
   type RuleMatchType,
 } from '../../notify/rule-intake.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
-import { validateTelegramBotToken } from '../../services/telegram-notifier.js';
+import { fetchTelegramChatMetadata, validateTelegramBotToken } from '../../services/telegram-notifier.js';
 import { toProxyConfig } from '../../services/telegram/proxy.js';
 import { DiscordProvider } from '../../services/discord/provider.js';
 import { resolveDiscordTargets } from '../../services/discord/targets.js';
@@ -437,14 +437,26 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     if (!await hasOwnedChannel(context, ownerUserId, platform, channelConfigId)) {
       return reply.code(404).send({ ok: false, error: '渠道不存在' });
     }
+    let resolvedMetadata: { chatType: string; displayName: string; username: string } | undefined;
+    if (platform === 'telegram' && (!body.chatType || !body.displayName)) {
+      const bot = await context.db.telegram.getTelegramBotById(channelConfigId, ownerUserId);
+      if (bot) {
+        resolvedMetadata = await fetchTelegramChatMetadata(
+          bot.botToken,
+          body.chatId!,
+          toProxyConfig(bot.proxyType, bot.proxyHost, bot.proxyPort, bot.proxyUsername, bot.proxyPassword),
+          bot.apiRoot || undefined,
+        ).catch(() => undefined);
+      }
+    }
     const result = await context.db.targets.upsertTarget({
       ownerUserId,
       platform,
       channelConfigId,
       chatId: body.chatId!,
-      chatType: body.chatType,
-      displayName: body.displayName,
-      username: body.username,
+      chatType: body.chatType || resolvedMetadata?.chatType,
+      displayName: body.displayName || resolvedMetadata?.displayName,
+      username: body.username || resolvedMetadata?.username,
       source: body.source ?? 'manual',
       enabled: body.enabled ?? true,
     });

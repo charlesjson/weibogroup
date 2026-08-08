@@ -32,6 +32,7 @@ function testConfig(baseUrl: string): AppConfig {
     historyScrollPages: 0,
     queryCount: 20,
     webPort: 8787,
+    publicBaseUrl: 'http://localhost:8787/',
     headless: true,
     chromiumArgs: [],
     redisChannel: 'x',

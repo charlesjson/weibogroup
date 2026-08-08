@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { AUTHENTICATION_REQUIRED_EVENT, localizedError } from '../utils/api';
+import { loginLocation, safeAuthenticationCallback } from '../utils/auth-continuation';
 import { useAuthSession } from './useAuthSession';
 
 const session = useAuthSession();
@@ -17,6 +18,25 @@ const registerMode = ref(false);
 const setupRequired = computed(() => session.status.value?.setupRequired === true);
 const canRegister = computed(() => session.status.value?.registrationEnabled === true);
 const actionIsRegister = computed(() => setupRequired.value || registerMode.value);
+
+function currentRoute(): string {
+  return window.location.pathname + window.location.search + window.location.hash;
+}
+
+function isLoginRoute(): boolean {
+  return window.location.pathname === '/login';
+}
+
+function loginCallback(): string {
+  return safeAuthenticationCallback(new URLSearchParams(window.location.search).get('callback'));
+}
+
+function continueAfterAuthentication(): void {
+  if (!isLoginRoute()) return;
+  // Production reloads /login with the new cookie; the server then owns the
+  // 302. Vite's development fallback completes the same continuation below.
+  window.location.replace(window.location.href);
+}
 
 async function submit(): Promise<void> {
   if (actionIsRegister.value && password.value !== confirmPassword.value) {
@@ -36,6 +56,7 @@ async function submit(): Promise<void> {
     }
     password.value = '';
     confirmPassword.value = '';
+    continueAfterAuthentication();
   } catch (cause) {
     error.value = localizedError(cause);
   } finally {
@@ -46,13 +67,19 @@ async function submit(): Promise<void> {
 function onAuthenticationRequired(): void {
   error.value = '';
   session.expire();
+  if (!isLoginRoute()) window.location.replace(loginLocation(currentRoute()));
 }
 
 onMounted(() => {
   window.addEventListener(AUTHENTICATION_REQUIRED_EVENT, onAuthenticationRequired);
-  void session.restore().catch((cause) => {
-    error.value = localizedError(cause);
-  });
+  void session.restore()
+    .then(() => {
+      if (session.user.value && isLoginRoute()) window.location.replace(loginCallback());
+      else if (!session.user.value && !isLoginRoute()) window.location.replace(loginLocation(currentRoute()));
+    })
+    .catch((cause) => {
+      error.value = localizedError(cause);
+    });
 });
 onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAuthenticationRequired));
 </script>

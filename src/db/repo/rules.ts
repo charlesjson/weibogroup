@@ -611,6 +611,32 @@ export class RulesRepo {
 
   async claimPushJobs(platform: string, limit: number): Promise<Array<typeof pushJobs.$inferSelect>> {
     const staleEpoch = sql`${nowEpochSql} - 900`;
+    // A process may die after an external send starts. Active channels can
+    // retry stale work; archived channels cannot, so retire their abandoned
+    // jobs instead of leaving them permanently visible as in progress.
+    await this.db
+      .update(pushJobs)
+      .set({
+        status: 'cancelled',
+        lastError: 'notification channel unavailable after delivery timeout',
+        claimedAt: null,
+        claimToken: null,
+        updatedAt: nowEpochSql,
+      })
+      .where(and(
+        eq(pushJobs.platform, platform),
+        eq(pushJobs.status, 'delivering'),
+        sql`${pushJobs.claimedAt} IS NOT NULL AND ${pushJobs.claimedAt} <= ${staleEpoch}`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM notification_channels channel
+          WHERE channel.platform = ${pushJobs.platform}
+            AND channel.channel_config_id = ${pushJobs.channelConfigId}
+            AND channel.owner_user_id = ${pushJobs.ownerUserId}
+            AND channel.enabled = 1
+            AND channel.deleted_at IS NULL
+        )`,
+      ))
+      .execute();
     return this.db
       .update(pushJobs)
       .set({
@@ -631,7 +657,7 @@ export class RulesRepo {
           )
           AND (
             (status IN ('queued', 'failed') AND (next_retry_at IS NULL OR next_retry_at <= ${nowEpochSql}))
-            OR (status = 'sending' AND claimed_at IS NOT NULL AND claimed_at <= ${staleEpoch})
+            OR (status IN ('sending', 'delivering') AND claimed_at IS NOT NULL AND claimed_at <= ${staleEpoch})
           )
         ORDER BY created_at
         LIMIT ${limit}
@@ -641,7 +667,7 @@ export class RulesRepo {
       .execute();
   }
 
-  async lockPushJobForDelivery(input: {
+  async beginPushJobDelivery(input: {
     id: number;
     platform: string;
     channelConfigId: number;
@@ -649,24 +675,27 @@ export class RulesRepo {
     claimToken: string;
   }): Promise<boolean> {
     await lockNotificationChannel(this.db, input.platform, input.channelConfigId);
-    const result = await this.db.execute(sql`
-      SELECT job.id
-      FROM push_jobs job
-      INNER JOIN notification_channels channel
-        ON channel.platform = job.platform
-       AND channel.channel_config_id = job.channel_config_id
-       AND channel.owner_user_id = job.owner_user_id
-      WHERE job.id = ${input.id}
-        AND job.platform = ${input.platform}
-        AND job.channel_config_id = ${input.channelConfigId}
-        AND job.owner_user_id = ${input.ownerUserId}
-        AND job.status = 'sending'
-        AND job.claim_token = ${input.claimToken}
-        AND channel.enabled = 1
-        AND channel.deleted_at IS NULL
-      FOR UPDATE OF job
-    `);
-    return Number(result.rowCount ?? 0) > 0;
+    const [updated] = await this.db
+      .update(pushJobs)
+      .set({ status: 'delivering', updatedAt: nowEpochSql })
+      .where(and(
+        eq(pushJobs.id, input.id),
+        eq(pushJobs.platform, input.platform),
+        eq(pushJobs.channelConfigId, input.channelConfigId),
+        eq(pushJobs.ownerUserId, input.ownerUserId),
+        eq(pushJobs.status, 'sending'),
+        eq(pushJobs.claimToken, input.claimToken),
+        sql`EXISTS (
+          SELECT 1 FROM notification_channels channel
+          WHERE channel.platform = ${pushJobs.platform}
+            AND channel.channel_config_id = ${pushJobs.channelConfigId}
+            AND channel.owner_user_id = ${pushJobs.ownerUserId}
+            AND channel.enabled = 1
+            AND channel.deleted_at IS NULL
+        )`,
+      ))
+      .returning({ id: pushJobs.id });
+    return Boolean(updated);
   }
 
   async markPushJobSent(id: number, claimToken: string): Promise<boolean> {
@@ -676,7 +705,7 @@ export class RulesRepo {
         status: 'sent', sentAt: nowEpochSql, nextRetryAt: null, lastError: null,
         claimedAt: null, claimToken: null, updatedAt: nowEpochSql,
       })
-      .where(and(eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken)))
+      .where(and(eq(pushJobs.id, id), inArray(pushJobs.status, ['sending', 'delivering']), eq(pushJobs.claimToken, claimToken)))
       .returning({ id: pushJobs.id });
     return Boolean(updated);
   }
@@ -693,7 +722,7 @@ export class RulesRepo {
         claimToken: null,
         updatedAt: nowEpochSql,
       })
-      .where(and(eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken)))
+      .where(and(eq(pushJobs.id, id), inArray(pushJobs.status, ['sending', 'delivering']), eq(pushJobs.claimToken, claimToken)))
       .returning({ id: pushJobs.id });
     return Boolean(updated);
   }
@@ -702,7 +731,7 @@ export class RulesRepo {
     const [updated] = await this.db.update(pushJobs).set({
       status: 'dead', lastError: error, claimedAt: null, claimToken: null, updatedAt: nowEpochSql,
     }).where(and(
-      eq(pushJobs.id, id), eq(pushJobs.status, 'sending'), eq(pushJobs.claimToken, claimToken),
+      eq(pushJobs.id, id), inArray(pushJobs.status, ['sending', 'delivering']), eq(pushJobs.claimToken, claimToken),
     )).returning({ id: pushJobs.id });
     return Boolean(updated);
   }
@@ -762,7 +791,7 @@ export class RulesRepo {
       .from(pushJobs)
       .where(and(
         eq(pushJobs.destinationId, destinationId),
-        sql`${pushJobs.status} in ('queued', 'sending', 'sent')`,
+        sql`${pushJobs.status} in ('queued', 'sending', 'delivering', 'sent')`,
       ))
       .orderBy(desc(sql`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})`))
       .limit(1)

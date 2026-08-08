@@ -15,6 +15,7 @@ import {
   type AnswerExportLabels,
 } from '../utils/answer-export';
 import { downloadBlob } from '../utils/download';
+import AiAnswer from '../components/AiAnswer.vue';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
 const total = ref(0);
@@ -271,7 +272,10 @@ onUnmounted(() => {
                   <div><dt>{{ $t('admin.ui.aiJobs.finishedTime') }}</dt><dd>{{ formatTime(job.finishedAt) }}</dd></div>
                 </dl>
                 <div v-if="job.question" class="job-detail-block"><strong>{{ $t('admin.ui.aiJobs.question') }}</strong><p>{{ job.question }}</p></div>
-                <div v-if="job.content" class="job-detail-block"><strong>{{ $t('admin.ui.aiJobs.answer') }}</strong><pre>{{ job.content }}</pre></div>
+                <div v-if="job.content" class="job-detail-block">
+                  <strong>{{ $t('admin.ui.aiJobs.answer') }}</strong>
+                  <div class="job-answer"><AiAnswer :content="job.content" :account-id="job.accountId" :group-id="job.groupId" /></div>
+                </div>
                 <div v-if="job.error" class="job-detail-block error-detail"><strong>{{ $t('admin.ui.error') }}</strong><pre>{{ job.errorCode ? `${job.errorCode}: ` : '' }}{{ job.error }}</pre></div>
               </td>
             </tr>
@@ -337,6 +341,7 @@ onUnmounted(() => {
 .job-detail-block { display: grid; gap: 4px; margin-top: 10px; }
 .job-detail-block p { margin: 0; white-space: pre-wrap; }
 .job-detail-block pre { margin: 0; padding: 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 6px; font: inherit; line-height: 1.5; }
+.job-answer { margin: 0; padding: 10px; max-height: 320px; overflow: auto; background: var(--color-panel); border: 1px solid var(--color-line); border-radius: 6px; font: inherit; line-height: 1.5; }
 .pagination { display: flex; align-items: center; justify-content: center; gap: 12px; font-size: 13px; color: var(--color-muted); }
 .pagination button { border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-panel); padding: 4px 12px; font-size: 12px; }
 .pagination button:disabled { opacity: .4; }

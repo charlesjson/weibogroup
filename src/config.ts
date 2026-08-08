@@ -3,6 +3,7 @@ import { load as loadYaml } from 'js-yaml';
 import { requireQueryMessagesCount } from './weibo/urls.js';
 import { loadMarketDataConfig } from './market-data/config.js';
 import type { MarketDataConfig } from './market-data/types.js';
+import { normalizePublicBaseUrl } from './utils/message-links.js';
 
 export interface AppConfig {
   chatUrl: string;
@@ -19,6 +20,8 @@ export interface AppConfig {
   historyScrollPages: number;
   queryCount: number;
   webPort: number;
+  /** Public browser origin/base path used in links sent outside the application. */
+  publicBaseUrl: string;
   headless: boolean;
   executablePath?: string;
   chromiumArgs: string[];
@@ -266,6 +269,7 @@ export function loadConfig(path?: string): AppConfig {
     maxQueuedJobsPerUser: Number(process.env.LLM_MAX_QUEUED_JOBS_PER_USER ?? rawLlm.maxQueuedJobsPerUser ?? DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER),
   };
   const marketData: MarketDataConfig = loadMarketDataConfig(raw.marketData);
+  const webPort: number = raw.webPort ?? 8787;
 
   const result: AppConfig = {
     chatUrl: raw.chatUrl || 'https://api.weibo.com/chat#/chat',
@@ -280,7 +284,12 @@ export function loadConfig(path?: string): AppConfig {
     realtimeConnectTimeoutMs: raw.realtimeConnectTimeoutMs ?? 30_000,
     historyScrollPages: raw.historyScrollPages ?? 30,
     queryCount: raw.queryCount ?? 20,
-    webPort: raw.webPort ?? 8787,
+    webPort,
+    publicBaseUrl: normalizePublicBaseUrl(
+      process.env.WEIBOGROUP_PUBLIC_BASE_URL
+        || (typeof raw.publicBaseUrl === 'string' ? raw.publicBaseUrl : '')
+        || `http://localhost:${webPort}`,
+    ),
     headless: raw.headless ?? true,
     executablePath: raw.executablePath,
     chromiumArgs: Array.isArray(raw.chromiumArgs) ? raw.chromiumArgs.map((value) => String(value)) : [],

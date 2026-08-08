@@ -32,8 +32,9 @@ describe('AiAnalysisJobsRepo admission', () => {
 
       const completed = await db.aiAnalysisJobs.createOrReuse(input('completed question'), 8);
       if (!('job' in completed)) throw new Error('completed job was unexpectedly limited');
-      await db.aiAnalysisJobs.claim(completed.job.id);
-      await db.aiAnalysisJobs.succeed(completed.job.id, {
+      const claimedCompleted = await db.aiAnalysisJobs.claim(completed.job.id);
+      assert.ok(claimedCompleted?.claimToken);
+      await db.aiAnalysisJobs.succeed(completed.job.id, claimedCompleted.claimToken!, {
         content: 'completed answer', model: 'test-model', messageCount: 10,
         sampledMessageCount: 10, usedMessageCount: 10, truncated: false, totalChunks: 2,
       });
@@ -120,6 +121,34 @@ describe('AiAnalysisJobsRepo admission', () => {
     }
   });
 
+  test('enforces cluster-wide running concurrency and keeps Bot jobs read-only', async () => {
+    const db = await createTestDatabase({ poolMax: 4 });
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+      const web = await db.aiAnalysisJobs.createOrReuse({ ...input('same question'), allowSend: true }, 4);
+      const bot = await db.aiAnalysisJobs.createOrReuse({ ...input('same question'), allowSend: false }, 4);
+      if (!('job' in web) || !('job' in bot)) throw new Error('jobs were unexpectedly limited');
+      assert.notEqual(web.job.id, bot.job.id);
+      assert.equal(web.job.allowSend, true);
+      assert.equal(bot.job.allowSend, false);
+
+      assert.equal(await db.aiAnalysisJobs.claimWithinGlobalLimit(web.job.id, 1, false), undefined);
+      const botClaim = await db.aiAnalysisJobs.claimWithinGlobalLimit(bot.job.id, 1, false);
+      assert.ok(botClaim);
+      assert.equal(botClaim.runAttempts, 1);
+      assert.equal(await db.aiAnalysisJobs.claimWithinGlobalLimit(web.job.id, 1, true), undefined);
+      assert.equal((await db.aiAnalysisJobs.listQueued(10)).length, 1);
+      assert.equal((await db.aiAnalysisJobs.listQueued(10, false)).length, 0);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('only requeues running jobs after a durable stale threshold', async () => {
     const db = await createTestDatabase();
     try {
@@ -133,6 +162,7 @@ describe('AiAnalysisJobsRepo admission', () => {
       if (!('job' in created)) throw new Error('stale job was unexpectedly limited');
       const running = await db.aiAnalysisJobs.claim(created.job.id);
       assert.ok(running);
+      assert.ok(running?.claimToken);
       assert.equal(await db.aiAnalysisJobs.requeueStale(
         created.job.id,
         BOOTSTRAP_OWNER_ID,
@@ -144,6 +174,39 @@ describe('AiAnalysisJobsRepo admission', () => {
         (running?.updatedAt ?? 0) + 1,
       );
       assert.equal(requeued?.status, 'queued');
+      assert.equal(requeued?.claimToken, null);
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('rejects terminal writes from a worker after its stale lease was replaced', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account',
+        profileDir: '/tmp/ai-job-account',
+      });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+      const created = await db.aiAnalysisJobs.createOrReuse(input('lease replacement'), 2);
+      if (!('job' in created)) throw new Error('lease job was unexpectedly limited');
+      const first = await db.aiAnalysisJobs.claim(created.job.id);
+      assert.ok(first?.claimToken);
+      await db.aiAnalysisJobs.requeueStale(
+        created.job.id,
+        BOOTSTRAP_OWNER_ID,
+        (first?.updatedAt ?? 0) + 1,
+      );
+      const second = await db.aiAnalysisJobs.claim(created.job.id);
+      assert.ok(second?.claimToken);
+      assert.notEqual(second?.claimToken, first?.claimToken);
+      const output = {
+        content: 'answer', model: 'test-model', messageCount: 10,
+        sampledMessageCount: 10, usedMessageCount: 10, truncated: false, totalChunks: 1,
+      };
+      assert.equal(await db.aiAnalysisJobs.succeed(created.job.id, first!.claimToken!, output), false);
+      assert.equal(await db.aiAnalysisJobs.succeed(created.job.id, second!.claimToken!, output), true);
     } finally {
       await db.close();
     }

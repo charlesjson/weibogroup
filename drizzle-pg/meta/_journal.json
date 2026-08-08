@@ -379,6 +379,13 @@
       "when": 1790302200019,
       "tag": "0053_fat_junta",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1790302200020,
+      "tag": "0054_condemned_joseph",
+      "breakpoints": true
     }
   ]
 }

@@ -83,6 +83,9 @@ export async function startViewer(): Promise<void> {
   });
 
   await app.register(fastifyWebsocket);
+  // Page authentication must be installed before @fastify/static registers
+  // concrete /index.html and /admin.html routes.
+  await registerStaticRoutes(app, context);
   await app.register(fastifyStatic, {
     root: context.publicDir,
     wildcard: false,
@@ -108,7 +111,6 @@ export async function startViewer(): Promise<void> {
       sessionTokenHash: principal.sessionTokenHash!,
     });
   });
-  await registerStaticRoutes(app, context);
 
   app.addHook('onClose', async () => {
     rootLogger.info('viewer shutting down');

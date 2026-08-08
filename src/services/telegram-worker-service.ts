@@ -2,7 +2,7 @@ import { Context, Telegraf } from 'telegraf';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { getPermission, normalizeAuthCode } from '../notify/auth.js';
+import { canRead, getPermission, normalizeAuthCode } from '../notify/auth.js';
 import { botLocale, botText, type BotLocale, type BotTextKey } from '../notify/bot-i18n.js';
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import {
@@ -27,6 +27,12 @@ import { bindTelegramChat, telegramBindingChatType, telegramBindingDisplayName }
 import { matchesAdminOverride, parseAdminOverride } from './telegram/admin-override.js';
 import { createAgent, toProxyConfig } from './telegram/proxy.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
+import { SemanticSearchService } from '../semantic-search/service.js';
+import { MarketDataService } from '../market-data/service.js';
+import { createAuthRateLimiter } from '../auth/rate-limiter.js';
+import { ConversationAnalysisRuntime } from '../viewer/services/ai-analysis-runtime.js';
+import { createAiPublicationPump } from './ai-publication-service.js';
+import { TelegramAiCommandService } from './telegram/ai-commands.js';
 
 interface BotCacheEntry {
   id: number;
@@ -92,6 +98,10 @@ function commandDefinitions(locale: BotLocale) {
     { command: 'delrule', description: botText(locale, 'bot.command.deleteRule') },
     { command: 'stats', description: botText(locale, 'bot.command.stats') },
     { command: 'recent', description: botText(locale, 'bot.command.recent') },
+    { command: 'groups', description: botText(locale, 'bot.command.groups') },
+    { command: 'usegroup', description: botText(locale, 'bot.command.useGroup') },
+    { command: 'ask', description: botText(locale, 'bot.command.ask') },
+    { command: 'daily', description: botText(locale, 'bot.command.daily') },
     { command: 'grant', description: botText(locale, 'bot.command.grant') },
     { command: 'revoke', description: botText(locale, 'bot.command.revoke') },
     { command: 'help', description: botText(locale, 'bot.command.help') },
@@ -101,6 +111,15 @@ function commandDefinitions(locale: BotLocale) {
 export async function startTelegramWorker(): Promise<void> {
   const config = loadConfig();
   const db = await ChatDatabase.open(config.databaseUrl);
+  const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
+  const marketData = new MarketDataService({
+    getConfig: async () => (await db.marketDataSettings.ensure(config.marketData)).config,
+  });
+  const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
+  const aiContext = { config, db, semanticSearch, marketData, authRateLimiter };
+  const aiRuntime = new ConversationAnalysisRuntime(aiContext);
+  aiRuntime.start();
+  const aiCommands = new TelegramAiCommandService(db, config, aiContext, aiRuntime);
   const log = rootLogger.child({ component: 'telegram-worker' });
   log.info({ db: databaseLogTarget(config.databaseUrl) }, 'telegram worker starting');
   const pollers = new Map<number, RunningPoller>();
@@ -270,6 +289,9 @@ export async function startTelegramWorker(): Promise<void> {
         await ctx.reply(text(ctx, 'telegram.bind.invalid'));
         return;
       }
+      if (ctx.chat?.type === 'private' && result.level === 'owner') {
+        await db.telegram.setDefaultTargetIfEmpty(botRow.id, botRow.ownerUserId, String(ctx.chat.id));
+      }
       if (ctx.chat?.type === 'private') await ctx.reply(text(ctx, 'telegram.bind.successPrivate', { level: result.level }));
       else if (ctx.chat?.type === 'channel') await ctx.reply(text(ctx, 'telegram.bind.successChannel'));
       else {
@@ -361,6 +383,43 @@ export async function startTelegramWorker(): Promise<void> {
       await ctx.reply(await cmdRecentCore(db, scope, arg((ctx.message as { text?: string }).text)));
       await audit(scope, 'cmd./recent');
     });
+    bot.command('groups', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope || !canRead(scope.actorLevel)) {
+        if (scope) await ctx.reply(text(ctx, 'command.requireRead'));
+        return;
+      }
+      await ctx.reply(await aiCommands.groups(scope));
+      await audit(scope, 'cmd./groups');
+    });
+    bot.command('usegroup', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope || !canRead(scope.actorLevel)) {
+        if (scope) await ctx.reply(text(ctx, 'command.requireRead'));
+        return;
+      }
+      await ctx.reply(await aiCommands.useGroup(scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./usegroup');
+    });
+
+    async function submitAiCommand(ctx: Context, kind: 'ask' | 'summary'): Promise<void> {
+      const scope = await scopeFor(ctx);
+      if (!scope || !canRead(scope.actorLevel)) {
+        if (scope) await ctx.reply(text(ctx, 'command.requireRead'));
+        return;
+      }
+      const raw = arg((ctx.message as { text?: string }).text).trim();
+      const messageId = 'message' in ctx.update && ctx.message?.message_id != null
+        ? String(ctx.message.message_id)
+        : undefined;
+      await ctx.reply(kind === 'ask'
+        ? await aiCommands.ask(scope, raw, messageId)
+        : await aiCommands.daily(scope, raw, messageId));
+      await audit(scope, `cmd./${kind === 'ask' ? 'ask' : 'daily'}`);
+    }
+
+    bot.command('ask', (ctx) => submitAiCommand(ctx, 'ask'));
+    bot.command('daily', (ctx) => submitAiCommand(ctx, 'summary'));
     bot.command('grant', async (ctx) => {
       const scope = await scopeFor(ctx, true);
       if (!scope) return;
@@ -514,6 +573,17 @@ export async function startTelegramWorker(): Promise<void> {
     isShuttingDown: () => shuttingDown,
     log,
   });
+  const publicationPump = createAiPublicationPump({
+    db,
+    publicBaseUrl: config.publicBaseUrl,
+    getTelegramBot: async (channelConfigId) => {
+      const cached = botCache.get(channelConfigId);
+      if (cached) return cached;
+      await refreshBotCache();
+      return botCache.get(channelConfigId);
+    },
+    log,
+  });
 
   // Command polling depends on Telegram getMe/getUpdates and can be slow or
   // unavailable. It must not block the durable outbound push queue.
@@ -531,9 +601,13 @@ export async function startTelegramWorker(): Promise<void> {
     pump.run().catch((error: unknown) => {
       log.error({ err: error instanceof Error ? error.message : String(error) }, 'telegram worker send loop failed');
     });
+    publicationPump.run().catch((error: unknown) => {
+      log.error({ err: error instanceof Error ? error.message : String(error) }, 'AI publication send loop failed');
+    });
   }, 2_000);
 
   await pump.run();
+  await publicationPump.run();
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -542,12 +616,16 @@ export async function startTelegramWorker(): Promise<void> {
     clearInterval(pollerRefreshLoop);
     log.info({ signal }, 'telegram worker shutting down');
     while (pump.isRunning()) await new Promise((r) => setTimeout(r, 100));
+    while (publicationPump.isRunning()) await new Promise((r) => setTimeout(r, 100));
     try {
       await pump.run(true);
     } catch {
       // ignore final drain errors
     }
     for (const [botId] of pollers) await stopPolling(botId);
+    await aiRuntime.close();
+    await semanticSearch.close();
+    await authRateLimiter.close();
     await db.close();
     process.exit(0);
   }

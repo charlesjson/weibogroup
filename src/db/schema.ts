@@ -115,7 +115,13 @@ export const aiAnalysisJobs = pgTable(
     summaryPrompt: text('summary_prompt'),
     /** IANA zone used to resolve this job's persisted calendar-day range. */
     timeZone: text('time_zone'),
+    /** Whether this job may expose the write-capable Weibo send tool. */
+    allowSend: integer('allow_send').notNull().default(1),
     status: text('status').notNull().default('queued'),
+    /** Lease token held by the process currently running this job. */
+    claimToken: text('claim_token'),
+    /** Number of provider executions claimed across all worker processes. */
+    runAttempts: integer('run_attempts').notNull().default(0),
     messageCount: integer('message_count').notNull(),
     sampledMessageCount: integer('sampled_message_count').notNull(),
     processedChunks: integer('processed_chunks').notNull().default(0),
@@ -134,9 +140,12 @@ export const aiAnalysisJobs = pgTable(
   (t) => [
     index('idx_ai_analysis_jobs_owner_updated').on(t.ownerUserId, t.updatedAt),
     index('idx_ai_analysis_jobs_status_created').on(t.status, t.createdAt),
+    unique('uq_ai_analysis_jobs_owner_id').on(t.id, t.ownerUserId),
     check('ai_analysis_jobs_kind_check', sql`${t.kind} in ('summary', 'ask')`),
     check('ai_analysis_jobs_status_check', sql`${t.status} in ('queued', 'running', 'succeeded', 'failed')`),
     check('ai_analysis_jobs_truncated_check', sql`${t.truncated} in (0, 1)`),
+    check('ai_analysis_jobs_allow_send_check', sql`${t.allowSend} in (0, 1)`),
+    check('ai_analysis_jobs_run_attempts_check', sql`${t.runAttempts} >= 0`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_analysis_jobs_owner_fk' }),
     foreignKey({
       columns: [t.accountId, t.groupId],
@@ -204,6 +213,70 @@ export const aiSummaryScheduleRuns = pgTable(
     foreignKey({
       columns: [t.jobId], foreignColumns: [aiAnalysisJobs.id], name: 'ai_summary_schedule_runs_job_fk',
     }).onDelete('set null'),
+  ],
+);
+
+/** Telegram chat -> default Weibo group used by /ask and /daily. */
+export const telegramAiScopes = pgTable(
+  'telegram_ai_scopes',
+  {
+    id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    telegramChatId: text('telegram_chat_id').notNull(),
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_telegram_ai_scopes_chat').on(t.channelConfigId, t.telegramChatId),
+    index('idx_telegram_ai_scopes_owner').on(t.ownerUserId, t.channelConfigId),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'telegram_ai_scopes_owner_fk' }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'telegram_ai_scopes_group_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
+/** Durable outbox for AI answers and summaries delivered to chat platforms. */
+export const aiJobPublications = pgTable(
+  'ai_job_publications',
+  {
+    id: serial('id').primaryKey(),
+    jobId: text('job_id').notNull(),
+    ownerUserId: text('owner_user_id').notNull(),
+    platform: text('platform').notNull(),
+    channelConfigId: integer('channel_config_id').notNull(),
+    targetChat: text('target_chat').notNull(),
+    replyToMessageId: text('reply_to_message_id'),
+    status: text('status').notNull().default('queued'),
+    attempts: integer('attempts').notNull().default(0),
+    /** First chunk that has not yet been acknowledged by Telegram. */
+    nextChunkIndex: integer('next_chunk_index').notNull().default(0),
+    claimToken: text('claim_token'),
+    claimedAt: integer('claimed_at'),
+    nextRetryAt: integer('next_retry_at'),
+    lastError: text('last_error'),
+    sentAt: integer('sent_at'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_ai_job_publications_destination').on(t.jobId, t.platform, t.channelConfigId, t.targetChat),
+    index('idx_ai_job_publications_claim').on(t.platform, t.status, t.nextRetryAt, t.createdAt),
+    index('idx_ai_job_publications_owner').on(t.ownerUserId, t.createdAt),
+    check('ai_job_publications_platform_check', sql`${t.platform} in ('telegram')`),
+    check('ai_job_publications_status_check', sql`${t.status} in ('queued', 'sending', 'delivering', 'sent', 'failed', 'dead')`),
+    check('ai_job_publications_next_chunk_check', sql`${t.nextChunkIndex} >= 0`),
+    foreignKey({
+      columns: [t.jobId, t.ownerUserId],
+      foreignColumns: [aiAnalysisJobs.id, aiAnalysisJobs.ownerUserId],
+      name: 'ai_job_publications_job_fk',
+    }).onDelete('cascade'),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_job_publications_owner_fk' }).onDelete('cascade'),
   ],
 );
 

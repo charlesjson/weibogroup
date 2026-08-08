@@ -354,6 +354,12 @@
   letter-spacing: 0.045em;
 }
 
+.tg-config .modal-field-hint {
+  color: var(--color-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 .tg-config .modal-field > .tg-input { width: 100%; }
 .tg-config .top-filter { min-width: min(220px, 100%); }
 .tg-config .channel-toolbar { align-items: end; }

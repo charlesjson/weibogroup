@@ -19,6 +19,7 @@ import {
 } from '../api/ai';
 import { localizedAiError, localizedAiErrorCode, localizedError } from '../utils/api';
 import { useAiRange } from '../composables/useAiRange';
+import AiAnswer from '../components/AiAnswer.vue';
 
 interface AiPanelProps {
   accountId: string | null;
@@ -531,14 +532,14 @@ onBeforeUnmount(clearAnalysisPoll);
       <article v-if="summary" class="ai-result ai-summary-result ai-daily-report">
         <div class="ai-result-heading"><span>{{ $t('viewer.aiSummary') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ summary.sampledMessageCount }} / {{ summary.messageCount }}</small></div>
         <p v-if="summary.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
-        <div class="ai-answer">{{ summary.content }}</div>
+        <div class="ai-answer"><AiAnswer :content="summary.content" :account-id="accountId!" :group-id="groupId!" /></div>
       </article>
       <article v-for="item in questions" :key="item.createdAt" class="ai-result">
         <div class="ai-question-label">{{ $t('viewer.aiQuestionLabel') }}</div>
         <div class="ai-question">{{ item.question }}</div>
         <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small></div>
         <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
-        <div class="ai-answer">{{ item.answer }}</div>
+        <div class="ai-answer"><AiAnswer :content="item.answer" :account-id="accountId!" :group-id="groupId!" /></div>
       </article>
     </section>
 
@@ -620,7 +621,7 @@ onBeforeUnmount(clearAnalysisPoll);
             </div>
             <p v-if="run.error" class="ai-result-warning">{{ run.error }}</p>
             <p v-else-if="run.job?.error" class="ai-result-warning">{{ run.job.error }}</p>
-            <div v-if="run.job?.content" class="ai-answer">{{ run.job.content }}</div>
+            <div v-if="run.job?.content" class="ai-answer"><AiAnswer :content="run.job.content" :account-id="accountId!" :group-id="groupId!" /></div>
           </article>
         </details>
       </article>

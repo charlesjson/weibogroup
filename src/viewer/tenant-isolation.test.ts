@@ -17,7 +17,7 @@ import { loadMarketDataConfig } from '../market-data/config.js';
 
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p', profilesRootDir: '/tmp',
-  databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15_000,
+  databaseUrl: '', captureDir: 'captures', pollIntervalMs: 15_000, publicBaseUrl: 'http://localhost:8787/',
   contactSyncIntervalMs: 900_000, timezone: 'Asia/Shanghai',
   realtimeEnabled: false, realtimeConnectTimeoutMs: 30_000, historyScrollPages: 0,
   queryCount: 20, webPort: 8787, headless: true, chromiumArgs: [],

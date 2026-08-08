@@ -25,6 +25,7 @@ import { LlmSettingsRepo } from './repo/llm-settings.js';
 import { MarketDataSettingsRepo } from './repo/market-data-settings.js';
 import { AiAnalysisJobsRepo } from './repo/ai-analysis-jobs.js';
 import { AiSummarySchedulesRepo } from './repo/ai-summary-schedules.js';
+import { AiPublicationsRepo } from './repo/ai-publications.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -80,6 +81,7 @@ export class ChatDatabase {
   readonly marketDataSettings: MarketDataSettingsRepo;
   readonly aiAnalysisJobs: AiAnalysisJobsRepo;
   readonly aiSummarySchedules: AiSummarySchedulesRepo;
+  readonly aiPublications: AiPublicationsRepo;
 
   private readonly pool: Pool;
 
@@ -110,6 +112,7 @@ export class ChatDatabase {
     this.marketDataSettings = new MarketDataSettingsRepo(db);
     this.aiAnalysisJobs = new AiAnalysisJobsRepo(db);
     this.aiSummarySchedules = new AiSummarySchedulesRepo(db);
+    this.aiPublications = new AiPublicationsRepo(db);
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
@@ -167,7 +170,11 @@ export class ChatDatabase {
     });
   }
 
-  async withPushJobDelivery<T>(
+  /**
+   * Fence a claimed job against channel disable/delete, then release the
+   * transaction before any external network request starts.
+   */
+  async beginPushJobDelivery(
     job: {
       id: number;
       platform: string;
@@ -175,15 +182,37 @@ export class ChatDatabase {
       ownerUserId: string;
       claimToken: string;
     },
-    fn: (repos: { rules: RulesRepo; activity: ActivityRepo }) => Promise<T>,
-  ): Promise<{ accepted: false } | { accepted: true; value: T }> {
+  ): Promise<boolean> {
     const db = createDb(this.pool);
     return db.transaction(async (tx) => {
       const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);
-      const accepted = await rules.lockPushJobForDelivery(job);
-      if (!accepted) return { accepted: false } as const;
+      return rules.beginPushJobDelivery(job);
+    });
+  }
+
+  /** Fence a claimed AI publication before starting Telegram network I/O. */
+  async beginAiPublicationDelivery(input: {
+    id: number;
+    ownerUserId: string;
+    channelConfigId: number;
+    claimToken: string;
+  }): Promise<boolean> {
+    const db = createDb(this.pool);
+    return db.transaction(async (tx) => {
+      const publications = new AiPublicationsRepo(tx as NodePgDatabase<typeof schema>);
+      return publications.beginDelivery(input);
+    });
+  }
+
+  /** Apply one delivery result and its activity row in a short transaction. */
+  async withPushJobResult<T>(
+    fn: (repos: { rules: RulesRepo; activity: ActivityRepo }) => Promise<T>,
+  ): Promise<T> {
+    const db = createDb(this.pool);
+    return db.transaction(async (tx) => {
+      const rules = new RulesRepo(tx as NodePgDatabase<typeof schema>);
       const activity = new ActivityRepo(tx as NodePgDatabase<typeof schema>);
-      return { accepted: true, value: await fn({ rules, activity }) } as const;
+      return fn({ rules, activity });
     });
   }
 }

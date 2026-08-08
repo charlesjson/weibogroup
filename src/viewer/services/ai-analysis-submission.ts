@@ -5,7 +5,7 @@ import type {
   AiAnalysisKind,
   CreateAiAnalysisJobInput,
 } from '../../db/repo/ai-analysis-jobs.js';
-import type { ViewerContext } from '../context.js';
+import type { AiAnalysisContext } from './ai-analysis-context.js';
 import type { AiConversationBody } from '../contracts/ai.js';
 import { createApiError } from '../contracts/common.js';
 import {
@@ -34,7 +34,9 @@ export interface SubmitAiAnalysisJobOptions {
   summaryPrompt?: string | null;
   /** IANA time zone that owns summary-job calendar-day boundaries. */
   timeZone?: string;
-  context: ViewerContext;
+  /** Defaults to true for the web UI; notification adapters must set false. */
+  allowSend?: boolean;
+  context: AiAnalysisContext;
   llmConfig: AiSubmissionLlmConfig;
   startJob: (job: AiAnalysisJob) => void;
 }
@@ -93,6 +95,7 @@ export async function submitAiAnalysisJob(
     question: kind === 'ask' ? (options.question ?? null) : null,
     summaryPrompt: kind === 'summary' ? (options.summaryPrompt?.trim() || null) : null,
     timeZone: summaryTimeZone ?? null,
+    allowSend: options.allowSend !== false,
   } as const;
   const existing: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.findActive(identity);
   if (existing) {

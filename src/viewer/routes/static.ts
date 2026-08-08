@@ -2,6 +2,8 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { ViewerContext } from '../context.js';
+import { loginLocation, safeAuthenticationCallback } from '../../auth/continuation.js';
+import { resolveBrowserSession } from '../user-auth.js';
 
 function isPathSafe(baseDir: string, target: string): boolean {
   const resolved = resolve(baseDir, target);
@@ -16,16 +18,45 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
   const publicDir = resolve(context.publicDir);
   const htmlCacheControl = 'no-store, no-cache, must-revalidate';
 
+  // Register this hook before @fastify/static. With wildcard=false the plugin
+  // creates concrete routes for files such as /index.html; enforcing auth only
+  // in the not-found handler would let those concrete routes bypass login.
+  app.addHook('onRequest', async (request, reply) => {
+    const rawPath = request.url.split('?')[0];
+    const isLoginPath = rawPath === '/login';
+    const isViewerPath = rawPath === '/' || rawPath === '/index.html';
+    const isAdminPath = rawPath === '/admin' || rawPath === '/admin/'
+      || rawPath === '/admin.html' || rawPath.startsWith('/admin/');
+    if (!isLoginPath && !isViewerPath && !isAdminPath) return;
+
+    const session = await resolveBrowserSession(request, context.db);
+    if (isLoginPath) {
+      if (!session) return;
+      const callback = new URL(request.url, 'https://weibogroup.invalid').searchParams.get('callback');
+      return reply.code(302).redirect(safeAuthenticationCallback(callback));
+    }
+    if (!session) return reply.code(302).redirect(loginLocation(request.url));
+  });
+
   app.setNotFoundHandler(async (request, reply) => {
     if (request.url.startsWith('/api/')) return reply.code(404).send({ error: 'Not found' });
     const rawPath = request.url.split('?')[0];
+    const isLoginPath = rawPath === '/login';
+    const isViewerPath = rawPath === '/' || rawPath === '/index.html';
+    const isAdminPath = rawPath === '/admin' || rawPath === '/admin/'
+      || rawPath === '/admin.html' || rawPath.startsWith('/admin/');
 
-    // Well-known SPA routes — always map to the two HTML entry points.
-    if (rawPath === '/' || rawPath === '/index.html') {
+    if (isLoginPath) {
       reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('index.html');
     }
-    if (rawPath === '/admin' || rawPath === '/admin/' || rawPath === '/admin.html' || rawPath.startsWith('/admin/')) {
+
+    // Well-known SPA routes — always map to the two HTML entry points.
+    if (isViewerPath) {
+      reply.header('cache-control', htmlCacheControl);
+      return reply.sendFile('index.html');
+    }
+    if (isAdminPath) {
       reply.header('cache-control', htmlCacheControl);
       return reply.sendFile('admin.html');
     }

@@ -62,23 +62,25 @@ export async function deliverPushJob(
     claimToken: job.claimToken,
     attempts: job.attempts,
   };
-  const delivery = await db.withPushJobDelivery(job as PushJobRow & { claimToken: string }, async (repos) => {
-    const alert = parseAlertPayload(job.alertJson);
-    let result: PushDeliveryResult;
-    if (!alert) {
-      result = { ok: false, description: 'malformed alert payload', permanent: true };
-    } else {
-      try {
-        result = await adapter.send(job, alert);
-      } catch (error) {
-        result = { ok: false, description: error instanceof Error ? error.message : String(error) };
-      }
+  const accepted = await db.beginPushJobDelivery(job as PushJobRow & { claimToken: string });
+  if (!accepted) return;
+
+  const alert = parseAlertPayload(job.alertJson);
+  let result: PushDeliveryResult;
+  if (!alert) {
+    result = { ok: false, description: 'malformed alert payload', permanent: true };
+  } else {
+    try {
+      // Intentionally outside every database transaction: slow providers must
+      // not occupy a pool connection or block channel administration.
+      result = await adapter.send(job, alert);
+    } catch (error) {
+      result = { ok: false, description: error instanceof Error ? error.message : String(error) };
     }
-    const applied = await applyPushDeliveryResult(repos, { ...base, result });
-    return { result, applied };
-  });
-  if (!delivery.accepted || !delivery.value.applied) return;
-  if (delivery.value.result.ok && adapter.onSent) {
+  }
+  const applied = await db.withPushJobResult((repos) => applyPushDeliveryResult(repos, { ...base, result }));
+  if (!applied) return;
+  if (result.ok && adapter.onSent) {
     try {
       await adapter.onSent(job);
     } catch (error) {

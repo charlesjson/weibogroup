@@ -679,9 +679,17 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         id: 'ai-job-1', accountId: 'acc-1', groupId: 'group-1', fromDate: '2026-08-03', toDate: '2026-08-03',
         kind: 'ask', status: 'succeeded', question: '总结昨天群内发言', messageCount: 42, sampledMessageCount: 42,
         processedChunks: 2, totalChunks: 2, usedMessageCount: 42, truncated: false, model: 'test-model',
-        content: '核心讨论话题\n测试回答', errorCode: null, error: null,
+        content: '核心讨论话题 [1001]\n测试回答', errorCode: null, error: null,
         createdAt: 1_700_000_000, startedAt: 1_700_000_001, finishedAt: 1_700_000_005,
       }], total: 1 } });
+    }
+    if (/^\/api\/admin\/ai-jobs\/[^/]+\/export-pdf$/u.test(path)) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/pdf',
+        headers: { 'content-disposition': 'attachment; filename="ai-answer.pdf"' },
+        body: '%PDF-1.4\n% mocked PDF\n',
+      });
     }
     if (/^\/api\/history\/jobs\/\d+\/(pause|resume|retry|cancel)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });

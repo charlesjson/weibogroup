@@ -22,7 +22,14 @@ test('opens AI query logs and expands a completed answer', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'AI 提问日志' })).toBeVisible();
   await expect(page.getByText('总结昨天群内发言')).toBeVisible();
   await page.getByRole('button', { name: '详情' }).click();
-  await expect(page.locator('pre').filter({ hasText: '核心讨论话题' })).toBeVisible();
+  const answer = page.locator('.job-answer').filter({ hasText: '核心讨论话题' });
+  await expect(answer).toBeVisible();
+  await expect(answer.getByRole('link', { name: '[1001]' })).toHaveAttribute(
+    'href',
+    /accountId=acc-1.*groupId=group-1.*messageId=1001/u,
+  );
+  const messageHref = await answer.getByRole('link', { name: '[1001]' }).getAttribute('href');
+  expect(new URL(messageHref!).pathname).toBe('/');
 
   const markdownDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: '导出 Markdown' }).click();

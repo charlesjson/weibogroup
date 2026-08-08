@@ -2,6 +2,22 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ChatDatabase } from '../db/index.js';
 import { cookieValue, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
 
+export interface ResolvedBrowserSession {
+  user: NonNullable<Awaited<ReturnType<ChatDatabase['auth']['resolveSession']>>>;
+  tokenHash: string;
+}
+
+export async function resolveBrowserSession(
+  request: FastifyRequest,
+  db: ChatDatabase,
+): Promise<ResolvedBrowserSession | undefined> {
+  const token = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
+  if (!token) return undefined;
+  const tokenHash = hashSessionToken(token);
+  const user = await db.auth.resolveSession(tokenHash, Math.floor(Date.now() / 1000));
+  return user ? { user, tokenHash } : undefined;
+}
+
 function requiresBrowserIdentity(url: string): boolean {
   const pathname = url.split('?', 1)[0];
   return pathname.startsWith('/api/ui/')
@@ -54,22 +70,19 @@ export function isAdministrator(request: FastifyRequest): boolean {
 export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDatabase): void {
   app.addHook('onRequest', async (request, reply) => {
     if (!requiresBrowserIdentity(request.url)) return;
-    const token = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
-    const user = token
-      ? await db.auth.resolveSession(hashSessionToken(token), Math.floor(Date.now() / 1000))
-      : undefined;
-    if (!user) {
+    const session = await resolveBrowserSession(request, db);
+    if (!session) {
       return reply.code(401).send({ code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' });
     }
     if (request.url.split('?', 1)[0] === '/ws' && !hasAllowedWebSocketOrigin(request)) {
       return reply.code(403).send({ code: 'WEBSOCKET_ORIGIN_REJECTED', error: 'WebSocket origin is not allowed' });
     }
     request.principal = {
-      userId: user.id,
-      username: user.username,
-      role: user.role,
+      userId: session.user.id,
+      username: session.user.username,
+      role: session.user.role,
       credential: 'session',
-      sessionTokenHash: hashSessionToken(token!),
+      sessionTokenHash: session.tokenHash,
     };
   });
 }

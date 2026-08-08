@@ -234,7 +234,7 @@ describe('alert delivery module', () => {
     assert.equal((await jobStatus(job, 'sent')).length, 0);
   });
 
-  test('channel deletion waits for an already-started send and preserves its sent history', async () => {
+  test('channel deletion does not hold a database lock across an already-started send', async () => {
     const job = await makeJob('dlv-delete-race');
     let startSend!: () => void;
     const sendStarted = new Promise<void>((resolve) => { startSend = resolve; });
@@ -250,14 +250,20 @@ describe('alert delivery module', () => {
     }, job);
     await sendStarted;
 
-    let deletionSettled = false;
-    const deletion = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID)
-      .finally(() => { deletionSettled = true; });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(deletionSettled, false, 'deletion should wait for the delivery channel lock');
-    releaseSend();
+    const deletion = db.telegram.deleteTelegramBot(job.channelConfigId, BOOTSTRAP_OWNER_ID);
+    let deletedBeforeSendFinished: boolean;
+    try {
+      deletedBeforeSendFinished = await Promise.race([
+        deletion,
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error('channel deletion waited on external send')), 500);
+        }),
+      ]);
+    } finally {
+      releaseSend();
+    }
+    assert.equal(deletedBeforeSendFinished, true);
     await delivery;
-    assert.equal(await deletion, true);
     assert.equal((await jobStatus(job, 'sent')).length, 1);
     assert.equal((await jobStatus(job, 'cancelled')).length, 0);
   });

@@ -38,6 +38,32 @@ to that owner.
 A chat reachable through one Notification Channel. A target cannot be attached
 to a different owner's channel or rule.
 
+## Administrator Inbox
+
+An explicitly configured private Telegram target on a Notification Channel.
+It is the destination for scheduled AI summaries. Telegram cannot reveal the
+BotFather creator, so the application never guesses this value: an owner-level
+private `/bind` fills an empty inbox, or the owner selects an already registered
+private target in the admin console. Group and channel targets are ineligible.
+
+## AI Analysis Job
+
+A durable, owner-scoped summary or question. The job stores its account/group,
+calendar range and capability to use the Weibo send tool. Web jobs may opt into
+that write capability; Telegram jobs are always read-only. PostgreSQL admission
+enforces the running limit across all Viewer and Telegram worker processes.
+Every execution has a persistent claim token and attempt count: stale workers
+cannot overwrite a replacement worker, and a read-only worker cannot claim a
+job that requires the Weibo send capability.
+
+## AI Publication
+
+A durable delivery subscription from one terminal AI Analysis Job to one
+Telegram chat. It is claimed and retried independently of model execution, so a
+slow or restarted Bot worker does not rerun the analysis. It shares the channel
+delivery fence with ordinary notifications and checkpoints acknowledged text
+chunks; only the chunk whose acknowledgement races a crash remains at-least-once.
+
 ## Monitoring Rule
 
 An Application User's rule that selects messages from that user's Weibo

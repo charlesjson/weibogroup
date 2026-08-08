@@ -39,7 +39,7 @@ export interface RuleListQuery extends TargetListQuery { targetId?: number; limi
 export interface RuleHitsQuery { limit?: number }
 export interface PushJobListQuery extends ChannelListQuery {
   channelId?: number;
-  status?: 'queued' | 'sending' | 'sent' | 'failed' | 'dead' | 'cancelled';
+  status?: 'queued' | 'sending' | 'delivering' | 'sent' | 'failed' | 'dead' | 'cancelled';
   limit?: number;
 }
 export interface ActivityLogListQuery extends ChannelListQuery {
@@ -425,7 +425,7 @@ export const listPushJobsContract = defineRouteContract({
       properties: {
         platform: platformQueryProperty,
         channelId: channelIdQueryProperty,
-        status: { type: 'string', enum: ['queued', 'sending', 'sent', 'failed', 'dead', 'cancelled'] },
+        status: { type: 'string', enum: ['queued', 'sending', 'delivering', 'sent', 'failed', 'dead', 'cancelled'] },
         limit: { type: 'integer', minimum: 1, maximum: 500, default: 50 },
       },
     },

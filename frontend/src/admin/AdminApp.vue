@@ -11,7 +11,7 @@ import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
 import AiJobsLog from './AiJobsLog.vue';
 import WordCloud from './WordCloud.vue';
-import TelegramConfig from './TelegramConfig.vue';
+import NotificationCenter from './NotificationCenter.vue';
 import ApiTokenManager from './ApiTokenManager.vue';
 import LlmSettings from './LlmSettings.vue';
 import MarketDataSettings from './MarketDataSettings.vue';
@@ -28,6 +28,15 @@ import {
 } from '../api/accounts';
 import type { Account, Group, AdminStats, ManagedAccount } from '../types';
 import type { AuthUser } from '../api/auth';
+import AdminIcon from './AdminIcon.vue';
+import {
+  DEFAULT_TAB,
+  TAB_PATHS,
+  isAdminOnlyTab,
+  navigationFor,
+  navigationItem,
+  type TabId,
+} from './navigation';
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
@@ -36,53 +45,10 @@ const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
-type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats' | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiJobs' | 'trash' | 'telegram' | 'apiTokens' | 'llmSettings' | 'marketData';
-const DEFAULT_TAB: TabId = 'accounts';
-const TAB_PATHS: Record<TabId, string> = {
-  accounts: '/admin/accounts',
-  applicationUsers: '/admin/application-users',
-  security: '/admin/security',
-  users: '/admin/users',
-  stats: '/admin/stats',
-  userstats: '/admin/userstats',
-  keywords: '/admin/keywords',
-  wordcloud: '/admin/wordcloud',
-  export: '/admin/export',
-  jobs: '/admin/jobs',
-  aiJobs: '/admin/ai-jobs',
-  trash: '/admin/trash',
-  telegram: '/admin/telegram',
-  apiTokens: '/admin/api-tokens',
-  llmSettings: '/admin/llm-settings',
-  marketData: '/admin/market-data',
-};
 const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
-const TABS = computed<ReadonlyArray<{ id: TabId; label: string }>>(() => [
-  { id: 'accounts', label: t('admin.tabs.accounts') },
-  ...(props.currentUser.role === 'admin'
-    ? [{ id: 'applicationUsers' as const, label: t('admin.tabs.applicationUsers') }]
-    : []),
-  { id: 'security', label: t('admin.tabs.security') },
-  { id: 'users', label: t('admin.tabs.users') },
-  { id: 'stats', label: t('admin.tabs.stats') },
-  { id: 'userstats', label: t('admin.tabs.userstats') },
-  { id: 'keywords', label: t('admin.tabs.keywords') },
-  { id: 'wordcloud', label: t('admin.tabs.wordcloud') },
-  { id: 'export', label: t('admin.tabs.export') },
-  { id: 'jobs', label: t('admin.tabs.jobs') },
-  { id: 'aiJobs', label: t('admin.tabs.aiJobs') },
-  { id: 'trash', label: t('admin.tabs.trash') },
-  { id: 'telegram', label: t('admin.tabs.telegram') },
-  { id: 'apiTokens', label: t('admin.tabs.apiTokens') },
-  ...(props.currentUser.role === 'admin'
-    ? [{ id: 'llmSettings' as const, label: t('admin.tabs.llmSettings') }]
-    : []),
-  ...(props.currentUser.role === 'admin'
-    ? [{ id: 'marketData' as const, label: t('admin.tabs.marketData') }]
-    : []),
-]);
-const LAZY_TABS: ReadonlySet<TabId> = new Set(['apiTokens', 'applicationUsers', 'security', 'llmSettings', 'marketData', 'aiJobs']);
-function isLazyTab(tab: TabId): boolean { return LAZY_TABS.has(tab); }
+const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
+const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
+function isLazyTab(tab: TabId): boolean { return Boolean(navigationItem(tab).lazy); }
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
@@ -96,7 +62,9 @@ const accountLifecycleBusy = ref(false);
 const accountLifecycleFeedback = ref('');
 const accountLifecycleFailed = ref(false);
 const adminDataLoaded = ref(false);
+const groupsLoaded = ref(false);
 let adminDataRequest: Promise<void> | null = null;
+let groupsRequest: Promise<void> | null = null;
 
 function normalizeAdminPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/admin';
@@ -110,7 +78,7 @@ function tabFromPath(pathname: string): TabId {
   const normalized = normalizeAdminPath(pathname);
   if (isAdminRootPath(normalized)) return DEFAULT_TAB;
   const tab = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
-  return (tab === 'applicationUsers' || tab === 'llmSettings' || tab === 'marketData') && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
+  return isAdminOnlyTab(tab) && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
 }
 
 function tabHref(tab: TabId): string {
@@ -136,10 +104,11 @@ function onTabClick(e: MouseEvent, tab: TabId): void {
   setActiveTab(tab);
 }
 
-function onTabKeydown(e: KeyboardEvent, index: number): void {
+function onTabKeydown(e: KeyboardEvent, tab: TabId): void {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
   if (!keys.includes(e.key)) return;
   e.preventDefault();
+  const index = TABS.value.findIndex((item) => item.id === tab);
   let next = index;
   if (e.key === 'ArrowDown') next = (index + 1) % TABS.value.length;
   else if (e.key === 'ArrowUp') next = (index - 1 + TABS.value.length) % TABS.value.length;
@@ -178,13 +147,31 @@ async function loadAll(): Promise<void> {
   stats.value = statsData;
   groupsByAccount.value = new Map();
   await Promise.all(activeAccounts.value.map(loadGroups));
+  groupsLoaded.value = true;
   if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
+}
+
+async function loadAccountsAndStats(): Promise<void> {
+  const [accountData, statsData] = await Promise.all([listManagedAccounts('all'), getAdminStats()]);
+  accounts.value = accountData;
+  stats.value = statsData;
+  if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
+}
+
+async function loadGroupsOnce(): Promise<void> {
+  if (groupsLoaded.value) return;
+  if (groupsRequest) return groupsRequest;
+  const request = Promise.all(activeAccounts.value.map(loadGroups))
+    .then(() => { groupsLoaded.value = true; })
+    .finally(() => { if (groupsRequest === request) groupsRequest = null; });
+  groupsRequest = request;
+  return request;
 }
 
 async function loadAdminDataOnce(): Promise<void> {
   if (adminDataLoaded.value) return;
   if (adminDataRequest) return adminDataRequest;
-  const request = loadAll()
+  const request = loadAccountsAndStats()
     .then(() => { adminDataLoaded.value = true; })
     .finally(() => {
       if (adminDataRequest === request) adminDataRequest = null;
@@ -196,6 +183,7 @@ async function loadAdminDataOnce(): Promise<void> {
 async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
+    if (navigationItem(activeTab.value).needsGroups) await loadGroupsOnce();
   } catch (error) {
     if (isLazyTab(activeTab.value)) return;
     errorMsg.value = localizedError(error);
@@ -312,7 +300,8 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 onMounted(async () => {
   const mountedTab = tabFromPath(window.location.pathname);
   const normalizedPath = normalizeAdminPath(window.location.pathname);
-  const administratorTabDenied = (normalizedPath === TAB_PATHS.applicationUsers || normalizedPath === TAB_PATHS.llmSettings || normalizedPath === TAB_PATHS.marketData) && props.currentUser.role !== 'admin';
+  const requestedTab = PATH_TABS.get(normalizedPath);
+  const administratorTabDenied = requestedTab != null && isAdminOnlyTab(requestedTab) && props.currentUser.role !== 'admin';
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
@@ -329,7 +318,7 @@ watch(activeTab, (tab) => {
     errorMsg.value = '';
     return;
   }
-  if (!adminDataLoaded.value) void loadAdminDataForActiveTab();
+  void loadAdminDataForActiveTab();
 });
 </script>
 
@@ -374,18 +363,21 @@ watch(activeTab, (tab) => {
         <div class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.navigation') }}</div>
           <div class="tab-bar" role="tablist" aria-orientation="vertical" :aria-label="$t('admin.navigationLabel')">
-            <a
-              v-for="(tab, i) in TABS"
-              :key="tab.id"
-              class="tab-btn"
-              :class="{ active: activeTab === tab.id }"
-              :href="tabHref(tab.id)"
-              role="tab"
-              :aria-selected="activeTab === tab.id"
-              :tabindex="activeTab === tab.id ? 0 : -1"
-              @click="onTabClick($event, tab.id)"
-              @keydown="onTabKeydown($event, i)"
-            >{{ tab.label }}</a>
+            <section v-for="group in NAV_GROUPS" :key="group.id" class="nav-group">
+              <div class="nav-group-label">{{ $t(group.labelKey) }}</div>
+              <a
+                v-for="tab in group.items"
+                :key="tab.id"
+                class="tab-btn"
+                :class="{ active: activeTab === tab.id }"
+                :href="tabHref(tab.id)"
+                role="tab"
+                :aria-selected="activeTab === tab.id"
+                :tabindex="activeTab === tab.id ? 0 : -1"
+                @click="onTabClick($event, tab.id)"
+                @keydown="onTabKeydown($event, tab.id)"
+              ><AdminIcon :name="tab.icon" /><span>{{ $t(tab.labelKey) }}</span></a>
+            </section>
           </div>
         </div>
 
@@ -558,7 +550,7 @@ watch(activeTab, (tab) => {
         </div>
 
         <div v-else-if="activeTab === 'telegram'" class="users-panel">
-          <TelegramConfig :accounts="activeAccounts" />
+          <NotificationCenter :accounts="activeAccounts" />
         </div>
 
         <ApiTokenManager v-else-if="activeTab === 'apiTokens'" />
@@ -727,11 +719,22 @@ watch(activeTab, (tab) => {
 
 .tab-bar {
   display: grid;
-  gap: 2px;
+  gap: 10px;
+}
+
+.nav-group { display: grid; gap: 2px; }
+.nav-group-label {
+  padding: 0 12px 4px;
+  color: color-mix(in srgb, var(--rail-muted) 80%, transparent);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .12em;
 }
 
 .tab-btn {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 9px;
   border: 0;
   border-radius: 7px;
   background: transparent;

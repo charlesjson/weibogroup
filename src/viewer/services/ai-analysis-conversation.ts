@@ -1,5 +1,5 @@
 import type { ExportMessageRow } from '../../db/repo/messages.js';
-import type { ViewerContext } from '../context.js';
+import type { AiAnalysisContext } from './ai-analysis-context.js';
 import {
   type ConversationAiInput,
   type ConversationSampling,
@@ -47,7 +47,7 @@ export interface LoadAiConversationOptions {
 /** Validate the owner-scoped range and perform only the cheap message count. */
 export async function inspectAiConversation(
   requestBody: AiConversationBody,
-  context: ViewerContext,
+  context: AiAnalysisContext,
   ownerUserId: string,
   timeZone: string = context.config.timezone,
 ): Promise<AiConversationInspection | { error: AiConversationError }> {
@@ -78,7 +78,7 @@ export async function inspectAiConversation(
 /** Load the bounded evidence sample after the worker has acquired its slot. */
 export async function loadAiConversation(
   requestBody: AiConversationBody,
-  context: ViewerContext,
+  context: AiAnalysisContext,
   ownerUserId: string,
   timeZone: string = context.config.timezone,
   options: LoadAiConversationOptions = {},

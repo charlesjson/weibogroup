@@ -19,7 +19,9 @@ export function syncUrlToState(accountId: string | null, groupId: string | null,
 }
 
 export function buildMessageUrl(accountId: string, groupId: string, messageId: string): string {
-  const url = new URL(window.location.href);
+  // AI answers also render in the Admin SPA. Always target the Viewer entry
+  // point instead of inheriting a current /admin path.
+  const url = new URL('/', window.location.origin);
   url.searchParams.set('accountId', accountId);
   url.searchParams.set('groupId', groupId);
   url.searchParams.set('messageId', messageId);

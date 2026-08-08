@@ -5,7 +5,7 @@ import type { ConversationAiTool } from '../../llm/conversation.js';
 import type { LlmToolDefinition } from '../../llm/chat-client.js';
 import { compactMessages, parseDayRange } from './common.js';
 import { presentSearchRows } from './search-presentation.js';
-import type { ViewerContext } from '../context.js';
+import type { AiAnalysisContext } from './ai-analysis-context.js';
 
 export interface ConversationSearchScope {
   ownerUserId: string;
@@ -392,7 +392,7 @@ function chronologicalCursorForRow(
 
 export function createConversationSearchTool(
   scope: ConversationSearchScope,
-  context: ViewerContext,
+  context: Pick<AiAnalysisContext, 'db' | 'semanticSearch'>,
   options: ConversationSearchToolOptions = { rangeMode: 'selected-range' },
   executionOptions: ConversationSearchExecutionOptions = {},
 ): ConversationAiTool {
@@ -566,7 +566,7 @@ export function createConversationSearchTool(
 
 export function createConversationMessageCountTool(
   scope: ConversationSearchScope,
-  context: ViewerContext,
+  context: Pick<AiAnalysisContext, 'db'>,
   options: ConversationSearchToolOptions = { rangeMode: 'selected-range' },
 ): ConversationAiTool {
   const rangePolicy: ConversationSearchRangePolicy = createConversationSearchRangePolicy(options, scope.timezone);

@@ -1,6 +1,6 @@
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { notificationChannels, telegramBots } from '../schema.js';
+import { aiJobPublications, notificationChannels, telegramAiScopes, telegramBots } from '../schema.js';
 import type * as schema from '../schema.js';
 import type { SupportedLocale } from '../../i18n/locale.js';
 import { nowEpochSql } from '../shared.js';
@@ -131,6 +131,20 @@ export class TelegramRepo {
           platform: 'telegram', channelConfigId: bot.id!, ownerUserId: bot.ownerUserId, enabled: bot.enabled,
           locale: bot.locale,
         })) return undefined;
+        if (bot.enabled === false) {
+          // Work that has not crossed the delivery fence can resume if the Bot
+          // is enabled again. `delivering` rows already own the right to finish.
+          await tx.update(aiJobPublications).set({
+            status: 'queued',
+            claimToken: null,
+            claimedAt: null,
+            updatedAt: nowEpochSql,
+          }).where(and(
+            eq(aiJobPublications.channelConfigId, bot.id!),
+            eq(aiJobPublications.ownerUserId, bot.ownerUserId),
+            eq(aiJobPublications.status, 'sending'),
+          ));
+        }
         const update: Record<string, unknown> = { updatedAt: nowEpochSql };
         if (bot.label !== undefined) update.label = bot.label;
         if (bot.botToken) update.botToken = bot.botToken;
@@ -235,6 +249,21 @@ export class TelegramRepo {
         platform: 'telegram', channelConfigId: id, ownerUserId,
       });
       if (!archived) return false;
+      await tx.delete(telegramAiScopes).where(and(
+        eq(telegramAiScopes.channelConfigId, id),
+        eq(telegramAiScopes.ownerUserId, ownerUserId),
+      ));
+      await tx.update(aiJobPublications).set({
+        status: 'dead',
+        lastError: 'Telegram bot deleted',
+        claimToken: null,
+        claimedAt: null,
+        updatedAt: nowEpochSql,
+      }).where(and(
+        eq(aiJobPublications.channelConfigId, id),
+        eq(aiJobPublications.ownerUserId, ownerUserId),
+        inArray(aiJobPublications.status, ['queued', 'sending', 'failed']),
+      ));
       await tx.delete(telegramBots).where(and(
         eq(telegramBots.id, id), eq(telegramBots.ownerUserId, ownerUserId),
       ));
@@ -248,5 +277,18 @@ export class TelegramRepo {
       .set({ enabled: enabled ? 1 : 0, updatedAt: nowEpochSql })
       .where(and(eq(telegramBots.id, id), ownerUserId ? eq(telegramBots.ownerUserId, ownerUserId) : undefined))
       .execute();
+  }
+
+  /** First owner-level private bind becomes the explicit administrator inbox. */
+  async setDefaultTargetIfEmpty(id: number, ownerUserId: string, chatId: string): Promise<boolean> {
+    const rows = await this.db.update(telegramBots).set({
+      defaultTarget: chatId,
+      updatedAt: nowEpochSql,
+    }).where(and(
+      eq(telegramBots.id, id),
+      eq(telegramBots.ownerUserId, ownerUserId),
+      eq(telegramBots.defaultTarget, ''),
+    )).returning({ id: telegramBots.id });
+    return rows.length > 0;
   }
 }

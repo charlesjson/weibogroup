@@ -11,6 +11,7 @@
   "historyScrollPages": 30,
   "queryCount": 20,
   "webPort": 8787,
+  "publicBaseUrl": "https://weibogroup.example.com/",
   "headless": true,
   "chromiumArgs": [
     "--no-sandbox",

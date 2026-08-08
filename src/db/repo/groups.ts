@@ -246,6 +246,15 @@ export class GroupsRepo {
       .execute() as Promise<Array<Record<string, unknown>>>;
   }
 
+  /** Lightweight selector for command UIs; avoids message-count aggregation. */
+  async listOwnedGroupChoices(ownerUserId: string): Promise<Array<{ accountId: string; groupId: string; name: string }>> {
+    return this.db.select({ accountId: groups.accountId, groupId: groups.groupId, name: groups.name })
+      .from(groups)
+      .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .where(eq(accounts.ownerUserId, ownerUserId))
+      .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId));
+  }
+
   /** Keyset-paginated group listing using the same stable display order. */
   async listGroupsPage(options: {
     accountId?: string;

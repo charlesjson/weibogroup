@@ -129,7 +129,15 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
     text(scope, 'command.help.bind'),
     text(scope, 'command.help.status'),
   ];
-  if (canRead(scope.actorLevel)) lines.push(text(scope, 'command.help.rules'), text(scope, 'command.help.stats'), text(scope, 'command.help.recent'));
+  if (canRead(scope.actorLevel)) lines.push(
+    text(scope, 'command.help.rules'),
+    text(scope, 'command.help.stats'),
+    text(scope, 'command.help.recent'),
+    text(scope, 'command.help.groups'),
+    text(scope, 'command.help.useGroup'),
+    text(scope, 'command.help.ask'),
+    text(scope, 'command.help.daily'),
+  );
   if (canWrite(scope.actorLevel)) lines.push(
     text(scope, 'command.help.addRule'),
     text(scope, 'command.help.watchUser'),

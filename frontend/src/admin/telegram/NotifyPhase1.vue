@@ -4,7 +4,6 @@ import { useI18n } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
 import { localizedError } from '../../utils/api';
 import * as notifyApi from '../../api/notify';
-import { formatNumber, formatPercent, formatTime } from '../../utils/format';
 import type { AppLocale } from '../../i18n';
 import type {
   IngestSource,
@@ -15,7 +14,6 @@ import type {
 } from '../../api/notify';
 import {
   grantChatLabel,
-  grantScopeLabel,
   type AuthCodeRow,
   type ChannelOverviewRow,
   type ChannelRow,
@@ -29,8 +27,17 @@ import {
   type StatsRow,
   type TargetRow,
 } from './model';
+import ChannelSection from './ChannelSection.vue';
+import TargetSection from './TargetSection.vue';
+import AccessSection from './AccessSection.vue';
+import RuleSection from './RuleSection.vue';
+import StatsSection from './StatsSection.vue';
+import { createNotificationLabels } from './labels';
 
 const { t, locale } = useI18n({ useScope: 'global' });
+const notificationLabels = createNotificationLabels(t);
+const chatTypeLabel = notificationLabels.chatType;
+const platformLabel = notificationLabels.platform;
 const sections: Array<{ id: SectionId; labelKey: string }> = [
   { id: 'channels', labelKey: 'admin.ui.telegram.phase1.sections.channels' },
   { id: 'targets', labelKey: 'admin.ui.telegram.phase1.sections.targets' },
@@ -202,99 +209,6 @@ async function run(action: () => Promise<void>, success = ''): Promise<boolean> 
 
 function normalizeList(raw: string): string[] {
   return raw.split(/[\n,]/).map((item) => item.trim()).filter(Boolean);
-}
-
-function formatStatsRatio(row: OverviewTotals): string {
-  return `${formatNumber(row.hitCount)}/${formatNumber(row.pushCount)}`;
-}
-
-function statsLabel(row: StatsRow, fallback: string): string {
-  return row.displayName || row.ruleName || row.keyword || row.chatId || fallback;
-}
-
-function ingestSourceLabel(value: string): string {
-  const option = ingestSourceOptions.find((row) => row.value === value);
-  return option ? t(option.labelKey) : value;
-}
-
-function chatTypeLabel(value: string): string {
-  const keys: Record<string, string> = {
-    private: 'admin.ui.telegram.phase1.grantKindPrivate',
-    group: 'admin.ui.telegram.phase1.grantKindGroup',
-    channel: 'admin.ui.telegram.phase1.grantKindChannel',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function entitySourceLabel(value: string): string {
-  const keys: Record<string, string> = {
-    manual: 'admin.ui.telegram.phase1.sourceManual',
-    bot: 'admin.ui.telegram.phase1.sourceBot',
-    import: 'admin.ui.telegram.phase1.sourceImport',
-    system: 'admin.ui.telegram.phase1.sourceSystem',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function platformLabel(value: string): string {
-  const keys: Record<string, string> = {
-    telegram: 'admin.ui.telegram.phase1.platformTelegram',
-    discord: 'admin.ui.telegram.phase1.platformDiscord',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function pushStatusLabel(value: string): string {
-  const keys: Record<string, string> = {
-    sent: 'admin.ui.telegram.phase1.pushStatusSent',
-    failed: 'admin.ui.telegram.phase1.pushStatusFailed',
-    dead: 'admin.ui.telegram.phase1.pushStatusDead',
-    queued: 'admin.ui.telegram.phase1.pushStatusQueued',
-    sending: 'admin.ui.telegram.phase1.pushStatusSending',
-    cancelled: 'admin.ui.telegram.phase1.pushStatusCancelled',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function activityKindLabel(value: string): string {
-  const keys: Record<string, string> = {
-    command: 'admin.ui.telegram.phase1.activityKindCommand',
-    config: 'admin.ui.telegram.phase1.activityKindConfig',
-    auth: 'admin.ui.telegram.phase1.activityKindAuth',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function activityActionLabel(value: string): string {
-  const keys: Record<string, string> = {
-    'channel.create': 'admin.ui.telegram.phase1.activityChannelCreate',
-    'channel.update': 'admin.ui.telegram.phase1.activityChannelUpdate',
-    'channel.delete': 'admin.ui.telegram.phase1.activityChannelDelete',
-    'target.upsert': 'admin.ui.telegram.phase1.activityTargetUpsert',
-    'target.delete': 'admin.ui.telegram.phase1.activityTargetDelete',
-    'auth.code.create': 'admin.ui.telegram.phase1.activityAuthCodeCreate',
-    bind: 'admin.ui.telegram.phase1.activityBind',
-    addrule: 'admin.ui.telegram.phase1.activityAddRule',
-  };
-  return keys[value] ? t(keys[value]) : t('common.unknown');
-}
-
-function accessLevelLabel(value: string): string {
-  const keys: Record<string, string> = {
-    viewer: 'admin.ui.telegram.phase1.levelViewer',
-    admin: 'admin.ui.telegram.phase1.levelAdmin',
-    owner: 'admin.ui.telegram.phase1.levelOwner',
-  };
-  return keys[value] ? t(keys[value]) : value;
-}
-
-function matchTypeLabel(value: string): string {
-  const keys: Record<string, string> = {
-    contains: 'admin.ui.telegram.phase1.matchContains',
-    exact: 'admin.ui.telegram.phase1.matchExact',
-    regex: 'admin.ui.telegram.phase1.matchRegex',
-  };
-  return keys[value] ? t(keys[value]) : value;
 }
 
 function resetChannelForm(): void {
@@ -845,376 +759,74 @@ onMounted(refreshAll);
       >{{ $t(section.labelKey) }}</button>
     </div>
 
-    <div v-if="activeSection === 'channels'" class="entity-section">
-      <header class="entity-section-head">
-        <div class="entity-section-copy">
-          <span class="entity-kicker">{{ platformLabel(selectedPlatform) }}</span>
-          <h2>{{ $t('admin.ui.telegram.phase1.sections.channels') }}</h2>
-          <p>{{ $t('admin.ui.telegram.phase1.channelsDescription') }}</p>
-        </div>
-        <div class="entity-section-actions">
-          <span class="entity-count">{{ $t('admin.ui.telegram.phase1.itemsCount', { count: currentChannels.length }) }}</span>
-          <button class="tg-btn" :disabled="busy" @click="openCreateChannel">{{ $t('admin.ui.telegram.phase1.createChannel') }}</button>
-        </div>
-      </header>
+    <ChannelSection
+      v-if="activeSection === 'channels'"
+      :channels="currentChannels"
+      :platform="selectedPlatform"
+      :busy="busy"
+      :test-state="channelTestState"
+      @create="openCreateChannel"
+      @edit="openEditChannel"
+      @test="testChannel"
+      @toggle="toggleChannel"
+      @delete="deleteChannel"
+    />
 
-      <div v-if="!currentChannels.length" class="empty">{{ $t('admin.ui.telegram.phase1.noChannels') }}</div>
-      <div v-else class="entity-card-grid">
-        <article v-for="channel in currentChannels" :key="channel.id" class="route-row entity-card channel-card" :class="{ 'is-off': !channel.enabled }">
-          <header class="entity-card-head">
-            <div class="entity-avatar" :class="`platform-${channel.platform}`" aria-hidden="true">{{ channel.platform === 'telegram' ? 'T' : 'D' }}</div>
-            <div class="entity-identity">
-              <h3>{{ channel.label }}</h3>
-              <p>{{ platformLabel(channel.platform) }} · #{{ formatNumber(channel.id) }}</p>
-            </div>
-            <span class="state-pill" :class="channel.enabled ? 'on' : 'off'">
-              <i></i>{{ channel.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}
-            </span>
-          </header>
+    <TargetSection
+      v-else-if="activeSection === 'targets'"
+      :targets="targets"
+      :heading="selectedChannel?.label || platformLabel(selectedPlatform)"
+      :busy="busy"
+      :chat-type-label="chatTypeLabel"
+      @create="openTargetModal"
+      @toggle="toggleTarget"
+      @delete="deleteTarget"
+    />
 
-          <dl class="entity-meta-grid">
-            <div>
-              <dt>{{ $t('admin.ui.telegram.phase1.channelToken') }}</dt>
-              <dd class="mono-value">{{ channel.botToken }}</dd>
-            </div>
-            <div v-if="channel.defaultTarget">
-              <dt>{{ $t('admin.ui.telegram.phase1.defaultTarget') }}</dt>
-              <dd>{{ channel.defaultTarget }}</dd>
-            </div>
-            <div v-if="channel.remarks" class="meta-wide">
-              <dt>{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</dt>
-              <dd>{{ channel.remarks }}</dd>
-            </div>
-          </dl>
+    <AccessSection
+      v-else-if="activeSection === 'whitelist'"
+      :heading="selectedChannel?.label || platformLabel(selectedPlatform)"
+      :busy="busy"
+      :grants="grants"
+      :auth-codes="authCodes"
+      :grant-display="grantChatDisplay"
+      :overview="whitelistOverview"
+      @create-code="openAuthCodeModal"
+      @create-grant="openGrantModal"
+      @revoke-code="revokeAuthCode"
+      @update-level="updateGrantLevel"
+      @show-overview="showGrantOverview"
+      @toggle="toggleGrant"
+      @delete="deleteGrant"
+    />
 
-          <div
-            v-if="channelTestState[channel.platform + ':' + channel.id]"
-            class="entity-notice"
-            :class="channelTestState[channel.platform + ':' + channel.id].tone"
-            role="status"
-            aria-live="polite"
-          >
-            <i></i>{{ channelTestState[channel.platform + ':' + channel.id].message }}
-          </div>
+    <RuleSection
+      v-else-if="activeSection === 'rules'"
+      v-model:selected-ids="selectedRuleIds"
+      :heading="selectedChannel?.label || platformLabel(selectedPlatform)"
+      :busy="busy"
+      :rules="rules"
+      :destination-label="destinationLabel"
+      @create="openCreateRule"
+      @import="openImportModal"
+      @batch="batchRules"
+      @edit="openEditRule"
+      @toggle="toggleRule"
+      @delete="deleteRule"
+    />
 
-          <footer class="entity-card-actions">
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.edit'), name: channel.label })" @click="openEditChannel(channel)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.test'), name: channel.label })" @click="testChannel(channel)">{{ $t('admin.ui.telegram.phase1.test') }}</button>
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: channel.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable'), name: channel.label })" @click="toggleChannel(channel)">{{ channel.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
-            <button class="entity-action danger" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.delete'), name: channel.label })" @click="deleteChannel(channel)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
-          </footer>
-        </article>
-      </div>
-    </div>
-
-    <div v-else-if="activeSection === 'targets'" class="entity-section">
-      <header class="entity-section-head">
-        <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
-          <h2>{{ $t('admin.ui.telegram.phase1.targets') }}</h2>
-          <p>{{ $t('admin.ui.telegram.phase1.targetsDescription') }}</p>
-        </div>
-        <div class="entity-section-actions">
-          <span class="entity-count">{{ $t('admin.ui.telegram.phase1.itemsCount', { count: targets.length }) }}</span>
-          <button class="tg-btn" :disabled="busy" @click="openTargetModal">{{ $t('admin.ui.telegram.phase1.addTargetTitle') }}</button>
-        </div>
-      </header>
-
-      <div v-if="!targets.length" class="empty">{{ $t('admin.ui.telegram.phase1.noTargets') }}</div>
-      <div v-else class="entity-list">
-        <article v-for="target in targets" :key="target.id" class="allow-chip entity-list-row" :class="{ 'is-off': !target.enabled }">
-          <div class="entity-avatar small" aria-hidden="true">{{ target.chatType === 'private' ? '@' : '#' }}</div>
-          <div class="entity-identity">
-            <h3>{{ target.displayName || target.username || target.chatId }}</h3>
-            <p><span class="mono-value">{{ target.chatId }}</span><span v-if="target.username"> · @{{ target.username }}</span></p>
-          </div>
-          <div class="entity-row-meta">
-            <span>{{ chatTypeLabel(target.chatType) || entitySourceLabel(target.source) }}</span>
-            <span class="state-pill" :class="target.enabled ? 'on' : 'off'"><i></i>{{ target.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}</span>
-          </div>
-          <div class="entity-row-actions">
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: target.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable'), name: target.displayName || target.chatId })" @click="toggleTarget(target)">{{ target.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
-            <button class="entity-action danger" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.delete'), name: target.displayName || target.chatId })" @click="deleteTarget(target)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
-          </div>
-        </article>
-      </div>
-    </div>
-
-    <div v-else-if="activeSection === 'whitelist'" class="entity-section">
-      <header class="entity-section-head">
-        <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
-          <h2>{{ $t('admin.ui.telegram.phase1.whitelist') }}</h2>
-          <p>{{ $t('admin.ui.telegram.phase1.whitelistDescription') }}</p>
-        </div>
-        <div class="entity-section-actions">
-          <span class="entity-count">{{ $t('admin.ui.telegram.phase1.itemsCount', { count: grants.length }) }}</span>
-          <button class="tg-btn ghost" :disabled="busy" @click="openAuthCodeModal">{{ $t('admin.ui.telegram.phase1.generateCodeTitle') }}</button>
-          <button class="tg-btn" :disabled="busy" @click="openGrantModal">{{ $t('admin.ui.telegram.phase1.addGrantTitle') }}</button>
-        </div>
-      </header>
-
-      <section class="entity-subsection">
-        <header class="entity-subsection-head">
-          <div>
-            <h3>{{ $t('admin.ui.telegram.phase1.authCodes') }}</h3>
-            <p>{{ $t('admin.ui.telegram.phase1.authCodesDescription') }}</p>
-          </div>
-          <span class="entity-count">{{ formatNumber(authCodes.length) }}</span>
-        </header>
-        <div v-if="!authCodes.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noAuthCodes') }}</div>
-        <div v-else class="entity-list compact-list">
-          <article v-for="code in authCodes" :key="code.id" class="auth-code-row entity-list-row">
-            <div class="entity-avatar small key-avatar" aria-hidden="true">K</div>
-            <div class="entity-identity">
-              <h3><code>{{ code.code }}</code></h3>
-              <p>{{ code.note || `#${code.id}` }}</p>
-            </div>
-            <div class="auth-code-stats">
-              <span class="level-pill">{{ accessLevelLabel(code.level) }}</span>
-              <span>{{ $t('admin.ui.telegram.phase1.usageLabel') }} {{ formatNumber(code.usedCount) }}/{{ formatNumber(code.maxUses) }}</span>
-              <span>{{ $t('admin.ui.telegram.phase1.expiresLabel') }} {{ formatTime(code.expiresAt) }}</span>
-            </div>
-            <div class="entity-row-actions">
-              <button class="entity-action danger" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.revoke'), name: code.code })" @click="revokeAuthCode(code)">{{ $t('admin.ui.telegram.phase1.revoke') }}</button>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section class="entity-subsection">
-        <header class="entity-subsection-head">
-          <div>
-            <h3>{{ $t('admin.ui.telegram.phase1.accessGrants') }}</h3>
-            <p>{{ $t('admin.ui.telegram.phase1.accessGrantsDescription') }}</p>
-          </div>
-          <span class="entity-count">{{ grants.length }}</span>
-        </header>
-        <div v-if="!grants.length" class="empty">{{ $t('admin.ui.telegram.phase1.noGrants') }}</div>
-        <div v-else class="entity-list">
-          <article v-for="grant in grants" :key="grant.id" class="allow-chip entity-list-row" :class="{ 'is-off': !grant.enabled }">
-            <div class="entity-avatar small shield-avatar" aria-hidden="true">W</div>
-            <div class="entity-identity">
-              <h3>{{ grantChatDisplay(grant) }}</h3>
-              <p>{{ grantScopeLabel(grant) }} · {{ entitySourceLabel(grant.source) || chatTypeLabel(grant.chatType) }}</p>
-            </div>
-            <div class="entity-row-meta">
-              <select
-                :value="grant.level"
-                class="mini-select level-select"
-                :aria-label="$t('admin.ui.telegram.phase1.accessLevel')"
-                @change="updateGrantLevel(grant, ($event.target as HTMLSelectElement).value)"
-              ><option value="viewer">{{ accessLevelLabel('viewer') }}</option><option value="admin">{{ accessLevelLabel('admin') }}</option><option value="owner">{{ accessLevelLabel('owner') }}</option></select>
-              <span class="state-pill" :class="grant.enabled ? 'on' : 'off'"><i></i>{{ grant.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}</span>
-            </div>
-            <div class="entity-row-actions">
-              <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.overview'), name: grantChatDisplay(grant) })" @click="showGrantOverview(grant)">{{ $t('admin.ui.telegram.phase1.overview') }}</button>
-              <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: grant.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable'), name: grantChatDisplay(grant) })" @click="toggleGrant(grant)">{{ grant.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
-              <button class="entity-action danger" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.delete'), name: grantChatDisplay(grant) })" @click="deleteGrant(grant)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
-            </div>
-          </article>
-        </div>
-        <div v-if="whitelistOverview" class="route-list whitelist-overview">
-          <div class="panel-title">{{ $t('admin.ui.telegram.phase1.whitelistOverview') }}</div>
-          <div class="muted">{{ whitelistOverview.grant ? grantChatDisplay(whitelistOverview.grant) + ' · ' + grantScopeLabel(whitelistOverview.grant) : '' }}</div>
-          <div class="muted">{{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: whitelistOverview.rules?.length ?? 0 }) }}</div>
-          <div v-if="!whitelistOverview.rules?.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noRulesForGrant') }}</div>
-          <div v-for="rule in whitelistOverview.rules" :key="rule.id" class="rule-detail-card">
-            <div><strong>#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</strong> {{ rule.enabled ? '✅' : '🔇' }}</div>
-            <div>{{ $t('admin.ui.telegram.phase1.ruleKeywordsLabel') }}{{ rule.keywords.join('、') }} · {{ matchTypeLabel(rule.matchType) }}</div>
-            <div>{{ $t('admin.ui.telegram.phase1.ruleSourcesLabel') }}{{ rule.ingestSources.map(ingestSourceLabel).join(' · ') }}</div>
-            <div>
-              {{ $t('admin.ui.telegram.phase1.ruleAccountsLabel') }}{{ rule.sourceAccounts.length ? rule.sourceAccounts.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
-              · {{ $t('admin.ui.telegram.phase1.ruleGroupsLabel') }}{{ rule.sourceGroups.length ? rule.sourceGroups.join(', ') : $t('admin.ui.telegram.phase1.ruleScopeAll') }}
-            </div>
-            <div v-if="rule.sourceSenderUids.length || rule.sourceSenderNames.length">
-              {{ $t('admin.ui.telegram.phase1.ruleSendersLabel') }}{{ [...rule.sourceSenderUids, ...rule.sourceSenderNames].join(', ') }}
-            </div>
-          </div>
-          <div class="muted">{{ $t('admin.ui.telegram.phase1.pushCountSummary', { count: whitelistOverview.pushes?.length ?? 0 }) }}</div>
-          <div class="muted">{{ $t('admin.ui.telegram.phase1.logCountSummary', { count: whitelistOverview.logs?.length ?? 0 }) }}</div>
-        </div>
-      </section>
-    </div>
-
-    <div v-else-if="activeSection === 'rules'" class="entity-section">
-      <header class="entity-section-head">
-        <div class="entity-section-copy">
-          <span class="entity-kicker">{{ selectedChannel?.label || platformLabel(selectedPlatform) }}</span>
-          <h2>{{ $t('admin.ui.telegram.phase1.rules') }}</h2>
-          <p>{{ $t('admin.ui.telegram.phase1.rulesDescription') }}</p>
-        </div>
-        <div class="entity-section-actions">
-          <span class="entity-count">{{ $t('admin.ui.telegram.phase1.itemsCount', { count: rules.length }) }}</span>
-          <button class="tg-btn ghost" :disabled="busy" @click="openImportModal">{{ $t('admin.ui.telegram.phase1.importRules') }}</button>
-          <button class="tg-btn" :disabled="busy" @click="openCreateRule">{{ $t('admin.ui.telegram.phase1.createRule') }}</button>
-        </div>
-      </header>
-
-      <div class="batch-toolbar" :class="{ active: selectedRuleIds.length > 0 }">
-        <span>{{ selectedRuleIds.length ? $t('admin.ui.telegram.phase1.selectedCount', { count: selectedRuleIds.length }) : $t('admin.ui.telegram.phase1.selectRulesHint') }}</span>
-        <div class="batch-actions">
-          <button class="entity-action" :disabled="busy || !selectedRuleIds.length" @click="batchRules('enable')">{{ $t('admin.ui.telegram.phase1.batchEnable') }}</button>
-          <button class="entity-action" :disabled="busy || !selectedRuleIds.length" @click="batchRules('disable')">{{ $t('admin.ui.telegram.phase1.batchDisable') }}</button>
-          <button class="entity-action danger" :disabled="busy || !selectedRuleIds.length" @click="batchRules('delete')">{{ $t('admin.ui.telegram.phase1.batchDelete') }}</button>
-        </div>
-      </div>
-
-      <div v-if="!rules.length" class="empty">{{ $t('admin.ui.telegram.phase1.noRules') }}</div>
-      <div v-else class="rule-card-list">
-        <article v-for="rule in rules" :key="rule.id" class="route-row rule-card" :class="{ 'is-off': !rule.enabled }">
-          <label class="rule-selector">
-            <input v-model="selectedRuleIds" type="checkbox" :value="rule.id" />
-            <span class="admin-sr-only">#{{ rule.id }} {{ rule.name || rule.keywords.join('、') }}</span>
-          </label>
-          <div class="rule-main">
-            <header class="rule-head">
-              <div class="entity-identity">
-                <h3>{{ rule.name || rule.keywords.join('、') }}</h3>
-                <p>#{{ rule.id }} · {{ $t('admin.ui.telegram.phase1.destinationCount', { count: rule.destinations.length }) }}</p>
-              </div>
-              <span class="state-pill" :class="rule.enabled ? 'on' : 'off'"><i></i>{{ rule.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}</span>
-            </header>
-
-            <div class="rule-tags">
-              <span class="level-pill">{{ matchTypeLabel(rule.matchType) }}</span>
-              <span v-for="keyword in rule.keywords" :key="keyword" class="data-chip keyword-chip">{{ keyword }}</span>
-              <span v-for="source in rule.ingestSources" :key="source" class="data-chip">{{ ingestSourceLabel(source) }}</span>
-              <span v-for="destination in rule.destinations" :key="destination.id" class="data-chip route-chip">
-                {{ destinationLabel(destination) }}
-              </span>
-            </div>
-          </div>
-          <div class="rule-metric">
-            <strong>{{ formatNumber(rule.hitCount) }}</strong>
-            <span>{{ $t('admin.ui.telegram.phase1.hits') }}</span>
-          </div>
-          <div class="entity-row-actions rule-actions">
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.edit'), name: rule.name || rule.keywords.join('、') })" @click="openEditRule(rule)">{{ $t('admin.ui.telegram.phase1.edit') }}</button>
-            <button class="entity-action" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: rule.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable'), name: rule.name || rule.keywords.join('、') })" @click="toggleRule(rule)">{{ rule.enabled ? $t('admin.ui.telegram.phase1.disable') : $t('admin.ui.telegram.phase1.enable') }}</button>
-            <button class="entity-action danger" :aria-label="$t('admin.ui.telegram.phase1.entityActionAria', { action: $t('admin.ui.telegram.phase1.delete'), name: rule.name || rule.keywords.join('、') })" @click="deleteRule(rule)">{{ $t('admin.ui.telegram.phase1.delete') }}</button>
-          </div>
-        </article>
-      </div>
-    </div>
-
-    <div v-else class="editor-grid">
-      <label class="field-label">{{ $t('admin.ui.telegram.phase1.sections.stats') }}</label>
-      <div class="field-body">
-        <div class="stats-dashboard">
-          <div class="stats-cards">
-            <div class="stat-card">
-              <span>{{ $t('admin.ui.telegram.phase1.totalHits') }}</span>
-          <strong>{{ formatNumber(overviewTotals.hitCount) }}</strong>
-            </div>
-            <div class="stat-card">
-              <span>{{ $t('admin.ui.telegram.phase1.totalPushes') }}</span>
-          <strong>{{ formatNumber(overviewTotals.pushCount) }}</strong>
-            </div>
-            <div class="stat-card">
-              <span>{{ $t('admin.ui.telegram.phase1.successRate') }}</span>
-              <strong>{{ formatPercent(overviewTotals.successRate) }}</strong>
-            </div>
-            <div class="stat-card danger">
-              <span>{{ $t('admin.ui.telegram.phase1.totalFailures') }}</span>
-          <strong>{{ formatNumber(overviewTotals.failedCount) }}</strong>
-            </div>
-          </div>
-
-          <div class="stats-panel channel-summary">
-            <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.overview') }}</div>
-            <div v-if="!channelOverview.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
-            <div v-for="channel in channelOverview" :key="channel.platform + ':' + channel.channelConfigId" class="metric-row">
-              <div class="metric-main">
-                <strong>{{ platformLabel(channel.platform) }} #{{ formatNumber(channel.channelConfigId) }}</strong>
-                <span>{{ $t('admin.ui.telegram.phase1.chatCountSummary', { count: channel.chatCount }) }} · {{ $t('admin.ui.telegram.phase1.ruleCountSummary', { count: channel.ruleCount }) }}</span>
-              </div>
-              <div class="metric-values">
-                <strong>{{ formatStatsRatio(channel) }}</strong>
-                <span>{{ formatPercent(channel.successRate) }}</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="stats-columns">
-            <div class="stats-panel">
-              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByChat') }}</div>
-              <div v-if="!chatStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
-              <div v-for="row in chatStats" :key="row.chatId" class="metric-row">
-                <div class="metric-main">
-                  <strong>{{ statsLabel(row, '-') }}</strong>
-                  <span v-if="row.displayName && row.chatId">{{ row.chatId }}</span>
-                </div>
-                <div class="metric-values">
-                  <strong>{{ formatStatsRatio(row) }}</strong>
-                  <span>{{ formatPercent(row.successRate) }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="stats-panel">
-              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByRule') }}</div>
-              <div v-if="!ruleStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
-              <div v-for="row in ruleStats" :key="row.ruleId" class="metric-row">
-                <div class="metric-main">
-                  <strong>#{{ row.ruleId }} {{ statsLabel(row, 'rule') }}</strong>
-                </div>
-                <div class="metric-values">
-                  <strong>{{ formatStatsRatio(row) }}</strong>
-                  <span>{{ formatPercent(row.successRate) }}</span>
-                </div>
-              </div>
-            </div>
-
-            <div class="stats-panel">
-              <div class="stats-panel-title">{{ $t('admin.ui.telegram.phase1.statsByKeyword') }}</div>
-              <div v-if="!keywordStats.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noStats') }}</div>
-              <div v-for="row in keywordStats" :key="row.keyword" class="metric-row">
-                <div class="metric-main">
-                  <strong>{{ statsLabel(row, '-') }}</strong>
-                </div>
-                <div class="metric-values">
-                  <strong>{{ formatStatsRatio(row) }}</strong>
-                  <span>{{ formatPercent(row.successRate) }}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="events-grid">
-            <div class="stats-panel event-panel">
-              <div class="stats-panel-title">
-                <span>{{ $t('admin.ui.telegram.phase1.failureList') }}</span>
-                <small>{{ formatNumber(visibleFailures.length) }}/{{ formatNumber(failures.length) }}</small>
-              </div>
-              <div v-if="!visibleFailures.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noFailures') }}</div>
-              <div v-for="row in visibleFailures" :key="row.id" class="event-row">
-                <div class="event-main">
-                  <strong>#{{ row.id }} · {{ row.targetChat }}</strong>
-                  <span>{{ row.lastError || pushStatusLabel(row.status) }}</span>
-                </div>
-                <time>{{ formatTime(row.updatedAt) }}</time>
-              </div>
-            </div>
-
-            <div class="stats-panel event-panel">
-              <div class="stats-panel-title">
-                <span>{{ $t('admin.ui.telegram.phase1.activityStreams') }}</span>
-                <small>{{ formatNumber(visibleLogs.length) }}/{{ formatNumber(logs.length) }}</small>
-              </div>
-              <div v-if="!visibleLogs.length" class="empty empty-inline">{{ $t('admin.ui.telegram.phase1.noLogs') }}</div>
-              <div v-for="row in visibleLogs" :key="row.id" class="event-row">
-                <div class="event-main">
-                  <strong>{{ activityActionLabel(row.action) }}</strong>
-                  <span>{{ activityKindLabel(row.kind) }} · {{ row.chatId || '-' }}</span>
-                </div>
-                <time>{{ formatTime(row.createdAt) }}</time>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
+    <StatsSection
+      v-else
+      :totals="overviewTotals"
+      :channels="channelOverview"
+      :chats="chatStats"
+      :rules="ruleStats"
+      :keywords="keywordStats"
+      :failures="failures"
+      :visible-failures="visibleFailures"
+      :logs="logs"
+      :visible-logs="visibleLogs"
+    />
 
     <ModalDialog
       :open="channelModalOpen"
@@ -1246,6 +858,7 @@ onMounted(refreshAll);
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.defaultTarget') }}</span>
             <input v-model="channelDefaultTarget" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.defaultTarget')" />
+            <small class="modal-field-hint">{{ $t('admin.ui.telegram.phase1.defaultTargetHint') }}</small>
           </label>
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</span>

@@ -13,5 +13,5 @@
       "@backend/*": ["../src/*"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.vue", "*.ts", "../src/types.ts", "../src/utils/message-id.ts"]
+  "include": ["src/**/*.ts", "src/**/*.vue", "*.ts", "../src/types.ts", "../src/utils/message-id.ts", "../src/utils/message-links.ts", "../src/auth/continuation.ts"]
 }

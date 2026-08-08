@@ -268,6 +268,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `redisUrl` | — | If unset, viewer polls DB for changes. Redis carries event hints and cache data, not the durable notification queue. |
 | `redisConnectTimeoutMs` | 2000 | Connection timeout for Redis |
 | `registrationEnabled` | `true` | Allow intranet registrations after the first administrator exists; `REGISTRATION_ENABLED=false` closes self-registration |
+| `publicBaseUrl` | `http://localhost:<webPort>/` | Public Viewer origin used to build clickable AI message citations. `WEIBOGROUP_PUBLIC_BASE_URL` overrides it. |
 | `semanticSearch.enabled` | `false` | Enables incremental pgvector indexing and semantic/hybrid relevance search. `SEMANTIC_SEARCH_ENABLED` overrides it. |
 | `semanticSearch.baseUrl` | `https://api.openai.com/v1` | OpenAI-compatible embedding API base URL; `EMBEDDING_BASE_URL` overrides it. |
 | `semanticSearch.model` | `text-embedding-3-small` | Embedding model identity stored with each vector; changing it makes old vectors stale until reindexed. |
@@ -281,7 +282,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.maxInputCharacters` | `120000` | Maximum serialized evidence characters processed for one analysis; oversized message content is clipped before JSON serialization and marked. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
-| `llm.maxConcurrentRequests` | `2` | Maximum in-flight AI analysis requests per viewer process. |
+| `llm.maxConcurrentRequests` | `2` | Cluster-wide maximum running AI analyses. PostgreSQL serializes admission; workers heartbeat running jobs and recover stale work. |
 | `llm.requestTimeoutMs` | `60000` | Deadline for provider model-list/connection checks. Interactive AI analysis keeps waiting for a response and retries failures without an explicit provider HTTP error. |
 | `llm.maxResponseBytes` | `2097152` | Maximum buffered size of one provider response, including OpenCode Go Responses or Anthropic Messages responses. |
 | `llm.maxQueuedJobsPerUser` | `8` | Maximum queued or running analysis jobs retained for one signed-in user; identical active requests are reused. |
@@ -303,6 +304,10 @@ whole when needed. The application—not the model—renders the daily-report ti
 disclaimer, and any known crawl-gap warning. This keeps each evidence block
 within its configured character budget, prevents chat/digest fields from
 becoming instructions, and lets an analysis finish after a browser refresh.
+The execution runtime is independent of HTTP and is shared by Viewer schedules
+and Telegram. Job claims enforce the configured concurrency across processes;
+Telegram-created jobs persist a read-only capability and never receive the
+write-capable Weibo send tool.
 
 The final step may execute at most two read-only `search_chat_messages` calls.
 A summary's tool is server-locked to the selected range and does not expose
@@ -381,6 +386,25 @@ cannot create duplicate summaries for one task/day. Recent submitted and
 skipped runs remain visible alongside the task. An enabled task can also run
 the previous day's digest immediately; repeated manual triggers on the same
 local day reuse the same durable run.
+
+When a Telegram Bot has an **Admin inbox** (`defaultTarget`), scheduled daily
+summaries are also queued to that private chat. An owner-level `/bind` performed
+in a private chat fills an empty inbox automatically; it can also be set in
+**Admin → Notifications → Channels** after that private chat has been registered
+as an enabled notification target. Groups and channels are never treated as an
+Admin inbox. AI citations such as `[5255825947109934]`
+are rendered as links using `publicBaseUrl`, account ID, group ID and message ID.
+The Telegram Bot supports `/groups`, `/usegroup`, `/ask` and `/daily`; commands
+submit durable jobs and reply asynchronously through a retrying publication
+outbox rather than holding a Telegram update open during model execution. Long
+answers checkpoint each acknowledged chunk, so retries resume at the first
+unconfirmed chunk.
+
+Browser page routes use a safe authentication continuation. An unauthenticated
+request for `/admin/jobs?...` receives `302 /login?callback=...`; after a valid
+session is created, `/login` returns HTTP 302 to the same-origin callback. API
+requests continue to use 401, and absolute/protocol-relative callbacks are
+rejected to prevent open redirects.
 
 ### API tokens for AI clients
 
