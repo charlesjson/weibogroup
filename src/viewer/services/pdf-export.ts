@@ -51,7 +51,7 @@ function classifyLine(line: string, index: number, allLines: readonly string[]):
   }
   if (/^核心讨论话题$|^其他分享与讨论$|^补充说明$/u.test(trimmed)) return 'section';
   if (/^话题\d+[：:]/u.test(trimmed)) return 'topic';
-  if (/^[·・]/u.test(trimmed)) return 'bullet';
+  if (/^[·・◦○●]/u.test(trimmed)) return 'bullet';
   if (/^[--]\s/u.test(trimmed)) return 'subbullet';
   if (trimmed.length <= 30 && trimmed.endsWith(':')) return 'subheader';
   if (trimmed.length <= 20 && !/[，。！？\u3001-\u303f]/u.test(trimmed) && allLines[index + 1]?.trim().startsWith('·')) return 'subheader';
@@ -109,7 +109,7 @@ function parseInlineMarkdown(text: string, buildHref?: (messageId: string) => st
 }
 
 function stripMarkdown(text: string): string {
-  return text.replace(/\*\*(.+?)\*\*/gu, '$1');
+  return text.replace(/\*\*(.+?)\*\*/gu, '$1').replace(/`(.+?)`/gu, '$1');
 }
 
 function styleForBlock(style: BlockStyle, config: StyleConfig): { font: 'NotoSansSC' | 'NotoSansSC-Bold'; boldOverride: boolean } {
@@ -129,12 +129,26 @@ export function createAiSummaryPdfStream(
       messageId,
     })
     : undefined;
+  const datePart: string = job.fromDate === job.toDate ? job.fromDate : `${job.fromDate}-${job.toDate}`;
+  const reportTitle: string = (job.content ?? '')
+    .split('\n')
+    .map((line: string): string => line.trim())
+    .find((line: string): boolean => line !== '')
+    ?.replace(/\*\*/gu, '')
+    ?? `AI ${job.kind === 'summary' ? '日报' : '问答'} ${datePart}`;
+
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const PDFDocument = require('pdfkit') as typeof import('pdfkit');
   const doc: InstanceType<typeof PDFDocument> = new PDFDocument({
     size: [PAGE_WIDTH, PAGE_HEIGHT],
     margins: { top: MARGIN, bottom: MARGIN, left: MARGIN, right: MARGIN },
     bufferPages: true,
+    info: {
+      Title: reportTitle.slice(0, 200),
+      Subject: `${job.kind === 'summary' ? '群聊日报' : 'AI 问答'} ${datePart}`,
+      Creator: 'weibogroup',
+      Keywords: 'weibo, ai, summary, daily report',
+    },
   });
 
   doc.registerFont(FONT_REGULAR, join(fontsDir, 'NotoSansSC-Regular.ttf'));
@@ -142,20 +156,17 @@ export function createAiSummaryPdfStream(
 
   const contentWidth: number = PAGE_WIDTH - MARGIN * 2;
   let cursorY: number = MARGIN;
-  let pageNumber: number = 1;
 
-  function addPageNumber(): void {
+  function drawPageNumber(pageIndex: number, pageTotal: number): void {
     doc.font(FONT_REGULAR).fontSize(9).fillColor('#a0a0a0');
-    const text: string = String(pageNumber);
+    const text: string = `${pageIndex} / ${pageTotal}`;
     const textWidth: number = doc.widthOfString(text);
     doc.text(text, (PAGE_WIDTH - textWidth) / 2, FOOTER_Y, { lineBreak: false });
   }
 
   function ensureSpace(height: number): void {
     if (cursorY + height > BOTTOM_LIMIT) {
-      addPageNumber();
       doc.addPage();
-      pageNumber += 1;
       cursorY = MARGIN;
     }
   }
@@ -199,10 +210,15 @@ export function createAiSummaryPdfStream(
     cursorY = doc.y + config.spaceAfter;
   }
 
-  addPageNumber();
+  // Page numbers must be drawn before end(): PDFKit's end() flushes and
+  // finalizes every buffered page stream, making post-end drawing a no-op.
+  const range: { count: number } = doc.bufferedPageRange();
+  for (let pageIndex: number = 0; pageIndex < range.count; pageIndex += 1) {
+    doc.switchToPage(pageIndex);
+    drawPageNumber(pageIndex + 1, range.count);
+  }
   doc.end();
 
-  const datePart: string = job.fromDate === job.toDate ? job.fromDate : `${job.fromDate}-${job.toDate}`;
   const filename: string = `ai-summary-${datePart}-${job.id}.pdf`;
 
   return { stream: doc, filename };

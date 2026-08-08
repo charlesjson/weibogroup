@@ -13,6 +13,11 @@ All notable changes to this project are documented here.
   source message in the Viewer. Markdown links use the current deployment
   origin; PDF links use the configured `publicBaseUrl`.
 
+- **PDF export polish.** Citation links are drawn in standard hyperlink blue
+  with an underline, `◦`/`○`/`●` bullet lines follow the `・` bullet style,
+  every page carries a centered `N / M` page number, and the document gets
+  Title/Subject/Creator metadata.
+
 ## [2026-08-08]
 
 ### Fixed
