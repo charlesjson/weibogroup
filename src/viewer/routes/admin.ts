@@ -204,13 +204,17 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
       if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
       if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
-      // Prefer the browser origin the admin UI was opened through, so PDF
-      // citations stay clickable out of the box; fall back to the configured
-      // publicBaseUrl. Only http(s) origins are accepted.
+      // An explicitly configured publicBaseUrl always wins; the browser
+      // origin is only a fallback for the default server-local value, so PDF
+      // citations stay clickable out of the box. Only http(s) origins count.
+      const configuredBaseUrl: string = context.config.publicBaseUrl;
+      const isDefaultFallback: boolean = configuredBaseUrl === `http://localhost:${context.config.webPort}/`;
       const browserBaseUrl: string | undefined = request.query.baseUrl?.trim();
-      const publicBaseUrl: string = browserBaseUrl && /^https?:\/\//iu.test(browserBaseUrl)
-        ? browserBaseUrl
-        : context.config.publicBaseUrl;
+      const publicBaseUrl: string = !isDefaultFallback
+        || !browserBaseUrl
+        || !/^https?:\/\//iu.test(browserBaseUrl)
+        ? configuredBaseUrl
+        : browserBaseUrl;
       const fontsDir: string = join(context.publicDir, 'fonts');
       const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, { publicBaseUrl });
       reply.header('content-type', 'application/pdf');

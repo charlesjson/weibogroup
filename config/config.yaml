@@ -1,5 +1,7 @@
 chatUrl: "https://api.weibo.com/chat#/chat"
 
+publicBaseUrl: https://localhost:8443/
+
 databaseUrl: postgres://postgres:postgres@postgres:5432/weibogroup
 captureDir: /app/data/captures
 
