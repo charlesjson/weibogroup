@@ -19,6 +19,14 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect(page.getByText('已撤回', { exact: true })).toBeVisible();
   await expect(page.getByText('系统提示', { exact: true })).toBeVisible();
   await expect(page.getByText('张三加入群聊')).toBeVisible();
+  const systemLabel = page.locator('.system-label').first();
+  const systemContent = page.locator('.system-content').first();
+  await expect(systemContent).toHaveCSS('white-space', 'nowrap');
+  const systemLabelBox = await systemLabel.boundingBox();
+  const systemContentBox = await systemContent.boundingBox();
+  expect(systemLabelBox).not.toBeNull();
+  expect(systemContentBox).not.toBeNull();
+  expect(Math.abs(systemLabelBox!.y - systemContentBox!.y)).toBeLessThan(3);
   await expect(page.getByRole('link', { name: /测试报告.pdf/ })).toHaveAttribute('download', '测试报告.pdf');
   await page.getByRole('button', { name: '测试图片' }).click();
   await expect(page.locator('.lightbox-overlay')).toBeVisible();

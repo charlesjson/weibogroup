@@ -267,6 +267,101 @@ describe('persistBatch', () => {
   });
 });
 
+describe('persistent user message stats', () => {
+  test('increments once, excludes system/deleted rows, and follows sender/time changes', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('1', 1000, 'u1', 'Alice', 'one'),
+      rawMsg('2', 2000, 'u1', 'Alice', 'two'),
+      rawMsg('3', 3000, 'u2', 'Bob', 'three'),
+    ]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('1', 1000, 'u1', 'Alice', 'one')]);
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: 'system', messageTime: 4000,
+      senderUid: 'system', senderName: '系统', content: 'notice', isSystem: true,
+      messageKind: 'system_notice', rawJson: {},
+    });
+
+    let stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.deepEqual(stats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]), [
+      ['u1', 2, 2000],
+      ['u2', 1, 3000],
+    ]);
+
+    await rawPool(db).query(`
+      UPDATE messages
+      SET sender_uid = 'u2', message_time = 4000
+      WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '1'
+    `);
+    stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.deepEqual(stats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]), [
+      ['u2', 2, 4000],
+      ['u1', 1, 2000],
+    ]);
+
+    await db.messages.deleteMessages('acc1', 'g1');
+    assert.deepEqual(await db.messages.getUserMessageStats('acc1', 'g1'), []);
+    await db.messages.restoreDeletedMessages({ accountId: 'acc1', groupId: 'g1' });
+    stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.deepEqual(stats.map((row) => [row.uid, row.msgCount]), [
+      ['u2', 2],
+      ['u1', 1],
+    ]);
+    await db.close();
+  });
+
+  test('returns more than two hundred senders when no page limit is requested', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await rawPool(db).query(`
+      INSERT INTO user_message_stats (
+        account_id, group_id, sender_uid, message_count, updated_at
+      )
+      SELECT 'acc1', 'g1', 'sender-' || value, 1, 0
+      FROM generate_series(1, 201) AS value
+    `);
+
+    const stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.equal(stats.length, 201);
+    assert.equal((await db.messages.getUserMessageStats('acc1', 'g1', { limit: 10, offset: 10 })).length, 10);
+    await db.close();
+  });
+
+  test('aggregates a sender across groups for account-wide stats', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db, 'acc1', 'g1');
+    await seedGroup(db, 'acc1', 'g2');
+
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('g1-shared', 1000, 'shared', 'Shared', 'one'),
+      rawMsg('g1-other', 2000, 'other', 'Other', 'two'),
+    ]);
+    await persistBatch(db, 'acc1', 'g2', [
+      rawMsg('g2-shared', 3000, 'shared', 'Shared', 'three'),
+      rawMsg('g2-user', 4000, 'g2-user', 'Group Two User', 'four'),
+    ]);
+
+    const accountStats = await db.messages.getUserMessageStats('acc1');
+    assert.deepEqual(accountStats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]), [
+      ['shared', 2, 3000],
+      ['g2-user', 1, 4000],
+      ['other', 1, 2000],
+    ]);
+
+    const groupStats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.deepEqual(groupStats.map((row) => [row.uid, row.msgCount, row.lastMessageTime]), [
+      ['other', 1, 2000],
+      ['shared', 1, 1000],
+    ]);
+    await db.close();
+  });
+});
+
 describe('persistBatch quote linking', () => {
   test('forward links a new quote to an existing message', async () => {
     const db = await makeDb();

@@ -3,6 +3,7 @@ import { expect, type Page, type Request } from 'playwright/test';
 export interface MockApi {
   requests: Request[];
   requestsFor(method: string, path: string): Request[];
+  sendWebSocketEvent(event: Record<string, unknown>): void;
 }
 
 type MockApiTokenScope = 'api:read' | 'api:write';
@@ -322,7 +323,11 @@ export async function installMockApi(page: Page): Promise<MockApi> {
   await page.addInitScript(() => {
     localStorage.setItem('weibogroup-locale', 'zh-CN');
   });
-  await page.routeWebSocket('**/ws', (socket) => socket.onMessage(() => undefined));
+  let sendWebSocketEvent: ((message: string) => void) | undefined;
+  await page.routeWebSocket('**/ws', (socket) => {
+    sendWebSocketEvent = (message) => socket.send(message);
+    socket.onMessage(() => undefined);
+  });
   await page.route('**/*', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -737,6 +742,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     requests,
     requestsFor(method, path) {
       return requests.filter((request) => request.method() === method && new URL(request.url()).pathname === path);
+    },
+    sendWebSocketEvent(event) {
+      if (!sendWebSocketEvent) throw new Error('No mocked WebSocket connection is open');
+      sendWebSocketEvent(JSON.stringify(event));
     },
   };
 }

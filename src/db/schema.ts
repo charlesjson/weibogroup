@@ -425,6 +425,33 @@ export const users = pgTable(
   ],
 );
 
+/** Durable per-group sender counters used by the Admin user-statistics view. */
+export const userMessageStats = pgTable(
+  'user_message_stats',
+  {
+    accountId: text('account_id').notNull(),
+    groupId: text('group_id').notNull(),
+    senderUid: text('sender_uid').notNull(),
+    messageCount: integer('message_count').notNull().default(0),
+    lastMessageTime: integer('last_message_time'),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.groupId, t.senderUid] }),
+    index('idx_user_message_stats_rank').on(
+      t.accountId,
+      t.groupId,
+      sql`${t.messageCount} DESC`,
+      t.senderUid,
+    ),
+    foreignKey({
+      columns: [t.accountId, t.groupId],
+      foreignColumns: [groups.accountId, groups.groupId],
+      name: 'user_message_stats_group_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+  ],
+);
+
 export const messages = pgTable(
   'messages',
   {

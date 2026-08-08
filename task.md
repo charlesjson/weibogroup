@@ -1,3 +1,89 @@
+# UI follow-up: compact system notices
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+Reduce the visual weight of system notices and keep the notice label, time,
+and content on one compact line. Long notice text must remain readable without
+making the message list taller than necessary.
+
+## Background
+
+- `frontend/src/viewer/SystemMessage.vue:19-23` placed the notice label and
+  time in one grid row while rendering the system content on a second row.
+- The same component renders `AssetRenderer` for system messages, so the
+  compact text row must be separated from any media or card attachments.
+
+## Implementation
+
+- [x] Wrap the label, timestamp, and content in a dedicated single-line flex row.
+- [x] Reduce padding and content font size; apply ellipsis when the available
+  width is insufficient.
+- [x] Keep assets outside the text row and add a Viewer E2E layout assertion.
+
+## Design decisions / guardrails
+
+- The notice remains centered and pill-shaped, but its text row uses
+  `white-space: nowrap` so a system notice never creates a second text line.
+- Attachments, when present, stay below the compact text row and keep their
+  existing renderer behavior.
+
+## Verification
+
+- [x] Run the full backend test suite: 817 passed; the only failure is the
+  pre-existing `viewer/Composer.vue` i18n guard.
+- [x] Run `npm run typecheck` and the focused Viewer E2E test.
+- [x] Run `npm run build` and `git diff --check` before commit.
+
+# Feature: realtime per-user message statistics
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+Make the Admin → 用户发言 module show every sender instead of stopping at 200
+rows, and keep each sender's count current as newly collected messages arrive.
+
+## Background
+
+- `src/db/repo/messages.ts:1496-1525` currently groups the full `messages`
+  table on every request and applies a default limit of 200.
+- `src/viewer/routes/admin.ts:99-108` exposes that unpaged result to the
+  admin UI, so older senders disappear permanently from the module.
+- `src/services/collector/messages.ts:138-175` already publishes a
+  `group-updated` WebSocket event after a batch is persisted; the Admin user
+  stats component currently does not subscribe to it.
+
+## Implementation
+
+- [x] Add a per-account/group/sender counter table and migration backfill from
+  existing non-deleted user messages.
+- [x] Maintain the counter through database triggers for inserts, updates,
+  soft deletes, restores, sender changes, and message-time changes.
+- [x] Read the counter table in `getUserMessageStats`; preserve bounded
+  pagination for API consumers while the Admin route returns all rows.
+- [x] Refresh the selected Admin user-stat scope on matching `group-updated`
+  events and add persistence/API regression tests.
+
+## Design decisions / guardrails
+
+- Count only rows with a non-empty sender UID, `is_system = 0`, and
+  `is_deleted = 0`; system notices and deleted messages are not user speech.
+- Keep counters scoped by account and group so the existing group filter stays
+  exact; canonical display names still come from the `users` table.
+- Use the database as the invariant owner so all ingestion paths and trash
+  restore/delete operations update the same count without double-counting
+  idempotent re-crawls.
+
+## Verification
+
+- [x] Add persistence and API tests for insert idempotency, system/deleted
+  filtering, restore, sender/time updates, and pagination; the realtime path
+  reuses the existing `group-updated` WebSocket event.
+- [x] Run typecheck, focused tests, production build, migration check, and the
+  full backend suite (817 passed; one pre-existing i18n guard failure).
+
 # Follow-up review: quote sender and historical-link integrity
 
 **Date:** 2026-08-08 · **Branch:** `dev`

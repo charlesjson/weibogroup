@@ -6,6 +6,7 @@ import { localizedError } from '../utils/api';
 import { statsUsers } from '../api/admin';
 import { formatNumber, formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
+import { useWebSocket } from '../composables/useWebSocket';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 
 const props = defineProps<{ accounts: Account[]; groupsByAccount: Map<string, Group[]> }>();
@@ -24,9 +25,9 @@ const loading = ref(false);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
 
-async function load() {
+async function load(options: { silent?: boolean } = {}): Promise<void> {
   if (!filterAccountId.value) { users.value = []; return; }
-  loading.value = true;
+  if (!options.silent) loading.value = true;
   errorMsg.value = '';
   try {
     const params = new URLSearchParams({ accountId: filterAccountId.value });
@@ -36,11 +37,17 @@ async function load() {
     users.value = [];
     errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');
   } finally {
-    loading.value = false;
+    if (!options.silent) loading.value = false;
   }
 }
 
-watch([filterAccountId, filterGroupId], load);
+watch([filterAccountId, filterGroupId], () => { void load(); });
+
+useWebSocket((event) => {
+  if (event.type !== 'group-updated' || event.accountId !== filterAccountId.value) return;
+  if (filterGroupId.value && event.groupId !== filterGroupId.value) return;
+  void load({ silent: true });
+});
 
 function label(name: string | null, uid: string | null): string {
   return name || uid || t('admin.ui.unknown');

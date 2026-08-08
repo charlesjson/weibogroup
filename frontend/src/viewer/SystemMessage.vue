@@ -17,9 +17,11 @@ const emit = defineEmits<{
     @contextmenu.prevent="emit('context-menu', $event, message)"
   >
     <div class="system-notice">
-      <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
-      <span class="message-time">{{ formatTime(message.messageTime) }}</span>
-      <div class="system-content">{{ message.content ?? $t('viewer.systemFallback') }}</div>
+      <div class="system-line">
+        <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
+        <span class="message-time">{{ formatTime(message.messageTime) }}</span>
+        <span class="system-content">{{ message.content ?? $t('viewer.systemFallback') }}</span>
+      </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
     </div>
   </article>
@@ -41,16 +43,21 @@ const emit = defineEmits<{
 }
 
 .system-notice {
-  display: inline-grid;
-  grid-template-columns: auto auto;
-  gap: 4px 8px;
+  display: inline-block;
   max-width: min(680px, 92%);
-  padding: 6px 14px;
+  padding: 4px 10px;
   border: 1px solid color-mix(in srgb, var(--color-line) 70%, transparent);
   border-radius: 999px;
   background: var(--color-wash);
   color: var(--color-muted);
   text-align: left;
+}
+
+.system-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
 
 .system-label {
@@ -68,10 +75,12 @@ const emit = defineEmits<{
 }
 
 .system-content {
-  grid-column: 1 / -1;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  line-height: 1.45;
-  font-size: 13px;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+  font-size: 11.5px;
 }
 </style>

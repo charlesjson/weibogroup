@@ -96,6 +96,17 @@ test('renders message, user and keyword analytics', async ({ page }) => {
   await expect(page.locator('.kw-stats .chart-svg')).toBeVisible();
 });
 
+test('refreshes user activity when the selected group receives a realtime update', async ({ page }) => {
+  const api = await openAdminTab(page, '用户发言');
+  await page.locator('.user-stats select').first().selectOption('acc-1');
+  await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(1);
+
+  api.sendWebSocketEvent({
+    type: 'group-updated', accountId: 'acc-1', groupId: 'group-1', newestMessageId: '1006', source: 'test',
+  });
+  await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(2);
+});
+
 test('generates word cloud with account and date filters', async ({ page }) => {
   const api = await openAdminTab(page, '词云');
   await page.locator('.wordcloud-view select').first().selectOption('acc-1');

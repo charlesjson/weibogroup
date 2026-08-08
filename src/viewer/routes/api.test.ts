@@ -1847,6 +1847,54 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(response.json().ok, undefined);
   });
 
+  test('admin user stats returns every sender and aggregates account-wide rows', async () => {
+    const accountId = 'api-admin-user-stats';
+    await db.accounts.upsertAccount({
+      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, 'admin-stats-g1', 'Admin Stats One');
+    await db.groups.upsertGroup(accountId, 'admin-stats-g2', 'Admin Stats Two');
+    for (let i = 1; i <= 200; i += 1) {
+      await db.messages.upsertMessage({
+        accountId,
+        groupId: 'admin-stats-g1',
+        messageId: `admin-stats-${i}`,
+        messageTime: 1000 + i,
+        senderUid: `sender-${i}`,
+        senderName: `Sender ${i}`,
+        content: `message ${i}`,
+        rawJson: {},
+      });
+    }
+    await db.messages.upsertMessage({
+      accountId, groupId: 'admin-stats-g1', messageId: 'admin-stats-shared-1',
+      messageTime: 2000, senderUid: 'shared-sender', senderName: 'Shared Sender', content: 'one', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId, groupId: 'admin-stats-g2', messageId: 'admin-stats-shared-2',
+      messageTime: 3000, senderUid: 'shared-sender', senderName: 'Shared Sender', content: 'two', rawJson: {},
+    });
+
+    const accountWide = await app.inject({
+      method: 'GET', url: `/api/admin/stats/users?accountId=${accountId}`,
+    });
+    assert.equal(accountWide.statusCode, 200);
+    const accountUsers = accountWide.json().users as Array<Record<string, unknown>>;
+    assert.equal(accountUsers.length, 201);
+    assert.deepEqual(accountUsers.find((row) => row.uid === 'shared-sender'), {
+      uid: 'shared-sender', screenName: 'Shared Sender', msgCount: 2, lastMessageTime: 3000,
+    });
+
+    const group = await app.inject({
+      method: 'GET', url: `/api/admin/stats/users?accountId=${accountId}&groupId=admin-stats-g1`,
+    });
+    assert.equal(group.statusCode, 200);
+    const groupUser = (group.json().users as Array<Record<string, unknown>>)
+      .find((row) => row.uid === 'shared-sender');
+    assert.deepEqual(groupUser, {
+      uid: 'shared-sender', screenName: 'Shared Sender', msgCount: 1, lastMessageTime: 2000,
+    });
+  });
+
   test('GET /api/v1/analytics/user-messages exposes deterministic pagination', async () => {
     const accountId = 'api-acc-user-page';
     const groupId = 'api-grp-user-page';
