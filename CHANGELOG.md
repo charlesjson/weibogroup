@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-09]
+
+### Added
+
+- **Exported AI reports keep clickable message citations.** The Markdown
+  export renders `[messageId]` citations as `[msgid](viewer URL)` links and
+  the PDF export renders them as clickable annotations, both jumping to the
+  source message in the Viewer. Markdown links use the current deployment
+  origin; PDF links use the configured `publicBaseUrl`.
+
 ## [2026-08-08]
 
 ### Added

@@ -15,6 +15,8 @@ import {
   type AnswerExportLabels,
 } from '../utils/answer-export';
 import { downloadBlob } from '../utils/download';
+import { renderMessageReferencesMarkdown } from '../utils/message-links';
+import { buildMessageUrl } from '../composables/useUrlState';
 import AiAnswer from '../components/AiAnswer.vue';
 
 const jobs = ref<AiAnalysisJobLogRow[]>([]);
@@ -141,7 +143,14 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
     if (extension === 'md') {
       const document: AnswerExportDocument = exportDocument(job);
       const labels: Partial<AnswerExportLabels> = exportLabels();
-      const blob: Blob = new Blob([buildAnswerMarkdown(document, labels)], { type: 'text/markdown;charset=utf-8' });
+      const answer: string = renderMessageReferencesMarkdown(
+        document.answer,
+        (messageId: string): string => buildMessageUrl(job.accountId, job.groupId, messageId),
+      );
+      const blob: Blob = new Blob(
+        [buildAnswerMarkdown({ ...document, answer }, labels)],
+        { type: 'text/markdown;charset=utf-8' },
+      );
       downloadBlob(blob, exportFilename(job, extension));
     } else {
       const response: Response = await fetch(`/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf`);

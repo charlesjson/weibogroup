@@ -94,3 +94,37 @@ export function renderMessageReferencesHtml(
     return `<a href="${escapeHtml(href)}">${text}</a>`;
   }).join('');
 }
+
+/**
+ * Render numeric citations as Markdown links: `[123]` becomes `[123](href)`,
+ * grouped citations such as `[123, 456]` become separate links. The href is
+ * produced by the caller so exports can pick their own base URL.
+ */
+export function renderMessageReferencesMarkdown(
+  content: string,
+  buildHref: (messageId: string) => string,
+): string {
+  let out: string = '';
+  let cursor: number = 0;
+  for (const citation of content.matchAll(CITATION_PATTERN)) {
+    const full: string = citation[0];
+    const body: string = citation[1] ?? '';
+    const start: number = citation.index ?? 0;
+    out += content.slice(cursor, start);
+    const ids = [...body.matchAll(CITATION_ID_PATTERN)];
+    if (ids.length > 0) {
+      let bodyCursor: number = 0;
+      for (const id of ids) {
+        out += body.slice(bodyCursor, id.index);
+        out += `[${id[0]}](${buildHref(id[0])})`;
+        bodyCursor = id.index + id[0].length;
+      }
+      out += body.slice(bodyCursor);
+    } else {
+      out += full;
+    }
+    cursor = start + full.length;
+  }
+  out += content.slice(cursor);
+  return out;
+}

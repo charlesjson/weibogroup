@@ -378,7 +378,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
-| `src/viewer/services/pdf-export.ts` | 服务端 AI 日报/问答 PDF 导出：pdfkit + Noto Sans SC 子集字体，内容解析器区分标题/章节/话题/列表等样式，自动分页和页码。 |
+| `src/viewer/services/pdf-export.ts` | 服务端 AI 日报/问答 PDF 导出：pdfkit + Noto Sans SC 子集字体，内容解析器区分标题/章节/话题/列表等样式，自动分页和页码；配置 `publicBaseUrl` 时消息引用 `[msgid]` 渲染为可点击的 PDF 超链接。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
@@ -424,7 +424,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 |---|---|
 | `src/utils/helpers.ts` | `isRecord`、安全数字/字符串解析、limit 和公开消息 compact。 |
 | `src/utils/message-id.ts` | 用 BigInt-safe 语义比较超长 message ID。 |
-| `src/utils/message-links.ts` | 解析单个/成组 `[msgid]` citation、构造 `publicBaseUrl` Viewer URL，并为 Telegram 输出转义后的 HTML anchor。 |
+| `src/utils/message-links.ts` | 解析单个/成组 `[msgid]` citation、构造 `publicBaseUrl` Viewer URL，并为 Telegram 输出转义后的 HTML anchor；也支持经 `buildHref` 回调输出 Markdown 链接 `[msgid](url)` 供导出复用。 |
 | `src/auth/continuation.ts` | 浏览器页面认证 continuation：只接受同源绝对路径，拒绝协议相对地址、反斜杠、控制字符和 login loop。 |
 | `src/utils/backoff.ts` | 指数/线性退避纯函数。 |
 | `src/utils/navigation.ts` | Playwright `goto` 重试和可中断 sleep。 |

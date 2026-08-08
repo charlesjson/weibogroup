@@ -203,7 +203,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
     if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
     const fontsDir: string = join(context.publicDir, 'fonts');
-    const { stream, filename } = createAiSummaryPdfStream(job, fontsDir);
+    const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, {
+      publicBaseUrl: context.config.publicBaseUrl,
+    });
     reply.header('content-type', 'application/pdf');
     reply.header('content-disposition', `attachment; filename="${filename}"`);
     return reply.send(stream);

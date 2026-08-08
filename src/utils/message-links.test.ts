@@ -5,6 +5,7 @@ import {
   messageReferenceSegments,
   normalizePublicBaseUrl,
   renderMessageReferencesHtml,
+  renderMessageReferencesMarkdown,
 } from './message-links.js';
 
 describe('public message references', () => {
@@ -47,6 +48,23 @@ describe('public message references', () => {
         accountId: 'acc', groupId: 'group',
       }),
       'A &lt; B <a href="https://chat.example.test/?accountId=acc&amp;groupId=group&amp;messageId=5251">[5251]</a>',
+    );
+  });
+
+  test('renders single and grouped citations as Markdown links', () => {
+    assert.equal(
+      renderMessageReferencesMarkdown('结论 [5255825947109934]；证据 [5251, 5252]。', (messageId) =>
+        `https://viewer.example.test/?messageId=${messageId}`),
+      '结论 [5255825947109934](https://viewer.example.test/?messageId=5255825947109934)'
+        + '；证据 [5251](https://viewer.example.test/?messageId=5251), '
+        + '[5252](https://viewer.example.test/?messageId=5252)。',
+    );
+  });
+
+  test('leaves non-citation brackets and plain text untouched in Markdown', () => {
+    assert.equal(
+      renderMessageReferencesMarkdown('无引用 [核心讨论] 文本', (messageId) => `u/${messageId}`),
+      '无引用 [核心讨论] 文本',
     );
   });
 });

@@ -4701,3 +4701,23 @@ Viewer 聊天页在手机宽度（≤640px）下变成"聊天 App"形态：固�
 3. [x] MessageItem.vue：长按手势
 4. [x] AdminApp.vue：汉堡抽屉 + 遮罩 + 手机端 CSS
 5. [x] 验证：typecheck / build / e2e（viewer 16 过 / 3 既有 auth 失败与本次无关；admin 24 过）
+
+---
+
+# AI 总结导出保留可点击消息引用（2026-08-09）
+
+## Goal
+日报/问答总结导出的 Markdown 与 PDF 中，`[msgid]` 引用应渲染为指向 Viewer 消息的可点击链接，而非纯文本。
+
+## Implementation
+- `src/utils/message-links.ts` 新增 `renderMessageReferencesMarkdown(content, buildHref)`：单个引用 `[123]` → `[123](url)`，成组 `[123, 456]` 拆成多个链接（保留原始分隔符，去掉外层方括号）。
+- `frontend/src/utils/message-links.ts` 重导出该函数。
+- `frontend/src/admin/AiJobsLog.vue`：Markdown 导出分支用 `buildMessageUrl`（当前部署 origin，绝对 URL）构造链接后交给 `buildAnswerMarkdown`；`answer-export.ts` 保持零依赖纯函数，供后端测试直接 import。
+- `src/viewer/services/pdf-export.ts`：`parseInlineMarkdown` 按 citation segment 切分，命中 `messageId` 的段经 `buildHref` 生成 PDFKit `link` 注解；`createAiSummaryPdfStream` 新增可选 `options.publicBaseUrl`。
+- `src/viewer/routes/admin.ts` 的 PDF 导出路由传入 `context.config.publicBaseUrl`（与 Telegram HTML 链接同一配置来源）。
+
+## Verification
+- `message-links.test.ts` 新增单引用/成组引用/非引用括号三组用例，全部通过。
+- `npm run typecheck`（后端 + frontend + e2e 三套 tsconfig）通过。
+- PDF 冒烟验证：生成的 PDF 内三个 messageId 均出现对应 `messageId=` URL 注解。
+- 完整后端测试套件按需重跑（本次改动只触及 message-links、pdf-export、AiJobsLog）。

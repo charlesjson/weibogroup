@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type PDFKit from 'pdfkit';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
+import { buildPublicMessageUrl, messageReferenceSegments } from '../../utils/message-links.js';
 
 interface StyleConfig {
   font: 'NotoSansSC' | 'NotoSansSC-Bold';
@@ -74,22 +75,33 @@ export interface PdfExportResult {
 interface TextSegment {
   text: string;
   bold: boolean;
+  link?: string;
 }
 
-function parseInlineMarkdown(text: string): TextSegment[] {
+function parseInlineMarkdown(text: string, buildHref?: (messageId: string) => string): TextSegment[] {
   const segments: TextSegment[] = [];
-  const regex: RegExp = /\*\*(.+?)\*\*/gu;
-  let lastIndex: number = 0;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      segments.push({ text: text.slice(lastIndex, match.index), bold: false });
+  const boldPattern: RegExp = /\*\*(.+?)\*\*/gu;
+  const appendBoldParts = (part: string): void => {
+    let lastIndex: number = 0;
+    let match: RegExpExecArray | null;
+    boldPattern.lastIndex = 0;
+    while ((match = boldPattern.exec(part)) !== null) {
+      if (match.index > lastIndex) {
+        segments.push({ text: part.slice(lastIndex, match.index), bold: false });
+      }
+      segments.push({ text: match[1] ?? '', bold: true });
+      lastIndex = boldPattern.lastIndex;
     }
-    segments.push({ text: match[1] ?? '', bold: true });
-    lastIndex = regex.lastIndex;
-  }
-  if (lastIndex < text.length) {
-    segments.push({ text: text.slice(lastIndex), bold: false });
+    if (lastIndex < part.length) {
+      segments.push({ text: part.slice(lastIndex), bold: false });
+    }
+  };
+  for (const segment of messageReferenceSegments(text)) {
+    if (segment.messageId && buildHref) {
+      segments.push({ text: segment.text, bold: false, link: buildHref(segment.messageId) });
+      continue;
+    }
+    appendBoldParts(segment.text);
   }
   return segments.length > 0 ? segments : [{ text, bold: false }];
 }
@@ -103,7 +115,18 @@ function styleForBlock(style: BlockStyle, config: StyleConfig): { font: 'NotoSan
   return { font: FONT_REGULAR, boldOverride: false };
 }
 
-export function createAiSummaryPdfStream(job: AiAnalysisJob, fontsDir: string): PdfExportResult {
+export function createAiSummaryPdfStream(
+  job: AiAnalysisJob,
+  fontsDir: string,
+  options: { publicBaseUrl?: string } = {},
+): PdfExportResult {
+  const buildHref: ((messageId: string) => string) | undefined = options.publicBaseUrl
+    ? (messageId: string): string => buildPublicMessageUrl(options.publicBaseUrl!, {
+      accountId: job.accountId,
+      groupId: job.groupId,
+      messageId,
+    })
+    : undefined;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const PDFDocument = require('pdfkit') as typeof import('pdfkit');
   const doc: InstanceType<typeof PDFDocument> = new PDFDocument({
@@ -142,7 +165,7 @@ export function createAiSummaryPdfStream(job: AiAnalysisJob, fontsDir: string): 
     cursorY += config.spaceBefore;
 
     const plainText: string = stripMarkdown(block.text);
-    const segments: TextSegment[] = parseInlineMarkdown(block.text);
+    const segments: TextSegment[] = parseInlineMarkdown(block.text, buildHref);
     const maxWidth: number = contentWidth - config.indent;
     const height: number = doc.heightOfString(plainText, { width: maxWidth });
     ensureSpace(height + config.spaceAfter);
@@ -155,11 +178,14 @@ export function createAiSummaryPdfStream(job: AiAnalysisJob, fontsDir: string): 
       const seg: TextSegment = segments[si]!;
       const isLast: boolean = si === segments.length - 1;
       const segFont: 'NotoSansSC' | 'NotoSansSC-Bold' = boldOverride || seg.bold ? FONT_BOLD : baseFont;
+      const linkOption: Record<string, string> = seg.link ? { link: seg.link } : {};
       doc.font(segFont).fontSize(config.size).fillColor(baseColor);
       if (si === 0) {
-        doc.text(seg.text, indentX, cursorY, { width: maxWidth, lineBreak: true, continued: !isLast });
+        doc.text(seg.text, indentX, cursorY, {
+          width: maxWidth, lineBreak: true, continued: !isLast, ...linkOption,
+        });
       } else {
-        doc.text(seg.text, { width: maxWidth, continued: !isLast });
+        doc.text(seg.text, { width: maxWidth, continued: !isLast, ...linkOption });
       }
     }
     if (segments.length === 0) {
