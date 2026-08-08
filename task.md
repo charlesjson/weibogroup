@@ -21,12 +21,12 @@ duplicated query construction and avoiding unnecessary message-table work.
 ## Implementation
 
 - [x] Centralize stats query construction and restrict sender-name fallback to
-  the selected account/group scope without one correlated message query per
-  result row.
+      the selected account/group scope without one correlated message query per
+      result row.
 - [x] Coalesce realtime refreshes and ignore stale responses while preserving
-  silent background updates.
+      silent background updates.
 - [x] Add regression coverage for scoped nickname fallback, coalesced
-  realtime refresh behavior, and an out-of-order response.
+      realtime refresh behavior, and an out-of-order response.
 
 ## Design decisions / guardrails
 
@@ -63,7 +63,7 @@ making the message list taller than necessary.
 
 - [x] Wrap the label, timestamp, and content in a dedicated single-line flex row.
 - [x] Reduce padding and content font size; apply ellipsis when the available
-  width is insufficient.
+      width is insufficient.
 - [x] Keep assets outside the text row and add a Viewer E2E layout assertion.
 
 ## Design decisions / guardrails
@@ -76,7 +76,7 @@ making the message list taller than necessary.
 ## Verification
 
 - [x] Run the full backend test suite: 817 passed; the only failure is the
-  pre-existing `viewer/Composer.vue` i18n guard.
+      pre-existing `viewer/Composer.vue` i18n guard.
 - [x] Run `npm run typecheck` and the focused Viewer E2E test.
 - [x] Run `npm run build` and `git diff --check` before commit.
 
@@ -102,13 +102,13 @@ rows, and keep each sender's count current as newly collected messages arrive.
 ## Implementation
 
 - [x] Add a per-account/group/sender counter table and migration backfill from
-  existing non-deleted user messages.
+      existing non-deleted user messages.
 - [x] Maintain the counter through database triggers for inserts, updates,
-  soft deletes, restores, sender changes, and message-time changes.
+      soft deletes, restores, sender changes, and message-time changes.
 - [x] Read the counter table in `getUserMessageStats`; preserve bounded
-  pagination for API consumers while the Admin route returns all rows.
+      pagination for API consumers while the Admin route returns all rows.
 - [x] Refresh the selected Admin user-stat scope on matching `group-updated`
-  events and add persistence/API regression tests.
+      events and add persistence/API regression tests.
 
 ## Design decisions / guardrails
 
@@ -123,10 +123,10 @@ rows, and keep each sender's count current as newly collected messages arrive.
 ## Verification
 
 - [x] Add persistence and API tests for insert idempotency, system/deleted
-  filtering, restore, sender/time updates, and pagination; the realtime path
-  reuses the existing `group-updated` WebSocket event.
+      filtering, restore, sender/time updates, and pagination; the realtime path
+      reuses the existing `group-updated` WebSocket event.
 - [x] Run typecheck, focused tests, production build, migration check, and the
-  full backend suite (817 passed; one pre-existing i18n guard failure).
+      full backend suite (817 passed; one pre-existing i18n guard failure).
 
 # Follow-up review: quote sender and historical-link integrity
 
@@ -680,22 +680,26 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 ## Implementation steps
 
 ### 1. Emoji parsing and display
+
 - [ ] Create `frontend/src/utils/weibo-emoji.ts` with mapping of ~100 common Weibo emoji codes -> Unicode
 - [ ] Add `parseWeiboEmoji(text)` that replaces `[code]` with Unicode, leaves unknown codes as-is
 - [ ] Integrate into `MessageItem.vue` `contentSegments` pipeline
 
 ### 2. Emoji picker in Composer
+
 - [ ] Add emoji button + popover to `Composer.vue`
 - [ ] Show grid of common Weibo emoji
 - [ ] Insert `[code]` into textarea on click
 
 ### 3. Video sending
+
 - [ ] Add video file input to `Composer.vue`
 - [ ] Add backend route `POST /api/ui/accounts/:id/groups/:id/messages/video`
 - [ ] Implement `uploadGroupVideo` + `sendGroupVideoMessage` in `src/viewer/services/weibo/client.ts`
 - [ ] Send with `media_type=10`
 
 ## Verification
+
 - [ ] Messages with `[打call]` display emoji in viewer
 - [ ] Composer emoji picker inserts codes
 - [ ] Video file can be selected, uploaded, and sent
@@ -983,19 +987,19 @@ LLM 出站请求在异常条件下仍有明确边界。
 ## Implementation steps
 
 1. [x] 扩展并严格校验 semantic/hybrid cursor，保持 relevance、searchMode、
-   embeddingModel 和查询范围完整；为候选集截断增加明确的执行元数据。
+       embeddingModel 和查询范围完整；为候选集截断增加明确的执行元数据。
 2. [x] 让 AI 搜索工具透传执行元数据并声明真实排序/完整性；补充 semantic、
-   hybrid fallback 和跨页回归测试。
+       hybrid fallback 和跨页回归测试。
 3. [x] 将 AI 提交阶段的限流、每用户排队/运行上限和相同请求去重前置到昂贵的
-   `loadConversation()` 之前，并保证 worker 在取得并发槽前不扫描完整会话。
+       `loadConversation()` 之前，并保证 worker 在取得并发槽前不扫描完整会话。
 4. [x] 为模型列表、聊天 completion 和连接测试共享 bounded fetch：增加可配置
-   超时、响应体大小限制，并把超时/超大响应映射为稳定的 provider 错误。
+       超时、响应体大小限制，并把超时/超大响应映射为稳定的 provider 错误。
 5. [x] 运行 focused tests、typecheck、完整测试、build、diff-check，按
-   `code-review` skill 做独立复核后提交当前分支。
+       `code-review` skill 做独立复核后提交当前分支。
 6. [x] 优化 AiPanel 的 queued/running/succeeded/failed 反馈、任务复用提示、
-   轮询失败重查、终态失败重试和无障碍状态播报，并补充 Playwright 回归场景。
+       轮询失败重查、终态失败重试和无障碍状态播报，并补充 Playwright 回归场景。
 7. [x] 优化大模型配置的模型下拉选择、已保存 API Key 脱敏提示与服务端复用，
-   修复 `common.delete`，并以稳定 errorCode 持久化异步任务失败原因。
+       修复 `common.delete`，并以稳定 errorCode 持久化异步任务失败原因。
 
 ## Design decisions / guardrails
 
@@ -1031,24 +1035,25 @@ LLM 出站请求在异常条件下仍有明确边界。
 ## Implementation steps
 
 1. [x] ① Built-in search tool: support semantic/hybrid by routing through
-   `context.semanticSearch.searchMessages` when a `query` is present; keep
-   lexical for sender-only/date-only.
+       `context.semanticSearch.searchMessages` when a `query` is present; keep
+       lexical for sender-only/date-only.
 2. [x] ② Tool-round exhaustion: return last assistant content (or a bounded
-   "partial evidence" notice) instead of throwing; the model gets to answer
-   with whatever evidence it has.
+       "partial evidence" notice) instead of throwing; the model gets to answer
+       with whatever evidence it has.
 3. [x] ③ Ask fast path: when `chunks.length > 1` but the question looks simple
-   (sender + date), skip map-reduce and pass a bounded raw transcript directly.
+       (sender + date), skip map-reduce and pass a bounded raw transcript directly.
 4. [x] ④ Citation validation: collect known messageIds from transcript + tool
-   results; strip unknown [messageId] citations from final content.
+       results; strip unknown [messageId] citations from final content.
 5. [x] ⑤ Reasoning-model detection by model name pattern; raise map/maxOutput
-   budgets for reasoning models instead of blind retry-doubling.
+       budgets for reasoning models instead of blind retry-doubling.
 6. [x] ⑥ Job-level soft retry: retry once on transient provider errors before
-   failing the job.
+       failing the job.
 7. [x] ⑦ Merge the duplicated range-guidance text between tool description and
-   ask prompt.
+       ask prompt.
 8. [x] ⑧ AiPanel: map server error codes to friendly i18n messages; add retry
-   suggestion on failure.
+       suggestion on failure.
 9. [x] typecheck, test (682 backend + 60 frontend), build, diff-check.
+
 # Fix: natural-language relative ranges and reasoning-model empty replies
 
 **Date:** 2026-08-01 · **Branch:** `dev`
@@ -1082,29 +1087,29 @@ group archive, and answers with evidence.
 ## Implementation steps
 
 1. [x] Extend `resolveQuestionHistoryRange` to approve "N天内" (window of N
-   calendar days ending at the reference day) and "N天前" (the single calendar
-   day N days before the reference day), N in Arabic digits or Chinese numerals
-   (一–三十一, 两), capped at 31; keep genuinely ambiguous phrases fail-closed.
+       calendar days ending at the reference day) and "N天前" (the single calendar
+       day N days before the reference day), N in Arabic digits or Chinese numerals
+       (一–三十一, 两), capped at 31; keep genuinely ambiguous phrases fail-closed.
 2. [x] Harden `OpenAiChatClient.request` against reasoning-budget exhaustion:
-   when the provider returns empty content with no tool calls, retry (max 3
-   attempts total) doubling `max_tokens`, then throw the existing error.
+       when the provider returns empty content with no tool calls, retry (max 3
+       attempts total) doubling `max_tokens`, then throw the existing error.
 3. [x] Raise the map-phase digest budget default/cap from 800 to 2000 tokens so
-   reasoning models finish digests on the first attempt.
+       reasoning models finish digests on the first attempt.
 4. [x] Move all natural-language time expressions (最近/近期/前几天/上次/那天/
-   之前/上周/本月/今年… and their English equivalents) from fail-closed to
-   model-resolved, and strengthen the ask prompt + tool description so a
-   question that names a time range forces the model to fill paired from/to
-   dates computed from the displayed range end (user decision: let the AI
-   decide; it must ask for a concrete date rather than guess for anaphoric
-   phrases like 上次/那天). Only invalid explicit dates stay fail-closed.
+       之前/上周/本月/今年… and their English equivalents) from fail-closed to
+       model-resolved, and strengthen the ask prompt + tool description so a
+       question that names a time range forces the model to fill paired from/to
+       dates computed from the displayed range end (user decision: let the AI
+       decide; it must ask for a concrete date rather than guess for anaphoric
+       phrases like 上次/那天). Only invalid explicit dates stay fail-closed.
 5. [x] Unit + route regressions: "总结五天内用户tombkeeper发言" approves
-   2026-07-28..2026-08-01 and the tool result covers the window;
-   "总结七天前的群内发言" approves 2026-07-25; "总结最近几天用户tombkeeper的发言"
-   exposes paired dates for model resolution; invalid explicit dates stay
-   fail-closed; empty-reply retry tests.
+       2026-07-28..2026-08-01 and the tool result covers the window;
+       "总结七天前的群内发言" approves 2026-07-25; "总结最近几天用户tombkeeper的发言"
+       exposes paired dates for model resolution; invalid explicit dates stay
+       fail-closed; empty-reply retry tests.
 6. [x] Drop noise greetings (早/早上好/晚安/hello/你好) and pure symbol/emoji
-   messages from the AI transcript evidence; keep counts and the truncation
-   flag honest so dropping noise is not reported as incomplete evidence.
+       messages from the AI transcript evidence; keep counts and the truncation
+       flag honest so dropping noise is not reported as incomplete evidence.
 7. [x] `npm run typecheck`, `npm test`, `npm run build`, `git diff --check`.
 
 ## Design decisions
@@ -1133,15 +1138,14 @@ group archive, and answers with evidence.
 - Summary jobs keep the selected-range-only tool (`src/viewer/routes/ai.ts:238-240`
   unchanged); approved cross-day ranges apply only to `ask` jobs.
 - No cross-account/group scope changes; ownership predicates untouched.
-- Empty-response retry stays bounded (3 attempts, `max_tokens` capped at
-  32768) so a broken provider cannot loop forever.
+- Empty-response retry stays bounded (3 attempts, `max_tokens` capped at 32768) so a broken provider cannot loop forever.
 - Do not touch the user's PDF/PNG/example/config files.
 
 ## Verification
 
 - [x] Repro script against the live provider showed `finish_reason:length,
-  content:""` for `max_tokens=800` and a good final answer when the model had
-  room; after the fix the same map call returns content.
+content:""` for `max_tokens=800` and a good final answer when the model had
+      room; after the fix the same map call returns content.
 - [x] `npm run typecheck`
 - [x] `npm test`
 - [x] `npm run build`
@@ -1178,15 +1182,15 @@ existing API behavior.
 
 1. [x] Add `src/viewer/contracts/common.ts` and domain-specific Contract files.
 2. [x] Move request types, method/path and request/response Schema out of every
-   production route module; move v1 resources to `contracts/v1/resources.ts`.
+       production route module; move v1 resources to `contracts/v1/resources.ts`.
 3. [x] Define the 17 AI operations in `contracts/v1/routes.ts`, colocating
-   operationId, OpenAPI parameter examples and success/error examples.
+       operationId, OpenAPI parameter examples and success/error examples.
 4. [x] Reduce `src/viewer/openapi.ts` to global security/error/document
-   adaptation driven by the Contract registry.
+       adaptation driven by the Contract registry.
 5. [x] Add architecture tests for uniqueness, strict AI inputs, examples,
-   password constants and thin route adapters; update `docs/CODE_MAP.md`.
+       password constants and thin route adapters; update `docs/CODE_MAP.md`.
 6. [x] Run full verification, independent Standards/Spec review, repair findings
-   and commit only the task-owned files.
+       and commit only the task-owned files.
 
 ## Design decisions
 
@@ -1222,7 +1226,7 @@ existing API behavior.
 - [x] `npm run test:frontend` — 60 passed.
 - [x] `npm run typecheck` and `npm run build`.
 - [x] `npm run db:check` and `npm run db:generate` — metadata current,
-  no schema changes.
+      no schema changes.
 - [x] `git diff --check` and Standards/Spec review.
 
 ## Review result
@@ -1293,12 +1297,12 @@ date expressions into a server-approved range and then use its bounded
 ## Implementation steps
 
 1. [x] Add a deterministic route regression reproducing the exact “昨天 +
-   tombkeeper” failure and observe it fail on the latest commit.
+       tombkeeper” failure and observe it fail on the latest commit.
 2. [x] Add a small, timezone-safe natural-date resolver and wire its approved
-   range into AI job submission/execution and the search-tool prompt.
+       range into AI job submission/execution and the search-tool prompt.
 3. [x] Cover month/year/leap-day boundaries and update Viewer guidance/docs.
 4. [x] Run focused tests, typecheck, full backend/frontend verification, then
-   perform Standards/Spec review and commit only this task's files.
+       perform Standards/Spec review and commit only this task's files.
 
 ## Guardrails
 
@@ -1315,8 +1319,8 @@ date expressions into a server-approved range and then use its bounded
 ## Verification
 
 - [x] Exact `/api/ui/ai/ask` regression for “昨天tombkeeper发言总结”,
-  including a provider call that omits `from/to` and relies on the approved
-  server default.
+      including a provider call that omits `from/to` and relies on the approved
+      server default.
 - [x] Natural-date unit boundaries and an ambiguous-period route escape test.
 - [x] `npm run typecheck`.
 - [x] `npm test` — 671 passed.
@@ -1349,15 +1353,15 @@ reliable first-read map for later code/API work.
 ## Plan
 
 1. [x] Remove implicit bootstrap-owner writes and enforce account/message/job
-   and notification channel ownership with PostgreSQL constraints.
+       and notification channel ownership with PostgreSQL constraints.
 2. [x] Add self-service password change, Session revocation/pruning, security
-   audit, login/registration/改密 throttling and WebSocket Origin checks.
+       audit, login/registration/改密 throttling and WebSocket Origin checks.
 3. [x] Separate public AI account DTOs from management-only profile/config
-   fields and keep OpenAPI examples consistent with the strict response schema.
+       fields and keep OpenAPI examples consistent with the strict response schema.
 4. [x] Add migration generation/metadata checks and a complete current schema
-   snapshot.
+       snapshot.
 5. [x] Update `CODE_MAP`, REST audit and changelog; run focused/full tests,
-   typecheck, build and diff validation.
+       typecheck, build and diff validation.
 
 ## Guardrails
 
@@ -1409,11 +1413,11 @@ requiring an extra environment override.
 ## Plan
 
 1. [x] Change the application, active config, examples and Compose default for
-   `registrationEnabled` / `REGISTRATION_ENABLED` to true.
+       `registrationEnabled` / `REGISTRATION_ENABLED` to true.
 2. [x] Add browser coverage for switching from login to registration and
-   creating an ordinary `user` after bootstrap.
+       creating an ordinary `user` after bootstrap.
 3. [x] Update README, REST audit, ADR and changelog while retaining an explicit
-   `false` override for closed-registration deployments.
+       `false` override for closed-registration deployments.
 4. [x] Run verification and review.
 5. [x] Commit the task hunk only, rebuild and probe live status.
 
@@ -1435,8 +1439,8 @@ requiring an extra environment override.
 - [x] `npm run test:frontend` — 59 passed
 - [x] `git diff --check` and standards/spec review
 - [x] Task-scoped commit and rebuild; container reports
-  `REGISTRATION_ENABLED=true`, `/api/auth/status` returns
-  `{setupRequired:false, registrationEnabled:true}`, and the login page returns HTTP 200
+      `REGISTRATION_ENABLED=true`, `/api/auth/status` returns
+      `{setupRequired:false, registrationEnabled:true}`, and the login page returns HTTP 200
 
 ## Implementation notes
 
@@ -1471,11 +1475,11 @@ username/password registration becomes the administrator atomically.
 ## Plan
 
 1. [x] Remove setup-token validation and configuration from the backend while
-   retaining the bootstrap row lock and later-registration switch.
+       retaining the bootstrap row lock and later-registration switch.
 2. [x] Remove the setup-token field from the shared AuthGate, API client,
-   localized copy and Playwright scenario.
+       localized copy and Playwright scenario.
 3. [x] Remove `ADMIN_TOKEN` from Compose, active/example config and current
-   architecture/API documentation without including unrelated Compose edits.
+       architecture/API documentation without including unrelated Compose edits.
 4. [x] Run focused/full verification and review.
 5. [x] Create a task-scoped commit and rebuild Viewer/Nginx.
 
@@ -1501,7 +1505,7 @@ username/password registration becomes the administrator atomically.
 - [x] `git diff --check`
 - [x] Standards/spec review found no unresolved issue
 - [x] Task-scoped commit and Viewer/Nginx rebuild; container environment and
-  mounted config both report Token absent, health/auth/setup-page probes return HTTP 200
+      mounted config both report Token absent, health/auth/setup-page probes return HTTP 200
 
 ## Implementation notes
 
@@ -1564,14 +1568,14 @@ administrator into an implicit owner of those users' Weibo data.
 ## Implementation steps
 
 1. [x] Add administrator user lifecycle methods and invariants to `AuthRepo`,
-   including resource/session counts and wrapped unique-name errors.
+       including resource/session counts and wrapped unique-name errors.
 2. [x] Add admin-only `/api/admin/application-users` routes for list/create,
-   update, password reset and Session revocation, with integration tests.
+       update, password reset and Session revocation, with integration tests.
 3. [x] Add a bilingual registered-user management tab/form for administrators;
-   keep it hidden for ordinary users and add Playwright mock coverage.
+       keep it hidden for ordinary users and add Playwright mock coverage.
 4. [x] Update code map, REST audit, domain/ADR notes and changelog.
 5. [x] Run focused tests, typecheck, full backend/frontend/build verification,
-   and review the diff.
+       and review the diff.
 6. [x] Commit only task files, then rebuild the Viewer container.
 
 ## Guardrails
@@ -1596,7 +1600,7 @@ administrator into an implicit owner of those users' Weibo data.
 - [x] `git diff --check`
 - [x] Standards/spec review found no unresolved issue
 - [x] Task-scoped commit and Viewer rebuild; Nginx restarted after
-  upstream address refresh, readiness/auth/admin-page probes return HTTP 200
+      upstream address refresh, readiness/auth/admin-page probes return HTTP 200
 
 ## Implementation notes
 
@@ -1683,23 +1687,23 @@ and Monitoring Rules, and no request can observe or mutate another user's data.
 ## Implementation steps
 
 1. [x] Add migration/schema/types for users, sessions and ownership; backfill all
-   current rows to the Bootstrap Owner without losing existing accounts/rules.
+       current rows to the Bootstrap Owner without losing existing accounts/rules.
 2. [x] Add password/session/auth repositories with tests: setup registration,
-   optional open registration, login, expiry, logout and session revocation.
+       optional open registration, login, expiry, logout and session revocation.
 3. [x] Replace global admin/session hooks with one principal hook for UI/admin/WS;
-   make API Token auth establish the token owner's principal.
+       make API Token auth establish the token owner's principal.
 4. [x] Add ownership-aware account/onboarding/history/assets/crawler/admin query
-   interfaces and deny cross-user account IDs, including global analytics/trash.
+       interfaces and deny cross-user account IDs, including global analytics/trash.
 5. [x] Scope all 17 AI operations and API-token lifecycle/audit to the owner while
-   preserving OpenAPI/MCP paths, operation IDs and pagination contracts.
+       preserving OpenAPI/MCP paths, operation IDs and pagination contracts.
 6. [x] Scope Telegram/Discord channels, targets, grants, auth codes, rules, hits,
-   push jobs and activity logs; enforce same-owner channel/target/account rules.
+       push jobs and activity logs; enforce same-owner channel/target/account rules.
 7. [x] Replace Viewer/Admin token login gates with shared username/password setup,
-   registration/login/current-user/logout UI and bilingual strings.
+       registration/login/current-user/logout UI and bilingual strings.
 8. [x] Add two-user integration/E2E coverage proving accounts, messages, jobs,
-   tokens and notification rules are isolated; update README/code map/API audit.
+       tokens and notification rules are isolated; update README/code map/API audit.
 9. [x] Run focused tests throughout, full backend/frontend/type/build verification,
-   required Standards/Spec review, repair findings and commit only task files.
+       required Standards/Spec review, repair findings and commit only task files.
 
 ## Guardrails
 
@@ -1717,7 +1721,7 @@ and Monitoring Rules, and no request can observe or mutate another user's data.
 ## Verification
 
 - [x] Auth/password/session focused tests — first-admin, later-user, duplicate-name,
-  expiry, logout/revocation and tenant-boundary suites pass
+      expiry, logout/revocation and tenant-boundary suites pass
 - [x] Two-user account/message/API-token isolation tests
 - [x] Two-user notification ownership tests, including rule source-account validation
 - [x] `npm run typecheck`
@@ -1823,7 +1827,7 @@ anomalies, stale workers, empty API pages, or a stalled profile sync.
    Claims return the incremented generation from the same SQL statement (no
    post-claim read race). `finish()` commits completion and gap seal atomically.
 3. **Catch-up never reports false success.** An empty page / non-advancing cursor
-   before the target is a *retryable* condition: release with `attempts+1` and
+   before the target is a _retryable_ condition: release with `attempts+1` and
    backoff; after max attempts the job terminates as `failed` with new
    completion reason `source-exhausted` (cursor preserved, gap stays open).
 4. **Continuous gap reconciler.** `reconcileOpenGapCatchups()` — every open gap
@@ -1850,37 +1854,37 @@ anomalies, stale workers, empty API pages, or a stalled profile sync.
 ## Steps
 
 1. [x] Migration `0026_catchup_integrity.sql`: `history_jobs.claim_generation`
-   int not null default 0; replace the wall-clock session index with
-   `idx_crawl_sessions_account_group_id` on `(account_id, group_id, id)`. Schema
-   + types updated. (Hand-authored + journal
-   entry — `drizzle-kit generate` needs a TTY and the repo keeps no meta
-   snapshots past 0002, so all migrations are hand-authored.)
+       int not null default 0; replace the wall-clock session index with
+       `idx_crawl_sessions_account_group_id` on `(account_id, group_id, id)`. Schema
+   - types updated. (Hand-authored + journal
+     entry — `drizzle-kit generate` needs a TTY and the repo keeps no meta
+     snapshots past 0002, so all migrations are hand-authored.)
 2. [x] `groups.ts`: order sessions by `id` (latestSession, listSessions,
-   getOpenGapCounts); make session cursor updates monotonic; claim bumps
-   and atomically returns `claim_generation`; require `HistoryJobFence` for release/complete/fail/
-   markCanceled/updateProgress; reject green catch-up completion unless it is
-   `target-reached`; preserve open-gap predecessors during pruning; add
-   delayed/race-safe catch-up enqueue and open-gap queries.
+       getOpenGapCounts); make session cursor updates monotonic; claim bumps
+       and atomically returns `claim_generation`; require `HistoryJobFence` for release/complete/fail/
+       markCanceled/updateProgress; reject green catch-up completion unless it is
+       `target-reached`; preserve open-gap predecessors during pruning; add
+       delayed/race-safe catch-up enqueue and open-gap queries.
 3. [x] `history.ts`: thread owner+generation through terminal calls; catch-up
-   empty/stalled-cursor → `catchupStall` retry/backoff → `source-exhausted`
-   failure; add `reconcileOpenGapCatchups`; preserve partial cursors; make
-   target completion + gap sealing one transaction.
+       empty/stalled-cursor → `catchupStall` retry/backoff → `source-exhausted`
+       failure; add `reconcileOpenGapCatchups`; preserve partial cursors; make
+       target completion + gap sealing one transaction.
 4. [x] `profile-scraper.ts` + `history.ts`: resumable batched `runProfileSyncBatch`
-   (members → scrape ≤8/quantum, progress in `payload_json`) + browser-fetch
-   AbortSignal + `withDeadline` races; new `ProfileSyncHandler` wired in
-   collector-service.
+       (members → scrape ≤8/quantum, progress in `payload_json`) + browser-fetch
+       AbortSignal + `withDeadline` races; new `ProfileSyncHandler` wired in
+       collector-service.
 5. [x] `collector-service.ts`: independent `runWatchdog` task (heartbeat, lease
-   renewal, duration + clock-skew sweeps, gap reconciler); outage-triggered
-   `captureSession`; browser-bound maintenance (poll, session refresh, probe,
-   suspend/backward-step detection) stays in the acquisition loop.
+       renewal, duration + clock-skew sweeps, gap reconciler); outage-triggered
+       `captureSession`; browser-bound maintenance (poll, session refresh, probe,
+       suspend/backward-step detection) stays in the acquisition loop.
 6. [x] Tests: session ordering across a backward clock step (db.test.ts
-   defect 1); stale complete/fail/release/progress, cancellation and cursor
-   monotonicity; atomic seal rollback; empty/partial source exhaustion and
-   automatic requeue; profile timeout/cancellation/batching; watchdog isolation;
-   live-outage fallback wiring and multi-page recovery with all API-visible MIDs
-   stored; combined host-clock rollback across jobs, sessions and leases.
+       defect 1); stale complete/fail/release/progress, cancellation and cursor
+       monotonicity; atomic seal rollback; empty/partial source exhaustion and
+       automatic requeue; profile timeout/cancellation/batching; watchdog isolation;
+       live-outage fallback wiring and multi-page recovery with all API-visible MIDs
+       stored; combined host-clock rollback across jobs, sessions and leases.
 7. [x] Verification (2026-07-15): `npm run typecheck`; `npm test` — 449 passed /
-   0 failed; `npm run build`; `git diff --check`.
+       0 failed; `npm run build`; `git diff --check`.
 
 ## Guardrails
 
@@ -1920,9 +1924,9 @@ message count/latest timestamp.
 2. [x] Assert the v1 groups response includes both coverage boundaries.
 3. [x] Add localized account-management coverage text for earliest/latest.
 4. [x] Render it for every group; empty groups use the existing unknown-time
-   formatter behavior.
+       formatter behavior.
 5. [x] Run focused API test, typecheck, frontend build, full tests, review, and
-   commit the completed change.
+       commit the completed change.
 
 ## Guardrails
 
@@ -1957,9 +1961,9 @@ recover any still-open omissions.
 1. [ ] Inventory per-group/per-day message counts and first/last timestamps.
 2. [ ] List large daytime gaps with adjacent message IDs and ingest sources.
 3. [ ] Correlate candidates with collector log discontinuities, crawl sessions,
-   catch-up jobs, and current open-gap state.
+       catch-up jobs, and current open-gap state.
 4. [ ] For ambiguous candidates, verify against the upstream history walk rather
-   than assuming that quiet chat time means missing data.
+       than assuming that quiet chat time means missing data.
 5. [ ] Queue/recover confirmed omissions and report exact dates/counts.
 
 ## Guardrails / verification
@@ -2007,21 +2011,21 @@ messages as part of verification.
   boundary, runs the resume recovery pass, and asserts that a catch-up job is
   queued from the new page's oldest ID toward the prior session's newest ID.
 - Command: `node --import tsx --test --test-concurrency=1
-  src/services/collector-service.test.ts`.
+src/services/collector-service.test.ts`.
 
 ## Implementation steps
 
 1. [x] Add and run the red regression test for a >20-message suspend gap.
 2. [x] Add a suspend detector based on the difference between wall-clock and
-   monotonic elapsed time, so ordinary delayed loop ticks do not create a crawl
-   session every poll.
+       monotonic elapsed time, so ordinary delayed loop ticks do not create a crawl
+       session every poll.
 3. [x] On detected resume, run the existing atomic session snapshot + gap queue
-   path for every tracked group before normal fallback polling resumes.
+       path for every tracked group before normal fallback polling resumes.
 4. [x] Keep resume recovery best-effort per group/account; structured logs must
-   show detection, session/job creation, and failures without killing workers.
+       show detection, session/job creation, and failures without killing workers.
 5. [x] Run focused tests, full `npm test`, typecheck, and `git diff --check`.
 6. [x] Rebuild/restart the collector if needed, trigger a one-time recovery
-   snapshot for the live gap, and verify DB continuity/catch-up completion.
+       snapshot for the live gap, and verify DB continuity/catch-up completion.
 
 ## Design decisions and guardrails
 
@@ -2039,22 +2043,24 @@ messages as part of verification.
 ## Verification
 
 - [x] Red test failed on the exact missing catch-up symptom before the fix
-  (`sessions.length`: expected 2, actual 1).
+      (`sessions.length`: expected 2, actual 1).
 - [x] Same test passes after the fix and validates job cursor/target.
 - [x] Existing collector/history/scheduler suites pass.
 - [x] Full suite passes (400/400), typecheck passes, `git diff --check` clean.
 - [x] Live catch-up job 358 succeeded at 13:00:54 (`target-reached`, 7 pages,
-  140 fetched/saved); 114 previously absent rows from 03:31:13 through 11:47:07
-  were inserted, directly adjoining the former 11:47:20 boundary. Session 333
-  is sealed and the group has zero open gaps.
+      140 fetched/saved); 114 previously absent rows from 03:31:13 through 11:47:07
+      were inserted, directly adjoining the former 11:47:20 boundary. Session 333
+      is sealed and the group has zero open gaps.
 
 ## Goal
+
 Collector account workers crash-loop on launch with
 `The profile appears to be in use by another Google Chrome process (PID) on
 another computer (<hostname>)`. Make `recoverChromeProfileLock` clean the stale
 lock so launches recover automatically.
 
 ## Background
+
 - `src/weibo/browser.ts:148` `recoverChromeProfileLock` reads the
   `SingletonLock` symlink (`<host>-<pid>`).
 - `src/weibo/browser.ts:170-173`: if `owner.host !== hostname()` it returns
@@ -2063,21 +2069,24 @@ lock so launches recover automatically.
   hostname on every container recreate, so a lock left by a previous incarnation
   looks like "another computer" and is skipped forever → permanent crash loop.
 - Profiles live on a container-local volume (`/app/profiles/*`), so a
-  different-host lock is stale unless a live *local* process holds the profile.
+  different-host lock is stale unless a live _local_ process holds the profile.
 
 ## Implementation steps
+
 1. [x] Added helper `liveLocalProcessHoldsProfile(pid, profileDir)` reusing
-   `processExists` + `readProcessCommandLine` + `commandLineUsesProfileDir`.
+       `processExists` + `readProcessCommandLine` + `commandLineUsesProfileDir`.
 2. [x] Cross-host branch removes the stale Singleton files (return
-   `removed-stale-lock`) unless a live *local* process holds this exact profile
-   (then `skipped`). Never kills a cross-host owner.
+       `removed-stale-lock`) unless a live _local_ process holds this exact profile
+       (then `skipped`). Never kills a cross-host owner.
 3. [x] Added tests: cross-host stale lock removed; cross-host + live local holder kept.
 
 ## Guardrails
+
 - Keep same-host behavior + return values unchanged (existing tests must pass).
 - Cross-host path only removes lock files; killing stays same-host + lease-gated.
 
 ## Verification
+
 - `npm test` (browser.test.ts suite green).
 
 ---
@@ -2085,9 +2094,11 @@ lock so launches recover automatically.
 # Fix 2: `__name is not defined` in page.evaluate (profile-scraper)
 
 ## Goal
+
 Profile scrapes fail with `page.evaluate: ReferenceError: __name is not defined`.
 
 ## Background
+
 - `tsx`/esbuild transpiles the app with `keepNames`, wrapping every named/assigned
   function with a module-local `__name()` helper.
 - Passing such a function to Playwright `page.evaluate()` serializes it via
@@ -2096,11 +2107,13 @@ Profile scrapes fail with `page.evaluate: ReferenceError: __name is not defined`
   api.ts, realtime.ts, session.ts, onboarding.ts, verify-range.ts).
 
 ## Fix (done)
+
 - [x] Added `ESBUILD_HELPER_SHIM` init script defining a no-op `globalThis.__name`
-  in every page realm; injected via `applyWeiboInitScripts(ctx)` (helper shim +
-  stealth) at both launch and post-recovery-retry sites in `browser.ts`.
+      in every page realm; injected via `applyWeiboInitScripts(ctx)` (helper shim +
+      stealth) at both launch and post-recovery-retry sites in `browser.ts`.
 
 ## Verification
+
 - [x] Reproduced the exact error in a fresh VM realm and confirmed the shim fixes it.
 - [x] `npx tsc --noEmit` clean; `browser.test.ts` + `profile-scraper.test.ts` green (9/9).
 
@@ -2148,33 +2161,35 @@ Close the two findings the review confirmed:
 ## Implementation steps
 
 ### A. `verify-range-cookies.ts` joins the acquisition plane
+
 1. [x] Add exported `acquireVerificationLease(db, accountId)` →
-   `{ leaseKey, owner, renew(), release() } | undefined` (undefined = leased
-   elsewhere). Owner `` `${hostname()}#${process.pid}:verify-range` ``;
-   TTL from `ACCOUNT_LEASE_TTL_SEC` (default 120), same as the CLI.
+       `{ leaseKey, owner, renew(), release() } | undefined` (undefined = leased
+       elsewhere). Owner `` `${hostname()}#${process.pid}:verify-range` ``;
+       TTL from `ACCOUNT_LEASE_TTL_SEC` (default 120), same as the CLI.
 2. [x] Group the walk per account: acquire the lease once per account before
-   its groups; if unavailable, **skip that account's groups** with a console
-   warning and a result row `stoppedReason: 'account-leased'` (multi-account
-   runs keep going; exit code unaffected). Release in `finally`.
-   (Lease-lost mid-walk also aborts the group: `stoppedReason: 'lease-lost'`.)
+       its groups; if unavailable, **skip that account's groups** with a console
+       warning and a result row `stoppedReason: 'account-leased'` (multi-account
+       runs keep going; exit code unaffected). Release in `finally`.
+       (Lease-lost mid-walk also aborts the group: `stoppedReason: 'lease-lost'`.)
 3. [x] Renew the lease every page iteration (cheap single UPDATE; pages are
-   6–18 s apart so a 120 s TTL never lapses mid-walk).
+       6–18 s apart so a 120 s TTL never lapses mid-walk).
 4. [x] Replace the `200 ms per 10 pages` sleep with per-page
-   `randInt(minDelayMs, maxDelayMs)`, defaults 6 000/18 000 ms matching the
-   CLI; expose `--min-delay` / `--max-delay` (seconds) like the CLI flags.
+       `randInt(minDelayMs, maxDelayMs)`, defaults 6 000/18 000 ms matching the
+       CLI; expose `--min-delay` / `--max-delay` (seconds) like the CLI flags.
 5. [x] Tests (`verify-range-cookies.test.ts`, fake `db.accounts`): acquire
-   success wires key/owner into renew/release; configId-fallback key; acquire
-   failure returns undefined; existing cursor tests untouched.
+       success wires key/owner into renew/release; configId-fallback key; acquire
+       failure returns undefined; existing cursor tests untouched.
 
 ### B. design.md dated deviation notes (§25 rule 10)
+
 6. [x] §13-D: dated note — `viewer-older` rows persist alert-eligible and
-   enter the outbox; per-rule `ingestSources` (default realtime/latest-poll)
-   controls alerting; durable non-eligibility remains only for the CLI's
-   `silent-bulk` imports.
+       enter the outbox; per-rule `ingestSources` (default realtime/latest-poll)
+       controls alerting; durable non-eligibility remains only for the CLI's
+       `silent-bulk` imports.
 7. [x] §1.2 ingest-policy paragraph: bracketed dated note that per-rule source
-   filtering superseded "only realtime/latest-poll are alert-eligible".
+       filtering superseded "only realtime/latest-poll are alert-eligible".
 8. [x] §16: conformance note that `verify-range-cookies` is now lease-holding
-   and human-paced like the CLI (exempt by construction).
+       and human-paced like the CLI (exempt by construction).
 
 ## Guardrails
 
@@ -2224,6 +2239,7 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
 (`completion_reason='duration'`) once the breaker briefly closed.
 
 ## Decisions (user, 2026-07-11)
+
 - Defect 1 → **Don't trip the breaker on best-effort profile-sync malformed.**
   Still draw a rate token + record ok/rate-limit; a `malformed` outcome is
   recorded as a benign `transient` (never degrades / opens breaker). Genuine
@@ -2236,33 +2252,36 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
 ## Implementation steps
 
 ### Defect 1 — scope malformed→transient to best-effort enrichment
+
 1. [x] `governor.ts`: `outcomeFromErrorCode(code, malformedIsTransient=false)`;
-   threaded optional `{ malformedIsTransient }` through `execute(cls, op, opts)`
-   → `recordError(cls, err, malformedIsTransient)`. Default unchanged.
+       threaded optional `{ malformedIsTransient }` through `execute(cls, op, opts)`
+       → `recordError(cls, err, malformedIsTransient)`. Default unchanged.
 2. [x] `profile-scraper.ts`: pass `{ malformedIsTransient: true }` at both
-   governor.execute sites (member list + per-user profile fetch).
+       governor.execute sites (member list + per-user profile fetch).
 3. [x] `fid-queue.ts`: same option at its `queryFileMeta` execute site (same
-   best-effort class, same latent bug — prevents recurrence via fid path).
+       best-effort class, same latent bug — prevents recurrence via fid path).
 4. [x] Governor tests: best-effort malformed leaves session not-degraded +
-   breaker closed; session-bearing malformed still opens; genuine risk-control
-   still degrades even in best-effort mode (guards existing behavior).
+       breaker closed; session-bearing malformed still opens; genuine risk-control
+       still degrades even in best-effort mode (guards existing behavior).
 
 ### Defect 2 — duration-budget sweeper
+
 5. [x] `db/repo/groups.ts`: `expireOverdueDurationJobs(accountId, now?)` — one
-   UPDATE: `status='running' AND duration_seconds>0 AND started_at IS NOT NULL
-   AND started_at+duration_seconds <= now AND (lease_owner IS NULL OR
-   lease_expires_at <= now)` → set `succeeded`, `completion_reason='duration'`,
-   `finished_at=now`, clear lease; RETURNING → full records.
+       UPDATE: `status='running' AND duration_seconds>0 AND started_at IS NOT NULL
+AND started_at+duration_seconds <= now AND (lease_owner IS NULL OR
+lease_expires_at <= now)` → set `succeeded`, `completion_reason='duration'`,
+       `finished_at=now`, clear lease; RETURNING → full records.
 6. [x] `history.ts`: `sweepDurationExpiredJobs(db, publisher, accountId, now?)`
-   calls the repo method and publishes each via existing `publishHistoryJobUpdate`
-   (optional `now` keeps it clock-injectable for tests).
+       calls the repo method and publishes each via existing `publishHistoryJobUpdate`
+       (optional `now` keeps it clock-injectable for tests).
 7. [x] `collector-service.ts`: call the sweeper inside the 30s heartbeat-cadence
-   block (cheap, breaker-independent). Logs swept job ids.
+       block (cheap, breaker-independent). Logs swept job ids.
 8. [x] Repo/integration tests: overdue+unleased → swept to succeeded/duration +
-   published; within-budget untouched; actively-leased untouched; no-budget
-   untouched.
+       published; within-budget untouched; actively-leased untouched; no-budget
+       untouched.
 
 ## Guardrails
+
 - Sweeper's `lease_owner IS NULL OR lease_expires_at <= now` guard prevents
   racing an active quantum (which enforces the deadline itself); no double
   finalize (`claimDueHistoryJob` ignores `succeeded`).
@@ -2272,14 +2291,15 @@ never runs — job 331 (20-min budget) showed running ~28 min, only finalizing
 - No change to history/message-path malformed handling (design §15 intact).
 
 ## Verification
+
 - [x] `npm test` (398 pass / 0 fail, +7 new) + `npm run typecheck` green.
 - [x] Governor + repo/integration tests above pass.
 - [ ] DEPLOY PENDING (user runs): rebuild collector image; confirm on the live
-  stack that backfills progress while a profile-sync miss occurs (no breaker
-  open from profile-sync), and a duration-overdue job flips to succeeded within
-  ~30s even if degraded. Note: stuck jobs 331/333 already self-cleared to
-  succeeded/duration; the fix prevents recurrence and enforces the budget on
-  time (333 took 1729s to close a 1200s budget pre-fix).
+      stack that backfills progress while a profile-sync miss occurs (no breaker
+      open from profile-sync), and a duration-overdue job flips to succeeded within
+      ~30s even if degraded. Note: stuck jobs 331/333 already self-cleared to
+      succeeded/duration; the fix prevents recurrence and enforces the budget on
+      time (333 took 1729s to close a 1200s budget pre-fix).
 
 ---
 
@@ -2301,23 +2321,23 @@ form submission semantics. Representative seams are `ExportPanel.vue:47-104`,
 ## Implementation steps
 
 1. [x] Add a shared admin form design layer in `frontend/src/style.css`: field
-   labels, 40px controls, segmented choices, primary/secondary buttons,
-   disabled/invalid/focus states, feedback regions, and responsive form grids.
+       labels, 40px controls, segmented choices, primary/secondary buttons,
+       disabled/invalid/focus states, feedback regions, and responsive form grids.
 2. [x] Convert the account login/settings and onboarding flows to semantic
-   `<form>` submission, complete input metadata (`autocomplete`, `inputmode`,
-   bounds), explicit button types, and accessible live error/status feedback.
+       `<form>` submission, complete input metadata (`autocomplete`, `inputmode`,
+       bounds), explicit button types, and accessible live error/status feedback.
 3. [x] Rework export and word-cloud forms into labeled responsive cards; add
-   date-range validation, keyboard submission, deterministic feedback tone,
-   and retain all current API/download behavior.
+       date-range validation, keyboard submission, deterministic feedback tone,
+       and retain all current API/download behavior.
 4. [x] Rework the backfill form into a responsive labeled grid with native
-   numeric validity, explicit loading/feedback state, and unchanged job payload.
+       numeric validity, explicit loading/feedback state, and unchanged job payload.
 5. [x] Normalize analytics, users and job filter bars with shared controls,
-   field labels/ARIA names, segmented-group semantics and mobile wrapping.
+       field labels/ARIA names, segmented-group semantics and mobile wrapping.
 6. [x] Add/adjust frontend E2E coverage for keyboard form submission and invalid
-   date-range prevention; preserve existing selectors where practical.
+       date-range prevention; preserve existing selectors where practical.
 7. [x] Run frontend typecheck, targeted admin Playwright tests, full typecheck,
-   then the complete test suite. Review the diff for visual/accessibility
-   regressions before committing only the form-related files.
+       then the complete test suite. Review the diff for visual/accessibility
+       regressions before committing only the form-related files.
 
 ## Design decisions and guardrails
 
@@ -2340,12 +2360,12 @@ form submission semantics. Representative seams are `ExportPanel.vue:47-104`,
 - [x] `npm run build`
 - [x] `git diff --check`
 - [x] Two-axis review completed. Fixed the reviewers' concrete findings:
-  numeric notification limits are normalized before payload construction;
-  export feedback clears on edits; notification dialogs now submit through
-  native forms; onboarding inputs carry native bounds/patterns; account saves
-  report success/failure in a local live region. The remaining low-severity
-  period-switch markup duplication is backed by the shared form CSS and can be
-  extracted if a third analytics period control is introduced.
+      numeric notification limits are normalized before payload construction;
+      export feedback clears on edits; notification dialogs now submit through
+      native forms; onboarding inputs carry native bounds/patterns; account saves
+      report success/failure in a local live region. The remaining low-severity
+      period-switch markup duplication is backed by the shared form CSS and can be
+      extracted if a third analytics period control is introduced.
 
 ---
 
@@ -2366,19 +2386,19 @@ forms themselves now use consistent controls.
 ## Implementation steps
 
 1. [x] Replace each repeated `editor-grid` wrapper with a full-width section
-   shell: title/count/description on the left and primary actions on the right.
+       shell: title/count/description on the left and primary actions on the right.
 2. [x] Render channels as responsive entity cards with identity, platform,
-   state badge, masked token, optional metadata, test feedback and grouped
-   secondary/destructive actions.
+       state badge, masked token, optional metadata, test feedback and grouped
+       secondary/destructive actions.
 3. [x] Render push targets and whitelist grants as structured list rows with
-   an avatar/icon block, primary/secondary metadata, state badge and compact
-   action groups; split auth codes and grants into clearly titled subsections.
+       an avatar/icon block, primary/secondary metadata, state badge and compact
+       action groups; split auth codes and grants into clearly titled subsections.
 4. [x] Render monitor rules as readable cards with selection, name/status,
-   target, hit count, keyword/source chips, and a distinct batch-action bar.
+       target, hit count, keyword/source chips, and a distinct batch-action bar.
 5. [x] Add bilingual copy for section descriptions, counts and metadata labels;
-   keep every API call, confirmation and existing E2E locator usable.
+       keep every API call, confirmation and existing E2E locator usable.
 6. [x] Add responsive rules for desktop/tablet/mobile and verify dark-theme
-   tokens, keyboard focus, typecheck, notification-center E2E, build and diff.
+       tokens, keyboard focus, typecheck, notification-center E2E, build and diff.
 
 ## Guardrails
 
@@ -2396,9 +2416,9 @@ forms themselves now use consistent controls.
 - [x] `npm test` — 400 passed / 0 failed.
 - [x] `git diff --check`
 - [x] Visual inspection at 1440×1000 for all four sections. Two-axis review
-  findings resolved: semantic channel-test tones, scoped batch selection,
-  contextual action labels, decorative avatars, localized metadata, auth-code
-  empty state, pluralized English counts and 44px mobile action targets.
+      findings resolved: semantic channel-test tones, scoped batch selection,
+      contextual action labels, decorative avatars, localized metadata, auth-code
+      empty state, pluralized English counts and 44px mobile action targets.
 
 # Task: verify crawl completeness for 茧房建筑师协会 (2026-06-05 → 2026-07-13)
 
@@ -2425,21 +2445,21 @@ Confirm no messages were missed by the crawler for group 茧房建筑师协会
 ## Steps
 
 1. [x] Stop `weibogroup-collector-1`; wait for lease release (second
-   attempt — first failed on a stale cookie snapshot; collector restart
-   re-synced cookies).
+       attempt — first failed on a stale cookie snapshot; collector restart
+       re-synced cookies).
 2. [x] Verify 2026-07-10 → 2026-07-13 — 47 pages, 2315 msgs, 0 missing.
 3. [x] Verify 2026-06-05 → 2026-06-25 — first attempt crashed ~page 50+ on a
-   transient TLS ECONNRESET after clearing Jun 23 13:50 → Jun 25 (0 missing);
-   added transient-error retry with backoff to the tool
-   (`queryPageWithRetry`, verify-range-cookies.ts), then resumed the
-   remainder as 2026-06-05 → "2026-06-23 13:50" using the new datetime
-   boundaries.
+       transient TLS ECONNRESET after clearing Jun 23 13:50 → Jun 25 (0 missing);
+       added transient-error retry with backoff to the tool
+       (`queryPageWithRetry`, verify-range-cookies.ts), then resumed the
+       remainder as 2026-06-05 → "2026-06-23 13:50" using the new datetime
+       boundaries.
 4. [x] Restart `weibogroup-collector-1` regardless of outcome.
 5. [x] Report findings: **131 missing messages, all on 2026-06-05 evening**
-   (20:27–20:57 ×36, 21:50–22:47 ×95; predates the 07-10 clock-skew fix).
-   Every other day June 5 → July 13 verified clean (0 missing across ~32k
-   API messages). Recovered via manual history job 410 (cursor at first
-   post-gap message, 8×50 pages); all 131 IDs confirmed present in DB.
+       (20:27–20:57 ×36, 21:50–22:47 ×95; predates the 07-10 clock-skew fix).
+       Every other day June 5 → July 13 verified clean (0 missing across ~32k
+       API messages). Recovered via manual history job 410 (cursor at first
+       post-gap message, 8×50 pages); all 131 IDs confirmed present in DB.
 
 ## Guardrails
 
@@ -2471,15 +2491,15 @@ costs hundreds of human-paced API pages.
 ## Steps
 
 1. [x] Add `rangeBoundaryEpoch(input, boundary, timeZone)` to `src/time.ts`
-   accepting `YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm`, and
-   `YYYY-MM-DD HH:mm:ss`; omitted fields expand to the widest range
-   (start→minimum, end→maximum), matching existing day semantics.
-   Refactor `zonedDayEpoch` onto the same wall-clock→epoch core.
+       accepting `YYYY-MM-DD`, `YYYY-MM-DD HH:mm`, `YYYY-MM-DDTHH:mm`, and
+       `YYYY-MM-DD HH:mm:ss`; omitted fields expand to the widest range
+       (start→minimum, end→maximum), matching existing day semantics.
+       Refactor `zonedDayEpoch` onto the same wall-clock→epoch core.
 2. [x] Use it in `verify-range-cookies.ts`; sanitize datetimes in the output
-   filename (`2026-06-15T1200`) so date-only runs keep their old filenames.
+       filename (`2026-06-15T1200`) so date-only runs keep their old filenames.
 3. [x] Unit tests: new `src/time.test.ts` for the parser (expansion, T/space
-   separators, invalid inputs, DST-free Asia/Shanghai wall-clock math) and the
-   day-helper equivalence.
+       separators, invalid inputs, DST-free Asia/Shanghai wall-clock math) and the
+       day-helper equivalence.
 4. [x] Typecheck (backend clean) + full test run (407 pass, 0 fail).
 
 ## Guardrails
@@ -2509,20 +2529,20 @@ duration clock advancing after the collector heartbeat has gone stale.
 ## Implementation steps
 
 1. [x] Add a governor regression test proving malformed/timeout probe failures
-   are inconclusive, keep the account degraded but acquisition-capable, and do
-   not enter `needs-login`; retain confirmed-auth behavior.
+       are inconclusive, keep the account degraded but acquisition-capable, and do
+       not enter `needs-login`; retain confirmed-auth behavior.
 2. [x] Change probe failure handling so only explicit auth failures latch
-   `needs-login`; transient/malformed/HTTP failures enter a cautious half-open
-   recovery state, while explicit risk-control remains breaker-protected.
+       `needs-login`; transient/malformed/HTTP failures enter a cautious half-open
+       recovery state, while explicit risk-control remains breaker-protected.
 3. [x] Add an admin history-jobs route regression test for a stale worker
-   heartbeat and expose a derived paused runtime status without mutating the
-   durable job state.
+       heartbeat and expose a derived paused runtime status without mutating the
+       durable job state.
 4. [x] Render paused jobs with a dedicated localized badge and freeze their
-   displayed elapsed time at the last job update; keep polling and cancellation
-   behavior intact so a resumed collector is reflected automatically.
+       displayed elapsed time at the last job update; keep polling and cancellation
+       behavior intact so a resumed collector is reflected automatically.
 5. [x] Document both fixes in `CHANGELOG.md`, run targeted tests/typecheck/full
-   tests, perform the required two-axis review, and commit only this task's
-   hunks/files.
+       tests, perform the required two-axis review, and commit only this task's
+       hunks/files.
 
 ## Design decisions and guardrails
 
@@ -2546,9 +2566,9 @@ duration clock advancing after the collector heartbeat has gone stale.
 - [x] Relevant Playwright test.
 - [x] `npm run build`.
 - [x] `git diff --check` and two-axis code review. Review findings resolved:
-  probe-specific transient counters cover malformed/timeout/HTTP/unknown;
-  missing-heartbeat behavior is tested; probe transitions are explicitly named;
-  worker-health mapping and runtime-status types are shared.
+      probe-specific transient counters cover malformed/timeout/HTTP/unknown;
+      missing-heartbeat behavior is tested; probe transitions are explicitly named;
+      worker-health mapping and runtime-status types are shared.
 
 ---
 
@@ -2569,14 +2589,14 @@ with concrete SDK/domain types or `unknown` plus narrowing.
 ## Implementation steps
 
 1. [x] Add red/green regressions for linked-status FID classification and
-   overlapping transaction-client queries.
+       overlapping transaction-client queries.
 2. [x] Restrict MSS attachments to top-level `message.fids`; add migration 0025
-   to remove unresolved/confirmed-error nested FID assets while preserving
-   messages, top-level FIDs and already-resolved historical previews.
+       to remove unresolved/confirmed-error nested FID assets while preserving
+       messages, top-level FIDs and already-resolved historical previews.
 3. [x] Sequence alert-outbox writes on the transaction client.
 4. [x] Replace all 36 explicit-any sites under `src/` and `frontend/` with
-   Pino, Telegraf, Discord, repository patch, permission, rule, cursor-query and
-   JSON boundary types.
+       Pino, Telegraf, Discord, repository patch, permission, rule, cursor-query and
+       JSON boundary types.
 5. [x] Re-run static, targeted, full-suite and live collector verification.
 
 ## Design decisions and guardrails
@@ -2601,8 +2621,8 @@ with concrete SDK/domain types or `unknown` plus narrowing.
 - [x] `npm test`: 419 passed / 0 failed.
 - [x] `git diff --check`.
 - [x] Live collector smoke: realtime subscriptions and latest polls active,
-  top-level FID enrichment successful, repair command successful, zero FID
-  failures and zero pg overlap warnings.
+      top-level FID enrichment successful, repair command successful, zero FID
+      failures and zero pg overlap warnings.
 
 # Fix: host clock rollback wedges collector and strands stale jobs (415/418/419)
 
@@ -2637,36 +2657,36 @@ repair the contaminated `history_jobs` rows, then recover the live stack
 ## Implementation steps
 
 1. [x] Governor: default clock uses `performance.now()` (monotonic; immune to
-   wall steps in both directions). Harden `refill()` to re-anchor
-   `lastRefillAt` and clamp `cooldownUntil`/`rateLimitUntil`/`degradedUntil`
-   when an (injected) clock steps backward. Regression test with a
-   backward-stepping ManualClock proving `acquire()` still refills.
+       wall steps in both directions). Harden `refill()` to re-anchor
+       `lastRefillAt` and clamp `cooldownUntil`/`rateLimitUntil`/`degradedUntil`
+       when an (injected) clock steps backward. Regression test with a
+       backward-stepping ManualClock proving `acquire()` still refills.
 2. [x] `claimDueHistoryJob`: widen the suspicious-future reclaim to accept
-   running jobs whose lease has **expired** (not only `lease_owner IS NULL`).
-   Regression test constructing the job-419 shape via a 1s lease.
+       running jobs whose lease has **expired** (not only `lease_owner IS NULL`).
+       Regression test constructing the job-419 shape via a 1s lease.
 3. [x] New repo method `reconcileClockSkewedHistoryJobs(accountId, now?)`:
-   one UPDATE over active jobs that clamps impossible-future
-   `created_at`/`started_at`/`updated_at` to now, clamps `next_run_at` to now
-   for contaminated rows or rows beyond the kind-specific legitimate horizon
-   (mirrors the claim thresholds), and clears far-future leases. Wrapper
-   `sweepClockSkewedJobs` in `history.ts` publishes repaired jobs; called from
-   the 30s heartbeat-cadence maintenance block (breaker-independent), same as
-   the duration sweeper.
+       one UPDATE over active jobs that clamps impossible-future
+       `created_at`/`started_at`/`updated_at` to now, clamps `next_run_at` to now
+       for contaminated rows or rows beyond the kind-specific legitimate horizon
+       (mirrors the claim thresholds), and clears far-future leases. Wrapper
+       `sweepClockSkewedJobs` in `history.ts` publishes repaired jobs; called from
+       the 30s heartbeat-cadence maintenance block (breaker-independent), same as
+       the duration sweeper.
 4. [x] Backward-step observability: log a warning from the account maintenance
-   pass when wall time steps backward across a tick (mirror of the existing
-   suspend detector; no recovery action — the reconciler handles durable
-   repair and message continuity is unaffected by a backward step).
+       pass when wall time steps backward across a tick (mirror of the existing
+       suspend detector; no recovery action — the reconciler handles durable
+       repair and message continuity is unaffected by a backward step).
 5. [x] Tests: governor rollback test; repo tests for the expired-lease reclaim
-   and the reconciler (contaminated rows repaired; legitimate future schedules
-   untouched); full `npm test` + `npm run typecheck`.
+       and the reconciler (contaminated rows repaired; legitimate future schedules
+       untouched); full `npm test` + `npm run typecheck`.
 6. [x] Deploy: rebuild collector image, restart the wedged collector. Verify
-   live: fresh heartbeats/lease renewals, jobs 415/418/419 repaired and
-   claimable, catch-up 418 resumes from its stored cursor (180 saved messages
-   preserved), audit query returns no active row beyond its legitimate
-   schedule, open sessions eventually sealed.
+       live: fresh heartbeats/lease renewals, jobs 415/418/419 repaired and
+       claimable, catch-up 418 resumes from its stored cursor (180 saved messages
+       preserved), audit query returns no active row beyond its legitimate
+       schedule, open sessions eventually sealed.
 7. [x] Record the resolution in the bug doc; commit only this task's hunks
-   (the finished 07-12 suspend/resume WIP was committed first as its own
-   commit, since this fix's rollback logging builds on its clock sampling).
+       (the finished 07-12 suspend/resume WIP was committed first as its own
+       commit, since this fix's rollback logging builds on its clock sampling).
 
 ## Design decisions and guardrails
 
@@ -2684,15 +2704,15 @@ repair the contaminated `history_jobs` rows, then recover the live stack
 ## Verification
 
 - [x] Red→green regression tests: both governor rollback tests fail against the
-  old `refill()` (verified by temporary revert) and pass with the fix; new repo
-  tests pass; full suite 425/425, typecheck clean.
+      old `refill()` (verified by temporary revert) and pass with the fix; new repo
+      tests pass; full suite 425/425, typecheck clean.
 - [x] Live recovery: after rebuild+restart the new workers stole the stale
-  future account leases; the clock-skew sweep repaired 415/418/419 within one
-  30s cadence; catch-up 418 resumed from its cursor (180 preserved → 300 saved,
-  `target-reached`); startup catch-up 420 sealed the wedged window (380 saved,
-  `target-reached`); profile-syncs 415/419 completed and re-queued daily
-  successors 421/422; heartbeats/leases fresh; audit query shows only
-  legitimate +24h schedules; zero open crawl-session gaps.
+      future account leases; the clock-skew sweep repaired 415/418/419 within one
+      30s cadence; catch-up 418 resumed from its cursor (180 preserved → 300 saved,
+      `target-reached`); startup catch-up 420 sealed the wedged window (380 saved,
+      `target-reached`); profile-syncs 415/419 completed and re-queued daily
+      successors 421/422; heartbeats/leases fresh; audit query shows only
+      legitimate +24h schedules; zero open crawl-session gaps.
 
 ---
 
@@ -2709,17 +2729,17 @@ changing runtime behavior.
 ## Implementation steps
 
 1. [x] Type uninitialized locals, `Array.isArray` results, JSON parsing, and
-   PostgreSQL query rows with domain or `unknown` types.
+       PostgreSQL query rows with domain or `unknown` types.
 2. [x] Type promise rejection/error callback boundaries as `unknown`.
 3. [x] Validate test JSON response/request objects before narrowing them.
 4. [x] Preserve unrelated dirty-worktree changes and commit only this task's
-   files and hunks.
+       files and hunks.
 
 ## Verification
 
 - [x] Compiler API scan: zero direct `any` variables/parameters in `src/`,
-  `frontend/src/*.ts`, and `frontend/e2e/*.ts` (Vue's external handler generic
-  defaults remain outside application-owned types).
+      `frontend/src/*.ts`, and `frontend/e2e/*.ts` (Vue's external handler generic
+      defaults remain outside application-owned types).
 - [x] `npm run typecheck`.
 - [x] `npm run build`.
 - [x] `npm test` — 419 passed / 0 failed.
@@ -2751,16 +2771,16 @@ actionable findings supported by file/line evidence.
 ## Review steps
 
 1. [x] Run automated tests, TypeScript checks, and the production build to
-   catch immediate regressions.
+       catch immediate regressions.
 2. [x] Inspect the current diff and high-risk backend paths (job claiming and
-   reconciliation, collector scheduling, time handling, profile scraping,
-   route validation) for correctness and concurrency bugs.
+       reconciliation, collector scheduling, time handling, profile scraping,
+       route validation) for correctness and concurrency bugs.
 3. [x] Inspect changed frontend/API integration paths for stale state,
-   validation, and request/response mismatches.
+       validation, and request/response mismatches.
 4. [x] Reproduce or otherwise prove each candidate finding; discard purely
-   stylistic or speculative concerns.
+       stylistic or speculative concerns.
 5. [x] Report findings by severity with precise file/line anchors and note
-   verification coverage and remaining review limits.
+       verification coverage and remaining review limits.
 
 ## Guardrails
 
@@ -2777,8 +2797,8 @@ actionable findings supported by file/line evidence.
 - [x] `npm run build`.
 - [x] `git diff --check`.
 - [ ] `npm run test:frontend` — 37 passed / 2 failed because
-  `admin-operations.spec.ts` still looks for the removed `关键词提醒` and
-  `Telegram 配置` top-level tabs after they were consolidated into `通知系统`.
+      `admin-operations.spec.ts` still looks for the removed `关键词提醒` and
+      `Telegram 配置` top-level tabs after they were consolidated into `通知系统`.
 
 ## Confirmed findings
 
@@ -2845,23 +2865,23 @@ diff, and commit only this task's tracked changes.
 ## Implementation steps
 
 1. [x] Red: add API/repository regression tests proving state-only channel
-   PATCHes preserve labels and rule targets cannot cross platform/channel
-   boundaries (create, reassignment, and import preview/apply paths).
+       PATCHes preserve labels and rule targets cannot cross platform/channel
+       boundaries (create, reassignment, and import preview/apply paths).
 2. [x] Green: make channel labels truly optional on updates; enforce the
-   `(platform, channelConfigId, targetId)` invariant in `RulesRepo`; translate
-   scope failures into HTTP 400 responses and import-preview row errors.
+       `(platform, channelConfigId, targetId)` invariant in `RulesRepo`; translate
+       scope failures into HTTP 400 responses and import-preview row errors.
 3. [x] Red→green: add configured-timezone silent-hour coverage, thread
-   `config.timezone` from the matcher into push-strategy evaluation, and resolve
-   wall-clock minutes with `Intl.DateTimeFormat` rather than process-local time.
+       `config.timezone` from the matcher into push-strategy evaluation, and resolve
+       wall-clock minutes with `Intl.DateTimeFormat` rather than process-local time.
 4. [x] Red→green: reject impossible calendar dates (including non-leap Feb 29
-   and 30-day-month day 31) in both range and date-only helpers while retaining
-   valid leap days and sub-day semantics.
+       and 30-day-month day 31) in both range and date-only helpers while retaining
+       valid leap days and sub-day semantics.
 5. [x] Replace the two obsolete Playwright cases with current notification-rule
-   and channel-create flows; run the targeted E2E file until green.
+       and channel-create flows; run the targeted E2E file until green.
 6. [x] Run targeted tests after each slice, then full backend tests, typecheck,
-   production build, full frontend E2E, and `git diff --check`.
+       production build, full frontend E2E, and `git diff --check`.
 7. [x] Review `HEAD` versus the pre-fix commit, address review findings, update
-   this plan, and commit only the intended tracked files.
+       this plan, and commit only the intended tracked files.
 
 ## Design decisions and guardrails
 
@@ -2880,7 +2900,7 @@ diff, and commit only this task's tracked changes.
 ## Verification
 
 - [x] Targeted backend regression tests — 49 passed / 0 failed across the
-  notification repo, rule engine, matcher event path, time parser, and viewer API.
+      notification repo, rule engine, matcher event path, time parser, and viewer API.
 - [x] Targeted `frontend/e2e/admin-operations.spec.ts` — 3 passed / 0 failed.
 - [x] `npm test` — 454 passed / 0 failed.
 - [x] `npm run typecheck`.
@@ -2888,10 +2908,10 @@ diff, and commit only this task's tracked changes.
 - [x] `npm run test:frontend` — 39 passed / 0 failed.
 - [x] `git diff --check`.
 - [x] Post-implementation code review — Spec axis found no correctness or scope
-  issues. Standards findings were addressed by adding anchored background,
-  completing task state, and centralizing rule-scope HTTP error translation.
+      issues. Standards findings were addressed by adding anchored background,
+      completing task state, and centralizing rule-scope HTTP error translation.
 - [x] Focused commit created and amended after review; unrelated `.dockerignore`
-  and untracked artifacts remain outside the commit.
+      and untracked artifacts remain outside the commit.
 
 ## Post-implementation review
 
@@ -2931,15 +2951,15 @@ unresolved ingestion gap.
 ## Investigation steps
 
 1. [x] Inspect runtime configuration, tracked accounts/groups, and database
-   coverage for the exact configured-timezone day boundary.
+       coverage for the exact configured-timezone day boundary.
 2. [x] Inspect collector heartbeat/log tail, crawl-session gaps, and active or
-   failed history jobs for evidence of an unresolved ingestion window.
+       failed history jobs for evidence of an unresolved ingestion window.
 3. [x] Run an API-to-database ID comparison for every tracked group over today's
-   exact time window (or document any verifier/runtime limitation and use the
-   strongest available direct API evidence).
+       exact time window (or document any verifier/runtime limitation and use the
+       strongest available direct API evidence).
 4. [x] Re-query the database after verification to account for messages arriving
-   during the audit, then report counts, latest timestamps, missing IDs, and the
-   confidence/limitations of the verdict.
+       during the audit, then report counts, latest timestamps, missing IDs, and the
+       confidence/limitations of the verdict.
 
 ## Guardrails
 
@@ -2951,14 +2971,14 @@ unresolved ingestion gap.
 ## Verification
 
 - [x] Exact configured-timezone boundary: `2026-07-16 00:00:00` through
-  `2026-07-16 18:25:00`, `Asia/Shanghai` (UTC+08:00).
+      `2026-07-16 18:25:00`, `Asia/Shanghai` (UTC+08:00).
 - [x] Every tracked group checked rather than relying on the verifier default.
 - [x] API-visible IDs compared with stored IDs through the logged-in browser
-  profiles: `要开心鸭14群` 16 API / 16 DB, and `茧房建筑师协会`
-  648 API / 648 DB. Both had `missingCount=0` and `dbOnlyCount=0`.
+      profiles: `要开心鸭14群` 16 API / 16 DB, and `茧房建筑师协会`
+      648 API / 648 DB. Both had `missingCount=0` and `dbOnlyCount=0`.
 - [x] Runtime and durable gap/job health checked: zero open crawl-session gaps,
-  zero queued/running catch-up jobs, both worker heartbeats `active` with closed
-  breakers and successful polls at 18:27 local time.
+      zero queued/running catch-up jobs, both worker heartbeats `active` with closed
+      breakers and successful polls at 18:27 local time.
 
 ## Result
 
@@ -3013,19 +3033,19 @@ typed text using the quote/reply format already produced by Weibo group chat.
 ## Implementation steps
 
 1. [x] Red: make the viewer harness independent of the external font CDN, add a
-   focused Playwright case for the message-menu Reply flow, and run only that
-   case to prove the action/preview/payload are absent.
+       focused Playwright case for the message-menu Reply flow, and run only that
+       case to prove the action/preview/payload are absent.
 2. [x] Green: keep the selected reply message in `ViewerApp`, add the context
-   menu action, pass the target into `Composer`, and clear it on group/account
-   navigation or explicit cancel.
+       menu action, pass the target into `Composer`, and clear it on group/account
+       navigation or explicit cancel.
 3. [x] Render an accessible compact reply preview, focus the textarea when a
-   target is selected, and compose the outbound text as the observed quote +
-   separator + user draft without injecting a mention.
+       target is selected, and compose the outbound text as the observed quote +
+       separator + user draft without injecting a mention.
 4. [x] Add synchronized Chinese/English labels, then run the focused E2E case,
-   frontend typecheck, production build, full backend tests, and full frontend
-   E2E suite.
+       frontend typecheck, production build, full backend tests, and full frontend
+       E2E suite.
 5. [x] Review the feature diff against this plan, address findings, update this
-   checklist, and commit only the intended feature files.
+       checklist, and commit only the intended feature files.
 
 ## Design decisions and guardrails
 
@@ -3043,14 +3063,14 @@ typed text using the quote/reply format already produced by Weibo group chat.
 ## Verification
 
 - [x] Focused reply E2E was red on the missing “回复该消息” menu item, then
-  green after implementation; the full viewer file passes 6/6 cases.
+      green after implementation; the full viewer file passes 6/6 cases.
 - [x] `npm run typecheck`.
 - [x] `npm run build`.
 - [x] `npm test`.
 - [x] `npm run test:frontend` — 41/41 passed.
 - [x] `git diff --check` and post-implementation review.
 - [x] Rebuilt and restarted the Docker `viewer`; `/health/ready` returned
-  `{"ok":true}` and the deployed asset bundle contains “回复该消息”.
+      `{"ok":true}` and the deployed asset bundle contains “回复该消息”.
 
 ## Post-implementation review
 
@@ -3093,14 +3113,14 @@ coverage, and report any remaining defects or risks.
 ## Review steps
 
 1. [x] Re-review `2503180...45be467` independently against repository standards
-   and the user-facing Reply specification.
+       and the user-facing Reply specification.
 2. [x] Inspect reply formatting, focus/state transitions, length boundaries,
-   i18n, and API-contract sharing for uncovered edge cases.
+       i18n, and API-contract sharing for uncovered edge cases.
 3. [x] Smoke-test the deployed viewer without sending a real group message:
-   verify health, Chinese/English context-menu labels, reply preview, focus,
-   cancel behavior, and account/group navigation cleanup.
+       verify health, Chinese/English context-menu labels, reply preview, focus,
+       cancel behavior, and account/group navigation cleanup.
 4. [x] Record findings by severity and distinguish confirmed defects from
-   residual product limitations.
+       residual product limitations.
 
 ## Guardrails
 
@@ -3182,14 +3202,14 @@ automatically.
 ## Implementation steps
 
 1. [x] Red: change both expected payloads to omit `@sender` and run the focused
-   cases to reproduce the current incorrect insertion.
+       cases to reproduce the current incorrect insertion.
 2. [x] Green: remove sender mention generation from the reply envelope while
-   retaining normalized sender data for the visible preview.
+       retaining normalized sender data for the visible preview.
 3. [x] Centralize reply-envelope budgeting and keep the separator private;
-   deduplicate the repeated E2E “start reply” interaction, normalize image
-   placeholders to localized `图片` / `Image`, and cover both locales.
+       deduplicate the repeated E2E “start reply” interaction, normalize image
+       placeholders to localized `图片` / `Image`, and cover both locales.
 4. [x] Run focused tests, typecheck, build, complete backend/frontend suites,
-   and review the diff against both standards and the requested behavior.
+       and review the diff against both standards and the requested behavior.
 5. [x] Commit the fix and redeploy the viewer.
 
 ## Guardrails
@@ -3203,12 +3223,12 @@ automatically.
 
 - [x] Correct no-mention payload was red before the fix and green afterward.
 - [x] Image reply regression was red on `「分享图片」` and green on
-  `「图片」`; focused text/image/i18n Playwright cases pass 4/4.
+      `「图片」`; focused text/image/i18n Playwright cases pass 4/4.
 - [x] `npm run typecheck`, `npm run build`, and `npm test` (454/454).
 - [x] `npm run test:frontend` (42/42).
 - [x] Post-fix standards/spec review.
 - [x] Committed as `fix: match native Weibo reply format`, rebuilt/restarted
-  `viewer`, and verified Docker health plus `/health/ready` = `{"ok":true}`.
+      `viewer`, and verified Docker health plus `/health/ready` = `{"ok":true}`.
 
 ## Post-fix review
 
@@ -3254,15 +3274,15 @@ captured by the user.
 ## Implementation steps
 
 1. [x] Red: update formatter/E2E expectations to include `@sender:` inside the
-   quoted block, including a nested-reply fixture, and add a backend assertion
-   for the exact native URL/body/header contract.
+       quoted block, including a nested-reply fixture, and add a backend assertion
+       for the exact native URL/body/header contract.
 2. [x] Green: make reply budgeting include the sender prefix and preserve the
-   original message verbatim inside the outer quote.
+       original message verbatim inside the outer quote.
 3. [x] Obtain a real WebIM client ID through the authenticated Bayeux handshake,
-   then post exactly the native text fields in native insertion order; remove
-   `fids`, URL `source`, and URL timestamp parameters.
+       then post exactly the native text fields in native insertion order; remove
+       `fids`, URL `source`, and URL timestamp parameters.
 4. [x] Run focused tests, typecheck, build, all backend tests, and all frontend
-   Playwright tests; perform standards/spec review and fix all findings.
+       Playwright tests; perform standards/spec review and fix all findings.
 5. [x] Commit the correction, rebuild/restart `viewer`, and verify health.
 
 ## Design decisions and guardrails
@@ -3291,9 +3311,9 @@ captured by the user.
 
 - [x] Exact native nested reply content is red before the change and green after.
 - [x] Backend test proves exact URL and ordered form entries, including a real
-  handshake-derived `annotations.clientid`.
+      handshake-derived `annotations.clientid`.
 - [x] `npm run typecheck`, `npm run build`, `npm test`,
-  `npm run test:frontend`, and `git diff --check`.
+      `npm run test:frontend`, and `git diff --check`.
 - [x] Final review, commit, deployment, and `/health/ready` check.
 
 ## Result
@@ -3342,28 +3362,28 @@ listing, revocation, destruction, expiration, and read/write scope enforcement.
 ## Implementation steps
 
 1. [x] Add failing API/repository regressions for invalid dates, ambiguous or
-   blank filters, account/group scope, complete message cursors, timezone
-   buckets, deterministic pagination, and explicit sampling/truncation.
+       blank filters, account/group scope, complete message cursors, timezone
+       buckets, deterministic pagination, and explicit sampling/truncation.
 2. [x] Implement strict date/query validation, stable machine errors, complete
-   keyset ordering, cursor/filter binding, nullable-time handling, strict wire
-   schemas, and configured-timezone aggregation.
+       keyset ordering, cursor/filter binding, nullable-time handling, strict wire
+       schemas, and configured-timezone aggregation.
 3. [x] Add the `api_tokens` migration/repository and one-time `wg_ai_...` token
-   generation; store SHA-256 only; implement list/revoke/destroy, expiration,
-   last-used tracking, and `api:read`/`api:write` Bearer enforcement.
+       generation; store SHA-256 only; implement list/revoke/destroy, expiration,
+       last-used tracking, and `api:read`/`api:write` Bearer enforcement.
 4. [x] Share one AI-focused OpenAPI configuration between tests and production,
-   hide state-changing/internal routes, add stable operation IDs, relative
-   server metadata, Bearer security, and typed 400/401/403 responses.
+       hide state-changing/internal routes, add stable operation IDs, relative
+       server metadata, Bearer security, and typed 400/401/403 responses.
 5. [x] Bound the asset proxy, remove account aggregation amplification, fix
-   Boolean string handling, global/account word-cloud sampling, export
-   truncation disclosure and CSV formula injection, and redact logged
-   connection credentials.
+       Boolean string handling, global/account word-cloud sampling, export
+       truncation disclosure and CSV formula injection, and redact logged
+       connection credentials.
 6. [x] Run focused red/green tests, `npm run typecheck`, all backend tests, and
-   `git diff --check`.
+       `git diff --check`.
 7. [x] Run the two-axis standards/spec review and repair every correctness
-   finding, including forged cursor timestamps, blank identifiers, strict notify
-   queries, and canonical realtime-state ordering.
+       finding, including forged cursor timestamps, blank identifiers, strict notify
+       queries, and canonical realtime-state ordering.
 8. [x] Stage only this work, inspect the staged patch, and commit it on the
-   current branch.
+       current branch.
 
 ## Design decisions and guardrails
 
@@ -3391,9 +3411,9 @@ listing, revocation, destruction, expiration, and read/write scope enforcement.
 - [x] `npm run test:frontend` passes (42/42).
 - [x] JSON/YAML examples parse and `git diff --check` reports no whitespace errors.
 - [x] Final Standards review has no hard violations or new high-value smells;
-  final Spec review has no remaining findings after corrections.
+      final Spec review has no remaining findings after corrections.
 - [x] Staged commit contains only files owned by this task; pre-existing user
-  files remain unstaged/untracked.
+      files remain unstaged/untracked.
 
 ## Result
 
@@ -3447,23 +3467,23 @@ record the completed AI API/token work in `CHANGELOG.md`.
 
 1. [x] Add an in-memory typed token lifecycle to the Playwright mock API.
 2. [x] Add one browser tracer test for opening the token tab and rendering the
-   existing token metadata; run it red, then add the minimal admin tab/page.
+       existing token metadata; run it red, then add the minimal admin tab/page.
 3. [x] Add browser tracer coverage for creation, exact epoch-second expiry and
-   scopes payload, one-time full-secret display/copy affordance, and list
-   refresh; run red, then implement it.
+       scopes payload, one-time full-secret display/copy affordance, and list
+       refresh; run red, then implement it.
 4. [x] Add browser tracer coverage for revoke and permanent delete, including
-   localized confirmation prompts; run red, then implement it.
+       localized confirmation prompts; run red, then implement it.
 5. [x] Add English-locale coverage for the token page and complete matching
-   Simplified Chinese / English translations.
+       Simplified Chinese / English translations.
 6. [x] Add a strict TypeScript API client with explicit token scope/status and
-   request/response types. Keep timestamp conversion explicit and reject
-   impossible/expired local expiry values before issuing a request.
+       request/response types. Keep timestamp conversion explicit and reject
+       impossible/expired local expiry values before issuing a request.
 7. [x] Add a 2026-07-18 changelog entry covering the AI-focused REST hardening,
-   one-time scoped token lifecycle, and the new admin token-management UI.
+       one-time scoped token lifecycle, and the new admin token-management UI.
 8. [x] Run focused Playwright cycles, typecheck, production build, all frontend
-   tests, all backend tests, and `git diff --check`.
+       tests, all backend tests, and `git diff --check`.
 9. [x] Run Standards and Spec reviews from `33c6faf`, repair findings, stage
-   only task-owned files, inspect the staged patch, and commit on `dev`.
+       only task-owned files, inspect the staged patch, and commit on `dev`.
 
 ## Design decisions and guardrails
 
@@ -3490,12 +3510,12 @@ record the completed AI API/token work in `CHANGELOG.md`.
 ## Verification
 
 - [x] Token admin E2E tests demonstrate red → green behavior at the browser/HTTP
-  seam.
+      seam.
 - [x] `npm run typecheck`, `npm run build`, `npm run test:frontend`, `npm test`,
-  and `git diff --check` pass.
+      and `git diff --check` pass.
 - [x] Standards and Spec reviews have no unresolved findings.
 - [x] The scoped commit contains only the token-management UI, tests, i18n,
-  changelog, and this plan update.
+      changelog, and this plan update.
 
 ## Result
 
@@ -3541,12 +3561,12 @@ healthy and serves the new `/admin/api-tokens` page assets.
 
 1. [x] Build only the `viewer` Compose image from the current working tree.
 2. [x] Recreate only the `viewer` service with its existing dependencies and
-   environment; do not restart the collector or notification workers.
+       environment; do not restart the collector or notification workers.
 3. [x] Wait for the replacement container to report healthy.
 4. [x] Verify `/health/ready`, `/admin/api-tokens`, and the deployed admin bundle
-   contains the Token-management route/translation marker.
+       contains the Token-management route/translation marker.
 5. [x] Record the image/container result, keep unrelated files untouched, and
-   commit this deployment record on `dev`.
+       commit this deployment record on `dev`.
 
 ## Guardrails
 
@@ -3561,7 +3581,7 @@ healthy and serves the new `/admin/api-tokens` page assets.
 
 - [x] `docker compose build viewer` completes successfully.
 - [x] `docker compose up -d --no-deps viewer` recreates the viewer and it becomes
-  healthy.
+      healthy.
 - [x] Direct and nginx readiness probes return success.
 - [x] The deployed admin HTML/bundle includes the `/admin/api-tokens` feature.
 
@@ -3594,12 +3614,12 @@ raw credential.
 ## Plan
 
 1. [x] Pass the supplied secret to a short-lived process over standard input,
-   not as a command-line argument, file, task note, or console output.
+       not as a command-line argument, file, task note, or console output.
 2. [x] Call `GET /api/v1/accounts` on the local viewer with the Token in the
-   `Authorization: Bearer` header; retain only status and a non-secret response
-   shape summary.
+       `Authorization: Bearer` header; retain only status and a non-secret response
+       shape summary.
 3. [x] Call the same route with a syntactically invalid Token and require 401,
-   proving the first result was not merely the development-mode anonymous path.
+       proving the first result was not merely the development-mode anonymous path.
 4. [x] Record only the redacted result and leave all unrelated files untouched.
 
 ## Verification
@@ -3607,7 +3627,7 @@ raw credential.
 - [x] Supplied Token returns HTTP 200 and an `accounts` array.
 - [x] Invalid-token control returns HTTP 401 with `INVALID_API_TOKEN`.
 - [x] No raw Token appears in tracked changes, process arguments, or captured
-  response output.
+      response output.
 
 ## Result
 
@@ -3686,19 +3706,19 @@ then give an evidence-based readiness verdict.
 ## Implementation steps
 
 1. [x] Generate a route/OpenAPI inventory and compare registered `/api/v1`
-   operations with documented, uniquely named AI operations.
+       operations with documented, uniquely named AI operations.
 2. [x] Run focused contract tests and static type/conversion inventories; trace
-   suspicious paths into repositories and reproduce each plausible defect.
+       suspicious paths into repositories and reproduce each plausible defect.
 3. [x] Add one red regression per confirmed defect before changing production
-   code; avoid tests coupled to helpers or schema implementation details.
+       code; avoid tests coupled to helpers or schema implementation details.
 4. [x] Repair correctness and type-boundary defects with explicit domain types,
-   parsers, discriminated results, and stable machine error codes.
+       parsers, discriminated results, and stable machine error codes.
 5. [x] Complete AI-facing OpenAPI descriptions/examples/error/limit metadata and
-   update the README API reference where generated docs alone are insufficient.
+       update the README API reference where generated docs alone are insufficient.
 6. [x] Run focused tests, full backend/frontend suites, all TypeScript checks,
-   production build, OpenAPI structural checks, and `git diff --check`.
+       production build, OpenAPI structural checks, and `git diff --check`.
 7. [x] Run Standards and Spec reviews from `2b77af4`, repair findings, stage only
-   task-owned files, and commit on `dev`.
+       task-owned files, and commit on `dev`.
 
 ## Guardrails
 
@@ -3722,10 +3742,10 @@ then give an evidence-based readiness verdict.
 - [x] Every confirmed finding has a failing-then-passing public-seam regression.
 - [x] OpenAPI inventory and structural/semantic checks pass.
 - [x] `npm run typecheck`, `npm run build`, `npm test`,
-  `npm run test:frontend`, and `git diff --check` pass.
+      `npm run test:frontend`, and `git diff --check` pass.
 - [x] Final Standards / Spec reviews have no unresolved in-scope findings.
 - [x] Final report distinguishes fixed defects, intentional constraints, and
-  remaining non-auth readiness gaps.
+      remaining non-auth readiness gaps.
 
 ## Audit result
 
@@ -3793,27 +3813,27 @@ operator-provided AI Token against both REST and MCP.
 
 1. [x] Pin stable `@modelcontextprotocol/sdk` 1.x and add `npm run mcp`.
 2. [x] Compile only AI-visible `/api/v1` OpenAPI operations, using
-   `operationId` as the tool name and flattening typed path/query/JSON-body
-   inputs into strict schemas.
+       `operationId` as the tool name and flattening typed path/query/JSON-body
+       inputs into strict schemas.
 3. [x] Reject missing/duplicate operation IDs, unsupported serialization,
-   unresolved/cyclic references, placeholder mismatches, and argument-name
-   collisions at startup.
+       unresolved/cyclic references, placeholder mismatches, and argument-name
+       collisions at startup.
 4. [x] Forward calls with a Bearer Token, preserve reverse-proxy path prefixes,
-   validate inputs without coercion, bound header/body time and response size,
-   and preserve stable REST error codes as MCP tool errors.
+       validate inputs without coercion, bound header/body time and response size,
+       and preserve stable REST error codes as MCP tool errors.
 5. [x] Return successful JSON as text plus `structuredContent`; keep all server
-   diagnostics on stderr so stdout remains valid MCP framing.
+       diagnostics on stderr so stdout remains valid MCP framing.
 6. [x] Update OpenAPI info version, README REST/MCP guidance, semantic/batch
-   calling rules, admin lifecycle/token-audit documentation, and CHANGELOG.
+       calling rules, admin lifecycle/token-audit documentation, and CHANGELOG.
 7. [x] Upgrade direct/transitive Undici and Discord client versions out of the
-   audited vulnerable Undici range.
+       audited vulnerable Undici range.
 8. [x] Run focused and complete regression suites, build production assets,
-   rebuild every Docker application image/container, and verify live migrations.
+       rebuild every Docker application image/container, and verify live migrations.
 9. [x] Call REST discovery/search/batch and MCP `listAccounts` with the supplied
-   Token, then verify aggregate and per-operation audit rows without recording
-   the raw Token.
+       Token, then verify aggregate and per-operation audit rows without recording
+       the raw Token.
 10. [x] Run final Standards and Spec reviews from `3bb1e46`, repair findings,
-    and commit only task-owned files.
+        and commit only task-owned files.
 
 ## Guardrails
 
@@ -3840,14 +3860,14 @@ operator-provided AI Token against both REST and MCP.
 - [x] Generated production OpenAPI compiles to 17 MCP tools
 - [x] Docker viewer `/health/ready` returns `{"ok":true}`
 - [x] PostgreSQL retains 246,779 messages; pgvector 0.8.5 and audit/embedding
-  tables are present; public migration journal contains 32 applied migrations
+      tables are present; public migration journal contains 32 applied migrations
 - [x] Supplied Token remains active after the final HEAD deployment: 27 audited
-  calls total, with 24 successful calls and three intentional `INVALID_DATE` 400s
-  used to verify MCP error-code preservation and upstream-detail sanitization.
-  REST batch and MCP data calls succeed; hybrid mode explicitly reports lexical
-  fallback because the embedding provider is currently disabled.
+      calls total, with 24 successful calls and three intentional `INVALID_DATE` 400s
+      used to verify MCP error-code preservation and upstream-detail sanitization.
+      REST batch and MCP data calls succeed; hybrid mode explicitly reports lexical
+      fallback because the embedding provider is currently disabled.
 - [x] Every application image/container was rebuilt from current HEAD; the live
-  viewer contains the dot-segment identifier pattern and is healthy.
+      viewer contains the dot-segment identifier pattern and is healthy.
 - [x] `git diff --check`
 
 ## Review result
@@ -3887,20 +3907,20 @@ REST behavior.
 ### Implementation steps
 
 1. [x] Add red catalog tests for unresolved/cyclic Path Item references,
-   duplicate parameters within one declaration scope, valid operation-level
-   parameter override, and unsupported `allowReserved` serialization.
+       duplicate parameters within one declaration scope, valid operation-level
+       parameter override, and unsupported `allowReserved` serialization.
 2. [x] Resolve every AI-visible Path Item before method discovery; reject an
-   invalid resolved object and thread it through operation compilation.
+       invalid resolved object and thread it through operation compilation.
 3. [x] Reject duplicate `(in,name)` entries within each parameter list while
-   preserving the OpenAPI-defined operation-over-path override.
+       preserving the OpenAPI-defined operation-over-path override.
 4. [x] Accept only supported query serialization and reject
-   `allowReserved=true` (plus malformed/non-query uses) at startup.
+       `allowReserved=true` (plus malformed/non-query uses) at startup.
 5. [x] Add a red HTTP execution test for an empty 2xx body and map it to the
-   stable `UPSTREAM_INVALID_JSON` MCP error instead of `{}`.
+       stable `UPSTREAM_INVALID_JSON` MCP error instead of `{}`.
 6. [x] Run focused MCP tests, typecheck, full backend tests, production build,
-   `git diff --check`, final Standards/Spec review, rebuild/restart affected
-   Docker services, and repeat live REST/MCP verification without exposing the
-   raw Token.
+       `git diff --check`, final Standards/Spec review, rebuild/restart affected
+       Docker services, and repeat live REST/MCP verification without exposing the
+       raw Token.
 
 ### Guardrails
 
@@ -3917,21 +3937,21 @@ REST behavior.
 
 - [x] Focused MCP/API contract suite: 76 passed, including 20 MCP tests.
 - [x] `npm run typecheck`; `npm run build`; `npm test` — 541 passed;
-  `npm run test:frontend` — 54 passed; `git diff --check`.
+      `npm run test:frontend` — 54 passed; `git diff --check`.
 - [x] The generated production OpenAPI document still compiles to 17 tools.
 - [x] All five application images/containers were rebuilt from `8c05ba7`; the
-  viewer is healthy and `/health/ready` returns HTTP 200 with `{"ok":true}`.
+      viewer is healthy and `/health/ready` returns HTTP 200 with `{"ok":true}`.
 - [x] Live REST discovery/search/batch and MCP `listAccounts` pass with the
-  supplied Token. Hybrid search explicitly reports lexical fallback because no
-  semantic provider is configured; the intentional invalid-date MCP call keeps
-  `INVALID_DATE` while discarding upstream details.
+      supplied Token. Hybrid search explicitly reports lexical fallback because no
+      semantic provider is configured; the intentional invalid-date MCP call keeps
+      `INVALID_DATE` while discarding upstream details.
 - [x] The Token remains active with 27 audited calls: 24 successful and three
-  intentional `INVALID_DATE` 400 responses. PostgreSQL contains 246,779
-  messages, 32 public migrations, and pgvector 0.8.5.
+      intentional `INVALID_DATE` 400 responses. PostgreSQL contains 246,779
+      messages, 32 public migrations, and pgvector 0.8.5.
 - [x] Final Standards review reports no unresolved current-code issue. Final
-  Spec review confirms all four boundary findings are fixed; its only initial
-  follow-up finding was the then-unrecorded deployment verification completed
-  above.
+      Spec review confirms all four boundary findings are fixed; its only initial
+      follow-up finding was the then-unrecorded deployment verification completed
+      above.
 
 ---
 
@@ -3974,17 +3994,17 @@ errors, OpenAPI discoverability, and runtime behaviour.
 ## Implementation steps
 
 1. [x] Inventory maintained source, test, migration, deployment, and frontend
-   files; read their exports/call graph and record each file's responsibility.
+       files; read their exports/call graph and record each file's responsibility.
 2. [x] Write `docs/CODE_MAP.md` as the first-read guide for future agents,
-   including architecture flow, entry points, per-file descriptions, generated
-   artifacts, and recommended reading order.
+       including architecture flow, entry points, per-file descriptions, generated
+       artifacts, and recommended reading order.
 3. [x] Enumerate every REST route and OpenAPI operation; review resource naming,
-   HTTP semantics, request/response schemas, pagination, filtering, batching,
-   error envelopes, auth scopes, side-effect safety, and LLM usability.
+       HTTP semantics, request/response schemas, pagination, filtering, batching,
+       error envelopes, auth scopes, side-effect safety, and LLM usability.
 4. [x] Run focused API/OpenAPI/MCP tests, full type checking and backend tests;
-   add targeted regression coverage or fixes for confirmed defects.
+       add targeted regression coverage or fixes for confirmed defects.
 5. [x] Record findings and verification in `docs/REST_API_AUDIT.md`, update this
-   checklist, and run `git diff --check`.
+       checklist, and run `git diff --check`.
 
 ## Guardrails
 
@@ -4091,24 +4111,24 @@ one-time secret-display flow for operators.
 ## Implementation steps
 
 1. [x] Add session/auth contract tests first: valid/expired/tampered cookie,
-   anonymous v1 rejection, Token success, anonymous UI rejection, session UI
-   success, and OpenAPI containing only `/api/v1` reads.
+       anonymous v1 rejection, Token success, anonymous UI rejection, session UI
+       success, and OpenAPI containing only `/api/v1` reads.
 2. [x] Extract shared session helpers; wire admin auth/login and a new UI/WS
-   session hook to them; make the API Token hook unconditionally required.
+       session hook to them; make the API Token hook unconditionally required.
 3. [x] Parameterize query-route registration; mount reads at `/api/v1` and
-   `/api/ui`, keep message send only at `/api/ui`, and remove unused hidden v1
-   export/onboarding mirrors.
+       `/api/ui`, keep message send only at `/api/ui`, and remove unused hidden v1
+       export/onboarding mirrors.
 4. [x] Move history and asset routes to their protected namespaces; update
-   backend tests and reject every old `/api/history/*`/`/api/assets/proxy` path.
+       backend tests and reject every old `/api/history/*`/`/api/assets/proxy` path.
 5. [x] Change frontend API clients, mocks and E2E expectations to `/api/ui` or
-   `/api/admin`; add the Viewer login gate and bilingual strings.
+       `/api/admin`; add the Viewer login gate and bilingual strings.
 6. [x] Remove `apiTokenRequired` from config/examples/Compose/README; document
-   the two auth boundaries and migration behavior in `CODE_MAP` and the audit.
+       the two auth boundaries and migration behavior in `CODE_MAP` and the audit.
 7. [x] Run focused backend/E2E tests throughout, then typecheck, all backend
-   tests, production build, complete frontend E2E, and `git diff --check`.
+       tests, production build, complete frontend E2E, and `git diff --check`.
 8. [x] Run the required Standards/Spec code review, repair findings, rerun the
-   affected verification and commit only this task's files plus the preceding
-   code-map/API-audit work; preserve unrelated user artifacts.
+       affected verification and commit only this task's files plus the preceding
+       code-map/API-audit work; preserve unrelated user artifacts.
 
 ## Guardrails
 
@@ -4197,21 +4217,21 @@ logs while making range verification and durable database errors fail closed.
 ## Implementation steps
 
 1. [x] Share one future-schedule grace horizon between history claiming and
-   clock-skew repair, covering the maximum catch-up requeue delay.
+       clock-skew repair, covering the maximum catch-up requeue delay.
 2. [x] Move matcher outbox reconciliation to a configurable low-frequency loop
-   and single-flight both matcher timers.
+       and single-flight both matcher timers.
 3. [x] Deduplicate per-page user upserts and add idempotent update predicates for
-   messages, users, and groups while ignoring volatile avatar signatures.
+       messages, users, and groups while ignoring volatile avatar signatures.
 4. [x] Enforce the upstream `query_messages` count limit, make inconclusive
-   verification non-zero, support graceful interruption, and atomically write
-   filter-specific results.
+       verification non-zero, support graceful interruption, and atomically write
+       filter-specific results.
 5. [x] Summarize database failures into bounded structured fields and cap
-   durable history-job errors at 2,048 characters.
+       durable history-job errors at 2,048 characters.
 6. [x] Refresh contacts every 15 minutes by default with bounded failure retry,
-   document the setting, and drop the unused message-search B-tree in migration
-   `0031`.
+       document the setting, and drop the unused message-search B-tree in migration
+       `0031`.
 7. [x] Run focused tests, full TypeScript checking, the complete backend suite,
-   `git diff --check`, and independent Standards/Spec review.
+       `git diff --check`, and independent Standards/Spec review.
 
 ## Guardrails
 
@@ -4316,19 +4336,19 @@ semantics, and actionable server-level usage instructions.
 ## Implementation steps
 
 1. [x] Add focused red tests for safe long-record evidence, second-order prompt
-   injection, server-owned report headers, known-gap disclosure, fixed summary
-   search scope, historical question search, and bounded multi-call behavior.
+       injection, server-owned report headers, known-gap disclosure, fixed summary
+       search scope, historical question search, and bounded multi-call behavior.
 2. [x] Refactor conversation evidence/prompt construction and the internal chat
-   search tool to satisfy those tests; align the route and UI range semantics.
+       search tool to satisfy those tests; align the route and UI range semantics.
 3. [x] Add red MCP contract tests for resource-specific cursors, initialization
-   instructions, high-risk output descriptions, and output-schema validation;
-   then implement the contract/server/adapter changes.
+       instructions, high-risk output descriptions, and output-schema validation;
+       then implement the contract/server/adapter changes.
 4. [x] Update README, code map, changelog, examples, and this plan with the final
-   behavior and verification results.
+       behavior and verification results.
 5. [x] Run focused tests after each slice, then typecheck, all backend tests,
-   production build, frontend tests, migration consistency, and `git diff --check`.
+       production build, frontend tests, migration consistency, and `git diff --check`.
 6. [x] Run the required Standards/Spec code review, repair findings, rerun the
-   affected checks, and commit only files belonging to this task.
+       affected checks, and commit only files belonging to this task.
 
 ## Guardrails
 
@@ -4371,6 +4391,7 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm run test:frontend` — 60 passed.
 - [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
 - [x] `git diff --check` after final review repairs.
+
 # Add: market quote tools and provider-backed market data
 
 **Date:** 2026-08-01 · **Branch:** `dev`
@@ -4396,20 +4417,20 @@ semantics, and actionable server-level usage instructions.
 ## Implementation steps
 
 1. [x] 增加统一的股票、XAU/USD 现货、期货合约和加密货币 quote 类型，以及
-   Twelve Data、Massive、Binance Provider 适配器；限制超时、响应字节、缓存和
-   并发重复请求。
+       Twelve Data、Massive、Binance Provider 适配器；限制超时、响应字节、缓存和
+       并发重复请求。
 2. [x] 增加 `market_data_settings` 单例表、迁移和 repository；支持配置文件/环境
-   变量 bootstrap 与后台 PATCH 持久化，并确保非法 PATCH 事务回滚。
+       变量 bootstrap 与后台 PATCH 持久化，并确保非法 PATCH 事务回滚。
 3. [x] 增加 `market_quote` 内置 AI tool、`GET /api/v1/market/quote` 和 OpenAPI
-   operation `marketQuote`，让现有 MCP 自动发现该只读工具。
+       operation `marketQuote`，让现有 MCP 自动发现该只读工具。
 4. [x] 增加管理员市场数据设置页、Provider 路由兼容性筛选、API Key 复用/清除、
-   中英文文案和 Playwright mock。
+       中英文文案和 Playwright mock。
 5. [x] 按官方 Provider 文档修正 Massive Bearer 认证、期货快照字段和保守的
-   freshness 语义；黄金路由固定为 XAU/USD 现货，期货使用带月份的合约符号。
+       freshness 语义；黄金路由固定为 XAU/USD 现货，期货使用带月份的合约符号。
 6. [x] 增加 Provider、tool、AI 群聊证据链、REST/OpenAPI/MCP、配置、后台交互和
-   密钥脱敏回归测试。
+       密钥脱敏回归测试。
 7. [x] 最终运行 `npm run db:check`、`npm run build`、`npm test`、前端 E2E、
-   `git diff --check`，完成 Standards/Spec review 后提交。
+       `git diff --check`，完成 Standards/Spec review 后提交。
 
 ## Design decisions / guardrails
 
@@ -4434,6 +4455,7 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm run test:frontend` — 63 passed
 - [x] `git diff --check`
 - [x] independent Standards/Spec review
+
 # Fix: make AI group summaries consume complete paginated history
 
 **Date:** 2026-08-04 · **Branch:** `dev`
@@ -4622,3 +4644,60 @@ semantics, and actionable server-level usage instructions.
 - [x] `npm test`（829/829）
 - [x] `npm run build:all`
 - [x] Standards/Spec code review（双轴 PASS）。
+
+---
+
+# 微博表情图片渲染（2026-08-08）
+
+## Goal
+
+前端消息/引用/表情面板中渲染微博原生表情图片（官方全套 537 个），替代当前未映射的裸文本/Unicode 近似。
+
+## Background
+
+- 前端已有 `[xxx]` → Unicode emoji 解析：`frontend/src/utils/weibo-emoji.ts:36`（`parseWeiboEmoji`）。
+- 消费方：`MessageItem.vue:37`、`QuoteBlock.vue:26`（字符串替换 + URL 分段）；`Composer.vue:246`（表情面板插入 `[xxx]` 文本）。
+- 二哈不在 Unicode 映射表中，目前显示为 `[二哈]` 原样文本。
+- 微博真实图片 URL（多仓库验证）：`https://img.t.sinajs.cn/t4/appstyle/expression/ext/normal/22/2018new_erha_org.png`（36×36 PNG）。
+
+## Design decisions
+
+1. 图片本地化到 `frontend/public/emoji/erha.png`，不依赖外网 CDN。
+2. 不引入 v-html（XSS 风险）；改为 token 分段：`parseWeiboEmojiSegments()` 一次完成 URL/图片表情/文本切分，模板按 segment 类型渲染。
+3. 图片表情走独立映射表 `WEIBO_EMOJI_IMG_MAP`，unicode 映射保持不动。
+
+## Implementation steps
+
+1. [x] scripts/fetch-weibo-emojis.mjs 下载全套 537 表情（touchfish dump，face.t.sinajs.cn）→ frontend/public/emoji/，生成 weibo-emoji-images.json 映射
+2. [x] weibo-emoji.ts：新增图片映射 + 分段函数；weiboEmojiList 携带 img 字段
+3. [x] MessageItem.vue / QuoteBlock.vue 改用分段渲染（<img class="weibo-emoji">）
+4. [x] Composer.vue 表情面板显示图片表情
+5. [x] 验证：typecheck / build（537 表情进入产物）
+
+---
+
+# 移动端适配：群聊页面 + 管理后台（2026-08-08）
+
+## Goal
+Viewer 聊天页在手机宽度（≤640px）下变成"聊天 App"形态：固定高度 + 抽屉导航；Admin（≤960px）侧栏改为汉堡抽屉。
+
+## Background / 现状问题
+- Viewer `ViewerApp.vue:701` ≤640px 全部堆叠成自然滚动：账号栏(264px) → 群列表 → 消息(70dvh) → AI 面板，三层导航各占整屏，不是聊天体验。
+- `TopBar.vue:100` 桌面布局（标题 + 日期跳转/ID 跳转/搜索/语言），手机放不下。
+- 右键菜单 `MessageItem.vue` @contextmenu 在 iOS 长按不触发。
+- Admin `AdminApp.vue:947` ≤960px 侧栏堆在内容上方，几十个导航项占满首屏。
+
+## Design decisions
+1. Viewer 手机端恢复 `height:100dvh` 固定聊天布局（消息列表内部滚动），账号栏/群列表改为左侧抽屉（`translateX` 过渡 + 背景遮罩），顶栏加汉堡按钮。
+2. AI 面板手机端默认隐藏，改为底部滑出面板（顶栏按钮切换），不做 3 栏并存。
+3. 日期跳转/ID 跳转手机端隐藏（保留搜索），降低顶栏复杂度。
+4. 消息长按（500ms，touchmove 取消）触发右键菜单，兼容 iOS。
+5. Admin ≤960px 侧栏改抽屉：汉堡按钮 + 遮罩 + 选中即关闭。
+6. iOS 安全区 `env(safe-area-inset-*)`。
+
+## Implementation steps
+1. [x] ViewerApp.vue：mobileNav 抽屉状态（accounts/groups）、AI 面板开关、遮罩、手机端布局 CSS
+2. [x] TopBar.vue：汉堡按钮 + AI 按钮 + 手机端紧凑布局
+3. [x] MessageItem.vue：长按手势
+4. [x] AdminApp.vue：汉堡抽屉 + 遮罩 + 手机端 CSS
+5. [x] 验证：typecheck / build / e2e（viewer 16 过 / 3 既有 auth 失败与本次无关；admin 24 过）

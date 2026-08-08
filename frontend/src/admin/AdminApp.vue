@@ -102,6 +102,11 @@ function onTabClick(e: MouseEvent, tab: TabId): void {
   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
   e.preventDefault();
   setActiveTab(tab);
+  sidebarOpen.value = false;
+}
+
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') sidebarOpen.value = false;
 }
 
 function onTabKeydown(e: KeyboardEvent, tab: TabId): void {
@@ -305,12 +310,14 @@ onMounted(async () => {
   const shouldReplacePath = isAdminRootPath(normalizedPath) || !PATH_TABS.has(normalizedPath) || administratorTabDenied;
   setActiveTab(mountedTab, shouldReplacePath ? 'replace' : 'silent');
   window.addEventListener('popstate', syncTabFromLocation);
+  window.addEventListener('keydown', onGlobalKeydown);
   if (!isLazyTab(mountedTab)) {
     await loadAdminDataForActiveTab();
   }
 });
 onUnmounted(() => {
   window.removeEventListener('popstate', syncTabFromLocation);
+  window.removeEventListener('keydown', onGlobalKeydown);
 });
 watchEffect(() => { document.title = t('admin.title'); });
 watch(activeTab, (tab) => {
@@ -324,8 +331,16 @@ watch(activeTab, (tab) => {
 
 <template>
   <div class="admin-shell">
+    <div v-if="sidebarOpen" class="admin-backdrop" @click="sidebarOpen = false"></div>
     <div class="admin-topbar">
       <div class="admin-header">
+        <button
+          type="button"
+          class="sidebar-hamburger"
+          :aria-label="$t('admin.ui.openNav')"
+          :title="$t('admin.ui.openNav')"
+          @click="sidebarOpen = true"
+        >☰</button>
         <div class="header-copy">
           <div class="eyebrow">{{ $t('admin.eyebrow') }}</div>
           <h1>{{ $t('admin.title') }}</h1>
@@ -359,7 +374,7 @@ watch(activeTab, (tab) => {
     </div>
 
     <div class="admin-body">
-      <aside class="admin-sidebar">
+      <aside class="admin-sidebar" :class="{ 'sidebar-open': sidebarOpen }">
         <div class="sidebar-card">
           <div class="sidebar-title">{{ $t('admin.navigation') }}</div>
           <div class="tab-bar" role="tablist" aria-orientation="vertical" :aria-label="$t('admin.navigationLabel')">
@@ -595,6 +610,25 @@ watch(activeTab, (tab) => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 24px;
+}
+
+.sidebar-hamburger {
+  display: none;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.sidebar-hamburger:active {
+  background: var(--color-wash);
 }
 
 .header-copy { display: grid; gap: 5px; }
@@ -950,15 +984,43 @@ watch(activeTab, (tab) => {
     min-height: 100vh;
     overflow: visible;
     padding: 16px;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom));
   }
 
   .admin-body {
     flex-direction: column;
   }
 
+  .sidebar-hamburger {
+    display: flex;
+    margin-top: 2px;
+  }
+
   .admin-sidebar {
-    width: auto;
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 60;
+    width: min(320px, 85vw);
     flex-basis: auto;
+    overflow-y: auto;
+    padding: 18px 14px calc(18px + env(safe-area-inset-bottom));
+    background: var(--color-panel);
+    border-right: 1px solid var(--color-line);
+    transform: translateX(-105%);
+    transition: transform 220ms ease;
+  }
+
+  .admin-sidebar.sidebar-open {
+    transform: translateX(0);
+  }
+
+  .admin-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 59;
+    background: rgb(0 0 0 / 45%);
   }
 
   .admin-main,

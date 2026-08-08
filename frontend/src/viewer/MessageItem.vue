@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onBeforeUnmount } from 'vue';
 import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
@@ -37,6 +37,45 @@ const contentSegments = computed<WeiboEmojiSegment[]>(() => {
 
 const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? null);
 const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? null);
+
+const LONG_PRESS_MS = 500;
+const MOVE_TOLERANCE = 10;
+let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+let longPressOrigin = { x: 0, y: 0 };
+
+function clearLongPress(): void {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function onTouchStart(event: TouchEvent): void {
+  if (event.touches.length !== 1) return;
+  const touch = event.touches[0];
+  longPressOrigin = { x: touch.clientX, y: touch.clientY };
+  clearLongPress();
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    const evt = { clientX: longPressOrigin.x, clientY: longPressOrigin.y } as MouseEvent;
+    emit('context-menu', evt, props.message);
+  }, LONG_PRESS_MS);
+}
+
+function onTouchMove(event: TouchEvent): void {
+  const touch = event.touches[0];
+  if (!touch) return;
+  if (Math.abs(touch.clientX - longPressOrigin.x) > MOVE_TOLERANCE ||
+      Math.abs(touch.clientY - longPressOrigin.y) > MOVE_TOLERANCE) {
+    clearLongPress();
+  }
+}
+
+function onTouchEnd(): void {
+  clearLongPress();
+}
+
+onBeforeUnmount(clearLongPress);
 </script>
 
 <template>
@@ -45,6 +84,10 @@ const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? n
     class="message"
     :class="{ 'message-highlight': highlighted }"
     @contextmenu.prevent="emit('context-menu', $event, message)"
+    @touchstart.passive="onTouchStart"
+    @touchmove.passive="onTouchMove"
+    @touchend="onTouchEnd"
+    @touchcancel="onTouchEnd"
   >
     <img
       class="avatar"

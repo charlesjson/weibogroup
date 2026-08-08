@@ -31,6 +31,8 @@ const replyToMessage = ref<Message | null>(null);
 const searchQuery = ref('');
 const errorMsg = ref('');
 const accountRailCollapsed = ref(false);
+const mobileNav = ref<'accounts' | 'groups' | null>(null);
+const aiPanelOpen = ref(false);
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
@@ -90,6 +92,9 @@ async function selectAccount(accountId: string): Promise<void> {
   activeGroupId.value = groups.value[0]?.groupId ?? null;
   syncToUrl();
   await loadMessages();
+  if (window.matchMedia('(max-width: 640px)').matches) {
+    mobileNav.value = 'groups';
+  }
 }
 
 async function selectGroup(groupId: string): Promise<void> {
@@ -97,6 +102,7 @@ async function selectGroup(groupId: string): Promise<void> {
   reset();
   focusMessageId.value = null;
   syncToUrl();
+  mobileNav.value = null;
   await loadMessages();
 }
 
@@ -392,6 +398,8 @@ function isTypingTarget(target: EventTarget | null): boolean {
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
     closeLightbox();
+    mobileNav.value = null;
+    aiPanelOpen.value = false;
     return;
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
@@ -457,6 +465,25 @@ onUnmounted(() => {
 onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
 watch([activeAccountId, activeGroupId], () => { replyToMessage.value = null; });
 watchEffect(() => { document.title = t('viewer.title'); });
+
+function closeOverlays(): void {
+  mobileNav.value = null;
+  aiPanelOpen.value = false;
+}
+
+function onToggleNav(panel: 'accounts' | 'groups'): void {
+  if (mobileNav.value === panel) {
+    mobileNav.value = null;
+    return;
+  }
+  mobileNav.value = panel;
+  aiPanelOpen.value = false;
+}
+
+function onToggleAi(): void {
+  aiPanelOpen.value = !aiPanelOpen.value;
+  if (aiPanelOpen.value) mobileNav.value = null;
+}
 </script>
 
 <template>
@@ -475,15 +502,18 @@ watchEffect(() => { document.title = t('viewer.title'); });
     @close="closeContextMenu"
   />
 
+  <div v-if="mobileNav || aiPanelOpen" class="drawer-backdrop" @click="closeOverlays"></div>
   <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
-    <AccountRail
-      :accounts="accounts"
-      :active-account-id="activeAccountId"
-      @select="selectAccount"
-      @reorder="onReorderAccounts"
-      @collapsed-change="accountRailCollapsed = $event"
-    />
+    <div class="drawer-slot drawer-accounts" :class="{ 'drawer-open': mobileNav === 'accounts' }">
+      <AccountRail
+        :accounts="accounts"
+        :active-account-id="activeAccountId"
+        @select="selectAccount"
+        @reorder="onReorderAccounts"
+        @collapsed-change="accountRailCollapsed = $event"
+      />
+    </div>
     <div class="workspace">
       <TopBar
         ref="topBarRef"
@@ -491,20 +521,25 @@ watchEffect(() => { document.title = t('viewer.title'); });
         :meta="topbarMeta"
         :account-id="activeAccountId"
         :group-id="activeGroupId"
+        :ai-open="aiPanelOpen"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
         @jump-to-date="onJumpToDate"
         @jump-to-message-id="onJumpToMessageId"
+        @toggle-nav="onToggleNav"
+        @toggle-ai="onToggleAi"
       />
       <div class="main-grid">
-        <GroupColumn
-          :groups="groups"
-          :active-group-id="activeGroupId"
-          @select="selectGroup"
-          @set-tracked="onSetTracked"
-          @reorder="onReorderGroups"
-          @context-menu="onGroupContextMenu"
-        />
+        <div class="drawer-slot drawer-groups" :class="{ 'drawer-open': mobileNav === 'groups' }">
+          <GroupColumn
+            :groups="groups"
+            :active-group-id="activeGroupId"
+            @select="selectGroup"
+            @set-tracked="onSetTracked"
+            @reorder="onReorderGroups"
+            @context-menu="onGroupContextMenu"
+          />
+        </div>
         <div class="message-column">
           <MessageList
             ref="messageListRef"
@@ -528,10 +563,13 @@ watchEffect(() => { document.title = t('viewer.title'); });
             @sent="onLoadNewer(true)"
           />
         </div>
-        <AiPanel
-          :account-id="activeAccountId"
-          :group-id="activeGroupId"
-        />
+        <div class="ai-slot" :class="{ 'ai-open': aiPanelOpen }">
+          <button type="button" class="ai-sheet-close" :aria-label="$t('common.close')" @click="aiPanelOpen = false">✕</button>
+          <AiPanel
+            :account-id="activeAccountId"
+            :group-id="activeGroupId"
+          />
+        </div>
       </div>
     </div>
   </div>
@@ -677,6 +715,19 @@ watchEffect(() => { document.title = t('viewer.title'); });
   min-height: 0;
 }
 
+/* Desktop: drawer slots are transparent passthroughs so their children fill
+   the grid tracks exactly as before. */
+.drawer-slot,
+.ai-slot {
+  display: contents;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ai-sheet-close {
+  display: none;
+}
+
 /* Tablet / small laptop: tighten the rails so the 3 columns still fit. */
 @media (max-width: 960px) {
   .app-shell {
@@ -696,13 +747,13 @@ watchEffect(() => { document.title = t('viewer.title'); });
   }
 }
 
-/* Phone: stack into a single scrolling column. The fixed-height chat layout is
-   relaxed so the page scrolls naturally instead of clipping. */
+/* Phone: a real chat layout — fixed height with internal scrolling, and the
+   account rail / group list become off-canvas drawers behind a backdrop. */
 @media (max-width: 640px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
-    height: auto;
-    min-height: 100dvh;
+    height: 100dvh;
+    min-height: 0;
   }
   .app-shell.rail-collapsed {
     grid-template-columns: minmax(0, 1fr);
@@ -710,10 +761,72 @@ watchEffect(() => { document.title = t('viewer.title'); });
   .main-grid {
     grid-template-columns: minmax(0, 1fr);
   }
-  .message-column {
-    /* Give the message list a usable viewport-relative height since the shell
-       is no longer a fixed-height grid here. */
-    min-height: 70dvh;
+  .drawer-slot {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    width: min(300px, 85vw);
+    transform: translateX(-105%);
+    transition: transform 220ms ease;
+    background: var(--rail-bg);
+  }
+  .drawer-slot.drawer-open {
+    transform: translateX(0);
+  }
+  .drawer-slot :deep(.account-rail),
+  .drawer-slot :deep(.group-column) {
+    width: auto;
+    height: 100%;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .drawer-slot :deep(.rail-head .icon-button) {
+    display: none;
+  }
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    background: rgb(0 0 0 / 45%);
+  }
+  .ai-slot {
+    display: none;
+  }
+  .ai-slot.ai-open {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: min(68dvh, 560px);
+    z-index: 36;
+    background: var(--color-panel);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 40px rgb(0 0 0 / 30%);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .ai-slot.ai-open :deep(.ai-panel) {
+    height: 100%;
+    min-height: 0;
+  }
+  .ai-sheet-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    z-index: 2;
+    width: 28px;
+    height: 28px;
+    border: 1px solid var(--color-line);
+    border-radius: 7px;
+    background: var(--color-surface);
+    color: var(--color-muted);
+    font-size: 12px;
+    cursor: pointer;
   }
 }
 

@@ -9,6 +9,7 @@ const props = defineProps<{
   meta: string;
   accountId: string | null;
   groupId: string | null;
+  aiOpen: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -16,6 +17,8 @@ const emit = defineEmits<{
   (e: 'query-change', q: string): void;
   (e: 'jump-to-date', date: string): void;
   (e: 'jump-to-message-id', messageId: string): void;
+  (e: 'toggle-nav', panel: 'accounts' | 'groups'): void;
+  (e: 'toggle-ai'): void;
 }>();
 
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
@@ -42,15 +45,40 @@ defineExpose({ focusSearch });
 
 <template>
   <header class="topbar">
-    <div>
-      <nav class="page-nav">
-        <a href="/" class="nav-link active">{{ $t('common.messages') }}</a>
-        <a href="/admin" class="nav-link">{{ $t('common.admin') }}</a>
-      </nav>
-      <h1>{{ title }}</h1>
-      <p class="meta">{{ meta }}</p>
+    <div class="topbar-left">
+      <div class="nav-buttons">
+        <button
+          type="button"
+          class="mobile-nav-btn"
+          :title="$t('viewer.accounts')"
+          :aria-label="$t('viewer.accounts')"
+          @click="emit('toggle-nav', 'accounts')"
+        >☰</button>
+        <button
+          type="button"
+          class="mobile-nav-btn"
+          :title="$t('viewer.groups')"
+          :aria-label="$t('viewer.groups')"
+          @click="emit('toggle-nav', 'groups')"
+        >▤</button>
+      </div>
+      <div>
+        <nav class="page-nav">
+          <a href="/" class="nav-link active">{{ $t('common.messages') }}</a>
+          <a href="/admin" class="nav-link">{{ $t('common.admin') }}</a>
+        </nav>
+        <h1>{{ title }}</h1>
+        <p class="meta">{{ meta }}</p>
+      </div>
     </div>
     <div class="search-row">
+      <button
+        type="button"
+        class="ai-toggle-btn"
+        :class="{ active: aiOpen }"
+        :title="$t('viewer.aiTitle')"
+        @click="emit('toggle-ai')"
+      >AI</button>
       <div class="date-jump" :class="{ disabled: !accountId || !groupId }">
         <input
           v-model="jumpDate"
@@ -105,6 +133,64 @@ defineExpose({ focusSearch });
   padding: 14px 24px 12px;
   border-bottom: 1px solid var(--color-line);
   background: var(--color-panel);
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.nav-buttons {
+  display: none;
+  gap: 6px;
+}
+
+.mobile-nav-btn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  font-size: 15px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mobile-nav-btn:active {
+  background: var(--color-wash);
+}
+
+.ai-toggle-btn {
+  flex-shrink: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ai-toggle-btn:hover {
+  background: var(--color-wash);
+  color: var(--color-ink);
+}
+
+.ai-toggle-btn.active {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: var(--color-panel);
 }
 
 .page-nav {
@@ -235,5 +321,33 @@ defineExpose({ focusSearch });
 
 .jump-btn:disabled {
   opacity: 0.5;
+}
+
+@media (max-width: 640px) {
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 10px 12px;
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+
+  .topbar-left {
+    gap: 10px;
+  }
+
+  .nav-buttons {
+    display: flex;
+  }
+
+  .date-jump,
+  .id-jump {
+    display: none;
+  }
+
+  .search-row {
+    width: 100%;
+    min-width: 0;
+  }
 }
 </style>

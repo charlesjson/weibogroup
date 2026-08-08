@@ -108,8 +108,9 @@ body {
   border-radius: var(--radius-sm);
 }
 
-/* On phones the chat shell stacks into one scrolling column (see ViewerApp),
-   so the body must scroll rather than clip at a fixed viewport height. */
+/* On phones the chat shell keeps a fixed 100dvh height with internal
+   scrolling; the admin shell relaxes to natural page scroll, so the body
+   must be allowed to scroll rather than clip at a fixed viewport height. */
 @media (max-width: 640px) {
   body {
     height: auto;

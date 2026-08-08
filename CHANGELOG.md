@@ -6,6 +6,12 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Mobile layouts for the chat viewer and admin.** The group chat page
+  becomes a fixed-height chat app on phones: account and group lists slide in
+  as drawers behind a backdrop, the AI panel opens as a bottom sheet, and
+  long-press opens the message context menu. The admin sidebar turns into a
+  hamburger drawer below 960px. Both respect iOS safe areas.
+
 - **Official Weibo emoji set (537 images).** Message content, quoted text and
   the composer emoji picker now render real Weibo emoji images downloaded from
   Sina's CDN (localized under `frontend/public/emoji/`); `scripts/fetch-weibo-emojis.mjs`
