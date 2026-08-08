@@ -191,9 +191,12 @@ export function createAiSummaryPdfStream(
       const seg: TextSegment = segments[si]!;
       const isLast: boolean = si === segments.length - 1;
       const segFont: 'NotoSansSC' | 'NotoSansSC-Bold' = boldOverride || seg.bold ? FONT_BOLD : baseFont;
-      const linkOption: Record<string, string> = seg.link
-        ? { link: seg.link, underline: 'true' }
-        : {};
+      // Continued text() calls inherit the previous segment's options, so
+      // non-link segments must explicitly reset the flags they would
+      // otherwise leak from an earlier link segment on the same line.
+      const linkOption: Record<string, unknown> = seg.link
+        ? { link: seg.link, underline: true }
+        : { link: null, underline: false };
       doc.font(segFont).fontSize(config.size).fillColor(seg.link ? LINK_COLOR : baseColor);
       if (si === 0) {
         doc.text(seg.text, indentX, cursorY, {
