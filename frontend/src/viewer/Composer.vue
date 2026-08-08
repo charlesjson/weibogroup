@@ -6,6 +6,7 @@ import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../t
 import { listGroupMembers } from '../api/accounts';
 import { sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
+import { localizedError } from '../utils/api';
 import {
   buildReplyContent,
   replyDraftLimit,
@@ -214,7 +215,7 @@ async function sendPendingImage(): Promise<void> {
     status.value = t('viewer.sent');
     emit('sent');
   } catch (error) {
-    status.value = t('viewer.sendFailed', { error: String(error) });
+    status.value = t('viewer.sendFailed', { error: localizedError(error) });
   } finally {
     sendingImage.value = false;
   }
@@ -317,7 +318,7 @@ async function sendPendingVideo(): Promise<void> {
     emit('sent');
     status.value = t('viewer.videoSent');
   } catch (error) {
-    status.value = t('viewer.videoSendFailed', { error: String(error) });
+    status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
   } finally {
     sendingVideo.value = false;
   }
