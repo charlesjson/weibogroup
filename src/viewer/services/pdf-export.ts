@@ -21,6 +21,8 @@ interface ContentBlock {
 
 const FONT_REGULAR = 'NotoSansSC' as const;
 const FONT_BOLD = 'NotoSansSC-Bold' as const;
+/** Standard hyperlink blue (Word-style); visible affordance for citation links. */
+const LINK_COLOR = '#0563c1' as const;
 const PAGE_WIDTH: number = 595.28;
 const PAGE_HEIGHT: number = 841.89;
 const MARGIN: number = 50;
@@ -178,8 +180,10 @@ export function createAiSummaryPdfStream(
       const seg: TextSegment = segments[si]!;
       const isLast: boolean = si === segments.length - 1;
       const segFont: 'NotoSansSC' | 'NotoSansSC-Bold' = boldOverride || seg.bold ? FONT_BOLD : baseFont;
-      const linkOption: Record<string, string> = seg.link ? { link: seg.link } : {};
-      doc.font(segFont).fontSize(config.size).fillColor(baseColor);
+      const linkOption: Record<string, string> = seg.link
+        ? { link: seg.link, underline: 'true' }
+        : {};
+      doc.font(segFont).fontSize(config.size).fillColor(seg.link ? LINK_COLOR : baseColor);
       if (si === 0) {
         doc.text(seg.text, indentX, cursorY, {
           width: maxWidth, lineBreak: true, continued: !isLast, ...linkOption,
