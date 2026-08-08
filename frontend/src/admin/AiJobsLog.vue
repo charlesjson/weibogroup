@@ -153,7 +153,10 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
       );
       downloadBlob(blob, exportFilename(job, extension));
     } else {
-      const response: Response = await fetch(`/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf`);
+      const baseUrl: string = encodeURIComponent(window.location.origin);
+      const response: Response = await fetch(
+        `/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf?baseUrl=${baseUrl}`,
+      );
       if (!response.ok) throw new Error(await response.text());
       const blob: Blob = await response.blob();
       downloadBlob(blob, exportFilename(job, extension));

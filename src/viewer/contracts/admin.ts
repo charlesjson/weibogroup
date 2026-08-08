@@ -25,6 +25,7 @@ export interface AdminAiAnalysisJobsQuery {
   offset?: number;
 }
 export interface AdminAiAnalysisJobParams { id: string }
+export interface AdminAiAnalysisJobPdfQuery { baseUrl?: string }
 export interface AdminAiAnalysisJobResponse extends AiAnalysisJobResponse {
   accountId: string;
   groupId: string;
@@ -197,6 +198,10 @@ export const exportAdminAiAnalysisJobPdfContract = defineRouteContract({
     params: {
       type: 'object', additionalProperties: false, required: ['id'],
       properties: { id: { type: 'string', format: 'uuid' } },
+    },
+    querystring: {
+      type: 'object', additionalProperties: false,
+      properties: { baseUrl: { type: 'string' } },
     },
     response: {
       404: apiErrorSchema,

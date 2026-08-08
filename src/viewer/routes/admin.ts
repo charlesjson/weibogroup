@@ -29,6 +29,7 @@ import {
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
   type AdminAiAnalysisJobParams,
+  type AdminAiAnalysisJobPdfQuery,
   type AdminAiAnalysisJobsQuery,
   type AdminAiAnalysisJobResponse,
   type AdminHistoryJobsQuery,
@@ -196,20 +197,27 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     };
   });
 
-  registerContractRoute<{ Params: AdminAiAnalysisJobParams }>(app, exportAdminAiAnalysisJobPdfContract, {}, async (request, reply) => {
-    const ownerUserId: string = requirePrincipal(request).userId;
-    const { id } = request.params;
-    const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
-    if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
-    if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
-    const fontsDir: string = join(context.publicDir, 'fonts');
-    const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, {
-      publicBaseUrl: context.config.publicBaseUrl,
-    });
-    reply.header('content-type', 'application/pdf');
-    reply.header('content-disposition', `attachment; filename="${filename}"`);
-    return reply.send(stream);
-  });
+  registerContractRoute<{ Params: AdminAiAnalysisJobParams; Querystring: AdminAiAnalysisJobPdfQuery }>(
+    app, exportAdminAiAnalysisJobPdfContract, {}, async (request, reply) => {
+      const ownerUserId: string = requirePrincipal(request).userId;
+      const { id } = request.params;
+      const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
+      if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
+      if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
+      // Prefer the browser origin the admin UI was opened through, so PDF
+      // citations stay clickable out of the box; fall back to the configured
+      // publicBaseUrl. Only http(s) origins are accepted.
+      const browserBaseUrl: string | undefined = request.query.baseUrl?.trim();
+      const publicBaseUrl: string = browserBaseUrl && /^https?:\/\//iu.test(browserBaseUrl)
+        ? browserBaseUrl
+        : context.config.publicBaseUrl;
+      const fontsDir: string = join(context.publicDir, 'fonts');
+      const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, { publicBaseUrl });
+      reply.header('content-type', 'application/pdf');
+      reply.header('content-disposition', `attachment; filename="${filename}"`);
+      return reply.send(stream);
+    },
+  );
 
   registerContractRoute<{ Querystring: AdminTrashQuery }>(app, listTrashMessagesContract, {}, async (request, reply) => {
     const { accountId, groupId, limit = 50, offset = 0 } = request.query;
