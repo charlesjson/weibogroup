@@ -4704,6 +4704,53 @@ Viewer 聊天页在手机宽度（≤640px）下变成"聊天 App"形态：固�
 
 ---
 
+# build.sh 强制全新构建（2026-08-08）
+
+## 背景
+镜像内打包旧前端：Docker 构建时才会 `npm run build:all`，只跑宿主 `npm run build` 不生效。
+## 改动
+build.sh：宿主 `build:all` 后，`docker compose build --no-cache viewer`（web 服务每次强制全量重建），再 up -d + restart nginx。
+
+---
+
+# Safari 下载 document.txt：静态缓存头修复（2026-08-08）
+
+## 根因
+@fastify/static 默认 `cacheControl: true` 会把 `Cache-Control` 覆盖成 `public, max-age=0`，static.ts 里给 HTML 设的 `no-store` 不生效。Safari 缓存旧 index.html（旧资源 hash）→ 请求旧 assets → 404 的 text/plain 正文被 Safari 存成 document.txt。
+
+## 改动
+1. viewer-service.ts：fastifyStatic 加 `cacheControl: false` + `setHeaders`（HTML → no-store；其余 assets → immutable 长缓存）。
+2. static.ts：302 跳转也带 no-store。
+3. build.sh：`--no-cache viewer` 强制每次全新构建。
+
+## 验证
+- /login 与 302 响应头均为 no-store；assets 为 immutable。
+- static.test.ts 4/4；typecheck 通过。
+- 部署后 WebKit 实测：8787/8443 无下载、无 JS 错误；iPhone 13 Chrome + Safari 完整登录→聊天页流程通过。
+
+---
+
+# build.sh 全组件强制重建（2026-08-08）
+
+原 build.sh 只 `--no-cache viewer`；collector/matcher/telegram-worker/discord-worker 的代码更新不会被强制重新编译。改为对全部 5 个可构建服务 `--no-cache` 构建后统一 up -d。
+
+---
+
+# 移动端抽屉 display:contents 覆盖修复（2026-08-08）
+
+## 根因
+手机端 `.drawer-slot` 媒体查询只设 `position: fixed`，未覆盖桌面端的 `display: contents` —— 该属性下元素不生成盒子，fixed/transform 全部失效，账号栏/群列表仍堆在聊天上方。
+
+## 修复
+`.drawer-slot` 手机端规则补 `display: block`（`display: contents` 时 width/height 也为 0，实测截图显示 rail/group 曾以整列内联渲染）。
+
+## 验证（iPhone 13 视口，Chromium + 真 WebKit 双引擎）
+- 主界面：topbar 135 + 消息 384 + composer 145 占满 390px；accountRail/groupColumn 均在屏外 x=-315（hidden）；AI 面板隐藏。
+- 点按钮：群组抽屉 x=0 展开；AI 底部面板 y=212 h=451 弹出。
+- 部署：build.sh 全组件重建完成。
+
+---
+
 # AI 总结导出保留可点击消息引用（2026-08-09）
 
 ## Goal

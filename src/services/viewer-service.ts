@@ -89,6 +89,17 @@ export async function startViewer(): Promise<void> {
   await app.register(fastifyStatic, {
     root: context.publicDir,
     wildcard: false,
+    cacheControl: false,
+    setHeaders(res, filePath) {
+      // HTML must never be served stale: a cached old index.html references
+      // asset hashes that no longer exist and Safari saves the text/plain 404
+      // as document.txt. Hashed/static assets are immutable.
+      if (filePath.endsWith('.html')) {
+        res.setHeader('cache-control', 'no-store, no-cache, must-revalidate');
+      } else {
+        res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+      }
+    },
   });
 
   const realtime = createRealtimeBroadcaster(context);

@@ -14,6 +14,14 @@ All notable changes to this project are documented here.
 
 ## [2026-08-08]
 
+### Fixed
+
+- **Safari no longer downloads `document.txt`.** `@fastify/static` was
+  overriding the HTML `Cache-Control` with `public, max-age=0`, so Safari
+  could serve a stale `index.html` that referenced removed asset hashes and
+  then save the text/plain 404 as `document.txt`. HTML is now served with
+  `no-store` and hashed assets with immutable caching.
+
 ### Added
 
 - **Mobile layouts for the chat viewer and admin.** The group chat page

@@ -302,6 +302,8 @@ describe('listMessages', () => {
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].content, '[doge][doge]');
     assert.equal(msgs[0].isRecalled, 1);
+    assert.equal(Number(msgs[0].isSystem), 0, 'a recall envelope must not flip a preserved user message to a system notice');
+    assert.equal(msgs[0].messageKind, 'user_message');
     await db.close();
   });
 

@@ -151,4 +151,12 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
 .auth-session-badge { position: fixed; z-index: 1000; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--color-line); border-radius: 8px; background: color-mix(in srgb, var(--color-panel) 94%, transparent); box-shadow: 0 5px 20px rgb(0 0 0 / 10%); font-size: 11px; }
 .auth-session-badge small { color: var(--color-muted); }
 .auth-session-badge button { border: 0; border-radius: 5px; padding: 4px 7px; background: var(--color-wash); color: var(--color-ink); cursor: pointer; }
+
+/* On phones the floating badge overlaps the composer and the AI sheet; it is
+   hidden so the bottom corners stay tappable. */
+@media (max-width: 640px) {
+  .auth-session-badge {
+    display: none;
+  }
+}
 </style>

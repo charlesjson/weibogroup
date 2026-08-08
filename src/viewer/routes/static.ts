@@ -33,9 +33,11 @@ export async function registerStaticRoutes(app: FastifyInstance, context: Viewer
     if (isLoginPath) {
       if (!session) return;
       const callback = new URL(request.url, 'https://weibogroup.invalid').searchParams.get('callback');
-      return reply.code(302).redirect(safeAuthenticationCallback(callback));
+      return reply.code(302).header('cache-control', htmlCacheControl).redirect(safeAuthenticationCallback(callback));
     }
-    if (!session) return reply.code(302).redirect(loginLocation(request.url));
+    if (!session) {
+      return reply.code(302).header('cache-control', htmlCacheControl).redirect(loginLocation(request.url));
+    }
   });
 
   app.setNotFoundHandler(async (request, reply) => {

@@ -502,7 +502,7 @@ function onToggleAi(): void {
     @close="closeContextMenu"
   />
 
-  <div v-if="mobileNav || aiPanelOpen" class="drawer-backdrop" @click="closeOverlays"></div>
+  <div v-if="mobileNav" class="drawer-backdrop" @click="closeOverlays"></div>
   <div v-if="errorMsg" class="error-banner">{{ $t('common.loadFailed', { error: errorMsg }) }}</div>
   <div v-else class="app-shell" :class="{ 'rail-collapsed': accountRailCollapsed }">
     <div class="drawer-slot drawer-accounts" :class="{ 'drawer-open': mobileNav === 'accounts' }">
@@ -762,6 +762,7 @@ function onToggleAi(): void {
     grid-template-columns: minmax(0, 1fr);
   }
   .drawer-slot {
+    display: block;
     position: fixed;
     top: 0;
     bottom: 0;
