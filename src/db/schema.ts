@@ -888,6 +888,7 @@ export const pushTargets = pgTable(
     index('idx_push_targets_platform_channel').on(t.platform, t.channelConfigId, t.enabled),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'push_targets_owner_user_fk' }),
     unique('uq_push_targets_rule_scope').on(t.id, t.ownerUserId, t.platform, t.channelConfigId),
+    unique('uq_push_targets_destination_scope').on(t.id, t.ownerUserId, t.platform),
     foreignKey({
       columns: [t.platform, t.channelConfigId, t.ownerUserId],
       foreignColumns: [
@@ -959,8 +960,6 @@ export const monitorRules = pgTable(
     id: serial('id').primaryKey(),
     ownerUserId: text('owner_user_id').notNull(),
     platform: text('platform').notNull(),
-    channelConfigId: integer('channel_config_id').notNull(),
-    targetId: integer('target_id').notNull(),
     name: text('name').notNull().default(''),
     keywords: jsonb('keywords').notNull().default([]),
     matchType: text('match_type').notNull().default('contains'),
@@ -969,8 +968,6 @@ export const monitorRules = pgTable(
     sourceSenderUids: jsonb('source_sender_uids').notNull().default([]),
     sourceSenderNames: jsonb('source_sender_names').notNull().default([]),
     ingestSources: jsonb('ingest_sources').notNull().default(['realtime', 'latest-poll']),
-    template: text('template').notNull().default(''),
-    pushStrategy: jsonb('push_strategy').notNull().default({}),
     enabled: integer('enabled').notNull().default(1),
     createdBy: text('created_by').notNull().default('admin'),
     createdAt: integer('created_at').notNull(),
@@ -978,21 +975,47 @@ export const monitorRules = pgTable(
   },
   (t) => [
     index('idx_monitor_rules_owner').on(t.ownerUserId, t.id),
-    index('idx_monitor_rules_platform_channel_enabled').on(t.platform, t.channelConfigId, t.enabled),
-    index('idx_monitor_rules_target').on(t.targetId),
-    foreignKey({
-      columns: [t.targetId, t.ownerUserId, t.platform, t.channelConfigId],
-      foreignColumns: [pushTargets.id, pushTargets.ownerUserId, pushTargets.platform, pushTargets.channelConfigId],
-      name: 'monitor_rules_target_scope_fk',
-    }).onUpdate('cascade').onDelete('cascade'),
+    index('idx_monitor_rules_platform_enabled').on(t.platform, t.enabled),
+    unique('uq_monitor_rules_destination_scope').on(t.id, t.ownerUserId, t.platform),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'monitor_rules_owner_user_fk' }),
+  ],
+);
+
+/**
+ * Delivery routes are intentionally separate from monitor conditions. A rule
+ * is matched once, then every enabled destination fans out to its own durable
+ * push job. Targets keep the Bot/channel identity, so one rule may route to
+ * multiple chats through multiple Bot configurations without duplicating the
+ * matching condition or its hit history.
+ */
+export const monitorRuleDestinations = pgTable(
+  'monitor_rule_destinations',
+  {
+    id: serial('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
+    platform: text('platform').notNull(),
+    ruleId: integer('rule_id').notNull(),
+    targetId: integer('target_id').notNull(),
+    template: text('template').notNull().default(''),
+    pushStrategy: jsonb('push_strategy').notNull().default({}),
+    enabled: integer('enabled').notNull().default(1),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    unique('uq_monitor_rule_destinations_rule_target').on(t.ruleId, t.targetId),
+    index('idx_monitor_rule_destinations_rule_enabled').on(t.ruleId, t.enabled),
+    index('idx_monitor_rule_destinations_target').on(t.targetId),
     foreignKey({
-      columns: [t.platform, t.channelConfigId, t.ownerUserId],
-      foreignColumns: [
-        notificationChannels.platform, notificationChannels.channelConfigId, notificationChannels.ownerUserId,
-      ],
-      name: 'monitor_rules_channel_scope_fk',
-    }).onUpdate('cascade'),
+      columns: [t.ruleId, t.ownerUserId, t.platform],
+      foreignColumns: [monitorRules.id, monitorRules.ownerUserId, monitorRules.platform],
+      name: 'monitor_rule_destinations_rule_scope_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
+    foreignKey({
+      columns: [t.targetId, t.ownerUserId, t.platform],
+      foreignColumns: [pushTargets.id, pushTargets.ownerUserId, pushTargets.platform],
+      name: 'monitor_rule_destinations_target_scope_fk',
+    }).onUpdate('cascade').onDelete('cascade'),
   ],
 );
 
@@ -1035,6 +1058,7 @@ export const pushJobs = pgTable(
     platform: text('platform').notNull(),
     channelConfigId: integer('channel_config_id').notNull(),
     ruleId: integer('rule_id'),
+    destinationId: integer('destination_id'),
     targetChat: text('target_chat').notNull(),
     ruleHitIds: integer('rule_hit_ids').array().notNull().default([]),
     alertJson: text('alert_json').notNull(),
@@ -1051,7 +1075,7 @@ export const pushJobs = pgTable(
   },
   (t) => [
     index('idx_push_jobs_owner').on(t.ownerUserId, t.createdAt),
-    unique('uq_push_jobs_alert_rule_target').on(t.alertEventId, t.ruleId, t.targetChat),
+    unique('uq_push_jobs_alert_destination').on(t.alertEventId, t.destinationId),
     index('idx_push_jobs_platform_status_retry').on(t.platform, t.status, t.nextRetryAt),
     index('idx_push_jobs_platform_channel_created').on(t.platform, t.channelConfigId, t.createdAt),
     foreignKey({
@@ -1063,6 +1087,11 @@ export const pushJobs = pgTable(
       columns: [t.ruleId],
       foreignColumns: [monitorRules.id],
       name: 'push_jobs_rule_fk',
+    }).onDelete('set null'),
+    foreignKey({
+      columns: [t.destinationId],
+      foreignColumns: [monitorRuleDestinations.id],
+      name: 'push_jobs_destination_fk',
     }).onDelete('set null'),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'push_jobs_owner_user_fk' }),
     foreignKey({

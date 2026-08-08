@@ -83,7 +83,20 @@ export interface AuthCodeBody {
   maxUses?: unknown;
   expiresAt?: unknown;
 }
-export type RuleWriteBody = Record<string, unknown>;
+export interface RuleDestinationBody {
+  targetId: number;
+  template?: string;
+  pushStrategy?: Record<string, unknown>;
+  enabled?: boolean;
+}
+export interface RuleWriteBody extends Record<string, unknown> {
+  platform?: NotifyPlatform;
+  channelConfigId?: number;
+  channelId?: number;
+  targetId?: number;
+  targetIds?: number[];
+  destinations?: RuleDestinationBody[];
+}
 export interface RuleBatchBody {
   action?: string;
   ids?: number[];
@@ -204,13 +217,33 @@ const ruleBodyProperties = {
   channelConfigId: { type: 'number' },
   channelId: { type: 'number' },
   targetId: { type: 'number' },
+  targetIds: {
+    type: 'array', minItems: 1, maxItems: 200, uniqueItems: true,
+    items: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
+  },
+  destinations: {
+    type: 'array', minItems: 1, maxItems: 200,
+    items: {
+      type: 'object', required: ['targetId'], additionalProperties: false,
+      properties: {
+        targetId: { type: 'integer', minimum: 1, maximum: PG_INTEGER_MAX },
+        template: { type: 'string' },
+        pushStrategy: { type: 'object' },
+        enabled: { type: 'boolean' },
+      },
+    },
+  },
   name: { type: 'string' },
   matchType: { type: 'string', enum: ['contains', 'exact', 'regex'] },
   template: { type: 'string' },
   pushStrategy: { type: 'object' },
   enabled: { type: 'boolean' },
 } as const;
-const createRuleBodySchema = { type: 'object', required: ['targetId'], properties: ruleBodyProperties } as const;
+const createRuleBodySchema = {
+  type: 'object',
+  anyOf: [{ required: ['targetId'] }, { required: ['targetIds'] }, { required: ['destinations'] }],
+  properties: ruleBodyProperties,
+} as const;
 const updateRuleBodySchema = { type: 'object', properties: ruleBodyProperties } as const;
 
 export const listChannelsContract = defineRouteContract({

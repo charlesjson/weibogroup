@@ -51,20 +51,31 @@ export function summarizeRows(rows: Array<Pick<NotifyStatsRow, 'platform' | 'cha
     .sort((a, b) => a.platform.localeCompare(b.platform) || a.channelConfigId - b.channelConfigId);
 }
 
+function uniqueRuleRows(rows: RuleStatsRow[]): RuleStatsRow[] {
+  return Array.from(new Map(rows.map((rule) => [rule.ruleId, rule])).values());
+}
+
 export function buildOverview(input: {
   chats: ChatStatsRow[];
   rules: RuleStatsRow[];
   keywords: KeywordStatsRow[];
 }): { totals: OverviewTotals; channels: ChannelOverviewRow[] } {
-  const channels = summarizeRows(input.chats).map((row) => ({
-    ...row,
-    chatCount: input.chats.filter((chat) => chat.platform === row.platform && chat.channelConfigId === row.channelConfigId).length,
-    ruleCount: input.rules.filter((rule) => rule.platform === row.platform && rule.channelConfigId === row.channelConfigId).length,
-  }));
+  const channels = summarizeRows(input.chats).map((row) => {
+    const rules = uniqueRuleRows(input.rules.filter((rule) => (
+      rule.platform === row.platform && rule.channelConfigId === row.channelConfigId
+    )));
+    return {
+      ...row,
+      hitCount: rules.reduce((sum, rule) => sum + rule.hitCount, 0),
+      chatCount: input.chats.filter((chat) => chat.platform === row.platform && chat.channelConfigId === row.channelConfigId).length,
+      ruleCount: rules.length,
+    };
+  });
+  const rules = uniqueRuleRows(input.rules);
   const totals = {
     platform: 'all',
     channelConfigId: 0,
-    hitCount: input.chats.reduce((sum, row) => sum + row.hitCount, 0),
+    hitCount: rules.reduce((sum, rule) => sum + rule.hitCount, 0),
     pushCount: input.chats.reduce((sum, row) => sum + row.pushCount, 0),
     sentCount: input.chats.reduce((sum, row) => sum + row.sentCount, 0),
     failedCount: input.chats.reduce((sum, row) => sum + row.failedCount, 0),
@@ -72,8 +83,8 @@ export function buildOverview(input: {
     successRate: 1,
     channelCount: channels.length,
     chatCount: input.chats.length,
-    ruleCount: input.rules.length,
-    keywordCount: input.keywords.length,
+    ruleCount: rules.length,
+    keywordCount: new Set(input.keywords.map((row) => row.platform + ':' + row.keyword)).size,
   };
   return { totals: { ...totals, successRate: successRate(totals) }, channels };
 }

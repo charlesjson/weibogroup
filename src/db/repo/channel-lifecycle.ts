@@ -2,6 +2,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   monitorRules,
+  monitorRuleDestinations,
   notificationChannels,
   pushJobs,
   pushTargets,
@@ -128,17 +129,21 @@ export async function archiveNotificationChannel(
     inArray(pushJobs.status, ['queued', 'sending', 'failed']),
   ));
 
-  // Delete rules before targets explicitly so this remains correct even while
-  // upgrading a database whose cascading constraints are not yet present.
-  await db.delete(monitorRules).where(and(
-    eq(monitorRules.platform, input.platform),
-    eq(monitorRules.channelConfigId, input.channelConfigId),
-    eq(monitorRules.ownerUserId, input.ownerUserId),
-  ));
+  // Targets own the delivery routes, not the monitor conditions. Deleting one
+  // Bot therefore removes only its routes; a rule shared by another Bot stays
+  // live. Rules left with no destinations are removed after the cascade.
   await db.delete(pushTargets).where(and(
     eq(pushTargets.platform, input.platform),
     eq(pushTargets.channelConfigId, input.channelConfigId),
     eq(pushTargets.ownerUserId, input.ownerUserId),
+  ));
+  await db.delete(monitorRules).where(and(
+    eq(monitorRules.platform, input.platform),
+    eq(monitorRules.ownerUserId, input.ownerUserId),
+    sql`not exists (
+      select 1 from ${monitorRuleDestinations} destination
+      where destination.rule_id = ${monitorRules.id}
+    )`,
   ));
   await db.delete(whitelistGrants).where(and(
     eq(whitelistGrants.platform, input.platform),

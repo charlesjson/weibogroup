@@ -76,6 +76,32 @@ export interface RuleDraft {
   enabled: boolean;
 }
 
+export interface RuleDestinationDraft {
+  targetId: number;
+  template?: string;
+  pushStrategy?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+/** Normalize the optional multi-route wire field at the notification-domain seam. */
+export function normalizeRuleDestinations(value: unknown): RuleDestinationDraft[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return [];
+  return value.map((entry) => {
+    const destination = typeof entry === 'object' && entry !== null
+      ? entry as Record<string, unknown>
+      : {};
+    return {
+      targetId: Number(destination.targetId),
+      template: destination.template === undefined ? undefined : String(destination.template),
+      pushStrategy: typeof destination.pushStrategy === 'object' && destination.pushStrategy
+        ? destination.pushStrategy as Record<string, unknown>
+        : undefined,
+      enabled: destination.enabled === undefined ? undefined : Boolean(destination.enabled),
+    };
+  });
+}
+
 export type RuleIntakeResult<T> = { ok: true; value: T } | { ok: false; error: string };
 
 const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });

@@ -1,6 +1,6 @@
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { accounts, monitorRules, pushJobs, pushTargets, ruleHits } from '../schema.js';
+import { accounts, monitorRuleDestinations, monitorRules, pushJobs, pushTargets, ruleHits } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { DEFAULT_RULE_INGEST_SOURCES, type IngestSource } from '../../notify/ingest-sources.js';
@@ -31,8 +31,11 @@ export class RuleSourceAccountScopeError extends Error {
 export interface RuleInput {
   ownerUserId: string;
   platform: string;
-  channelConfigId: number;
-  targetId: number;
+  /** Legacy single-route fields remain accepted during the API transition. */
+  channelConfigId?: number;
+  targetId?: number;
+  targetIds?: number[];
+  destinations?: RuleDestinationInput[];
   name?: string;
   keywords?: string[];
   matchType?: MatchType;
@@ -47,14 +50,30 @@ export interface RuleInput {
   createdBy?: string;
 }
 
-export interface RuleWithTarget {
+export interface RuleDestinationInput {
+  targetId: number;
+  template?: string;
+  pushStrategy?: Record<string, unknown>;
+  enabled?: boolean;
+}
+
+export interface RuleDestination {
+  id: number;
+  targetId: number;
+  platform: string;
+  channelConfigId: number;
+  targetChat: string;
+  targetEnabled: number;
+  enabled: number;
+  template: string;
+  pushStrategy: Record<string, unknown>;
+}
+
+export interface RuleWithDestinations {
   id: number;
   ownerUserId: string;
   platform: string;
-  channelConfigId: number;
-  targetId: number;
-  targetChat: string;
-  targetEnabled: number;
+  destinations: RuleDestination[];
   name: string;
   keywords: string[];
   matchType: string;
@@ -63,8 +82,6 @@ export interface RuleWithTarget {
   sourceSenderUids: string[];
   sourceSenderNames: string[];
   ingestSources: IngestSource[];
-  template: string;
-  pushStrategy: Record<string, unknown>;
   enabled: number;
   createdBy: string;
   createdAt: number;
@@ -151,26 +168,44 @@ function ruleHitTimeFilters(filters: {
 export class RulesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
-  private async assertTargetScope(
-    targetId: number,
+  private destinationInputs(input: Pick<RuleInput, 'targetId' | 'targetIds' | 'destinations' | 'template' | 'pushStrategy'>): RuleDestinationInput[] {
+    const raw: RuleDestinationInput[] = input.destinations
+      ?? input.targetIds?.map((targetId) => ({ targetId }))
+      ?? (input.targetId == null ? [] : [{ targetId: input.targetId }]);
+    const byTarget = new Map<number, RuleDestinationInput>();
+    for (const destination of raw) {
+      const targetId = Number(destination.targetId);
+      if (!Number.isInteger(targetId) || targetId <= 0) throw new Error('targetId must be a positive integer');
+      byTarget.set(targetId, {
+        targetId,
+        template: destination.template ?? input.template,
+        pushStrategy: destination.pushStrategy ?? input.pushStrategy,
+        enabled: destination.enabled,
+      });
+    }
+    return [...byTarget.values()];
+  }
+
+  private async assertDestinationScopes(
+    destinations: RuleDestinationInput[],
     platform: string,
-    channelConfigId: number,
-    ownerUserId?: string,
+    ownerUserId: string,
+    legacyChannelConfigId?: number,
   ): Promise<void> {
-    const [target] = await this.db
-      .select({
-        platform: pushTargets.platform,
-        channelConfigId: pushTargets.channelConfigId,
-      })
+    if (destinations.length === 0) throw new Error('at least one notification destination is required');
+    const targetIds = destinations.map((destination) => destination.targetId);
+    const rows = await this.db
+      .select({ id: pushTargets.id, platform: pushTargets.platform, channelConfigId: pushTargets.channelConfigId })
       .from(pushTargets)
-      .where(and(
-        eq(pushTargets.id, targetId),
-        ownerUserId ? eq(pushTargets.ownerUserId, ownerUserId) : undefined,
-      ))
-      .limit(1)
+      .where(and(eq(pushTargets.ownerUserId, ownerUserId), inArray(pushTargets.id, targetIds)))
       .execute();
-    if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
-      throw new RuleTargetScopeError(targetId, platform, channelConfigId);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    for (const targetId of targetIds) {
+      const target = byId.get(targetId);
+      if (!target || target.platform !== platform
+        || (legacyChannelConfigId != null && target.channelConfigId !== legacyChannelConfigId)) {
+        throw new RuleTargetScopeError(targetId, platform, legacyChannelConfigId ?? target?.channelConfigId ?? 0);
+      }
     }
   }
 
@@ -188,33 +223,43 @@ export class RulesRepo {
     assertRuleKeywords(input.keywords, input.matchType);
     assertRuleHasCondition(input.keywords ?? [], input.sourceSenderUids ?? [], input.sourceSenderNames ?? []);
     assertIngestSources(input.ingestSources);
-    await this.assertTargetScope(input.targetId, input.platform, input.channelConfigId, input.ownerUserId);
+    const destinations = this.destinationInputs(input);
+    await this.assertDestinationScopes(destinations, input.platform, input.ownerUserId, input.channelConfigId);
     await this.assertSourceAccounts(input.ownerUserId, input.sourceAccounts);
-    const [row] = await this.db
-      .insert(monitorRules)
-      .values({
+    return this.db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(monitorRules)
+        .values({
+          ownerUserId: input.ownerUserId,
+          platform: input.platform,
+          name: input.name ?? '',
+          keywords: input.keywords ?? [],
+          matchType: input.matchType ?? 'contains',
+          sourceAccounts: input.sourceAccounts ?? [],
+          sourceGroups: input.sourceGroups ?? [],
+          sourceSenderUids: input.sourceSenderUids ?? [],
+          sourceSenderNames: input.sourceSenderNames ?? [],
+          ingestSources: input.ingestSources ?? DEFAULT_RULE_INGEST_SOURCES,
+          enabled: input.enabled === false ? 0 : 1,
+          createdBy: input.createdBy ?? 'admin',
+          createdAt: nowEpochSql,
+          updatedAt: nowEpochSql,
+        })
+        .returning({ id: monitorRules.id })
+        .execute();
+      await tx.insert(monitorRuleDestinations).values(destinations.map((destination) => ({
         ownerUserId: input.ownerUserId,
         platform: input.platform,
-        channelConfigId: input.channelConfigId,
-        targetId: input.targetId,
-        name: input.name ?? '',
-        keywords: input.keywords ?? [],
-        matchType: input.matchType ?? 'contains',
-        sourceAccounts: input.sourceAccounts ?? [],
-        sourceGroups: input.sourceGroups ?? [],
-        sourceSenderUids: input.sourceSenderUids ?? [],
-        sourceSenderNames: input.sourceSenderNames ?? [],
-        ingestSources: input.ingestSources ?? DEFAULT_RULE_INGEST_SOURCES,
-        template: input.template ?? '',
-        pushStrategy: input.pushStrategy ?? {},
-        enabled: input.enabled === false ? 0 : 1,
-        createdBy: input.createdBy ?? 'admin',
+        ruleId: row.id,
+        targetId: destination.targetId,
+        template: destination.template ?? '',
+        pushStrategy: destination.pushStrategy ?? {},
+        enabled: destination.enabled === false ? 0 : 1,
         createdAt: nowEpochSql,
         updatedAt: nowEpochSql,
-      })
-      .returning({ id: monitorRules.id })
-      .execute();
-    return row;
+      }))).execute();
+      return row;
+    });
   }
 
   async listRules(filters: {
@@ -226,16 +271,29 @@ export class RulesRepo {
     limit?: number;
     offset?: number;
     ownerUserId?: string;
-  } = {}): Promise<RuleWithTarget[]> {
+  } = {}): Promise<RuleWithDestinations[]> {
     const where: SQL[] = [];
     if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
-    if (filters.channelConfigId != null) where.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
-    if (filters.targetId != null) where.push(eq(monitorRules.targetId, filters.targetId));
+    if (filters.channelConfigId != null) where.push(sql`exists (
+      select 1 from ${monitorRuleDestinations} destination
+      inner join ${pushTargets} target on target.id = destination.target_id
+      where destination.rule_id = ${monitorRules.id}
+        and target.channel_config_id = ${filters.channelConfigId}
+    )`);
+    if (filters.targetId != null) where.push(sql`exists (
+      select 1 from ${monitorRuleDestinations} destination
+      where destination.rule_id = ${monitorRules.id}
+        and destination.target_id = ${filters.targetId}
+    )`);
     if (filters.enabled != null) where.push(eq(monitorRules.enabled, filters.enabled ? 1 : 0));
     if (filters.q?.trim()) {
       const q = `%${filters.q.trim()}%`;
-      where.push(sql`(${monitorRules.name} ilike ${q} or ${monitorRules.keywords}::text ilike ${q} or ${pushTargets.chatId} ilike ${q})`);
+      where.push(sql`(${monitorRules.name} ilike ${q} or ${monitorRules.keywords}::text ilike ${q} or exists (
+        select 1 from ${monitorRuleDestinations} destination
+        inner join ${pushTargets} target on target.id = destination.target_id
+        where destination.rule_id = ${monitorRules.id} and target.chat_id ilike ${q}
+      ))`);
     }
 
     const rows = await this.db
@@ -243,10 +301,6 @@ export class RulesRepo {
         id: monitorRules.id,
         ownerUserId: monitorRules.ownerUserId,
         platform: monitorRules.platform,
-        channelConfigId: monitorRules.channelConfigId,
-        targetId: monitorRules.targetId,
-        targetChat: pushTargets.chatId,
-        targetEnabled: pushTargets.enabled,
         name: monitorRules.name,
         keywords: monitorRules.keywords,
         matchType: monitorRules.matchType,
@@ -255,8 +309,6 @@ export class RulesRepo {
         sourceSenderUids: monitorRules.sourceSenderUids,
         sourceSenderNames: monitorRules.sourceSenderNames,
         ingestSources: monitorRules.ingestSources,
-        template: monitorRules.template,
-        pushStrategy: monitorRules.pushStrategy,
         enabled: monitorRules.enabled,
         createdBy: monitorRules.createdBy,
         createdAt: monitorRules.createdAt,
@@ -264,26 +316,55 @@ export class RulesRepo {
         hitCount: sql<number>`count(${ruleHits.id})::int`,
       })
       .from(monitorRules)
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
       .leftJoin(ruleHits, eq(ruleHits.ruleId, monitorRules.id))
       .where(where.length ? and(...where) : undefined)
       .groupBy(
-        monitorRules.id, monitorRules.platform, monitorRules.channelConfigId, monitorRules.targetId,
-        pushTargets.chatId, pushTargets.enabled, monitorRules.name, monitorRules.keywords,
+        monitorRules.id, monitorRules.platform, monitorRules.name, monitorRules.keywords,
         monitorRules.matchType, monitorRules.sourceAccounts, monitorRules.sourceGroups,
-        monitorRules.sourceSenderUids, monitorRules.sourceSenderNames, monitorRules.ingestSources, monitorRules.template,
-        monitorRules.pushStrategy, monitorRules.enabled, monitorRules.createdBy,
+        monitorRules.sourceSenderUids, monitorRules.sourceSenderNames, monitorRules.ingestSources,
+        monitorRules.enabled, monitorRules.createdBy,
         monitorRules.createdAt, monitorRules.updatedAt,
       )
       .orderBy(desc(monitorRules.createdAt), desc(monitorRules.id))
       .limit(filters.limit ?? 200)
       .offset(filters.offset ?? 0)
       .execute();
-    return rows as RuleWithTarget[];
+    if (rows.length === 0) return [];
+    const destinationRows = await this.db
+      .select({
+        id: monitorRuleDestinations.id,
+        ruleId: monitorRuleDestinations.ruleId,
+        targetId: monitorRuleDestinations.targetId,
+        platform: monitorRuleDestinations.platform,
+        channelConfigId: pushTargets.channelConfigId,
+        targetChat: pushTargets.chatId,
+        targetEnabled: pushTargets.enabled,
+        enabled: monitorRuleDestinations.enabled,
+        template: monitorRuleDestinations.template,
+        pushStrategy: monitorRuleDestinations.pushStrategy,
+      })
+      .from(monitorRuleDestinations)
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
+      .where(inArray(monitorRuleDestinations.ruleId, rows.map((row) => row.id)))
+      .orderBy(asc(pushTargets.channelConfigId), asc(pushTargets.chatId), asc(monitorRuleDestinations.id))
+      .execute() as Array<RuleDestination & { ruleId: number }>;
+    const destinationsByRule = new Map<number, RuleDestination[]>();
+    for (const { ruleId, ...destination } of destinationRows) {
+      const entries = destinationsByRule.get(ruleId) ?? [];
+      entries.push(destination);
+      destinationsByRule.set(ruleId, entries);
+    }
+    return rows.map((row) => {
+      const destinations = destinationsByRule.get(row.id) ?? [];
+      return {
+        ...row,
+        destinations,
+      } as RuleWithDestinations;
+    });
   }
 
-  async listEnabledRulesForMatcher(ownerUserId?: string): Promise<RuleWithTarget[]> {
-    const allRules: RuleWithTarget[] = [];
+  async listEnabledRulesForMatcher(ownerUserId?: string): Promise<RuleWithDestinations[]> {
+    const allRules: RuleWithDestinations[] = [];
     for (let offset = 0; ; offset += MATCHER_RULE_PAGE_SIZE) {
       const page = await this.listRules({
         ownerUserId,
@@ -301,14 +382,16 @@ export class RulesRepo {
     platform: string;
     channelConfigId: number;
     chatId: string;
-  }): Promise<RuleWithTarget[]> {
+  }): Promise<RuleWithDestinations[]> {
     const rows = await this.listRules({
       ownerUserId: scope.ownerUserId,
       platform: scope.platform,
       channelConfigId: scope.channelConfigId,
       limit: 500,
     });
-    return rows.filter((row) => row.targetChat === scope.chatId);
+    return rows.filter((row) => row.destinations.some((destination) => (
+      destination.channelConfigId === scope.channelConfigId && destination.targetChat === scope.chatId
+    )));
   }
 
   async getRuleForChat(scope: {
@@ -317,7 +400,7 @@ export class RulesRepo {
     channelConfigId: number;
     chatId: string;
     ruleId: number;
-  }): Promise<RuleWithTarget | undefined> {
+  }): Promise<RuleWithDestinations | undefined> {
     const rows = await this.listRulesForChat(scope);
     return rows.find((row) => row.id === scope.ruleId);
   }
@@ -332,7 +415,6 @@ export class RulesRepo {
     const [current] = await this.db
       .select({
         platform: monitorRules.platform,
-        channelConfigId: monitorRules.channelConfigId,
         keywords: monitorRules.keywords,
         sourceSenderUids: monitorRules.sourceSenderUids,
         sourceSenderNames: monitorRules.sourceSenderNames,
@@ -355,15 +437,6 @@ export class RulesRepo {
       );
     }
     const update: Record<string, unknown> = { updatedAt: nowEpochSql };
-    // The edit modal reuses the create form, so a rule's push target can be
-    // reassigned on update — persist it when a valid id is supplied.
-    if (patch.targetId !== undefined) {
-      if (!Number.isInteger(patch.targetId) || patch.targetId <= 0) {
-        throw new Error('targetId must be a positive integer');
-      }
-      await this.assertTargetScope(patch.targetId, current.platform, current.channelConfigId, ownerUserId);
-      update.targetId = patch.targetId;
-    }
     if (patch.name !== undefined) update.name = patch.name;
     if (patch.keywords !== undefined) update.keywords = patch.keywords;
     if (patch.matchType !== undefined) update.matchType = patch.matchType;
@@ -372,14 +445,57 @@ export class RulesRepo {
     if (patch.sourceSenderUids !== undefined) update.sourceSenderUids = patch.sourceSenderUids;
     if (patch.sourceSenderNames !== undefined) update.sourceSenderNames = patch.sourceSenderNames;
     if (patch.ingestSources !== undefined) update.ingestSources = patch.ingestSources;
-    if (patch.template !== undefined) update.template = patch.template;
-    if (patch.pushStrategy !== undefined) update.pushStrategy = patch.pushStrategy;
     if (patch.enabled !== undefined) update.enabled = patch.enabled ? 1 : 0;
     await this.assertSourceAccounts(ownerUserId, patch.sourceAccounts);
-    const rows = await this.db.update(monitorRules).set(update).where(and(
-      eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId),
-    )).returning({ id: monitorRules.id });
-    return rows.length > 0;
+    const replacesDestinations = patch.targetId !== undefined || patch.targetIds !== undefined || patch.destinations !== undefined;
+    const destinationInputs = replacesDestinations ? this.destinationInputs(patch) : [];
+    if (replacesDestinations) await this.assertDestinationScopes(destinationInputs, current.platform, ownerUserId);
+
+    return this.db.transaction(async (tx) => {
+      const rows = await tx.update(monitorRules).set(update).where(and(
+        eq(monitorRules.id, id), eq(monitorRules.ownerUserId, ownerUserId),
+      )).returning({ id: monitorRules.id });
+      if (!rows.length) return false;
+
+      if (replacesDestinations) {
+        const existing = await tx.select().from(monitorRuleDestinations).where(eq(monitorRuleDestinations.ruleId, id));
+        const existingByTarget = new Map(existing.map((destination) => [destination.targetId, destination]));
+        const targetIds = destinationInputs.map((destination) => destination.targetId);
+        await tx.delete(monitorRuleDestinations).where(and(
+          eq(monitorRuleDestinations.ruleId, id),
+          notInArray(monitorRuleDestinations.targetId, targetIds),
+        ));
+        for (const destination of destinationInputs) {
+          const previous = existingByTarget.get(destination.targetId);
+          await tx.insert(monitorRuleDestinations).values({
+            ownerUserId,
+            platform: current.platform,
+            ruleId: id,
+            targetId: destination.targetId,
+            template: destination.template ?? previous?.template ?? '',
+            pushStrategy: destination.pushStrategy ?? previous?.pushStrategy ?? {},
+            enabled: destination.enabled === undefined ? (previous?.enabled ?? 1) : (destination.enabled ? 1 : 0),
+            createdAt: previous?.createdAt ?? nowEpochSql,
+            updatedAt: nowEpochSql,
+          }).onConflictDoUpdate({
+            target: [monitorRuleDestinations.ruleId, monitorRuleDestinations.targetId],
+            set: {
+              template: destination.template ?? previous?.template ?? '',
+              pushStrategy: destination.pushStrategy ?? previous?.pushStrategy ?? {},
+              enabled: destination.enabled === undefined ? (previous?.enabled ?? 1) : (destination.enabled ? 1 : 0),
+              updatedAt: nowEpochSql,
+            },
+          });
+        }
+      } else if (patch.template !== undefined || patch.pushStrategy !== undefined) {
+        await tx.update(monitorRuleDestinations).set({
+          ...(patch.template === undefined ? {} : { template: patch.template }),
+          ...(patch.pushStrategy === undefined ? {} : { pushStrategy: patch.pushStrategy }),
+          updatedAt: nowEpochSql,
+        }).where(eq(monitorRuleDestinations.ruleId, id));
+      }
+      return true;
+    });
   }
 
   async deleteRule(id: number, ownerUserId: string): Promise<boolean> {
@@ -429,20 +545,55 @@ export class RulesRepo {
     platform: string;
     channelConfigId: number;
     ruleId: number;
+    destinationId?: number;
     targetChat: string;
     ruleHitIds: number[];
     alertJson: string;
     template?: string;
   }>): Promise<void> {
     if (jobs.length === 0) return;
+    // Compatibility for internal callers that still describe a job by the
+    // immutable delivery snapshot. Resolve it to the durable destination so
+    // deduplication and route-level statistics remain correct.
+    const ruleIds = [...new Set(jobs.filter((job) => job.destinationId == null).map((job) => job.ruleId))];
+    const inferred = new Map<string, number>();
+    if (ruleIds.length > 0) {
+      const destinations = await this.db
+        .select({
+          id: monitorRuleDestinations.id,
+          ruleId: monitorRuleDestinations.ruleId,
+          platform: monitorRuleDestinations.platform,
+          channelConfigId: pushTargets.channelConfigId,
+          targetChat: pushTargets.chatId,
+        })
+        .from(monitorRuleDestinations)
+        .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
+        .where(inArray(monitorRuleDestinations.ruleId, ruleIds));
+      for (const destination of destinations) {
+        inferred.set(
+          `${destination.ruleId}\0${destination.platform}\0${destination.channelConfigId}\0${destination.targetChat}`,
+          destination.id,
+        );
+      }
+    }
+    const resolvedJobs = jobs.map((job) => {
+      const destinationId = job.destinationId ?? inferred.get(
+        `${job.ruleId}\0${job.platform}\0${job.channelConfigId}\0${job.targetChat}`,
+      );
+      if (destinationId == null) {
+        throw new Error(`push job destination could not be resolved for rule ${job.ruleId}`);
+      }
+      return { ...job, destinationId };
+    });
     await this.db
       .insert(pushJobs)
-      .values(jobs.map((job) => ({
+      .values(resolvedJobs.map((job) => ({
         ownerUserId: job.ownerUserId,
         alertEventId: job.alertEventId,
         platform: job.platform,
         channelConfigId: job.channelConfigId,
         ruleId: job.ruleId,
+        destinationId: job.destinationId,
         targetChat: job.targetChat,
         ruleHitIds: job.ruleHitIds,
         alertJson: job.alertJson,
@@ -453,7 +604,7 @@ export class RulesRepo {
         updatedAt: nowEpochSql,
       })))
       .onConflictDoNothing({
-        target: [pushJobs.alertEventId, pushJobs.ruleId, pushJobs.targetChat],
+        target: [pushJobs.alertEventId, pushJobs.destinationId],
       })
       .execute();
   }
@@ -604,31 +755,27 @@ export class RulesRepo {
     return Number(rows[0]?.count ?? 0);
   }
 
-  /**
-   * Latest push activity (sent time, or enqueue time for still-queued jobs)
-   * for throttle decisions. Counting only `sent` jobs let bursts defeat the
-   * throttle: while the worker was still draining, nothing was "sent", so
-   * every matching event enqueued another job. Failed/cancelled jobs don't
-   * extend the window — a push that never reached the user shouldn't
-   * suppress the next one.
-   */
-  async getLastPushActivityAtForRule(ruleId: number): Promise<number | undefined> {
+  /** Latest queued/sending/sent activity for one delivery route. */
+  async getLastPushActivityAtForDestination(destinationId: number): Promise<number | undefined> {
     const rows = await this.db
       .select({ activityAt: sql<number>`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})` })
       .from(pushJobs)
-      .where(and(eq(pushJobs.ruleId, ruleId), sql`${pushJobs.status} in ('queued', 'sending', 'sent')`))
+      .where(and(
+        eq(pushJobs.destinationId, destinationId),
+        sql`${pushJobs.status} in ('queued', 'sending', 'sent')`,
+      ))
       .orderBy(desc(sql`coalesce(${pushJobs.sentAt}, ${pushJobs.createdAt})`))
       .limit(1)
       .execute();
     return rows[0]?.activityAt ?? undefined;
   }
 
-  async countPushesForRuleSince(ruleId: number, since: number): Promise<number> {
+  async countPushesForDestinationSince(destinationId: number, since: number): Promise<number> {
     const rows = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(pushJobs)
       .where(and(
-        eq(pushJobs.ruleId, ruleId),
+        eq(pushJobs.destinationId, destinationId),
         sql`${pushJobs.createdAt} >= ${since}`,
         sql`${pushJobs.status} <> 'cancelled'`,
       ))
@@ -653,38 +800,38 @@ export class RulesRepo {
     const hitWhere = ruleHitTimeFilters(filters);
     if (filters.ownerUserId) hitWhere.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) hitWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.channelConfigId != null) hitWhere.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) hitWhere.push(eq(pushTargets.chatId, filters.chatId));
     const hitsSubquery = this.db
       .select({
-        targetId: monitorRules.targetId,
+        targetId: monitorRuleDestinations.targetId,
         hitCount: sql<number>`count(${ruleHits.id})::int`.as('hit_count'),
       })
       .from(ruleHits)
       .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .innerJoin(monitorRuleDestinations, eq(monitorRuleDestinations.ruleId, monitorRules.id))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
       .where(hitWhere.length ? and(...hitWhere) : undefined)
-      .groupBy(monitorRules.targetId)
+      .groupBy(monitorRuleDestinations.targetId)
       .as('chat_hits');
 
     const pushWhere = pushJobTimeFilters(filters);
     if (filters.ownerUserId) pushWhere.push(eq(pushJobs.ownerUserId, filters.ownerUserId));
-    if (filters.platform) pushWhere.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) pushWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
-    if (filters.chatId) pushWhere.push(eq(pushTargets.chatId, filters.chatId));
+    if (filters.platform) pushWhere.push(eq(pushJobs.platform, filters.platform));
+    if (filters.channelConfigId != null) pushWhere.push(eq(pushJobs.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) pushWhere.push(eq(pushJobs.targetChat, filters.chatId));
     const pushesSubquery = this.db
       .select({
-        targetId: monitorRules.targetId,
+        targetId: monitorRuleDestinations.targetId,
         pushCount: sql<number>`count(${pushJobs.id})::int`.as('push_count'),
         sentCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'sent')::int`.as('sent_count'),
         failedCount: sql<number>`count(*) filter (where ${pushJobs.status} in ('failed', 'dead'))::int`.as('failed_count'),
         deadCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'dead')::int`.as('dead_count'),
       })
       .from(pushJobs)
-      .innerJoin(monitorRules, eq(monitorRules.id, pushJobs.ruleId))
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .innerJoin(monitorRuleDestinations, eq(monitorRuleDestinations.id, pushJobs.destinationId))
       .where(pushWhere.length ? and(...pushWhere) : undefined)
-      .groupBy(monitorRules.targetId)
+      .groupBy(monitorRuleDestinations.targetId)
       .as('chat_pushes');
 
     const rows = await this.db
@@ -704,7 +851,8 @@ export class RulesRepo {
         deadCount: sql<number>`coalesce(${pushesSubquery.deadCount}, 0)::int`,
       })
       .from(pushTargets)
-      .leftJoin(monitorRules, eq(monitorRules.targetId, pushTargets.id))
+      .leftJoin(monitorRuleDestinations, eq(monitorRuleDestinations.targetId, pushTargets.id))
+      .leftJoin(monitorRules, eq(monitorRules.id, monitorRuleDestinations.ruleId))
       .leftJoin(hitsSubquery, eq(hitsSubquery.targetId, pushTargets.id))
       .leftJoin(pushesSubquery, eq(pushesSubquery.targetId, pushTargets.id))
       .where(targetWhere.length ? and(...targetWhere) : undefined)
@@ -738,14 +886,12 @@ export class RulesRepo {
     const where: SQL[] = [];
     if (filters.ownerUserId) where.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) where.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
 
     const hitWhere = ruleHitTimeFilters(filters);
     if (filters.ownerUserId) hitWhere.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.platform) hitWhere.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) hitWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
-    if (filters.chatId) hitWhere.push(eq(pushTargets.chatId, filters.chatId));
     const hitsSubquery = this.db
       .select({
         ruleId: ruleHits.ruleId,
@@ -753,37 +899,35 @@ export class RulesRepo {
       })
       .from(ruleHits)
       .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
       .where(hitWhere.length ? and(...hitWhere) : undefined)
       .groupBy(ruleHits.ruleId)
       .as('rule_hits_stats');
 
     const pushWhere = pushJobTimeFilters(filters);
     if (filters.ownerUserId) pushWhere.push(eq(pushJobs.ownerUserId, filters.ownerUserId));
-    if (filters.platform) pushWhere.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) pushWhere.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
-    if (filters.chatId) pushWhere.push(eq(pushTargets.chatId, filters.chatId));
+    if (filters.platform) pushWhere.push(eq(pushJobs.platform, filters.platform));
+    if (filters.channelConfigId != null) pushWhere.push(eq(pushJobs.channelConfigId, filters.channelConfigId));
+    if (filters.chatId) pushWhere.push(eq(pushJobs.targetChat, filters.chatId));
     const pushesSubquery = this.db
       .select({
         ruleId: pushJobs.ruleId,
+        destinationId: pushJobs.destinationId,
         pushCount: sql<number>`count(${pushJobs.id})::int`.as('push_count'),
         sentCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'sent')::int`.as('sent_count'),
         failedCount: sql<number>`count(*) filter (where ${pushJobs.status} in ('failed', 'dead'))::int`.as('failed_count'),
         deadCount: sql<number>`count(*) filter (where ${pushJobs.status} = 'dead')::int`.as('dead_count'),
       })
       .from(pushJobs)
-      .innerJoin(monitorRules, eq(monitorRules.id, pushJobs.ruleId))
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
       .where(pushWhere.length ? and(...pushWhere) : undefined)
-      .groupBy(pushJobs.ruleId)
+      .groupBy(pushJobs.ruleId, pushJobs.destinationId)
       .as('rule_push_stats');
 
     const rows = await this.db
       .select({
         ruleId: monitorRules.id,
-        targetId: monitorRules.targetId,
+        targetId: monitorRuleDestinations.targetId,
         platform: monitorRules.platform,
-        channelConfigId: monitorRules.channelConfigId,
+        channelConfigId: pushTargets.channelConfigId,
         chatId: pushTargets.chatId,
         ruleName: monitorRules.name,
         matchType: monitorRules.matchType,
@@ -796,9 +940,13 @@ export class RulesRepo {
         deadCount: sql<number>`coalesce(${pushesSubquery.deadCount}, 0)::int`,
       })
       .from(monitorRules)
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
+      .innerJoin(monitorRuleDestinations, eq(monitorRuleDestinations.ruleId, monitorRules.id))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
       .leftJoin(hitsSubquery, eq(hitsSubquery.ruleId, monitorRules.id))
-      .leftJoin(pushesSubquery, eq(pushesSubquery.ruleId, monitorRules.id))
+      .leftJoin(pushesSubquery, and(
+        eq(pushesSubquery.ruleId, monitorRules.id),
+        eq(pushesSubquery.destinationId, monitorRuleDestinations.id),
+      ))
       .where(where.length ? and(...where) : undefined)
       .orderBy(desc(monitorRules.createdAt), desc(monitorRules.id))
       .execute();
@@ -818,14 +966,14 @@ export class RulesRepo {
     if (filters.from != null) where.push(sql`${ruleHits.createdAt} >= ${filters.from}`);
     if (filters.to != null) where.push(sql`${ruleHits.createdAt} <= ${filters.to}`);
     if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
-    if (filters.channelConfigId != null) where.push(eq(monitorRules.channelConfigId, filters.channelConfigId));
+    if (filters.channelConfigId != null) where.push(eq(pushTargets.channelConfigId, filters.channelConfigId));
     if (filters.chatId) where.push(eq(pushTargets.chatId, filters.chatId));
 
     const rows = await this.db
       .select({
         keyword: ruleHits.matchedKeyword,
         platform: monitorRules.platform,
-        channelConfigId: monitorRules.channelConfigId,
+        channelConfigId: pushTargets.channelConfigId,
         ruleCount: sql<number>`count(distinct ${ruleHits.ruleId})::int`,
         hitCount: sql<number>`count(distinct ${ruleHits.id})::int`,
         pushCount: sql<number>`count(distinct case when ${pushJobs.status} <> 'cancelled' then ${pushJobs.id} end)::int`,
@@ -835,10 +983,14 @@ export class RulesRepo {
       })
       .from(ruleHits)
       .innerJoin(monitorRules, eq(monitorRules.id, ruleHits.ruleId))
-      .innerJoin(pushTargets, eq(pushTargets.id, monitorRules.targetId))
-      .leftJoin(pushJobs, and(eq(pushJobs.ruleId, ruleHits.ruleId), sql`${ruleHits.id} = any(${pushJobs.ruleHitIds})`))
+      .innerJoin(monitorRuleDestinations, eq(monitorRuleDestinations.ruleId, monitorRules.id))
+      .innerJoin(pushTargets, eq(pushTargets.id, monitorRuleDestinations.targetId))
+      .leftJoin(pushJobs, and(
+        eq(pushJobs.destinationId, monitorRuleDestinations.id),
+        sql`${ruleHits.id} = any(${pushJobs.ruleHitIds})`,
+      ))
       .where(where.length ? and(...where) : undefined)
-      .groupBy(ruleHits.matchedKeyword, monitorRules.platform, monitorRules.channelConfigId)
+      .groupBy(ruleHits.matchedKeyword, monitorRules.platform, pushTargets.channelConfigId)
       .orderBy(desc(sql`count(distinct ${ruleHits.id})`), asc(ruleHits.matchedKeyword))
       .execute();
     return rows as KeywordStatsRow[];

@@ -8,6 +8,7 @@ import { buildOverview, successRate } from '../../notify/stats.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
 import {
   normalizeRuleDraft,
+  normalizeRuleDestinations,
   parseRuleDraft,
   parseRulePatch,
   splitList,
@@ -96,6 +97,14 @@ function invalidNotifyStatsRange(query: NotifyStatsQuery): boolean {
 function boolQuery(value: BooleanQueryValue | undefined): boolean | undefined {
   if (value === undefined) return undefined;
   return value === '1' || value === 'true';
+}
+
+function ruleDestinationWriteFields(body: RuleWriteBody) {
+  return {
+    targetId: body.targetId === undefined ? undefined : Number(body.targetId),
+    targetIds: body.targetIds?.map(Number),
+    destinations: normalizeRuleDestinations(body.destinations),
+  };
 }
 
 interface RuleImportValidation {
@@ -604,8 +613,10 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const write = await runRuleWrite(reply, () => context.db.rules.createRule({
         ownerUserId,
         platform: String(body.platform || 'telegram'),
-        channelConfigId: Number(body.channelConfigId ?? body.channelId),
-        targetId: Number(body.targetId),
+        channelConfigId: body.channelConfigId !== undefined || body.channelId !== undefined
+          ? Number(body.channelConfigId ?? body.channelId)
+          : undefined,
+        ...ruleDestinationWriteFields(body),
         ...parsed.value,
         createdBy: 'admin',
       }));
@@ -620,7 +631,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const write = await runRuleWrite(reply, () => context.db.rules.updateRule(
       Number(request.params.id),
       {
-        targetId: body.targetId !== undefined ? Number(body.targetId) : undefined,
+        ...ruleDestinationWriteFields(body),
         ...parsed.value,
       },
       requirePrincipal(request).userId,

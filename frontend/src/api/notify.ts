@@ -80,6 +80,10 @@ export async function listTargets(platform: Platform, channelId: number): Promis
   return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}&channelId=${channelId}`)).targets ?? [];
 }
 
+export async function listAllTargets(platform: Platform): Promise<TargetRow[]> {
+  return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}`)).targets ?? [];
+}
+
 export async function listGrants(platform: Platform, channelId: number): Promise<GrantRow[]> {
   return (await fetchJson<{ grants: GrantRow[] }>(`/api/admin/whitelist?platform=${platform}&channelId=${channelId}`)).grants ?? [];
 }

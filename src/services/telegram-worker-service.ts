@@ -7,6 +7,7 @@ import { botLocale, botText, type BotLocale, type BotTextKey } from '../notify/b
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import {
   cmdAddRuleCore,
+  cmdAddSenderRuleCore,
   cmdDelRuleCore,
   cmdGrantCore,
   cmdHelpCore,
@@ -84,6 +85,7 @@ function commandDefinitions(locale: BotLocale) {
     { command: 'status', description: botText(locale, 'bot.command.status') },
     { command: 'rules', description: botText(locale, 'bot.command.rules') },
     { command: 'addrule', description: botText(locale, 'bot.command.addRule') },
+    { command: 'watchuser', description: botText(locale, 'bot.command.watchUser') },
     { command: 'setrule', description: botText(locale, 'bot.command.setRule') },
     { command: 'mute', description: botText(locale, 'bot.command.mute') },
     { command: 'unmute', description: botText(locale, 'bot.command.unmute') },
@@ -316,6 +318,12 @@ export async function startTelegramWorker(): Promise<void> {
       if (!scope) return;
       await ctx.reply(await cmdAddRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
       await audit(scope, 'cmd./addrule');
+    });
+    bot.command('watchuser', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope) return;
+      await ctx.reply(await cmdAddSenderRuleCore(db, scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./watchuser');
     });
     bot.command('setrule', async (ctx) => {
       const scope = await scopeFor(ctx, true);

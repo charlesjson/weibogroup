@@ -81,7 +81,8 @@ describe('processAlertEvent', () => {
   async function enabledRules(scenario: string) {
     const channelConfigId = await channelFor(scenario);
     return (await db.rules.listEnabledRulesForMatcher())
-      .filter((rule) => rule.platform === 'telegram' && rule.channelConfigId === channelConfigId);
+      .filter((rule) => rule.platform === 'telegram'
+        && rule.destinations.some((destination) => destination.channelConfigId === channelConfigId));
   }
 
   async function pushJobs(scenario: string) {
@@ -132,6 +133,9 @@ describe('processAlertEvent', () => {
 
   test('throttle strategy suppresses the push but still records the hit', async () => {
     const ruleId = await makeRule('me-throttle', { pushStrategy: { throttleSec: 3600 } });
+    const [storedRule] = await db.rules.listRules({ targetId: (await db.targets.listTargets({
+      platform: 'telegram', channelConfigId: await channelFor('me-throttle'),
+    }))[0].id });
     const first = await makeEvent({ content: 'apple one' });
     const firstResult = await processAlertEvent(db, await enabledRules('me-throttle'), first);
     assert.equal(firstResult.pushJobCount, 1);
@@ -139,7 +143,11 @@ describe('processAlertEvent', () => {
     const result = await processAlertEvent(db, await enabledRules('me-throttle'), second);
     assert.equal(result.pushJobCount, 0);
     assert.equal(result.hitCount, 1);
-    assert.deepEqual(result.suppressed, [{ ruleId, reason: 'throttle' }]);
+    assert.deepEqual(result.suppressed, [{
+      ruleId,
+      destinationId: storedRule.destinations[0].id,
+      reason: 'throttle',
+    }]);
     assert.equal((await pushJobs('me-throttle')).length, 1);
   });
 
@@ -150,6 +158,43 @@ describe('processAlertEvent', () => {
     const result = await processAlertEvent(db, await enabledRules('me-fan'), event);
     assert.equal(result.pushJobCount, 2);
     assert.equal((await pushJobs('me-fan')).length, 2);
+  });
+
+  test('one rule fans out to targets owned by different bots without duplicating hits', async () => {
+    const firstChannelId = await channelFor('me-route-a');
+    const secondChannelId = await channelFor('me-route-b');
+    const firstTarget = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId: firstChannelId,
+      chatId: '-route-a',
+    });
+    const secondTarget = await db.targets.upsertTarget({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      channelConfigId: secondChannelId,
+      chatId: '-route-b',
+    });
+    const rule = await db.rules.createRule({
+      ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram',
+      targetIds: [firstTarget.id, secondTarget.id],
+      keywords: ['apple'],
+      matchType: 'contains',
+    });
+    const event = await makeEvent({ content: 'apple reaches both chats' });
+
+    const configuredRules = (await db.rules.listEnabledRulesForMatcher()).filter((entry) => entry.id === rule.id);
+    const result = await processAlertEvent(db, configuredRules, event);
+
+    assert.equal(result.hitCount, 1);
+    assert.equal(result.pushJobCount, 2);
+    const jobs = (await db.rules.listRecentPushJobs({ platform: 'telegram', limit: 20 }))
+      .filter((job) => job.ruleId === rule.id);
+    assert.deepEqual(
+      jobs.map((job) => [job.channelConfigId, job.targetChat]).sort((a, b) => Number(a[0]) - Number(b[0])),
+      [[firstChannelId, '-route-a'], [secondChannelId, '-route-b']],
+    );
   });
 
   test('invalid payload dead-letters the event', async () => {

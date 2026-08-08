@@ -4576,3 +4576,49 @@ semantics, and actionable server-level usage instructions.
 - [ ] `npm run typecheck`
 - [ ] `npm test`（相关测试）
 - [ ] `npm run build`
+
+---
+
+# Refactor: Telegram monitor rules and multi-Bot delivery routes
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+支持关键词和指定微博用户监控；一条监控规则可通过多个 Telegram Bot 投递到多个群组；
+接收目标、Bot 命令权限和持久化投递相互独立。
+
+## Design decisions
+
+1. `monitor_rules` 只保存匹配条件；`monitor_rule_destinations` 保存 Target、模板和投递策略。
+2. 关键词列表内部 OR、发送者列表内部 OR，两组同时存在时 AND；发送者 UID 是规范身份。
+3. 一次消息/规则只写一组 `rule_hits`，再按 Destination 生成 `push_jobs`。
+4. Push Job 使用 `(alert_event_id, destination_id)` 去重，策略按 Destination 独立计算。
+5. Target 与 Grant 分离：接收通知不自动获得命令权限。
+6. REST 兼容旧 `targetId`，新增 `targetIds`/`destinations`；历史规则迁移保留 ID 和 hit。
+7. 消息存在 UID 时不回退昵称匹配；共享规则的 Rule/Hit 总览按 Rule ID 去重。
+8. 共享规则的全局字段和启停由 owner 管理，admin 只能修改当前会话 Destination 的模板。
+
+## Implementation steps
+
+1. [x] 新增多 Destination schema 和兼容迁移，回填旧规则及历史 Push Job。
+2. [x] 重构规则 Repository 和 matcher，支持跨 Bot 扇出且不复制 hit。
+3. [x] 扩展规则 REST，验证 owner/platform 作用域和多目标写入。
+4. [x] 管理后台改为跨 Bot 多选投递目标并展示路由。
+5. [x] 增加 Telegram `/watchuser <UID> [关键词]` 命令并复用权限/规则领域模块。
+6. [x] 更新 README、CHANGELOG、代码映射和 Telegram 通知设计文档。
+7. [x] 完成全量测试、build 和 Standards/Spec 双轴代码评审。
+8. [x] 提交通知重构（保留用户现有的 `src/db.test.ts` 改动）。
+
+## Verification
+
+- [x] matcher 多 Destination 集成测试。
+- [x] REST 跨 Bot 规则集成测试。
+- [x] Bot 命令权限/指定用户测试。
+- [x] 通知管理页面 18 个 Playwright 用例。
+- [x] 通知领域定向回归。
+- [x] `npm run typecheck`
+- [x] `npm run db:check`
+- [x] `npm test`（829/829）
+- [x] `npm run build:all`
+- [x] Standards/Spec code review（双轴 PASS）。

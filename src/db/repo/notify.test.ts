@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
-import type { RuleInput, RuleWithTarget } from './rules.js';
+import type { RuleInput, RuleWithDestinations } from './rules.js';
 
 async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
   const accountId = `acc-${suffix}`;
@@ -200,7 +200,7 @@ describe('notify db repos', () => {
     assert.equal(await db.targets.getTarget(created.id), undefined);
   });
 
-  test('rules reject push targets outside their declared platform and channel', async () => {
+  test('rules reject foreign platforms while allowing routes across same-platform channels', async () => {
     const ownedChannelId = await createChannel(db, 'telegram', 'scope-owned');
     const foreignChannelId = await createChannel(db, 'telegram', 'scope-foreign');
     const discordChannelId = await createChannel(db, 'discord', 'scope-foreign-platform');
@@ -244,25 +244,38 @@ describe('notify db repos', () => {
 
     const created = await db.rules.createRule({
       ...input, targetId: ownedTarget.id });
+    await db.rules.updateRule(created.id, {
+      targetIds: [ownedTarget.id, foreignChannelTarget.id],
+    }, BOOTSTRAP_OWNER_ID);
     await assert.rejects(
-      db.rules.updateRule(created.id, { targetId: foreignChannelTarget.id }, BOOTSTRAP_OWNER_ID),
+      db.rules.updateRule(created.id, { targetId: foreignPlatformTarget.id }, BOOTSTRAP_OWNER_ID),
       /target.*platform.*channel/i,
     );
     const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: ownedChannelId });
-    assert.equal(stored.targetId, ownedTarget.id);
+    assert.deepEqual(
+      stored.destinations.map((destination) => destination.targetId).sort((a, b) => a - b),
+      [ownedTarget.id, foreignChannelTarget.id].sort((a, b) => a - b),
+    );
   });
 
   test('matcher rule loading drains every page instead of truncating older users', async () => {
     const original = db.rules.listRules.bind(db.rules);
     const offsets: number[] = [];
-    const fakeRule = (id: number): RuleWithTarget => ({
+    const fakeRule = (id: number): RuleWithDestinations => ({
       id,
       ownerUserId: 'legacy-owner',
       platform: 'telegram',
-      channelConfigId: 1,
-      targetId: 1,
-      targetChat: 'chat',
-      targetEnabled: 1,
+      destinations: [{
+        id: 1,
+        targetId: 1,
+        platform: 'telegram',
+        channelConfigId: 1,
+        targetChat: 'chat',
+        targetEnabled: 1,
+        enabled: 1,
+        template: '',
+        pushStrategy: {},
+      }],
       name: `rule-${id}`,
       keywords: ['x'],
       matchType: 'contains',
@@ -271,8 +284,6 @@ describe('notify db repos', () => {
       sourceSenderUids: [],
       sourceSenderNames: [],
       ingestSources: ['realtime'],
-      template: '',
-      pushStrategy: {},
       enabled: 1,
       createdBy: 'test',
       createdAt: id,
@@ -397,7 +408,7 @@ describe('notify db repos', () => {
 
     let rules = await db.rules.listRules({ platform: 'telegram', channelConfigId, q: 'Apple' });
     assert.equal(rules.length, 1);
-    assert.equal(rules[0].targetChat, '-10013');
+    assert.equal(rules[0].destinations[0].targetChat, '-10013');
     assert.deepEqual(rules[0].ingestSources, ['realtime', 'latest-poll']);
 
     const enabledRules = await db.rules.listEnabledRulesForMatcher();
@@ -421,7 +432,7 @@ describe('notify db repos', () => {
       displayName: 'Moved target',
     });
     await db.rules.updateRule(rule.id, { targetId: movedTarget.id }, BOOTSTRAP_OWNER_ID);
-    assert.equal((await db.rules.listRules({ platform: 'telegram', channelConfigId, enabled: false }))[0].targetChat, '-10099');
+    assert.equal((await db.rules.listRules({ platform: 'telegram', channelConfigId, enabled: false }))[0].destinations[0].targetChat, '-10099');
     await assert.rejects(db.rules.updateRule(rule.id, { targetId: 0 }, BOOTSTRAP_OWNER_ID), /positive integer/);
 
     // A rule with neither keywords nor sender filters can never fire — reject
@@ -460,7 +471,7 @@ describe('notify db repos', () => {
         platform: 'telegram',
         channelConfigId,
         ruleId: rule.id,
-        targetChat: '-10013',
+        targetChat: '-10099',
         ruleHitIds: [hitId],
         alertJson: JSON.stringify({ content: 'banana' }),
       },
@@ -472,14 +483,15 @@ describe('notify db repos', () => {
         platform: 'telegram',
         channelConfigId,
         ruleId: rule.id,
-        targetChat: '-10013',
+        targetChat: '-10099',
         ruleHitIds: [hitId],
         alertJson: JSON.stringify({ content: 'banana' }),
       },
     ]);
     // Throttle activity must see the job while it is still queued, not only
     // after it is sent — otherwise bursts defeat throttleSec entirely.
-    assert.ok(await db.rules.getLastPushActivityAtForRule(rule.id));
+    const [storedRule] = await db.rules.listRules({ targetId: movedTarget.id });
+    assert.ok(await db.rules.getLastPushActivityAtForDestination(storedRule.destinations[0].id));
     let jobs = await db.rules.claimPushJobs('telegram', 10);
     assert.equal(jobs.length, 1);
     assert.equal(jobs[0].status, 'sending');
@@ -494,7 +506,7 @@ describe('notify db repos', () => {
     assert.equal(await db.rules.countTodayPushesForChat({
       platform: 'telegram',
       channelConfigId,
-      chatId: '-10013',
+      chatId: '-10099',
       todayStart: 0,
     }), 1);
 
@@ -512,7 +524,7 @@ describe('notify db repos', () => {
         platform: 'telegram',
         channelConfigId,
         ruleId: cancelRule.id,
-        targetChat: '-10013-cancel',
+        targetChat: '-10013',
         ruleHitIds: [],
         alertJson: '{}',
       },
@@ -534,7 +546,7 @@ describe('notify db repos', () => {
         platform: 'telegram',
         channelConfigId,
         ruleId: deadRule.id,
-        targetChat: '-10013-dead',
+        targetChat: '-10013',
         ruleHitIds: [],
         alertJson: '{}',
       },

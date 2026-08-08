@@ -116,15 +116,18 @@ test.describe('notification center', () => {
     await dialog.getByLabel('throttleSec').fill('30');
     await dialog.getByLabel('每小时上限').fill('12');
     await dialog.getByLabel('停机断档补爬').check();
+    await dialog.getByLabel(/备用机器人.*备用群/).check();
     await dialog.getByRole('button', { name: '创建规则' }).click();
 
     await expect.poll(() => api.requestsFor('POST', '/api/admin/rules').length).toBe(1);
     const payload = requestJson(api.requestsFor('POST', '/api/admin/rules')[0]);
+    const destinations = payload.destinations as Array<{ targetId: number; pushStrategy: Record<string, unknown> }>;
     expect(payload.name).toBe('新告警');
     expect(payload.keywords).toEqual(['新故障']);
     expect(payload.ingestSources).toEqual(['realtime', 'latest-poll', 'catchup']);
-    expect(payload.targetId).toBe(11);
-    expect(payload.pushStrategy).toMatchObject({ throttleSec: 30, maxPerHour: 12 });
+    expect(destinations.map((destination) => destination.targetId)).toEqual([11, 12]);
+    expect(destinations[0].pushStrategy).toMatchObject({ throttleSec: 30, maxPerHour: 12 });
+    expect(destinations[1].pushStrategy).toEqual({});
   });
 
   test('rule edit patches from the modal form', async ({ page }) => {
@@ -140,16 +143,53 @@ test.describe('notification center', () => {
     await dialog.getByPlaceholder('规则名').fill('改名告警');
     await dialog.getByLabel('最新页轮询').uncheck();
     await dialog.getByLabel('停机断档补爬').check();
-    // Reassign the push target — regression: the target change used to be dropped.
-    await dialog.locator('select').first().selectOption('12');
+    // Reassign across bots — the condition stays one rule while its delivery
+    // route moves from the primary Bot to the backup Bot.
+    await dialog.getByLabel(/通知机器人.*测试目标/).uncheck();
+    await dialog.getByLabel(/备用机器人.*备用群/).check();
     await dialog.getByRole('button', { name: '更新规则' }).click();
 
     await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
     const payload = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
+    const destinations = payload.destinations as Array<{ targetId: number }>;
     expect(payload.name).toBe('改名告警');
     expect(payload.ingestSources).toEqual(['realtime', 'catchup']);
-    expect(payload.targetId).toBe(12);
+    expect(destinations.map((destination) => destination.targetId)).toEqual([12]);
     await expect(dialog).toBeHidden();
+  });
+
+  test('disabled targets cannot be newly selected but existing routes can be removed', async ({ page }) => {
+    const api = await openAdminTab(page, '通知系统');
+    api.setNotifyTargetEnabled(11, false);
+
+    const channelSelect = page.locator('.panel select').nth(1);
+    const requestsBeforeRefresh = api.requestsFor('GET', '/api/admin/targets').length;
+    await channelSelect.selectOption('3');
+    await expect.poll(() => api.requestsFor('GET', '/api/admin/targets').length).toBeGreaterThan(requestsBeforeRefresh);
+
+    await page.getByRole('tab', { name: '监控规则' }).click();
+    await page.getByRole('button', { name: '创建规则' }).click();
+    const createDialog = page.getByRole('dialog', { name: '创建规则' });
+    const disabledTarget = createDialog.getByLabel(/通知机器人.*测试目标/);
+    const enabledTarget = createDialog.getByLabel(/备用机器人.*备用群/);
+    await expect(disabledTarget).toBeDisabled();
+    await expect(disabledTarget).not.toBeChecked();
+    await expect(enabledTarget).toBeChecked();
+    await createDialog.getByRole('button', { name: '关闭', exact: true }).last().click();
+
+    await page.locator('.route-row', { hasText: '故障告警' }).getByRole('button', { name: '编辑' }).click();
+    const editDialog = page.getByRole('dialog', { name: '编辑规则' });
+    const existingDisabledTarget = editDialog.getByLabel(/通知机器人.*测试目标/);
+    await expect(existingDisabledTarget).toBeChecked();
+    await expect(existingDisabledTarget).toBeEnabled();
+    await editDialog.getByLabel(/备用机器人.*备用群/).check();
+    await existingDisabledTarget.uncheck();
+    await editDialog.getByRole('button', { name: '更新规则' }).click();
+
+    await expect.poll(() => api.requestsFor('PATCH', '/api/admin/rules/31').length).toBe(1);
+    const payload = requestJson(api.requestsFor('PATCH', '/api/admin/rules/31')[0]);
+    const destinations = payload.destinations as Array<{ targetId: number }>;
+    expect(destinations.map((destination) => destination.targetId)).toEqual([12]);
   });
 
   test('rule import previews and applies from the modal', async ({ page }) => {

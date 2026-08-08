@@ -2211,7 +2211,7 @@ describe('viewer API + OpenAPI', () => {
     }
   });
 
-  test('admin rule writes reject targets owned by another channel', async () => {
+  test('legacy channel-anchored creates reject mismatches while patches can move routes across bots', async () => {
     const firstChannel = await app.inject({
       method: 'POST',
       url: '/api/admin/channels',
@@ -2259,12 +2259,12 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(validCreate.statusCode, 200);
     const ruleId = validCreate.json().id as number;
 
-    const invalidPatch = await app.inject({
+    const crossBotPatch = await app.inject({
       method: 'PATCH',
       url: `/api/admin/rules/${ruleId}`,
       payload: { targetId: foreignTargetId },
     });
-    assert.equal(invalidPatch.statusCode, 400);
+    assert.equal(crossBotPatch.statusCode, 200);
 
     const preview = await app.inject({
       method: 'POST',
@@ -2292,9 +2292,9 @@ describe('viewer API + OpenAPI', () => {
     });
     assert.equal(apply.statusCode, 400);
 
-    const [stored] = await db.rules.listRules({ platform: 'telegram', channelConfigId: firstChannelId });
+    const [stored] = await db.rules.listRules({ platform: 'telegram', targetId: foreignTargetId });
     assert.equal(stored.id, ruleId);
-    assert.equal(stored.targetId, ownedTargetId);
+    assert.equal(stored.destinations[0].targetId, foreignTargetId);
   });
 
   test('admin permission writes reject explicit invalid levels without changing grants', async () => {

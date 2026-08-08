@@ -88,4 +88,62 @@ describe('notify stats helpers', () => {
     assert.equal(overview.totals.keywordCount, 1);
     assert.equal(overview.totals.successRate, 0.75);
   });
+
+  test('buildOverview counts shared rule hits and rules once globally', () => {
+    const chat = (targetId: number, channelConfigId: number, hitCount: number, pushCount: number) => ({
+      targetId,
+      platform: 'telegram',
+      channelConfigId,
+      chatId: `c${targetId}`,
+      chatType: 'group',
+      displayName: `chat-${targetId}`,
+      targetEnabled: 1,
+      ruleCount: 1,
+      hitCount,
+      pushCount,
+      sentCount: pushCount,
+      failedCount: 0,
+      deadCount: 0,
+    });
+    const rule = (targetId: number, channelConfigId: number) => ({
+      ruleId: 7,
+      targetId,
+      platform: 'telegram',
+      channelConfigId,
+      chatId: `c${targetId}`,
+      ruleName: 'shared',
+      matchType: 'contains',
+      enabled: 1,
+      keywords: ['shared-keyword'],
+      hitCount: 5,
+      pushCount: 1,
+      sentCount: 1,
+      failedCount: 0,
+      deadCount: 0,
+    });
+    const keyword = (channelConfigId: number) => ({
+      keyword: 'shared-keyword',
+      platform: 'telegram',
+      channelConfigId,
+      ruleCount: 1,
+      hitCount: 5,
+      pushCount: 1,
+      sentCount: 1,
+      failedCount: 0,
+      deadCount: 0,
+    });
+
+    const overview = buildOverview({
+      chats: [chat(1, 10, 5, 1), chat(2, 10, 5, 1), chat(3, 11, 5, 1)],
+      rules: [rule(1, 10), rule(2, 10), rule(3, 11)],
+      keywords: [keyword(10), keyword(11)],
+    });
+
+    assert.equal(overview.channels.find((channel) => channel.channelConfigId === 10)?.hitCount, 5);
+    assert.equal(overview.channels.find((channel) => channel.channelConfigId === 10)?.ruleCount, 1);
+    assert.equal(overview.totals.hitCount, 5);
+    assert.equal(overview.totals.pushCount, 3);
+    assert.equal(overview.totals.ruleCount, 1);
+    assert.equal(overview.totals.keywordCount, 1);
+  });
 });

@@ -106,12 +106,12 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/commands.ts` | viewer → collector 的 durable crawl command 队列：去重、领取、完成、失败和过期。 |
 | `src/db/repo/heartbeats.ts` | collector worker heartbeat、session 状态辅助和外部请求计数。 |
 | `src/db/repo/alerts.ts` | `alert_events` outbox 插入、补偿回填、领取、完成和 dead-letter。 |
-| `src/db/repo/rules.ts` | 通知规则 CRUD、作用域校验、rule hit/push job、推送策略计数及统计查询。 |
+| `src/db/repo/rules.ts` | 平台级监控规则与多 Destination CRUD、Target/owner 作用域校验、rule hit/push job、路由级推送策略计数及统计查询；旧单 `targetId` 写入在此兼容。 |
 | `src/db/repo/targets.ts` | Telegram/Discord 推送目标 CRUD 和远端元数据回填。 |
 | `src/db/repo/whitelist.ts` | 聊天/用户授权 grant、权限查询、一次性绑定 auth code。 |
 | `src/db/repo/telegram.ts` | Telegram bot/channel 配置的读取、写入、启停和删除。 |
 | `src/db/repo/discord.ts` | Discord bot/application 配置的公开/秘密字段读取、写入和删除。 |
-| `src/db/repo/channel-lifecycle.ts` | Telegram/Discord 共用的 channel parent 注册、启停与归档；归档在调用方事务内取消可运行 job 并删除 live rule/target/grant 图。 |
+| `src/db/repo/channel-lifecycle.ts` | Telegram/Discord 共用的 channel parent 注册、启停与归档；归档取消该 channel 的可运行 job，删除 Target/Grant/对应 Destination，只在规则已无其他 Destination 时删除 Monitor Rule。 |
 | `src/db/repo/activity.ts` | 管理活动日志写入、过滤列表和保留期清理。 |
 | `src/db/repo/keywords.ts` | 对消息内容做字面量关键词时序统计。 |
 | `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、owner-scoped 状态迁移，以及带事务 advisory lock 的活动任务去重和每用户队列上限。 |
@@ -224,18 +224,18 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `alert-payload.ts` | collector/matcher 之间的 alert event payload 构建和严格解析。 |
 | `ingest-sources.ts` | 允许触发规则的来源枚举和默认值。 |
 | `rule-intake.ts` | 管理 API/机器人规则输入的拆分、校验、normalize 和 patch 解析。 |
-| `rules.ts` | contains/exact/regex 匹配、作用域匹配、静默时段/throttle/max-per-hour 决策。 |
-| `match-event.ts` | 单个 `alert_event` 的完整规则匹配，写 rule hits 和 push jobs。 |
+| `rules.ts` | contains/exact/regex 与作用域匹配；发送者有 UID 时只认 UID、无 UID 时才回退昵称；同时负责静默时段/throttle/max-per-hour 决策。 |
+| `match-event.ts` | 单个 `alert_event` 的完整规则匹配：每条 Monitor Rule 只匹配/记 hit 一次，再按启用 Destination 跨 Bot 扇出 push jobs。 |
 | `delivery.ts` | 平台无关 push job pump、payload 解析和投递状态流转。 |
 | `push-worker.ts` | 重试延迟、永久错误识别和 sent/failed/dead 状态应用。 |
 | `render.ts` | Telegram HTML / Discord 文本模板渲染、转义、截断和时区格式化。 |
 | `auth.ts` | 一次性 auth code、grant 级别比较及 canRead/canWrite/canOwn。 |
-| `commands-core.ts` | Telegram/Discord 共用的 help/status/rules/stats/grant 等命令业务。 |
+| `commands-core.ts` | Telegram/Discord 共用的 help/status/rules/stats/grant 等命令业务，以及 sender-only / sender+keyword 的 `watchuser` 规则创建；共享规则的全局字段由 owner 管理，当前路由模板可由 admin 独立编辑。 |
 | `bot-i18n.ts` | 机器人 locale 兼容门面；实际服务端文案集中在 `src/i18n/server.ts`。 |
 | `src/i18n/locale.ts` | 服务端支持的 locale 集合与输入归一化。 |
 | `src/i18n/server.ts` | Bot、通知默认模板和导出表头的中英文服务端文案目录。 |
 | `proxy.ts` | HTTP/SOCKS 代理配置归一化和 undici agent 创建。 |
-| `stats.ts` | 推送成功率、平台/频道聚合和 overview 构造。 |
+| `stats.ts` | 推送成功率、平台/频道聚合和 overview 构造；共享规则的 Rule/Hit 按 Rule ID 去重，投递指标按 Destination 累加。 |
 
 每个主要纯模块都有同名 `.test.ts`；重点分别是 payload 镜像、权限矩阵、规则输入、规则策略、投递状态、渲染时区和统计聚合。
 
@@ -246,13 +246,13 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/notify/bot-i18n.test.ts` | 机器人 locale 选择和文案插值。 |
 | `src/i18n/i18n-contract.test.ts` | Web 语言包键一致性、格式化/错误 locale 和硬编码护栏。 |
 | `src/db/repo/notification-locale.test.ts` | 通知频道 locale 的持久化与更新。 |
-| `src/notify/commands-core.test.ts` | owner/admin/viewer/unauthorized 命令权限矩阵。 |
+| `src/notify/commands-core.test.ts` | owner/admin/viewer/unauthorized 命令权限矩阵、共享规则全局修改限制和当前路由模板编辑。 |
 | `src/notify/delivery.test.ts` | sent/retry/dead 状态机和 push pump。 |
-| `src/notify/match-event.test.ts` | 规则 fan-out、来源过滤、throttle 和 dead-letter。 |
+| `src/notify/match-event.test.ts` | 规则 fan-out、跨 Bot 多 Destination、单次 hit、来源过滤、路由级 throttle 和 dead-letter。 |
 | `src/notify/render.test.ts` | Telegram/Discord 模板与时区格式。 |
 | `src/notify/rule-intake.test.ts` | 规则 draft/patch 的 normalize 与校验。 |
-| `src/notify/rules.test.ts` | 三种匹配模式、静默时段、限频和作用域。 |
-| `src/notify/stats.test.ts` | 成功率、channel 汇总和 overview。 |
+| `src/notify/rules.test.ts` | 三种匹配模式、UID 优先/昵称 fallback、静默时段、限频和作用域。 |
+| `src/notify/stats.test.ts` | 成功率、channel 汇总、overview 和多 Destination 去重。 |
 
 ### 7.2 Matcher、Telegram 与 Discord
 
@@ -663,11 +663,14 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `0049_reclassify_misclassified_messages.sql` | 将有真实 `from_user` 但被误标记为 `is_system=1` 的消息重新分类为 `user_message`。 |
 | `0052_ambiguous_steve_rogers.sql` | 新增 `user_message_stats` 持久化用户发言计数，回填历史有效用户消息，并以 `messages` 触发器维护新增、更新、软删除、恢复、发送者/时间变更。 |
 | `meta/0052_snapshot.json` | `user_message_stats` 迁移后的完整 schema snapshot。 |
+| `0053_fat_junta.sql` | 拆分 Monitor Rule 与 Delivery Destination；自动迁移旧单目标规则并为 Push Job 增加 Destination 去重键，支持一条规则跨 Bot/群组扇出。 |
+| `meta/0053_snapshot.json` | 多 Destination 通知模型迁移后的完整 schema snapshot。 |
 
 ## 16. 文档文件
 
 | 文件 | 作用 |
 |---|---|
+| `docs/TELEGRAM_NOTIFICATIONS.md` | Telegram 通知领域模型、匹配布尔语义、多 Bot/群组路由、权限、可靠性、REST 示例和 Bot 命令。 |
 | `README.md` | 用户/开发者主说明、架构、配置、部署、REST 和 MCP。 |
 | `CONTEXT.md` | 本次多用户改造的领域词汇与不变量：Application User、Browser Session、Weibo Account、Notification Channel/Target/Rule 和 Bootstrap Administrator。 |
 | `docs/adr/0001-registered-users-and-resource-ownership.md` | 记录统一注册用户认证、直接 owner 归属、首位 admin 与历史数据接管的架构决策。 |

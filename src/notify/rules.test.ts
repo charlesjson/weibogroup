@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { buildRuleMatch, evaluatePushStrategy, matchRuleKeywords } from './rules.js';
-import type { RuleWithTarget } from '../db/repo/rules.js';
+import type { RuleWithDestinations } from '../db/repo/rules.js';
 
-const baseRule: RuleWithTarget = {
+const baseRule: RuleWithDestinations = {
   id: 1,
   ownerUserId: 'legacy-owner',
   platform: 'telegram',
-  channelConfigId: 2,
-  targetId: 3,
-  targetChat: '-100',
-  targetEnabled: 1,
+  destinations: [{
+    id: 4,
+    targetId: 3,
+    platform: 'telegram',
+    channelConfigId: 2,
+    targetChat: '-100',
+    targetEnabled: 1,
+    enabled: 1,
+    template: '',
+    pushStrategy: {},
+  }],
   name: 'r',
   keywords: ['苹果'],
   matchType: 'contains',
@@ -19,8 +26,6 @@ const baseRule: RuleWithTarget = {
   sourceSenderUids: [],
   sourceSenderNames: [],
   ingestSources: ['realtime'],
-  template: '',
-  pushStrategy: {},
   enabled: 1,
   createdBy: 'admin',
   createdAt: 1,
@@ -77,8 +82,32 @@ describe('notify rule engine', () => {
     const payload = { content: '苹果', senderUid: 'u1', senderName: 'Alice', groupName: 'Group' };
     assert.ok(buildRuleMatch({ ...baseRule, sourceAccounts: ['acc'], sourceGroups: ['g1'] }, event, payload));
     assert.equal(buildRuleMatch({ ...baseRule, sourceAccounts: ['other'] }, event, payload), undefined);
-    assert.ok(buildRuleMatch({ ...baseRule, keywords: [], sourceSenderNames: ['alice'] }, event, payload));
+    assert.ok(buildRuleMatch(
+      { ...baseRule, keywords: [], sourceSenderNames: ['alice'] },
+      event,
+      { ...payload, senderUid: undefined },
+    ));
     assert.equal(buildRuleMatch({ ...baseRule, keywords: [], sourceSenderUids: ['u2'] }, event, payload), undefined);
+  });
+
+  test('uses sender names only when the message has no canonical UID', () => {
+    const event = { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' };
+    const rule = {
+      ...baseRule,
+      keywords: [],
+      sourceSenderUids: ['u2'],
+      sourceSenderNames: ['Alice'],
+    };
+
+    assert.equal(buildRuleMatch(rule, event, {
+      content: 'message', senderUid: 'u1', senderName: 'Alice', groupName: 'Group',
+    }), undefined);
+    assert.ok(buildRuleMatch(rule, event, {
+      content: 'message', senderName: 'Alice', groupName: 'Group',
+    }));
+    assert.ok(buildRuleMatch(rule, event, {
+      content: 'message', senderUid: 'u2', senderName: 'Renamed', groupName: 'Group',
+    }));
   });
 
   test('filters matches by configured ingest source', () => {
@@ -88,14 +117,13 @@ describe('notify rule engine', () => {
     assert.ok(buildRuleMatch({ ...baseRule, ingestSources: ['realtime', 'catchup'] }, catchupEvent, payload));
   });
 
-  test('builds platform-tagged matches for discord rules', () => {
+  test('matching stays independent from the configured delivery destinations', () => {
     const match = buildRuleMatch(
-      { ...baseRule, platform: 'discord', channelConfigId: 77, targetChat: '123456789012345678' },
+      { ...baseRule, destinations: [] },
       { id: 9, accountId: 'acc', groupId: 'g1', messageId: 'm1', source: 'realtime' },
       { content: '苹果', senderName: 'Alice', groupName: 'Group' },
     );
-    assert.equal(match?.platform, 'discord');
-    assert.equal(match?.channelConfigId, 77);
-    assert.equal(match?.targetChat, '123456789012345678');
+    assert.equal(match?.ruleId, baseRule.id);
+    assert.deepEqual(match?.matchedKeywords, ['苹果']);
   });
 });

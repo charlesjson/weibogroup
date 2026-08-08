@@ -6,6 +6,13 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Telegram rules can fan out across multiple Bots and chats.** Monitor
+  conditions are stored once and bind to one or more delivery destinations,
+  each with durable deduplication, retry state, template and push policy.
+- **Telegram `/watchuser` command.** Admins can monitor all messages from a
+  stable Weibo sender UID, or require that sender and one of the supplied
+  keywords match together.
+
 - **Linked quotes can navigate to their source message.** Deterministically
   resolved text quotes now show a small arrow that loads the existing message
   context, scrolls to the source, and highlights it.
@@ -14,6 +21,14 @@ All notable changes to this project are documented here.
   including historical messages.
 
 ### Changed
+
+- **Notification conditions and delivery routes are separate.** Existing
+  single-target rules are migrated without changing rule IDs or hit history;
+  old `targetId` writes remain compatible while the admin UI now supports
+  cross-Bot multi-selection.
+- **Channel deletion preserves shared monitoring rules.** Removing one Bot
+  deletes only its delivery routes; a rule continues through any remaining
+  Bot/chat destinations.
 
 - **Quoted sender names render inline with quoted text.** Structured sender
   metadata no longer creates a separate header line, so quotes have consistent

@@ -67,9 +67,7 @@ export interface AuthCodeRow {
 export interface RuleRow {
   id: number;
   platform: Platform;
-  channelConfigId: number;
-  targetId: number;
-  targetChat: string;
+  destinations: RuleDestinationRow[];
   name: string;
   keywords: string[];
   matchType: string;
@@ -78,10 +76,20 @@ export interface RuleRow {
   sourceSenderUids: string[];
   sourceSenderNames: string[];
   ingestSources: string[];
-  template: string;
-  pushStrategy: Record<string, unknown>;
   enabled: number;
   hitCount: number;
+}
+
+export interface RuleDestinationRow {
+  id: number;
+  targetId: number;
+  platform: Platform;
+  channelConfigId: number;
+  targetChat: string;
+  targetEnabled: number;
+  enabled: number;
+  template: string;
+  pushStrategy: Record<string, unknown>;
 }
 
 export interface OverviewTotals {
@@ -168,6 +176,13 @@ export interface RuleInput {
   platform?: Platform;
   channelConfigId?: number;
   targetId?: number;
+  targetIds?: number[];
+  destinations?: Array<{
+    targetId: number;
+    template?: string;
+    pushStrategy?: Record<string, unknown>;
+    enabled?: boolean;
+  }>;
   name?: string;
   keywords?: string[];
   matchType?: RuleMatchType;

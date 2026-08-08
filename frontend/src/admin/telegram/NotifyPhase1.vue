@@ -45,6 +45,7 @@ const selectedChannelId = ref<number>(0);
 const telegramChannels = ref<ChannelRow[]>([]);
 const discordChannels = ref<ChannelRow[]>([]);
 const targets = ref<TargetRow[]>([]);
+const allTargets = ref<TargetRow[]>([]);
 const grants = ref<GrantRow[]>([]);
 const rules = ref<RuleRow[]>([]);
 const authCodes = ref<AuthCodeRow[]>([]);
@@ -81,20 +82,24 @@ const authCode = ref('');
 const ruleModalOpen = ref(false);
 const importModalOpen = ref(false);
 const editingRuleId = ref<number | null>(null);
-const ruleTargetId = ref<number>(0);
+const ruleTargetIds = ref<number[]>([]);
 const ruleName = ref('');
 const ruleKeywords = ref('');
 const ruleMatchType = ref<RuleMatchType>('contains');
-const ruleTemplate = ref('');
 const ruleAccounts = ref('');
 const ruleGroups = ref('');
 const ruleSenderUids = ref('');
 const ruleSenderNames = ref('');
 const ruleIngestSources = ref<IngestSource[]>(['realtime', 'latest-poll']);
-const ruleThrottleSec = ref('');
-const ruleSilentFrom = ref('');
-const ruleSilentTo = ref('');
-const ruleMaxPerHour = ref('');
+interface DestinationSettings {
+  template: string;
+  throttleSec: string;
+  silentFrom: string;
+  silentTo: string;
+  maxPerHour: string;
+  enabled: boolean;
+}
+const ruleDestinationSettings = ref<Record<number, DestinationSettings>>({});
 const selectedRuleIds = ref<number[]>([]);
 const importInput = ref('');
 const importPreview = ref<ImportPreviewRow[]>([]);
@@ -126,9 +131,43 @@ const ruleHasCondition = computed(() =>
   normalizeList(ruleKeywords.value).length > 0
   || normalizeList(ruleSenderUids.value).length > 0
   || normalizeList(ruleSenderNames.value).length > 0);
+const ruleHasDestinations = computed(() => ruleTargetIds.value.length > 0);
+const selectedRuleTargets = computed(() => allTargets.value.filter((target) => ruleTargetIds.value.includes(target.id)));
 
 const currentChannels = computed(() => selectedPlatform.value === 'telegram' ? telegramChannels.value : discordChannels.value);
 const selectedChannel = computed(() => currentChannels.value.find((row) => row.id === selectedChannelId.value) ?? currentChannels.value[0] ?? null);
+
+function channelLabelForTarget(target: TargetRow): string {
+  return currentChannels.value.find((channel) => channel.id === target.channelConfigId)?.label
+    || `Bot #${target.channelConfigId}`;
+}
+
+function targetLabel(target: TargetRow): string {
+  const chat = target.displayName ? `${target.displayName} (${target.chatId})` : target.chatId;
+  return `${channelLabelForTarget(target)} → ${chat}`;
+}
+
+function destinationLabel(destination: RuleRow['destinations'][number]): string {
+  const target = allTargets.value.find((entry) => entry.id === destination.targetId);
+  if (target) return targetLabel(target);
+  const channel = currentChannels.value.find((entry) => entry.id === destination.channelConfigId);
+  return `${channel?.label || `Bot #${destination.channelConfigId}`} → ${destination.targetChat}`;
+}
+
+function emptyDestinationSettings(): DestinationSettings {
+  return { template: '', throttleSec: '', silentFrom: '', silentTo: '', maxPerHour: '', enabled: true };
+}
+
+function ensureDestinationSettings(targetId: number): DestinationSettings {
+  if (!ruleDestinationSettings.value[targetId]) {
+    ruleDestinationSettings.value[targetId] = emptyDestinationSettings();
+  }
+  return ruleDestinationSettings.value[targetId];
+}
+
+watch(ruleTargetIds, (targetIds) => {
+  for (const targetId of targetIds) ensureDestinationSettings(targetId);
+}, { deep: true });
 
 // Grants added manually lack a display name; push targets for the same chat
 // often have one (backfilled from the platform), so reuse it for display.
@@ -281,24 +320,23 @@ function closeChannelModal(): void {
 
 function resetRuleForm(): void {
   editingRuleId.value = null;
+  ruleTargetIds.value = [];
   ruleName.value = '';
   ruleKeywords.value = '';
   ruleMatchType.value = 'contains';
-  ruleTemplate.value = '';
+  ruleDestinationSettings.value = {};
   ruleAccounts.value = '';
   ruleGroups.value = '';
   ruleSenderUids.value = '';
   ruleSenderNames.value = '';
   ruleIngestSources.value = ['realtime', 'latest-poll'];
-  ruleThrottleSec.value = '';
-  ruleSilentFrom.value = '';
-  ruleSilentTo.value = '';
-  ruleMaxPerHour.value = '';
 }
 
 function openCreateRule(): void {
   resetRuleForm();
-  if (!ruleTargetId.value && targets.value[0]) ruleTargetId.value = targets.value[0].id;
+  const defaultTarget = targets.value.find((target) => target.enabled === 1)
+    ?? allTargets.value.find((target) => target.enabled === 1);
+  if (defaultTarget) ruleTargetIds.value = [defaultTarget.id];
   ruleModalOpen.value = true;
 }
 
@@ -340,17 +378,22 @@ function closeAuthCodeModal(): void {
 }
 
 function rulePayload(): RuleInput {
-  const pushStrategy: Record<string, unknown> = {};
-  const throttleSec = String(ruleThrottleSec.value).trim();
-  const maxPerHour = String(ruleMaxPerHour.value).trim();
-  if (throttleSec) pushStrategy.throttleSec = Number(throttleSec);
-  if (ruleSilentFrom.value.trim()) pushStrategy.silentFrom = ruleSilentFrom.value.trim();
-  if (ruleSilentTo.value.trim()) pushStrategy.silentTo = ruleSilentTo.value.trim();
-  if (maxPerHour) pushStrategy.maxPerHour = Number(maxPerHour);
   return {
     platform: selectedPlatform.value,
-    channelConfigId: selectedChannel.value?.id,
-    targetId: ruleTargetId.value,
+    destinations: ruleTargetIds.value.map((targetId) => {
+      const settings = ensureDestinationSettings(targetId);
+      const pushStrategy: Record<string, unknown> = {};
+      if (String(settings.throttleSec).trim()) pushStrategy.throttleSec = Number(settings.throttleSec);
+      if (String(settings.silentFrom).trim()) pushStrategy.silentFrom = String(settings.silentFrom).trim();
+      if (String(settings.silentTo).trim()) pushStrategy.silentTo = String(settings.silentTo).trim();
+      if (String(settings.maxPerHour).trim()) pushStrategy.maxPerHour = Number(settings.maxPerHour);
+      return {
+        targetId,
+        template: settings.template,
+        pushStrategy,
+        enabled: settings.enabled,
+      };
+    }),
     name: ruleName.value.trim(),
     keywords: normalizeList(ruleKeywords.value),
     matchType: ruleMatchType.value,
@@ -359,8 +402,6 @@ function rulePayload(): RuleInput {
     sourceSenderUids: normalizeList(ruleSenderUids.value),
     sourceSenderNames: normalizeList(ruleSenderNames.value),
     ingestSources: ruleIngestSources.value,
-    template: ruleTemplate.value,
-    pushStrategy,
   };
 }
 
@@ -382,26 +423,28 @@ async function loadScopedData(): Promise<void> {
   const channel = selectedChannel.value;
   if (!channel) {
     targets.value = [];
+    allTargets.value = [];
     grants.value = [];
     rules.value = [];
     selectedRuleIds.value = [];
     return;
   }
-  const [targetData, grantData, ruleData, authCodeData, logData] = await Promise.all([
+  const [targetData, allTargetData, grantData, ruleData, authCodeData, logData] = await Promise.all([
     notifyApi.listTargets(selectedPlatform.value, channel.id),
+    notifyApi.listAllTargets(selectedPlatform.value),
     notifyApi.listGrants(selectedPlatform.value, channel.id),
     notifyApi.listRules(selectedPlatform.value, channel.id),
     notifyApi.listAuthCodes(),
     notifyApi.listActivityLogs({ platform: selectedPlatform.value, limit: 50 }),
   ]);
   targets.value = targetData;
+  allTargets.value = allTargetData;
   grants.value = grantData;
   rules.value = ruleData;
   const visibleRuleIds = new Set(rules.value.map((rule) => rule.id));
   selectedRuleIds.value = selectedRuleIds.value.filter((id) => visibleRuleIds.has(id));
   authCodes.value = authCodeData;
   logs.value = logData.filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
-  if (!ruleTargetId.value && targets.value[0]) ruleTargetId.value = targets.value[0].id;
 }
 
 async function loadStats(): Promise<void> {
@@ -637,7 +680,7 @@ async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
 
 async function saveRule(): Promise<void> {
   const payload = rulePayload();
-  if (!payload.targetId) return;
+  if (!payload.destinations?.length) return;
   const ok = await run(async () => {
     await notifyApi.saveRule(editingRuleId.value, payload);
     await loadScopedData();
@@ -650,20 +693,26 @@ async function saveRule(): Promise<void> {
 
 function editRule(rule: RuleRow): void {
   editingRuleId.value = rule.id;
-  ruleTargetId.value = rule.targetId;
+  ruleTargetIds.value = rule.destinations.map((destination) => destination.targetId);
   ruleName.value = rule.name;
   ruleKeywords.value = rule.keywords.join('\n');
   ruleMatchType.value = rule.matchType;
-  ruleTemplate.value = rule.template;
+  ruleDestinationSettings.value = Object.fromEntries(rule.destinations.map((destination) => [
+    destination.targetId,
+    {
+      template: destination.template,
+      throttleSec: String(destination.pushStrategy.throttleSec || ''),
+      silentFrom: String(destination.pushStrategy.silentFrom || ''),
+      silentTo: String(destination.pushStrategy.silentTo || ''),
+      maxPerHour: String(destination.pushStrategy.maxPerHour || ''),
+      enabled: destination.enabled === 1,
+    },
+  ]));
   ruleAccounts.value = rule.sourceAccounts.join('\n');
   ruleGroups.value = rule.sourceGroups.join('\n');
   ruleSenderUids.value = rule.sourceSenderUids.join('\n');
   ruleSenderNames.value = rule.sourceSenderNames.join('\n');
   ruleIngestSources.value = [...rule.ingestSources];
-  ruleThrottleSec.value = String(rule.pushStrategy.throttleSec || '');
-  ruleSilentFrom.value = String(rule.pushStrategy.silentFrom || '');
-  ruleSilentTo.value = String(rule.pushStrategy.silentTo || '');
-  ruleMaxPerHour.value = String(rule.pushStrategy.maxPerHour || '');
 }
 
 function openEditRule(rule: RuleRow): void {
@@ -1022,7 +1071,7 @@ onMounted(refreshAll);
             <header class="rule-head">
               <div class="entity-identity">
                 <h3>{{ rule.name || rule.keywords.join('、') }}</h3>
-                <p>#{{ rule.id }} · {{ $t('admin.ui.telegram.phase1.target') }} <span class="mono-value">{{ rule.targetChat }}</span></p>
+                <p>#{{ rule.id }} · {{ $t('admin.ui.telegram.phase1.destinationCount', { count: rule.destinations.length }) }}</p>
               </div>
               <span class="state-pill" :class="rule.enabled ? 'on' : 'off'"><i></i>{{ rule.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}</span>
             </header>
@@ -1031,6 +1080,9 @@ onMounted(refreshAll);
               <span class="level-pill">{{ matchTypeLabel(rule.matchType) }}</span>
               <span v-for="keyword in rule.keywords" :key="keyword" class="data-chip keyword-chip">{{ keyword }}</span>
               <span v-for="source in rule.ingestSources" :key="source" class="data-chip">{{ ingestSourceLabel(source) }}</span>
+              <span v-for="destination in rule.destinations" :key="destination.id" class="data-chip route-chip">
+                {{ destinationLabel(destination) }}
+              </span>
             </div>
           </div>
           <div class="rule-metric">
@@ -1244,13 +1296,39 @@ onMounted(refreshAll);
       @submit="saveRule"
     >
       <div class="modal-form">
-        <div class="row">
-          <label class="modal-field">
-            <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.target') }}</span>
-            <select v-model.number="ruleTargetId" class="tg-input" required>
-              <option v-for="target in targets" :key="target.id" :value="target.id">{{ target.chatId }}</option>
-            </select>
+        <fieldset class="source-picker destination-picker">
+          <legend>{{ $t('admin.ui.telegram.phase1.deliveryDestinations') }}</legend>
+          <label v-for="target in allTargets" :key="target.id" class="checkbox destination-option">
+            <input v-model="ruleTargetIds" type="checkbox" :value="target.id" :disabled="target.enabled !== 1 && !ruleTargetIds.includes(target.id)" />
+            <span>{{ targetLabel(target) }}</span>
           </label>
+          <small v-if="!allTargets.length" class="source-error">{{ $t('admin.ui.telegram.phase1.noTargets') }}</small>
+          <small v-else-if="!ruleHasDestinations" class="source-error">{{ $t('admin.ui.telegram.phase1.destinationRequired') }}</small>
+          <small class="muted">{{ $t('admin.ui.telegram.phase1.destinationPolicyHint') }}</small>
+        </fieldset>
+        <section v-for="target in selectedRuleTargets" :key="target.id" class="source-picker destination-settings-card">
+          <div class="entity-subsection-head">
+            <div>
+              <h3>{{ targetLabel(target) }}</h3>
+              <p>{{ $t('admin.ui.telegram.phase1.destinationSettings') }}</p>
+            </div>
+            <label class="checkbox">
+              <input v-model="ruleDestinationSettings[target.id].enabled" type="checkbox" />
+              <span>{{ $t('admin.ui.telegram.phase1.routeEnabled') }}</span>
+            </label>
+          </div>
+          <label class="modal-field">
+            <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.templatePlaceholder') }}</span>
+            <textarea v-model="ruleDestinationSettings[target.id].template" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
+          </label>
+          <div class="row">
+            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.throttlePlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].throttleSec" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')" /></label>
+            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentFromPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].silentFrom" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')" /></label>
+            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentToPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].silentTo" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')" /></label>
+            <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxPerHourPlaceholder') }}</span><input v-model="ruleDestinationSettings[target.id].maxPerHour" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" /></label>
+          </div>
+        </section>
+        <div class="row">
           <label class="modal-field">
             <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.ruleName') }}</span>
             <input v-model="ruleName" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.ruleName')" />
@@ -1277,27 +1355,18 @@ onMounted(refreshAll);
           </label>
           <small v-if="ruleIngestSources.length === 0" class="source-error">{{ $t('admin.ui.telegram.phase1.ingestSourcesRequired') }}</small>
         </fieldset>
-        <label class="modal-field">
-          <span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.templatePlaceholder') }}</span>
-          <textarea v-model="ruleTemplate" class="tg-input wide" rows="2" :placeholder="$t('admin.ui.telegram.phase1.templatePlaceholder')"></textarea>
-        </label>
         <div class="row">
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.accountsPlaceholder') }}</span><input v-model="ruleAccounts" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.accountsPlaceholder')" /></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.groupsPlaceholderNew') }}</span><input v-model="ruleGroups" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.groupsPlaceholderNew')" /></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderUidPlaceholder') }}</span><input v-model="ruleSenderUids" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.senderUidPlaceholder')" /></label>
           <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.senderNamePlaceholder') }}</span><input v-model="ruleSenderNames" class="tg-input" autocomplete="off" :placeholder="$t('admin.ui.telegram.phase1.senderNamePlaceholder')" /></label>
         </div>
-        <div class="row">
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.throttlePlaceholder') }}</span><input v-model="ruleThrottleSec" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.throttlePlaceholder')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentFromPlaceholder') }}</span><input v-model="ruleSilentFrom" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentFromPlaceholder')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.silentToPlaceholder') }}</span><input v-model="ruleSilentTo" class="tg-input" type="time" :placeholder="$t('admin.ui.telegram.phase1.silentToPlaceholder')" /></label>
-          <label class="modal-field"><span class="modal-field-label">{{ $t('admin.ui.telegram.phase1.maxPerHourPlaceholder') }}</span><input v-model="ruleMaxPerHour" class="tg-input" type="number" min="0" :placeholder="$t('admin.ui.telegram.phase1.maxPerHourPlaceholder')" /></label>
-        </div>
+        <small class="muted">{{ $t('admin.ui.telegram.phase1.conditionLogicHint') }}</small>
       </div>
       <template #footer>
         <div v-if="feedback" class="feedback modal-feedback" :class="feedbackTone" role="status" aria-live="polite">{{ feedback }}</div>
         <button class="tg-btn ghost" type="button" @click="closeRuleModal">{{ editingRuleId ? $t('admin.ui.telegram.phase1.cancelEdit') : $t('common.close') }}</button>
-        <button class="tg-btn" type="submit" form="notify-rule-form" :disabled="busy || ruleIngestSources.length === 0 || !ruleHasCondition">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
+        <button class="tg-btn" type="submit" form="notify-rule-form" :disabled="busy || ruleIngestSources.length === 0 || !ruleHasCondition || !ruleHasDestinations">{{ editingRuleId ? $t('admin.ui.telegram.phase1.updateRule') : $t('admin.ui.telegram.phase1.createRule') }}</button>
       </template>
     </ModalDialog>
 

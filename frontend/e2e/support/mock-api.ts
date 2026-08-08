@@ -5,6 +5,7 @@ export interface MockApi {
   requestsFor(method: string, path: string): Request[];
   delayNextUserStatsResponse(delayMs: number): void;
   setUserStatsMessageCount(count: number): void;
+  setNotifyTargetEnabled(targetId: number, enabled: boolean): void;
   sendWebSocketEvent(event: Record<string, unknown>): void;
 }
 
@@ -241,13 +242,18 @@ export const notifyChannel = {
   enabled: 1, defaultTarget: '', remarks: '',
 };
 
+export const notifyChannelB = {
+  id: 3, platform: 'telegram', label: '备用机器人', botToken: '99001122...backup',
+  enabled: 1, defaultTarget: '', remarks: '',
+};
+
 export const notifyTarget = {
   id: 11, platform: 'telegram', channelConfigId: 2, chatId: '8258536521',
   chatType: 'private', displayName: '测试目标', username: 'tester', source: 'manual', enabled: 1,
 };
 
 export const notifyTargetB = {
-  id: 12, platform: 'telegram', channelConfigId: 2, chatId: '-1009900',
+  id: 12, platform: 'telegram', channelConfigId: 3, chatId: '-1009900',
   chatType: 'group', displayName: '备用群', username: '', source: 'manual', enabled: 1,
 };
 
@@ -271,6 +277,10 @@ export const notifyRule = {
   sourceAccounts: [], sourceGroups: [], sourceSenderUids: [], sourceSenderNames: [],
   ingestSources: ['realtime', 'latest-poll'],
   template: '', pushStrategy: {}, enabled: 1, hitCount: 3,
+  destinations: [{
+    id: 51, targetId: 11, platform: 'telegram', channelConfigId: 2,
+    targetChat: '8258536521', targetEnabled: 1, enabled: 1, template: '', pushStrategy: {},
+  }],
 };
 
 export const notifyAuthCode = {
@@ -283,6 +293,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
   let authenticated = true;
   let userStatsMessageCount = 9;
   let nextUserStatsResponseDelayMs = 0;
+  const notifyTargets = [
+    { ...notifyTarget },
+    { ...notifyTargetB },
+  ];
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const applicationUsers: MockApplicationUser[] = [
     {
@@ -687,10 +701,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     if (path === '/api/admin/telegram-bots') return route.fulfill({ json: { bots: [] } });
     if (path === '/api/admin/channels') {
       const platform = url.searchParams.get('platform');
-      return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel] : [] } });
+      return route.fulfill({ json: { channels: platform === 'telegram' ? [notifyChannel, notifyChannelB] : [] } });
     }
     if (path === '/api/admin/targets/parse') return route.fulfill({ json: { targets: ['8258536521'] } });
-    if (path === '/api/admin/targets') return route.fulfill({ json: { targets: [notifyTarget, notifyTargetB] } });
+    if (path === '/api/admin/targets') return route.fulfill({ json: { targets: notifyTargets } });
     if (path === '/api/admin/whitelist') return route.fulfill({ json: { grants: [notifyGrant, notifyGrantGroup] } });
     if (path === '/api/admin/whitelist/21/overview') return route.fulfill({ json: {
       grant: notifyGrant,
@@ -756,6 +770,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     },
     setUserStatsMessageCount(count) {
       userStatsMessageCount = count;
+    },
+    setNotifyTargetEnabled(targetId, enabled) {
+      const target = notifyTargets.find((entry) => entry.id === targetId);
+      if (target) target.enabled = enabled ? 1 : 0;
     },
     sendWebSocketEvent(event) {
       if (!sendWebSocketEvent) throw new Error('No mocked WebSocket connection is open');

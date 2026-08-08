@@ -1,4 +1,5 @@
 import type { ChatDatabase } from '../db/index.js';
+import type { RuleDestination, RuleWithDestinations } from '../db/repo/rules.js';
 import type { PermissionLevel } from '../db/repo/whitelist.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import { serverText, type ServerTextKey } from '../i18n/server.js';
@@ -38,6 +39,32 @@ function requireWrite(scope: CommandScope): string | undefined {
 
 function requireOwner(scope: CommandScope): string | undefined {
   return canOwn(scope.actorLevel) ? undefined : text(scope, 'command.requireOwner');
+}
+
+function requireSharedRuleOwner(scope: CommandScope, destinationCount: number): string | undefined {
+  if (destinationCount <= 1 || canOwn(scope.actorLevel)) return undefined;
+  return text(scope, 'command.sharedRule.ownerOnly');
+}
+
+function destinationForScope(rule: Pick<RuleWithDestinations, 'destinations'>, scope: CommandScope): RuleDestination | undefined {
+  return rule.destinations.find((destination) => (
+    destination.channelConfigId === scope.channelConfigId && destination.targetChat === scope.chatId
+  ));
+}
+
+function commandCreator(scope: CommandScope): string {
+  return scope.platform === 'telegram' ? 'tg:' + scope.userId : scope.platform + ':' + scope.userId;
+}
+
+async function ensureCommandTarget(db: ChatDatabase, scope: CommandScope) {
+  return db.targets.upsertTarget({
+    ownerUserId: scope.ownerUserId,
+    platform: scope.platform,
+    channelConfigId: scope.channelConfigId,
+    chatId: scope.chatId,
+    source: 'bot',
+    enabled: true,
+  });
 }
 
 function text(scope: CommandScope, key: ServerTextKey, params?: Record<string, unknown>): string {
@@ -103,8 +130,17 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
     text(scope, 'command.help.status'),
   ];
   if (canRead(scope.actorLevel)) lines.push(text(scope, 'command.help.rules'), text(scope, 'command.help.stats'), text(scope, 'command.help.recent'));
-  if (canWrite(scope.actorLevel)) lines.push(text(scope, 'command.help.addRule'), text(scope, 'command.help.setRule'), text(scope, 'command.help.toggleRule'), text(scope, 'command.help.deleteRule'));
-  if (canOwn(scope.actorLevel)) lines.push(text(scope, 'command.help.grant'), text(scope, 'command.help.revoke'));
+  if (canWrite(scope.actorLevel)) lines.push(
+    text(scope, 'command.help.addRule'),
+    text(scope, 'command.help.watchUser'),
+    text(scope, 'command.help.setRule'),
+    text(scope, 'command.help.toggleRule'),
+  );
+  if (canOwn(scope.actorLevel)) lines.push(
+    text(scope, 'command.help.deleteRule'),
+    text(scope, 'command.help.grant'),
+    text(scope, 'command.help.revoke'),
+  );
   return lines.join('\n');
 }
 
@@ -136,6 +172,7 @@ export async function cmdRuleCardCore(db: ChatDatabase, scope: CommandScope, rul
   if (denied) return { text: denied, buttons: [] };
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return { text: text(scope, 'command.rule.notFound', { id: ruleId }), buttons: [] };
+  const destination = destinationForScope(rule, scope);
   return {
     text: [
       '📮 #' + rule.id + ' ' + text(scope, rule.enabled ? 'command.rule.enabled' : 'command.rule.muted'),
@@ -146,7 +183,8 @@ export async function cmdRuleCardCore(db: ChatDatabase, scope: CommandScope, rul
       text(scope, 'command.rule.groups', { value: compact(scope, rule.sourceGroups) }),
       text(scope, 'command.rule.senderUids', { value: compact(scope, rule.sourceSenderUids) }),
       text(scope, 'command.rule.senderNames', { value: compact(scope, rule.sourceSenderNames) }),
-      text(scope, 'command.rule.template', { value: compact(scope, rule.template) }),
+      text(scope, 'command.rule.destinations', { count: rule.destinations.length }),
+      text(scope, 'command.rule.template', { value: compact(scope, destination?.template) }),
     ].join('\n'),
     buttons: [
       [{ text: text(scope, rule.enabled ? 'command.rule.actionMute' : 'command.rule.actionUnmute'), data: 'sr:' + rule.id + ':' + (rule.enabled ? 'mute' : 'unmute') }],
@@ -169,14 +207,7 @@ export async function cmdAddRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   if (denied) return denied;
   const keywords = splitList(arg);
   if (keywords.length === 0) return text(scope, 'command.addRule.usage');
-  const target = await db.targets.upsertTarget({
-    ownerUserId: scope.ownerUserId,
-    platform: scope.platform,
-    channelConfigId: scope.channelConfigId,
-    chatId: scope.chatId,
-    source: 'bot',
-    enabled: true,
-  });
+  const target = await ensureCommandTarget(db, scope);
   const rule = await db.rules.createRule({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
@@ -185,9 +216,38 @@ export async function cmdAddRuleCore(db: ChatDatabase, scope: CommandScope, arg:
     name: keywords.join(listSeparator(scope)),
     keywords,
     matchType: 'contains',
-    createdBy: scope.platform === 'telegram' ? 'tg:' + scope.userId : scope.platform + ':' + scope.userId,
+    createdBy: commandCreator(scope),
   });
   return text(scope, 'command.addRule.success', { id: rule.id, keywords: keywords.join(listSeparator(scope)) });
+}
+
+/** Create a sender-only rule, or a sender AND keyword rule, for this chat. */
+export async function cmdAddSenderRuleCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
+  const denied = requireWrite(scope);
+  if (denied) return denied;
+  const match = arg.trim().match(/^(\d+)(?:\s+([\s\S]+))?$/);
+  if (!match) return text(scope, 'command.watchUser.usage');
+  const senderUid = match[1];
+  const keywords = splitList(match[2] || '');
+  const target = await ensureCommandTarget(db, scope);
+  const rule = await db.rules.createRule({
+    ownerUserId: scope.ownerUserId,
+    platform: scope.platform,
+    channelConfigId: scope.channelConfigId,
+    targetId: target.id,
+    name: keywords.length > 0
+      ? senderUid + ' · ' + keywords.join(listSeparator(scope))
+      : senderUid,
+    keywords,
+    sourceSenderUids: [senderUid],
+    matchType: 'contains',
+    createdBy: commandCreator(scope),
+  });
+  return text(scope, 'command.watchUser.success', {
+    id: rule.id,
+    uid: senderUid,
+    keywords: keywords.length > 0 ? ' · ' + keywords.join(listSeparator(scope)) : '',
+  });
 }
 
 const FIELD_MAP = {
@@ -217,10 +277,17 @@ export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   const value = raw === '-' ? '' : raw;
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
+  const column = FIELD_MAP[field];
+  const sharedDenied = column === 'template'
+    ? undefined
+    : requireSharedRuleOwner(scope, rule.destinations.length);
+  if (sharedDenied) return sharedDenied;
 
   const patch: Record<string, unknown> = {};
-  const column = FIELD_MAP[field];
-  const previous = (rule as unknown as Record<string, unknown>)[column];
+  const currentDestination = destinationForScope(rule, scope);
+  const previous = column === 'template'
+    ? currentDestination?.template
+    : (rule as unknown as Record<string, unknown>)[column];
   if (column === 'keywords' || column === 'sourceAccounts' || column === 'sourceGroups' || column === 'sourceSenderUids' || column === 'sourceSenderNames') {
     patch[column] = splitList(value);
     if (column === 'keywords') {
@@ -235,11 +302,20 @@ export async function cmdSetRuleCore(db: ChatDatabase, scope: CommandScope, arg:
   } else {
     patch[column] = value;
   }
+  if (column === 'template') {
+    patch.destinations = rule.destinations.map((destination) => ({
+      targetId: destination.targetId,
+      template: destination.id === currentDestination?.id ? value : destination.template,
+      pushStrategy: destination.pushStrategy,
+      enabled: destination.enabled === 1,
+    }));
+    delete patch.template;
+  }
   await db.rules.updateRule(ruleId, patch, scope.ownerUserId);
   return [
     text(scope, 'command.setRule.updated', { id: ruleId, field: fieldLabel(scope, field) }),
     text(scope, 'command.setRule.oldValue', { value: display(scope, previous) }),
-    text(scope, 'command.setRule.newValue', { value: display(scope, patch[column]) }),
+    text(scope, 'command.setRule.newValue', { value: display(scope, value) }),
   ].join('\n');
 }
 
@@ -250,21 +326,19 @@ export async function cmdSetRuleMutedCore(db: ChatDatabase, scope: CommandScope,
   if (!Number.isInteger(ruleId) || ruleId <= 0) return text(scope, 'command.toggle.usage', { command: muted ? 'mute' : 'unmute' });
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
+  const sharedDenied = requireSharedRuleOwner(scope, rule.destinations.length);
+  if (sharedDenied) return sharedDenied;
   await db.rules.updateRule(ruleId, { enabled: !muted }, scope.ownerUserId);
   return text(scope, muted ? 'command.toggle.muted' : 'command.toggle.unmuted', { id: ruleId });
 }
 
 export async function cmdDelRuleCore(db: ChatDatabase, scope: CommandScope, arg: string): Promise<string> {
-  const denied = requireWrite(scope);
+  const denied = requireOwner(scope);
   if (denied) return denied;
   const ruleId = Number(arg.trim());
   if (!Number.isInteger(ruleId) || ruleId <= 0) return text(scope, 'command.delete.usage');
   const rule = await db.rules.getRuleForChat({ ...scope, ruleId });
   if (!rule) return text(scope, 'command.rule.notFound', { id: ruleId });
-  const actorCreatedBy = scope.platform === 'telegram' ? 'tg:' + scope.userId : scope.platform + ':' + scope.userId;
-  if (!canOwn(scope.actorLevel) && rule.createdBy !== actorCreatedBy) {
-    return text(scope, 'command.delete.ownerOnly');
-  }
   await db.rules.deleteRule(ruleId, scope.ownerUserId);
   return text(scope, 'command.delete.success', { id: ruleId });
 }

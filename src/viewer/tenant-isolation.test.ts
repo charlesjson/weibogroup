@@ -267,6 +267,47 @@ describe('registered-user resource isolation', () => {
     assert.equal(invalidSource.json().error, '来源微博账户不属于当前用户');
   });
 
+  test('notification rule REST configures destinations across multiple bots', async () => {
+    const firstTarget = (await db.targets.listTargets({ ownerUserId: adminId, platform: 'telegram' }))[0]!;
+    const secondBot = await db.telegram.upsertTelegramBot({
+      ownerUserId: adminId,
+      label: 'admin backup bot',
+      botToken: 'admin-backup-bot-token',
+      enabled: true,
+    });
+    const secondTarget = await db.targets.upsertTarget({
+      ownerUserId: adminId,
+      platform: 'telegram',
+      channelConfigId: secondBot.id,
+      chatId: 'admin-backup-chat',
+      displayName: 'admin backup target',
+    });
+
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/admin/rules',
+      headers: { cookie: adminCookie },
+      payload: {
+        platform: 'telegram',
+        targetIds: [firstTarget.id, secondTarget.id],
+        name: 'cross bot rule',
+        keywords: ['cross-bot'],
+      },
+    });
+
+    assert.equal(created.statusCode, 200);
+    const listed = await app.inject({
+      method: 'GET',
+      url: '/api/admin/rules?platform=telegram',
+      headers: { cookie: adminCookie },
+    });
+    const rule = listed.json().rules.find((entry: { name: string }) => entry.name === 'cross bot rule');
+    assert.deepEqual(
+      rule.destinations.map((destination: { targetId: number }) => destination.targetId).sort((a: number, b: number) => a - b),
+      [firstTarget.id, secondTarget.id].sort((a, b) => a - b),
+    );
+  });
+
   test('matcher does not apply an all-accounts rule to another user account', async () => {
     const adminTarget = (await db.targets.listTargets({ ownerUserId: adminId }))[0]!;
     await db.rules.createRule({

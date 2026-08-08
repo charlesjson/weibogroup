@@ -1,5 +1,5 @@
 import type { ChatDatabase } from '../db/index.js';
-import type { RuleWithTarget } from '../db/repo/rules.js';
+import type { RuleWithDestinations } from '../db/repo/rules.js';
 import type { Logger } from '../logger.js';
 import { parseAlertEventPayload } from './alert-payload.js';
 import { buildRuleMatch, evaluatePushStrategy } from './rules.js';
@@ -21,7 +21,7 @@ export interface ProcessAlertEventResult {
   outcome: 'processed' | 'dead';
   hitCount: number;
   pushJobCount: number;
-  suppressed: Array<{ ruleId: number; reason: string }>;
+  suppressed: Array<{ ruleId: number; destinationId: number; reason: string }>;
 }
 
 /**
@@ -31,7 +31,7 @@ export interface ProcessAlertEventResult {
  */
 export async function processAlertEvent(
   db: MatchEventDb,
-  rules: RuleWithTarget[],
+  rules: RuleWithDestinations[],
   event: AlertEventRow,
   log?: Logger,
   timeZone?: string,
@@ -54,12 +54,13 @@ export async function processAlertEvent(
     platform: string;
     channelConfigId: number;
     ruleId: number;
+    destinationId: number;
     targetChat: string;
     ruleHitIds: number[];
     alertJson: string;
     template?: string;
   }> = [];
-  const suppressed: Array<{ ruleId: number; reason: string }> = [];
+  const suppressed: Array<{ ruleId: number; destinationId: number; reason: string }> = [];
   let hitCount = 0;
 
   for (const rule of ownerRules) {
@@ -80,45 +81,57 @@ export async function processAlertEvent(
       .map((keyword) => hitIds.get(match.ruleId + '\0' + event.messageId + '\0' + keyword))
       .filter((value): value is number => typeof value === 'number');
     hitCount += ruleHitIds.length;
-    const strategy = rule.pushStrategy || {};
-    const nowEpoch = Math.floor(Date.now() / 1000);
-    const hourStart = nowEpoch - 3600;
-    const decision = evaluatePushStrategy({
-      strategy,
-      nowEpoch,
-      timeZone,
-      lastSentAt: await db.rules.getLastPushActivityAtForRule(match.ruleId),
-      sentInCurrentHour: await db.rules.countPushesForRuleSince(match.ruleId, hourStart),
+    const alertJson = JSON.stringify({
+      ...match.alert,
+      accountId: event.accountId,
+      groupId: event.groupId,
+      messageId: event.messageId,
+      ruleId: match.ruleId,
+      routeSource: match.source,
     });
-    if (decision.allowed) {
-      jobs.push({
-        ownerUserId: rule.ownerUserId,
-        alertEventId: event.id,
-        platform: match.platform,
-        channelConfigId: match.channelConfigId,
-        ruleId: match.ruleId,
-        targetChat: match.targetChat,
-        ruleHitIds,
-        alertJson: JSON.stringify({
-          ...match.alert,
-          accountId: event.accountId,
-          groupId: event.groupId,
-          messageId: event.messageId,
-          ruleId: match.ruleId,
-          routeSource: match.source,
-        }),
-        template: match.template,
+    for (const destination of rule.destinations) {
+      if (destination.enabled !== 1 || destination.targetEnabled !== 1) continue;
+      const nowEpoch = Math.floor(Date.now() / 1000);
+      const hourStart = nowEpoch - 3600;
+      const decision = evaluatePushStrategy({
+        strategy: destination.pushStrategy || {},
+        nowEpoch,
+        timeZone,
+        lastSentAt: await db.rules.getLastPushActivityAtForDestination(destination.id),
+        sentInCurrentHour: await db.rules.countPushesForDestinationSince(destination.id, hourStart),
       });
-    } else {
-      suppressed.push({ ruleId: match.ruleId, reason: decision.reason || 'suppressed' });
-      log?.info({ eventId: event.id, ruleId: match.ruleId, reason: decision.reason }, 'matcher suppressed push by strategy');
+      if (decision.allowed) {
+        jobs.push({
+          ownerUserId: rule.ownerUserId,
+          alertEventId: event.id,
+          platform: destination.platform,
+          channelConfigId: destination.channelConfigId,
+          ruleId: match.ruleId,
+          destinationId: destination.id,
+          targetChat: destination.targetChat,
+          ruleHitIds,
+          alertJson,
+          template: destination.template || undefined,
+        });
+      } else {
+        suppressed.push({
+          ruleId: match.ruleId,
+          destinationId: destination.id,
+          reason: decision.reason || 'suppressed',
+        });
+        log?.info({
+          eventId: event.id,
+          ruleId: match.ruleId,
+          destinationId: destination.id,
+          reason: decision.reason,
+        }, 'matcher suppressed push by strategy');
+      }
     }
     log?.info({
       eventId: event.id,
       messageId: event.messageId,
       ruleId: match.ruleId,
-      platform: match.platform,
-      channelConfigId: match.channelConfigId,
+      destinationCount: rule.destinations.length,
       trigger: match.source,
       matchedKeywords: match.matchedKeywords,
     }, 'matcher produced rule match');

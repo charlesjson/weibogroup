@@ -19,6 +19,11 @@ persisted-but-rebuildable realtime/cache helper:
 | `redis` | Rebuildable event/cache helper between collector and viewer. Docker enables AOF/RDB persistence; viewer still falls back to DB polling when Redis is not configured. |
 | `postgres` | Primary storage for messages, users, groups, crawl state, alert outbox, targets/rules/whitelist, and delivery jobs |
 
+Notification matching and delivery routing are separate: one monitor rule can
+fan out through multiple Telegram Bots and chats, while Bot command grants stay
+independent from notification targets. See
+[Telegram notification design](docs/TELEGRAM_NOTIFICATIONS.md).
+
 ```mermaid
 flowchart LR
     subgraph Weibo["Weibo"]

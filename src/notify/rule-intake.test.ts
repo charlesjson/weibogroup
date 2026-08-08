@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   isRuleMatchType,
+  normalizeRuleDestinations,
   normalizeRuleDraft,
   parseRuleDraft,
   parseRulePatch,
@@ -25,6 +26,21 @@ describe('rule intake — primitives', () => {
     assert.equal(isRuleMatchType('regex'), true);
     assert.equal(isRuleMatchType('fuzzy'), false);
     assert.equal(isRuleMatchType(undefined), false);
+  });
+
+  test('normalizes typed destination routes at one domain intake seam', () => {
+    assert.deepEqual(normalizeRuleDestinations(undefined), undefined);
+    assert.deepEqual(normalizeRuleDestinations([{
+      targetId: 7,
+      template: 'route template',
+      pushStrategy: { throttleSec: 30 },
+      enabled: false,
+    }]), [{
+      targetId: 7,
+      template: 'route template',
+      pushStrategy: { throttleSec: 30 },
+      enabled: false,
+    }]);
   });
 
   test('ruleKeywordsError caps regex keyword length only for regex rules', () => {

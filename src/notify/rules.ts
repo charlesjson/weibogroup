@@ -1,4 +1,4 @@
-import type { RuleWithTarget } from '../db/repo/rules.js';
+import type { RuleWithDestinations } from '../db/repo/rules.js';
 
 export interface RuleAlertEventInput {
   id: number;
@@ -18,9 +18,6 @@ export interface RuleAlertPayloadInput {
 
 export interface PreparedRuleMatch {
   ruleId: number;
-  platform: string;
-  channelConfigId: number;
-  targetChat: string;
   matchedKeywords: string[];
   source: 'keyword' | 'sender';
   alert: {
@@ -30,7 +27,6 @@ export interface PreparedRuleMatch {
     groupName: string;
     messageTime: number;
   };
-  template?: string;
 }
 
 export interface PushStrategyDecisionInput {
@@ -110,11 +106,11 @@ export function matchRuleKeywords(content: string, keywords: string[], matchType
 }
 
 export function buildRuleMatch(
-  rule: RuleWithTarget,
+  rule: RuleWithDestinations,
   event: RuleAlertEventInput,
   payload: RuleAlertPayloadInput,
 ): PreparedRuleMatch | undefined {
-  if (rule.enabled !== 1 || rule.targetEnabled !== 1) return undefined;
+  if (rule.enabled !== 1) return undefined;
   const content = String(payload.content || '').trim();
   if (!content) return undefined;
 
@@ -130,9 +126,11 @@ export function buildRuleMatch(
   const senderUidFilters = toArray(rule.sourceSenderUids);
   const senderNameFilters = toArray(rule.sourceSenderNames);
   const hasSenderFilters = senderUidFilters.length > 0 || senderNameFilters.length > 0;
+  const senderUid = String(payload.senderUid || '').trim();
   const senderMatched = !hasSenderFilters
-    || senderUidFilters.includes(String(payload.senderUid || '').trim())
-    || includesNormalized(senderNameFilters, payload.senderName);
+    || (senderUid
+      ? senderUidFilters.includes(senderUid)
+      : includesNormalized(senderNameFilters, payload.senderName));
   if (!senderMatched) return undefined;
 
   const keywords = toArray(rule.keywords);
@@ -143,9 +141,6 @@ export function buildRuleMatch(
   const groupName = String(payload.groupName || event.source || '').trim();
   return {
     ruleId: rule.id,
-    platform: rule.platform,
-    channelConfigId: rule.channelConfigId,
-    targetChat: rule.targetChat,
     matchedKeywords,
     source: senderOnlyRule ? 'sender' : 'keyword',
     alert: {
@@ -155,7 +150,6 @@ export function buildRuleMatch(
       groupName,
       messageTime: payload.messageTime ?? Math.floor(Date.now() / 1000),
     },
-    template: rule.template || undefined,
   };
 }
 
