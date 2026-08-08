@@ -98,12 +98,18 @@ test('renders message, user and keyword analytics', async ({ page }) => {
 
 test('refreshes user activity when the selected group receives a realtime update', async ({ page }) => {
   const api = await openAdminTab(page, '用户发言');
+  api.delayNextUserStatsResponse(250);
   await page.locator('.user-stats select').first().selectOption('acc-1');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(1);
 
+  api.setUserStatsMessageCount(10);
   api.sendWebSocketEvent({
     type: 'group-updated', accountId: 'acc-1', groupId: 'group-1', newestMessageId: '1006', source: 'test',
   });
+  api.sendWebSocketEvent({
+    type: 'group-updated', accountId: 'acc-1', groupId: 'group-1', newestMessageId: '1007', source: 'test',
+  });
+  await expect(page.locator('.msg-count').first()).toHaveText('10');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(2);
 });
 

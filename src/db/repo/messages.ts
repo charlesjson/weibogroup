@@ -216,6 +216,26 @@ export class MessagesRepo {
     );
   }
 
+  private userMessageStatsSenderNames(accountId: string, groupId?: string) {
+    const conditions = [
+      eq(messages.accountId, accountId),
+      eq(messages.isDeleted, 0),
+      eq(messages.isSystem, 0),
+      ...(groupId ? [eq(messages.groupId, groupId)] : []),
+    ];
+    return this.db
+      .select({
+        accountId: messages.accountId,
+        groupId: messages.groupId,
+        senderUid: messages.senderUid,
+        senderName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('sender_name'),
+      })
+      .from(messages)
+      .where(and(...conditions))
+      .groupBy(messages.accountId, messages.groupId, messages.senderUid)
+      .as('user_message_sender_names');
+  }
+
   async upsertUser(user: StoredUser): Promise<void> {
     await this.db
       .insert(users)
@@ -1507,64 +1527,48 @@ export class MessagesRepo {
       ownerCondition,
       ...(groupId ? [eq(userMessageStats.groupId, groupId)] : []),
     );
+    const senderNames = this.userMessageStatsSenderNames(accountId, groupId);
+    const senderJoin = and(
+      eq(senderNames.accountId, userMessageStats.accountId),
+      eq(senderNames.groupId, userMessageStats.groupId),
+      eq(senderNames.senderUid, userMessageStats.senderUid),
+    );
+    const senderProjection = {
+      uid: userMessageStats.senderUid,
+      screenName: groupId
+        ? sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${senderNames.senderName})`
+        : sql<string | null>`coalesce(nullif(${users.screenName}, ''), max(${senderNames.senderName}))`,
+    };
+    const userJoin = and(
+      eq(users.accountId, userMessageStats.accountId),
+      eq(users.uid, userMessageStats.senderUid),
+    );
     const query = groupId
-      ? (() => {
-        const senderNames = this.db
-          .select({
-            accountId: messages.accountId,
-            groupId: messages.groupId,
-            senderUid: messages.senderUid,
-            senderName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('sender_name'),
-          })
-          .from(messages)
-          .where(and(eq(messages.isDeleted, 0), eq(messages.isSystem, 0)))
-          .groupBy(messages.accountId, messages.groupId, messages.senderUid)
-          .as('user_message_sender_names_by_group');
-        return this.db
-          .select({
-            uid: userMessageStats.senderUid,
-            screenName: sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${senderNames.senderName})`,
-            msgCount: userMessageStats.messageCount,
-            lastMessageTime: userMessageStats.lastMessageTime,
-          })
-          .from(userMessageStats)
-          .leftJoin(users, and(eq(users.accountId, userMessageStats.accountId), eq(users.uid, userMessageStats.senderUid)))
-          .leftJoin(senderNames, and(
-            eq(senderNames.accountId, userMessageStats.accountId),
-            eq(senderNames.groupId, userMessageStats.groupId),
-            eq(senderNames.senderUid, userMessageStats.senderUid),
-          ))
-          .where(base)
-          .orderBy(desc(userMessageStats.messageCount), asc(userMessageStats.senderUid));
-      })()
+      ? this.db
+        .select({
+          ...senderProjection,
+          msgCount: userMessageStats.messageCount,
+          lastMessageTime: userMessageStats.lastMessageTime,
+        })
+        .from(userMessageStats)
+        .leftJoin(users, userJoin)
+        .leftJoin(senderNames, senderJoin)
+        .where(base)
+        .orderBy(desc(userMessageStats.messageCount), asc(userMessageStats.senderUid))
       : (() => {
         const messageCount = sql<number>`sum(${userMessageStats.messageCount})::int`;
         const lastMessageTime = sql<number | null>`max(${userMessageStats.lastMessageTime})`;
-        const senderNames = this.db
-          .select({
-            accountId: messages.accountId,
-            senderUid: messages.senderUid,
-            senderName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('sender_name'),
-          })
-          .from(messages)
-          .where(and(eq(messages.isDeleted, 0), eq(messages.isSystem, 0)))
-          .groupBy(messages.accountId, messages.senderUid)
-          .as('user_message_sender_names_by_account');
         return this.db
           .select({
-            uid: userMessageStats.senderUid,
-            screenName: sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${senderNames.senderName})`,
+            ...senderProjection,
             msgCount: messageCount,
             lastMessageTime,
           })
           .from(userMessageStats)
-          .leftJoin(users, and(eq(users.accountId, userMessageStats.accountId), eq(users.uid, userMessageStats.senderUid)))
-          .leftJoin(senderNames, and(
-            eq(senderNames.accountId, userMessageStats.accountId),
-            eq(senderNames.senderUid, userMessageStats.senderUid),
-          ))
+          .leftJoin(users, userJoin)
+          .leftJoin(senderNames, senderJoin)
           .where(base)
-          .groupBy(userMessageStats.senderUid, users.screenName, senderNames.senderName)
+          .groupBy(userMessageStats.senderUid, users.screenName)
           .orderBy(desc(messageCount), asc(userMessageStats.senderUid));
       })();
     if (page.limit === undefined) return query.execute();

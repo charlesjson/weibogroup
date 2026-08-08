@@ -360,6 +360,26 @@ describe('persistent user message stats', () => {
     ]);
     await db.close();
   });
+
+  test('scopes sender-name fallback to the selected group', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db, 'acc1', 'g1');
+    await seedGroup(db, 'acc1', 'g2');
+
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: 'fallback-g1', messageTime: 1000,
+      senderUid: 'same-user', senderName: 'Group One Name', content: 'one', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g2', messageId: 'fallback-g2', messageTime: 2000,
+      senderUid: 'same-user', senderName: 'Group Two Name', content: 'two', rawJson: {},
+    });
+
+    const stats = await db.messages.getUserMessageStats('acc1', 'g1');
+    assert.equal(stats[0]?.screenName, 'Group One Name');
+    await db.close();
+  });
 });
 
 describe('persistBatch quote linking', () => {

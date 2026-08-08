@@ -3,6 +3,8 @@ import { expect, type Page, type Request } from 'playwright/test';
 export interface MockApi {
   requests: Request[];
   requestsFor(method: string, path: string): Request[];
+  delayNextUserStatsResponse(delayMs: number): void;
+  setUserStatsMessageCount(count: number): void;
   sendWebSocketEvent(event: Record<string, unknown>): void;
 }
 
@@ -279,6 +281,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
   const requests: Request[] = [];
   const publicAccounts = createPublicAccounts();
   let authenticated = true;
+  let userStatsMessageCount = 9;
+  let nextUserStatsResponseDelayMs = 0;
   const apiTokens: MockApiTokenRecord[] = [{ ...apiTokenFixture, scopes: [...apiTokenFixture.scopes] }];
   const applicationUsers: MockApplicationUser[] = [
     {
@@ -635,7 +639,11 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { buckets: [{ label: '2026-07-02', count: 2 }] } });
     }
     if (path === '/api/admin/stats/users') {
-      return route.fulfill({ json: { users: [{ uid: '80001', screenName: '张三', msgCount: 9, lastMessageTime: 1_700_000_300 }] } });
+      const messageCount = userStatsMessageCount;
+      const delayMs = nextUserStatsResponseDelayMs;
+      nextUserStatsResponseDelayMs = 0;
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return route.fulfill({ json: { users: [{ uid: '80001', screenName: '张三', msgCount: messageCount, lastMessageTime: 1_700_000_300 }] } });
     }
     if (path === '/api/admin/stats/wordcloud') {
       return route.fulfill({ json: { words: [{ text: '微博', count: 10 }, { text: '群聊', count: 5 }] } });
@@ -742,6 +750,12 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     requests,
     requestsFor(method, path) {
       return requests.filter((request) => request.method() === method && new URL(request.url()).pathname === path);
+    },
+    delayNextUserStatsResponse(delayMs) {
+      nextUserStatsResponseDelayMs = delayMs;
+    },
+    setUserStatsMessageCount(count) {
+      userStatsMessageCount = count;
     },
     sendWebSocketEvent(event) {
       if (!sendWebSocketEvent) throw new Error('No mocked WebSocket connection is open');

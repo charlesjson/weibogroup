@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { localizedError } from '../utils/api';
@@ -24,29 +24,65 @@ const users = ref<UserStat[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
+const REALTIME_REFRESH_DELAY_MS = 100;
+let loadGeneration = 0;
+let realtimeRefreshTimer: number | undefined;
 
 async function load(options: { silent?: boolean } = {}): Promise<void> {
-  if (!filterAccountId.value) { users.value = []; return; }
+  const accountId = filterAccountId.value;
+  const groupId = filterGroupId.value;
+  const generation = ++loadGeneration;
+  if (!accountId) {
+    users.value = [];
+    errorMsg.value = '';
+    loading.value = false;
+    return;
+  }
   if (!options.silent) loading.value = true;
   errorMsg.value = '';
   try {
-    const params = new URLSearchParams({ accountId: filterAccountId.value });
-    if (filterGroupId.value) params.set('groupId', filterGroupId.value);
-    users.value = await statsUsers<UserStat>(params);
+    const params = new URLSearchParams({ accountId });
+    if (groupId) params.set('groupId', groupId);
+    const nextUsers = await statsUsers<UserStat>(params);
+    if (generation !== loadGeneration || accountId !== filterAccountId.value || groupId !== filterGroupId.value) return;
+    users.value = nextUsers;
   } catch (err) {
+    if (generation !== loadGeneration || accountId !== filterAccountId.value || groupId !== filterGroupId.value) return;
     users.value = [];
     errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');
   } finally {
-    if (!options.silent) loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 }
 
-watch([filterAccountId, filterGroupId], () => { void load(); });
+function cancelRealtimeRefresh(): void {
+  if (realtimeRefreshTimer === undefined) return;
+  window.clearTimeout(realtimeRefreshTimer);
+  realtimeRefreshTimer = undefined;
+}
+
+function scheduleRealtimeRefresh(): void {
+  if (realtimeRefreshTimer !== undefined) return;
+  realtimeRefreshTimer = window.setTimeout(() => {
+    realtimeRefreshTimer = undefined;
+    void load({ silent: true });
+  }, REALTIME_REFRESH_DELAY_MS);
+}
+
+watch([filterAccountId, filterGroupId], () => {
+  cancelRealtimeRefresh();
+  void load();
+});
 
 useWebSocket((event) => {
   if (event.type !== 'group-updated' || event.accountId !== filterAccountId.value) return;
   if (filterGroupId.value && event.groupId !== filterGroupId.value) return;
-  void load({ silent: true });
+  scheduleRealtimeRefresh();
+});
+
+onUnmounted(() => {
+  cancelRealtimeRefresh();
+  loadGeneration += 1;
 });
 
 function label(name: string | null, uid: string | null): string {

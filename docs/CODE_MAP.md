@@ -1,6 +1,6 @@
 # 代码地图（未来阅读入口）
 
-> 最后更新：2026-08-04，基于当前工作树源码。
+> 最后更新：2026-08-08，基于当前工作树源码。
 >
 > 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
 
@@ -54,8 +54,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索和市场数据 Provider 配置。 |
-| `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索/市场数据边界、抓取 page size 和联系人同步周期。 |
+| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索、市场数据 Provider，以及 OpenCode Go/LLM provider preset 和可选 reasoning effort。 |
+| `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索/市场数据边界、LLM provider preset/effort、抓取 page size 和联系人同步周期。 |
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
 | `src/http/bounded-fetch.ts` | OpenAI-compatible/MCP 出站请求共用的深模块：统一 header/body deadline、流式响应字节上限和稳定传输错误分类。 |
@@ -78,7 +78,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `src/db/index.ts` | `ChatDatabase` 数据层组合根；创建 pg Pool/Drizzle、串行执行迁移、装配各 repo、提供事务和健康检查。 |
-| `src/db/schema.ts` | PostgreSQL 全部 Drizzle 表、约束和索引定义；包含 Application User/Session 以及资源 `owner_user_id`，是数据库结构的代码真相。 |
+| `src/db/schema.ts` | PostgreSQL 全部 Drizzle 表、约束和索引定义；包含 Application User/Session、资源 `owner_user_id` 以及按账号/群/发送者持久化的 `user_message_stats`，是数据库结构的代码真相。 |
 | `src/db/types.ts` | 数据库存储记录、查询参数、分页 cursor、任务记录及公共 select 字段类型。 |
 | `src/db/utils.ts` | 消息查询公共 SQL：搜索词解析、LIKE 转义、超长 message ID 排序、批量 hydrate 消息与附件。 |
 | `src/db/shared.ts` | 数据库当前 epoch 的共享 SQL 表达式。 |
@@ -97,7 +97,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 |---|---|
 | `src/db/repo/accounts.ts` | 账户 CRUD、管理列表和 keyset 分页、归档/恢复/清理、session 状态、账户 lease、cookie/profile 元数据。 |
 | `src/db/repo/groups.ts` | 群、crawl state/session/gap、历史任务队列、租约 fencing、暂停/恢复/重试、profile-sync/catch-up 调度；数据层最复杂的控制面文件。 |
-| `src/db/repo/messages.ts` | 用户/消息/附件 upsert，消息过滤/搜索/分页/context/window/batch，确定性文本引用链接与 sender 回填，导出/抽样/回收站、媒体缓存和统计；媒体占位引用保持未解析。 |
+| `src/db/repo/messages.ts` | 用户/消息/附件 upsert，消息过滤/搜索/分页/context/window/batch，确定性文本引用链接与 sender 回填，导出/抽样/回收站、媒体缓存和统计；用户统计读取 `user_message_stats`，账号级结果按 UID 聚合，`userMessageStatsSenderNames()` 只在当前账号/群作用域内一次聚合缺失资料的消息 sender，昵称优先取 `users`；repository 仍支持分页，管理端 route 不传 limit 以返回全部用户；媒体占位引用保持未解析。 |
 | `src/db/repo/users.ts` | 抓取用户资料、按 UID 批量读取、账户/群成员作用域列表与计数、成员关系和待抓取 UID。 |
 | `src/db/repo/message-embeddings.ts` | embedding 工作队列、重试状态、批量完成/失败、pgvector 候选检索和索引统计。 |
 | `src/db/repo/api-tokens.ts` | API Token 生命周期、哈希查找、聚合使用指标和逐请求审计日志。 |
@@ -153,6 +153,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/weibo/classifier.ts` | 把原始消息分为用户消息、系统消息和细分类别。 |
 | `src/weibo/normalizer.ts` | 原始 Weibo 消息标准化；抽取 sender、类型、撤回状态和顶层 fid 附件。 |
 | `src/weibo/persist.ts` | 批量落库用户/群/消息/附件，控制 ingest policy、幂等写入和错误边界。 |
+| `src/weibo/quote-tree.ts` | 递归解析和解析引用树；对嵌套引用按发送者、时间和确定文本匹配来源，媒体占位符保持不可导航。 |
 | `src/weibo/realtime.ts` | Bayeux 长轮询监听、握手、网络故障分类、退避与 page 恢复。 |
 | `src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem` | Weibo 相关 HTTPS 链使用的 CA 证书素材。 |
 
@@ -163,7 +164,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 - `src/weibo/gateway.test.ts`：cookie gateway 与 typed auth error。
 - `src/weibo/browser.test.ts`：Chrome `Singleton*` 锁恢复，不误杀活进程。
 - `src/weibo/normalizer.test.ts`：附件抽取不把嵌套微博 fid 当上传附件。
-- `src/weibo/persist.test.ts`：幂等、volatile metadata 去噪、撤回、附件和错误限长。
+- `src/weibo/persist.test.ts`：幂等、volatile metadata 去噪、撤回、附件和错误限长；用户统计的增量、系统/删除过滤、恢复、跨群聚合、昵称作用域和分页。
 - `src/weibo/realtime.test.ts`：网络错误识别、退避、governor 汇报和 listener 恢复。
 
 ## 6. Collector 服务
@@ -326,6 +327,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `onboarding.ts` | QR/SMS onboarding 状态机的 HTTP Contract。 |
 | `semantic-search.ts` | 语义索引状态/run/reindex Contract。 |
 | `ai.ts` | Viewer 时段 AI context、日报/问答后台任务、持久化每日总结任务/运行记录 Contract；不进入外部 OpenAPI/MCP。 |
+| `llm-settings.ts` | 管理端 LLM provider、模型列表和连接测试 Contract；provider 选择必须随请求传到后端。 |
 | `notify.ts` | channel、target、grant/auth-code、rule、统计、push job 和 activity log Contract；通知领域解析不放在这里。 |
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
@@ -347,11 +349,12 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `market-data.ts` | 管理员市场 Provider 配置及 `/api/v1`、隐藏 `/api/ui` 的只读 `marketQuote` handler；领域合并和校验委托给 `src/market-data/config.ts`，REST/LLM 请求均经过 `src/market-data/request.ts`。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
 | `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序；创建与 onboarding 共用 UID lease，删除使用 owner row lock + 可恢复 Profile tombstone。 |
-| `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除。 |
+| `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除；`/api/admin/stats/users` 读取持久化用户计数，账号/群筛选通过 scope 校验，管理端不传分页参数。 |
 | `history.ts` | `/api/ui/history/jobs` 的有界 Viewer 历史页请求，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry 和手工 profile sync。 |
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
-| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行、每日总结任务配置/结果，以及日报固定范围与自然语言历史问答工具策略。 |
+| `ai.ts` | owner-scoped 时段元数据/已知 crawl gap 加载、持久化分析 job 执行、每日总结任务配置/结果，以及日报固定范围与自然语言历史问答工具策略；解析实际 provider/model/effort 并交给 LLM client。 |
+| `llm-settings.ts` | 管理端 LLM 配置读取、provider/model/effort 合并、模型列表和连接测试；credential helper 保持 provider 一致。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
@@ -398,9 +401,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和统一的工具成功/错误输出预算。 |
-| `src/llm/chat-client.ts` | OpenAI-compatible chat completion、模型列表，以及同时限制 round 与总调用数（含并行 batch）的 tool-call 协议；复用公共 bounded-fetch 的超时/响应体上限。 |
+| `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应，并仅向 Responses 传 reasoning effort；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
-| `src/llm/chat-client.test.ts` | provider 请求、错误响应、tool-call continuation 和超额并行 batch 拒绝。 |
+| `src/llm/chat-client.test.ts` | 三类 provider 请求/响应、Bearer 与 Anthropic credential header、模型路由、effort、tool-call continuation、错误响应和超额并行 batch 拒绝。 |
 | `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |
 | `src/mcp/http-tools.ts` | 把 MCP 参数安全映射到 path/query/body，带 Bearer token 调 REST，验证成功 payload，并为 chronological `searchMessages` 自动聚合受限分页，生成 structuredContent 或稳定 MCP error。 |
 | `src/mcp/bounded-fetch.ts` | 兼容转出层；实际 header + streamed body deadline 和 Content-Length/实际字节限制位于 `src/http/bounded-fetch.ts`，供 MCP 与 LLM 共用。 |
@@ -449,6 +452,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `scripts/analyze-login.ts` | 分析登录相关抓包/页面数据。 |
 | `scripts/smoke-onboarding.ts` | 对 onboarding REST 做人工 smoke 流程。 |
 | `scripts/verify-matcher-parity.ts` | 检查 matcher/规则结果与数据库数据一致性。 |
+| `scripts/backfill-quotes.ts` | 对历史消息按同账号/群、发送者、时间和确定文本规则回填引用来源；清理媒体占位符的错误导航 ID。 |
 | `scripts/dump-db.sh` | 使用 `pg_dump` 生成数据库备份。 |
 | `tests/search-from-filter.mjs` | 针对 `from:` 搜索过滤的独立浏览器/接口验证脚本。 |
 
@@ -484,7 +488,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
 | `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
 | `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
-| `admin.ts` | 管理分析、导出、旧关键词提醒兼容接口和 onboarding。 |
+| `admin.ts` | 管理分析、导出、旧关键词提醒兼容接口和 onboarding；用户发言 client 调用 `/api/admin/stats/users`。 |
+| `llmSettings.ts` | 管理端 LLM provider、模型列表、连接测试和 effort 配置的 typed HTTP client。 |
 | `notify.ts` | 通知中心 channel/target/grant/rule/stats/import 的 typed HTTP adapter；页面不直接拼通知 endpoint。 |
 | `notify-types.ts` | 通知 API 的平台、实体和写入 payload wire types；与 Telegram 页面模型解耦，避免 API 层反向依赖 UI。 |
 | `apiTokens.ts` | API Token 管理和审计类型/调用。 |
@@ -519,7 +524,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `MessageList.vue` | 消息虚拟/滚动容器、加载旧消息和 scroll snapshot。 |
 | `MessageItem.vue` | 普通消息气泡、头像、链接、搜索高亮和附件；把已解析引用的来源跳转复用到现有消息导航链路。 |
 | `QuoteBlock.vue` | 递归引用展示、引用昵称同行布局、URL linkify，以及仅对确定 `messageId` 显示的小箭头。 |
-| `SystemMessage.vue` | 系统消息独立展示。 |
+| `SystemMessage.vue` | 系统消息独立展示；标签、时间和正文压缩到一行，附件保持在文本行之外。 |
 | `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
 | `Composer.vue` | 文本发送、reply quote、长度显示和快捷键。 |
 | `ContextMenu.vue` | 原生定位的消息右键菜单及关闭行为。 |
@@ -540,7 +545,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `UserProfileModal.vue` | 用户详细资料弹窗。 |
 | `StatsChart.vue` | 消息时间序列图表和过滤器。 |
 | `KeywordStats.vue` | 关键词时序统计。 |
-| `UserStats.vue` | 按用户消息量统计。 |
+| `UserStats.vue` | 按用户消息量统计；监听匹配的 `group-updated`，合并短时间内的刷新请求，并丢弃筛选条件变化后的过期响应。 |
+| `LlmSettings.vue` | 管理 LLM provider/model/effort；模型列表和连接测试显式携带 provider。 |
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
 | `JobsLog.vue` | 历史任务过滤、轮询、分页和操作编排。 |
@@ -570,9 +576,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
-| `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper；包含公开/管理账户 DTO、Application User、安全审计和改密 mock 状态。 |
+| `frontend/e2e/support/mock-api.ts` | 拦截 REST/WS、提供 fixture 和挂载/导航 helper；包含公开/管理账户 DTO、Application User、安全审计、改密和可变用户统计 mock 状态。 |
 | `frontend/e2e/viewer.spec.ts` | viewer 主流程：列表、搜索、跳转、发送、回复、引用同行布局/来源跳转、错误和移动端。 |
-| `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/注册用户/账户安全与改密/微博用户数据库/统计/导出/i18n/Token/语义搜索/市场数据/回收站。 |
+| `frontend/e2e/admin-core.spec.ts` | 管理核心页面：账户/注册用户/账户安全与改密/微博用户数据库/统计/导出/i18n/Token/语义搜索/市场数据/回收站；包含用户统计实时刷新回归。 |
 | `frontend/e2e/admin-operations.spec.ts` | 真实操作流：backfill、规则、频道、账户归档、profile sync、任务暂停。 |
 | `frontend/e2e/notify-center.spec.ts` | 通知中心各 section、modal、CRUD 和统计交互。 |
 | `frontend/e2e/models.spec.ts` | 通知模型、任务格式化、asset URL 和 reply 纯函数。 |
@@ -655,6 +661,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `meta/0034_snapshot.json` | 注册用户完整性之后的历史 schema snapshot；市场数据表见 `meta/0042_snapshot.json`。 |
 | `0048_familiar_vivisector.sql` | 为 `accounts` 增加 `display_order` 字段和索引，支持账号拖放排序。 |
 | `0049_reclassify_misclassified_messages.sql` | 将有真实 `from_user` 但被误标记为 `is_system=1` 的消息重新分类为 `user_message`。 |
+| `0052_ambiguous_steve_rogers.sql` | 新增 `user_message_stats` 持久化用户发言计数，回填历史有效用户消息，并以 `messages` 触发器维护新增、更新、软删除、恢复、发送者/时间变更。 |
+| `meta/0052_snapshot.json` | `user_message_stats` 迁移后的完整 schema snapshot。 |
 
 ## 16. 文档文件
 

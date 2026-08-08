@@ -1,3 +1,47 @@
+# Refactor: user-statistics query and realtime refresh
+
+**Date:** 2026-08-08 · **Branch:** `dev`
+
+## Goal
+
+Keep the user-statistics module correct under frequent updates while reducing
+duplicated query construction and avoiding unnecessary message-table work.
+
+## Background
+
+- `src/db/repo/messages.ts:1513-1575` has separate account/group result
+  shapes, while `:219-240` owns the scoped sender-name aggregate used by both.
+- The previous fallback aggregated all active messages without the selected
+  account/group scope, even though counts and last-message times already live
+  in `user_message_stats`; the refactor keeps one scoped sender-name aggregate
+  and reuses it for both result shapes.
+- `frontend/src/admin/UserStats.vue:31-86` needs to merge matching WebSocket
+  events and prevent an older response from replacing a newer refresh.
+
+## Implementation
+
+- [x] Centralize stats query construction and restrict sender-name fallback to
+  the selected account/group scope without one correlated message query per
+  result row.
+- [x] Coalesce realtime refreshes and ignore stale responses while preserving
+  silent background updates.
+- [x] Add regression coverage for scoped nickname fallback, coalesced
+  realtime refresh behavior, and an out-of-order response.
+
+## Design decisions / guardrails
+
+- Keep `user_message_stats` and its database trigger as the durable invariant;
+  this is a query/UI refactor, not a counter-schema redesign.
+- Preserve canonical names from `users`, with message sender names as a
+  compatibility fallback for messages whose user profile is not present.
+- Keep the public repository interface and API response unchanged.
+
+## Verification
+
+- [x] Run focused repository and frontend tests.
+- [x] Run typecheck, build, migration check, and the full backend suite.
+- [x] Review the final diff and commit without including `src/db.test.ts`.
+
 # UI follow-up: compact system notices
 
 **Date:** 2026-08-08 · **Branch:** `dev`
