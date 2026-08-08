@@ -51,13 +51,13 @@ describe('public message references', () => {
     );
   });
 
-  test('renders single and grouped citations as Markdown links', () => {
+  test('renders single and grouped citations as Markdown links keeping brackets', () => {
     assert.equal(
       renderMessageReferencesMarkdown('结论 [5255825947109934]；证据 [5251, 5252]。', (messageId) =>
         `https://viewer.example.test/?messageId=${messageId}`),
-      '结论 [5255825947109934](https://viewer.example.test/?messageId=5255825947109934)'
-        + '；证据 [5251](https://viewer.example.test/?messageId=5251), '
-        + '[5252](https://viewer.example.test/?messageId=5252)。',
+      '结论 [[5255825947109934]](https://viewer.example.test/?messageId=5255825947109934)'
+        + '；证据 [[5251](https://viewer.example.test/?messageId=5251), '
+        + '[5252](https://viewer.example.test/?messageId=5252)]。',
     );
   });
 

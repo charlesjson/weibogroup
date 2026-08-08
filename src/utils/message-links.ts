@@ -96,9 +96,11 @@ export function renderMessageReferencesHtml(
 }
 
 /**
- * Render numeric citations as Markdown links: `[123]` becomes `[123](href)`,
- * grouped citations such as `[123, 456]` become separate links. The href is
- * produced by the caller so exports can pick their own base URL.
+ * Render numeric citations as Markdown links: `[123]` becomes `[[123]](href)`,
+ * keeping the bracket group so rendered citations stay visually separated.
+ * Grouped citations such as `[123, 456]` keep one outer bracket pair with a
+ * link per id. The href is produced by the caller so exports can pick their
+ * own base URL.
  */
 export function renderMessageReferencesMarkdown(
   content: string,
@@ -112,14 +114,18 @@ export function renderMessageReferencesMarkdown(
     const start: number = citation.index ?? 0;
     out += content.slice(cursor, start);
     const ids = [...body.matchAll(CITATION_ID_PATTERN)];
-    if (ids.length > 0) {
+    if (ids.length === 1) {
+      const id = ids[0]![0];
+      out += `[[${id}]](${buildHref(id)})`;
+    } else if (ids.length > 0) {
+      out += '[';
       let bodyCursor: number = 0;
       for (const id of ids) {
         out += body.slice(bodyCursor, id.index);
         out += `[${id[0]}](${buildHref(id[0])})`;
         bodyCursor = id.index + id[0].length;
       }
-      out += body.slice(bodyCursor);
+      out += `${body.slice(bodyCursor)}]`;
     } else {
       out += full;
     }
