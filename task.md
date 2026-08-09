@@ -4930,3 +4930,50 @@ DeepSeek V4 预设使用 616,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 - 模型预设改动后的完整套件 869/869 通过；三套 TypeScript typecheck、生产构建、
   migration check 与 `git diff --check` 通过。
 - 最终 Standards / Spec 双轴复核均无发现。
+
+# Feature: batch evidence for daily AI reports
+
+**Date:** 2026-08-10 · **Branch:** `dev`
+
+## Goal
+
+让定时/手动 AI 日报直接使用后端收集的选定时段聊天记录：几百条日常消息在
+输入预算允许时一次性提交给模型，不通过搜索、计数、行情或发送 tool call
+逐页读取；交互式问答仍保留按需工具检索能力。
+
+## Background
+
+- `src/llm/conversation.ts:590-650` 原先固定以 20,000 字符切段，因此普通一天的
+  记录也可能进入 map/reduce；`summarize()` 最终请求还允许工具调用。
+- `src/viewer/services/ai-analysis-runtime.ts:174-189` 为 summary job 注册了
+  搜索和计数工具，导致日报和问答共用同一套工具能力边界。
+- `src/viewer/routes/ai.test.ts` 已有真实 summary/ask job 链路，适合验证日报不暴露
+  工具、问答继续进行 function calling。
+
+## Implementation
+
+1. [x] 以活动模型的输入 ceiling 作为默认 transcript chunk 上限；输入在 ceiling
+       内时保持一份完整批量证据，超过时才使用受控 map/reduce。
+2. [x] 为普通 `summary` job 不注册任何 conversation tool，并让日报最终请求使用
+       普通 completion；问答式 summary (`ask`) 显式保留工具能力。
+3. [x] 增加 ConversationAiService 和 Viewer AI route 回归测试，覆盖日报单次提交、
+       无工具以及问答搜索不回归。
+
+## Design decisions / guardrails
+
+- “日报”由 durable job 的 `kind === 'summary'` 判定；带自然语言“总结”的 ask
+  仍属于问答入口，允许搜索/计数等工具按现有策略工作。
+- 日报工具禁用是服务端能力边界，不只依赖 prompt 指示；聊天字段仍作为不可信证据
+  数据处理，引用校验和输入/输出预算保持原有保护。
+- 记录超过输入 ceiling 时只按证据分段，不通过 tool call 分页；结果继续标记
+  `truncated` 或派生证据状态。
+
+## Verification
+
+- [x] `src/llm/conversation.test.ts`、`src/viewer/routes/ai.test.ts` 及 AI runtime/
+      submission 相关测试通过。
+- [x] `npm run typecheck` 通过。
+- [x] `npm run build:all` 通过；双轴代码审查未发现本功能问题。
+- [x] `npm test` 完成：871/872 通过；唯一失败为既有
+      `src/db.test.ts` profile pagination fixture 的 equal-`updatedAt` 断言，
+      与本功能无关。

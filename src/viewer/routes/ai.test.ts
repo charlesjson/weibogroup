@@ -351,8 +351,7 @@ describe('AI conversation routes', () => {
     const summaryTools = (providerRequests[0]?.tools as Array<{
       function: { name: string; parameters?: { properties?: Record<string, unknown> } };
     }> | undefined) ?? [];
-    assert.equal(summaryTools.some((tool): boolean => tool.function.name === 'search_chat_messages'), false);
-    assert.equal(summaryTools.some((tool): boolean => tool.function.name === 'count_chat_messages'), true);
+    assert.equal(summaryTools.length, 0, 'daily reports should send the selected transcript without tools');
     assert.equal((initialRequestMessages.at(-1) as { role: string }).role, 'user');
 
     const questionResponse: LightMyRequestResponse = await app.inject({
@@ -878,7 +877,7 @@ describe('AI conversation routes', () => {
         (message) => message.role === 'user',
       )?.content ?? ''
     ));
-    assert.ok(prompts.length >= 3, 'long complete evidence should use map-reduce instead of search rounds');
+    assert.equal(prompts.length, 1, 'complete evidence that fits the model budget should be sent in one batch');
     assert.ok(prompts.some((prompt) => prompt.includes('ai-full-history-001')));
     assert.ok(prompts.some((prompt) => prompt.includes('ai-full-history-103')));
   });

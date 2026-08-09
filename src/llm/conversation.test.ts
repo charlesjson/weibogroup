@@ -51,6 +51,27 @@ class ScriptedToolCompleter implements LlmCompleter {
   }
 }
 
+class ToolAwareCompleter implements LlmCompleter {
+  public readonly completeCalls: Array<readonly { role: 'system' | 'user' | 'assistant'; content: string }[]> = [];
+  public readonly toolCalls: Array<readonly { role: 'system' | 'user' | 'assistant'; content: string }[]> = [];
+
+  async complete(
+    messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[],
+  ): Promise<string> {
+    this.completeCalls.push(messages);
+    return '日报回答';
+  }
+
+  async completeWithTools(
+    messages: readonly { role: 'system' | 'user' | 'assistant'; content: string }[],
+    _tools: readonly LlmToolDefinition[],
+    _executeTool: LlmToolExecutor,
+  ): Promise<string> {
+    this.toolCalls.push(messages);
+    return '错误：日报不应调用工具';
+  }
+}
+
 function repeatedToolCalls(name: string, count: number): LlmToolCall[] {
   return Array.from({ length: count }, (_value: unknown, index: number): LlmToolCall => ({
     id: `call-${index + 1}`,
@@ -73,6 +94,35 @@ function input(messages: ExportMessageRow[], totalMessageCount: number): Convers
 }
 
 describe('ConversationAiService', () => {
+  test('sends a daily report transcript in one completion without tool calls', async () => {
+    const completer: ToolAwareCompleter = new ToolAwareCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2_000,
+      tools: [{
+        definition: {
+          type: 'function',
+          function: { name: 'search_chat_messages', description: 'search', parameters: {} },
+        },
+        execute: async (): Promise<string> => '工具结果',
+      }],
+    });
+    const messages: ExportMessageRow[] = [
+      { messageId: 'daily-1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '第一条日报消息', messageKind: 'user' },
+      { messageId: 'daily-2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '第二条日报消息', messageKind: 'user' },
+    ];
+
+    await service.summarize(input(messages, 2));
+
+    assert.equal(completer.toolCalls.length, 0);
+    assert.equal(completer.completeCalls.length, 1);
+    const prompt: string = completer.completeCalls[0]?.[1]?.content ?? '';
+    assert.match(prompt, /daily-1/u);
+    assert.match(prompt, /daily-2/u);
+    assert.match(prompt, /服务器一次性提供/u);
+    assert.doesNotMatch(prompt, /完整时段检索若返回 nextCursor/u);
+  });
+
   test('recognizes bare sender names in relative summary questions', () => {
     assert.equal(isConversationSenderQuestion('总结寡欲近五天发言'), true);
     assert.equal(isConversationSenderQuestion('总结tombkeeper近七天发言'), true);

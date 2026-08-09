@@ -180,15 +180,17 @@ async function executeConversationAnalysis(options: {
           : {}),
       };
     const tools: ConversationAiTool[] = [];
-    if (!completeHistoricalSummary) {
-      tools.push(createConversationSearchTool(loaded.searchScope, context, searchOptions, {
-        maximumResultCharacters: searchResultCharacterBudget(llmConfig),
-      }));
-    }
-    tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
-    if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
-    if (options.allowSend && options.sendToolContext) {
-      tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope));
+    if (kind !== 'summary') {
+      if (!completeHistoricalSummary) {
+        tools.push(createConversationSearchTool(loaded.searchScope, context, searchOptions, {
+          maximumResultCharacters: searchResultCharacterBudget(llmConfig),
+        }));
+      }
+      tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
+      if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
+      if (options.allowSend && options.sendToolContext) {
+        tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope));
+      }
     }
     const result = await options.operation(
       createConversationAiService(llmConfig, tools),
@@ -337,6 +339,7 @@ export class ConversationAnalysisRuntime {
         input,
         reportProgress,
         job.kind === 'summary' ? job.summaryPrompt ?? undefined : job.question ?? undefined,
+        job.kind !== 'summary',
       )
       : (service, input, reportProgress) => service.ask(input, job.question ?? '', reportProgress);
     const outcome = await executeConversationAnalysis({

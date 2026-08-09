@@ -592,7 +592,14 @@ export class ConversationAiService {
     reportProgress?: ConversationAiProgressReporter,
     skipMapReduce: boolean = false,
   ): Promise<PreparedEvidence> {
-    const maxChunkCharacters: number = Math.max(1, Math.min(this.options.maxChunkCharacters ?? 20_000, this.options.maxInputCharacters));
+    // A report should stay a single batch whenever the selected transcript
+    // fits the active input ceiling. Chunk only when the evidence itself is
+    // larger than that ceiling; an arbitrary 20K internal threshold would
+    // turn an ordinary day's messages into needless map/reduce calls.
+    const maxChunkCharacters: number = Math.max(
+      1,
+      Math.min(this.options.maxChunkCharacters ?? this.options.maxInputCharacters, this.options.maxInputCharacters),
+    );
     const maximumTranscriptCharacters: number = skipMapReduce
       ? this.options.maxInputCharacters
       : Number.MAX_SAFE_INTEGER;
@@ -654,6 +661,8 @@ export class ConversationAiService {
     input: ConversationAiInput,
     reportProgress?: ConversationAiProgressReporter,
     customPrompt?: string,
+    /** Ask-style summaries may retrieve more evidence; scheduled reports do not. */
+    allowTools: boolean = false,
   ): Promise<ConversationAiResult> {
     const normalizedCustomPrompt: string = customPrompt?.trim() ?? '';
     const customPromptGuidance: string = normalizedCustomPrompt
@@ -703,8 +712,12 @@ export class ConversationAiService {
             '只创建实际出现的分类作为子标题（如"投资理财"、"科技与AI"、"生活经验"、"健康养生"等），不套用预设类别；不要重复核心话题。',
             '每条写成"・ 标题：摘要 [messageId]"，摘要应包含具体内容而非泛泛概括。没有则写"无"。',
             '相同内容只归入一个最合适章节。不要添加记录外事实、不要编造消息编号、不要把推测写成事实。',
-            '搜索工具被应用锁定在本次选定时段。只有证据因抽样、字符限制或派生摘要而不足时才检索；完整证据已足够时不要调用。',
-            completeSearchPaginationGuidance('说明结论基于部分命中。'),
+            ...(allowTools ? [
+              '搜索工具被应用锁定在本次选定时段。只有证据因抽样、字符限制或派生摘要而不足时才检索；完整证据已足够时不要调用。',
+              completeSearchPaginationGuidance('说明结论基于部分命中。'),
+            ] : [
+              '本日报的选定时段记录已由服务器一次性提供；不要调用工具或尝试通过工具补充其他时段的消息。',
+            ]),
             tombkeeperFocusNotice(input),
             hasTombkeeperMessage(input) ? TOMBKEEPER_FOCUS_GUIDANCE : '',
             ...(customPromptGuidance ? [
@@ -716,7 +729,11 @@ export class ConversationAiService {
         ),
       },
     ];
-    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, true);
+    // A daily report already receives its bounded transcript from the server.
+    // Keep this path as one ordinary completion: tool calls are for interactive
+    // questions that need on-demand retrieval, not for re-reading the report's
+    // selected day one page at a time.
+    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, allowTools);
     const knownIds: Set<string> = new Set<string>(input.messages.map((m: ExportMessageRow): string => m.messageId));
     for (const id of toolMessageIds) knownIds.add(id);
     const sanitizedBody: string = sanitizeCitations(body, knownIds);
