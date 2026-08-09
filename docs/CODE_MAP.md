@@ -536,6 +536,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
 | `Composer.vue` | 文本发送、reply quote、长度显示和快捷键。 |
 | `ContextMenu.vue` | 原生定位的消息右键菜单及关闭行为。 |
+| `AiPanel.vue` | 当前群的时段总结与问答；定时日报配置已移至管理后台，避免挤占消息阅读侧栏。 |
 
 ### 13.5 Admin 组件
 
@@ -545,6 +546,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `AdminApp.vue` | 当前用户的管理后台路由和数据编排；按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
 | `navigation.ts` | 后台“采集/数据/自动化/系统”信息架构、路由、角色可见性、图标和数据加载元数据。 |
 | `AdminIcon.vue` | 后台统一的 16px 线性 SVG 图标库。 |
+| `AiSummarySchedules.vue` | 后台 owner-scoped 定时群聊日报管理：选择账号/群，创建、编辑、启停、删除、立即触发任务并查看最近运行。 |
 | `ApplicationUserManager.vue` | admin 的双语注册用户管理表单：列表/资源计数、创建、角色/状态编辑、密码重置和 Session 撤销；当前 admin 行只读。 |
 | `AccountSecurity.vue` | 所有注册用户的自助改密页面；admin 额外查看最近身份/权限安全审计。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |

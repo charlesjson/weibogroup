@@ -238,7 +238,7 @@ export default {
       confirmDelete: '确认删除「{label}」的已抓取消息？',
       tabs: {
         accounts: '账号管理', applicationUsers: '注册用户', security: '账户安全', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
-        keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志', aiJobs: 'AI问答日志',
+        keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志', aiSchedules: '定时日报', aiJobs: 'AI问答日志',
         trash: '消息回收站', alerts: '关键词提醒', telegram: '通知系统', apiTokens: 'AI API Token', llmSettings: '大模型配置', marketData: '市场数据',
       },
       ui: {

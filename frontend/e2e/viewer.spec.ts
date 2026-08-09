@@ -82,21 +82,8 @@ test('reorders accounts by dragging the account rail', async ({ page }) => {
   await expect(rows.nth(0)).toContainText('第二账号');
 });
 
-test('creates an editable daily AI digest task for the active group', async ({ page }) => {
-  const scheduleForm = page.locator('.ai-schedule-create');
-  await scheduleForm.locator('input[type="time"]').fill('00:10');
-  await scheduleForm.getByPlaceholder('应用默认时区').fill('Asia/Shanghai');
-  await scheduleForm.getByPlaceholder('例如：只列明确的待办、负责人和截止时间').fill('只列明确的待办。');
-  await scheduleForm.getByRole('button', { name: '创建每日任务' }).click();
-
-  const schedule = page.locator('.ai-schedule-card');
-  await expect(schedule).toHaveCount(1);
-  await expect(schedule).toContainText('已启用');
-  await expect(schedule.locator('input[type="time"]')).toHaveValue('00:10');
-  await expect(schedule.locator('textarea')).toHaveValue('只列明确的待办。');
-  await schedule.getByRole('button', { name: '立即总结昨天' }).click();
-  await expect(schedule.getByText('最近执行结果')).toBeVisible();
-  await expect(schedule).toContainText('2026-08-01');
+test('keeps scheduled digest management out of the message viewer', async ({ page }) => {
+  await expect(page.getByRole('heading', { name: '定时群聊日报' })).toHaveCount(0);
 });
 
 test('logs in with the shared username and password session', async ({ page }) => {

@@ -238,7 +238,7 @@ export default {
       confirmDelete: 'Delete all collected messages for “{label}”?',
       tabs: {
         accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
-        keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs', aiJobs: 'AI query logs',
+        keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs', aiSchedules: 'Scheduled digests', aiJobs: 'AI query logs',
         trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings', marketData: 'Market data',
       },
       ui: {

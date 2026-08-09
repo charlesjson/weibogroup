@@ -9,6 +9,7 @@ import StatsChart from './StatsChart.vue';
 import ExportPanel from './ExportPanel.vue';
 import KeywordStats from './KeywordStats.vue';
 import JobsLog from './JobsLog.vue';
+import AiSummarySchedules from './AiSummarySchedules.vue';
 import AiJobsLog from './AiJobsLog.vue';
 import WordCloud from './WordCloud.vue';
 import NotificationCenter from './NotificationCenter.vue';
@@ -554,6 +555,10 @@ watch(activeTab, (tab) => {
 
         <div v-else-if="activeTab === 'jobs'" class="users-panel">
           <JobsLog :accounts="activeAccounts" />
+        </div>
+
+        <div v-else-if="activeTab === 'aiSchedules'" class="users-panel">
+          <AiSummarySchedules :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
         </div>
 
         <div v-else-if="activeTab === 'aiJobs'" class="users-panel">

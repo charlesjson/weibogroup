@@ -4,7 +4,7 @@ export type AdminIconName = 'account' | 'job' | 'trash' | 'people' | 'chart' | '
   | 'cloud' | 'export' | 'ai' | 'notify' | 'shield' | 'key' | 'model' | 'market';
 
 export type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats'
-  | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiJobs' | 'trash' | 'telegram'
+  | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiSchedules' | 'aiJobs' | 'trash' | 'telegram'
   | 'apiTokens' | 'llmSettings' | 'marketData';
 
 export interface AdminNavigationItem {
@@ -26,7 +26,8 @@ export const DEFAULT_TAB: TabId = 'accounts';
 export const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts', applicationUsers: '/admin/application-users', security: '/admin/security',
   users: '/admin/users', stats: '/admin/stats', userstats: '/admin/userstats', keywords: '/admin/keywords',
-  wordcloud: '/admin/wordcloud', export: '/admin/export', jobs: '/admin/jobs', aiJobs: '/admin/ai-jobs',
+  wordcloud: '/admin/wordcloud', export: '/admin/export', jobs: '/admin/jobs',
+  aiSchedules: '/admin/ai-schedules', aiJobs: '/admin/ai-jobs',
   trash: '/admin/trash', telegram: '/admin/telegram', apiTokens: '/admin/api-tokens',
   llmSettings: '/admin/llm-settings', marketData: '/admin/market-data',
 };
@@ -51,6 +52,7 @@ const GROUPS: AdminNavigationGroup[] = [
   },
   {
     id: 'automation', labelKey: 'admin.navGroups.automation', items: [
+      { id: 'aiSchedules', labelKey: 'admin.tabs.aiSchedules', icon: 'ai', needsGroups: true },
       { id: 'aiJobs', labelKey: 'admin.tabs.aiJobs', icon: 'ai', lazy: true },
       { id: 'telegram', labelKey: 'admin.tabs.telegram', icon: 'notify' },
     ],

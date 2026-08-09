@@ -49,6 +49,38 @@ test('opens AI query logs and expands a completed answer', async ({ page }) => {
   expect(pdfHeader).toBe('%PDF-1.4');
 });
 
+test('creates and runs an editable scheduled chat digest from the admin console', async ({ page }) => {
+  const api = await openAdminTab(page, '定时日报');
+  await expect(page).toHaveURL(/\/admin\/ai-schedules$/);
+  await expect(page.getByRole('heading', { name: '定时群聊日报' })).toBeVisible();
+
+  const scheduleForm = page.locator('.ai-schedule-create');
+  await scheduleForm.getByLabel('账号').selectOption('acc-1');
+  await scheduleForm.getByLabel('群组').selectOption('group-1');
+  await scheduleForm.locator('input[type="time"]').fill('00:10');
+  await scheduleForm.getByPlaceholder('应用默认时区').fill('Asia/Shanghai');
+  await scheduleForm.getByPlaceholder('例如：只列明确的待办、负责人和截止时间').fill('只列明确的待办。');
+  await scheduleForm.getByRole('button', { name: '创建每日任务' }).click();
+
+  await expect.poll(() => api.requestsFor('POST', '/api/ui/ai/schedules').length).toBe(1);
+  expect(api.requestsFor('POST', '/api/ui/ai/schedules')[0].postDataJSON()).toEqual({
+    accountId: 'acc-1',
+    groupId: 'group-1',
+    time: '00:10',
+    timezone: 'Asia/Shanghai',
+    prompt: '只列明确的待办。',
+  });
+  const schedule = page.locator('.ai-schedule-card');
+  await expect(schedule).toHaveCount(1);
+  await expect(schedule).toContainText('产品群');
+  await expect(schedule).toContainText('已启用');
+  await expect(schedule.locator('input[type="time"]')).toHaveValue('00:10');
+  await expect(schedule.locator('textarea')).toHaveValue('只列明确的待办。');
+  await schedule.getByRole('button', { name: '立即总结昨天' }).click();
+  await expect(schedule.getByText('最近执行结果')).toBeVisible();
+  await expect(schedule).toContainText('2026-08-01');
+});
+
 test('disables and deletes a notification rule', async ({ page }) => {
   const api = await openAdminTab(page, '通知系统');
   await page.getByRole('tab', { name: '监控规则' }).click();

@@ -2,22 +2,14 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from 'vue';
 import {
   askAboutMessages,
-  createAiSummarySchedule,
-  deleteAiSummarySchedule,
   getAiAnalysisJob,
   getAiContext,
-  listAiSummaryScheduleRuns,
-  listAiSummarySchedules,
   summarizeMessages,
-  triggerAiSummarySchedule,
-  updateAiSummarySchedule,
   type AiAnalysisJob,
   type AiCompletionResponse,
   type AiContextResponse,
-  type AiSummarySchedule,
-  type AiSummaryScheduleRun,
 } from '../api/ai';
-import { localizedAiError, localizedAiErrorCode, localizedError } from '../utils/api';
+import { localizedAiError, localizedAiErrorCode } from '../utils/api';
 import { useAiRange } from '../composables/useAiRange';
 import AiAnswer from '../components/AiAnswer.vue';
 
@@ -34,12 +26,6 @@ interface AiQuestion {
   usedMessageCount: number;
   truncated: boolean;
   createdAt: number;
-}
-
-interface AiSummaryScheduleDraft {
-  time: string;
-  timezone: string;
-  prompt: string;
 }
 
 const props: AiPanelProps = defineProps<AiPanelProps>();
@@ -62,19 +48,9 @@ const contextLoading: Ref<boolean> = ref<boolean>(false);
 const analysisError: Ref<string> = ref<string>('');
 const analysisPollError: Ref<string> = ref<string>('');
 const analysisReused: Ref<boolean> = ref<boolean>(false);
-const schedules: Ref<AiSummarySchedule[]> = ref<AiSummarySchedule[]>([]);
-const scheduleRuns: Ref<Record<string, AiSummaryScheduleRun[]>> = ref<Record<string, AiSummaryScheduleRun[]>>({});
-const scheduleDrafts: Ref<Record<string, AiSummaryScheduleDraft>> = ref<Record<string, AiSummaryScheduleDraft>>({});
-const scheduleTime: Ref<string> = ref<string>('00:10');
-const scheduleTimezone: Ref<string> = ref<string>('');
-const schedulePrompt: Ref<string> = ref<string>('');
-const schedulesLoading: Ref<boolean> = ref<boolean>(false);
-const scheduleSaving: Ref<boolean> = ref<boolean>(false);
-const scheduleError: Ref<string> = ref<string>('');
 let contextRequestId: number = 0;
 let summaryRequestId: number = 0;
 let questionRequestId: number = 0;
-let scheduleRequestId: number = 0;
 let analysisPollTimer: ReturnType<typeof setTimeout> | undefined;
 const { rangeModes, rangeMode, anchorDate, selectedRange, changeAnchor } = useAiRange();
 const hasGroup: ComputedRef<boolean> = computed<boolean>(() => Boolean(props.accountId && props.groupId));
@@ -109,26 +85,6 @@ function clearResults(): void {
   summary.value = null;
   questions.value = [];
   questionText.value = '';
-}
-
-function scheduleDraft(schedule: AiSummarySchedule): AiSummaryScheduleDraft {
-  return scheduleDrafts.value[schedule.id] ?? {
-    time: schedule.time,
-    timezone: schedule.timezone,
-    prompt: schedule.prompt ?? '',
-  };
-}
-
-function resetScheduleDrafts(nextSchedules: readonly AiSummarySchedule[]): void {
-  const next: Record<string, AiSummaryScheduleDraft> = {};
-  for (const schedule of nextSchedules) {
-    next[schedule.id] = {
-      time: schedule.time,
-      timezone: schedule.timezone,
-      prompt: schedule.prompt ?? '',
-    };
-  }
-  scheduleDrafts.value = next;
 }
 
 function clearAnalysisPoll(): void {
@@ -269,115 +225,6 @@ async function reloadContext(): Promise<void> {
   }
 }
 
-async function reloadSchedules(): Promise<void> {
-  const requestId: number = ++scheduleRequestId;
-  scheduleError.value = '';
-  if (!props.accountId || !props.groupId) {
-    schedules.value = [];
-    scheduleRuns.value = {};
-    scheduleDrafts.value = {};
-    return;
-  }
-  schedulesLoading.value = true;
-  try {
-    const nextSchedules: AiSummarySchedule[] = await listAiSummarySchedules(props.accountId, props.groupId);
-    const runEntries = await Promise.all(nextSchedules.map(async (schedule: AiSummarySchedule) => [
-      schedule.id,
-      await listAiSummaryScheduleRuns(schedule.id),
-    ] as const));
-    if (requestId !== scheduleRequestId) return;
-    schedules.value = nextSchedules;
-    resetScheduleDrafts(nextSchedules);
-    scheduleRuns.value = Object.fromEntries(runEntries);
-  } catch (error: unknown) {
-    if (requestId === scheduleRequestId) scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    if (requestId === scheduleRequestId) schedulesLoading.value = false;
-  }
-}
-
-async function createSchedule(): Promise<void> {
-  if (!props.accountId || !props.groupId || scheduleSaving.value) return;
-  scheduleSaving.value = true;
-  scheduleError.value = '';
-  try {
-    await createAiSummarySchedule({
-      accountId: props.accountId,
-      groupId: props.groupId,
-      ...(scheduleTime.value.trim() ? { time: scheduleTime.value.trim() } : {}),
-      ...(scheduleTimezone.value.trim() ? { timezone: scheduleTimezone.value.trim() } : {}),
-      ...(schedulePrompt.value.trim() ? { prompt: schedulePrompt.value.trim() } : {}),
-    });
-    schedulePrompt.value = '';
-    await reloadSchedules();
-  } catch (error: unknown) {
-    scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    scheduleSaving.value = false;
-  }
-}
-
-async function saveSchedule(schedule: AiSummarySchedule): Promise<void> {
-  if (scheduleSaving.value) return;
-  const draft: AiSummaryScheduleDraft = scheduleDraft(schedule);
-  scheduleSaving.value = true;
-  scheduleError.value = '';
-  try {
-    await updateAiSummarySchedule(schedule.id, {
-      time: draft.time.trim(),
-      timezone: draft.timezone.trim(),
-      prompt: draft.prompt.trim() || null,
-    });
-    await reloadSchedules();
-  } catch (error: unknown) {
-    scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    scheduleSaving.value = false;
-  }
-}
-
-async function setScheduleEnabled(schedule: AiSummarySchedule, enabled: boolean): Promise<void> {
-  if (scheduleSaving.value) return;
-  scheduleSaving.value = true;
-  scheduleError.value = '';
-  try {
-    await updateAiSummarySchedule(schedule.id, { enabled });
-    await reloadSchedules();
-  } catch (error: unknown) {
-    scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    scheduleSaving.value = false;
-  }
-}
-
-async function triggerSchedule(schedule: AiSummarySchedule): Promise<void> {
-  if (!schedule.enabled || scheduleSaving.value) return;
-  scheduleSaving.value = true;
-  scheduleError.value = '';
-  try {
-    await triggerAiSummarySchedule(schedule.id);
-    await reloadSchedules();
-  } catch (error: unknown) {
-    scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    scheduleSaving.value = false;
-  }
-}
-
-async function removeSchedule(schedule: AiSummarySchedule): Promise<void> {
-  if (scheduleSaving.value) return;
-  scheduleSaving.value = true;
-  scheduleError.value = '';
-  try {
-    await deleteAiSummarySchedule(schedule.id);
-    await reloadSchedules();
-  } catch (error: unknown) {
-    scheduleError.value = localizedError(error, 'viewer.aiScheduleError');
-  } finally {
-    scheduleSaving.value = false;
-  }
-}
-
 async function generateSummary(): Promise<void> {
   if (!props.accountId || !props.groupId || !canSummarize.value) return;
   const requestId: number = ++summaryRequestId;
@@ -447,7 +294,6 @@ watch(
   [() => props.accountId, () => props.groupId, rangeMode, anchorDate],
   (): void => {
     void reloadContext();
-    void reloadSchedules();
   },
   { immediate: true },
 );
@@ -540,90 +386,6 @@ onBeforeUnmount(clearAnalysisPoll);
         <div class="ai-result-heading"><span>{{ $t('viewer.aiAnswer') }}</span><small>{{ $t('viewer.aiCoverage') }} {{ item.sampledMessageCount }} / {{ item.messageCount }}</small></div>
         <p v-if="item.truncated" class="ai-result-warning">{{ $t('viewer.aiContextTruncated') }}</p>
         <div class="ai-answer"><AiAnswer :content="item.answer" :account-id="accountId!" :group-id="groupId!" /></div>
-      </article>
-    </section>
-
-    <section v-if="hasGroup" class="ai-schedules" :aria-busy="schedulesLoading || scheduleSaving">
-      <header class="ai-schedules-header">
-        <div>
-          <span class="ai-schedule-kicker">{{ $t('viewer.aiScheduleKicker') }}</span>
-          <h3>{{ $t('viewer.aiScheduleTitle') }}</h3>
-        </div>
-        <span class="ai-schedule-count">{{ schedules.length }}</span>
-      </header>
-      <p class="ai-schedule-help">{{ $t('viewer.aiScheduleHelp') }}</p>
-
-      <form class="ai-schedule-create" @submit.prevent="createSchedule">
-        <label>
-          <span>{{ $t('viewer.aiScheduleTime') }}</span>
-          <input v-model="scheduleTime" type="time" required :disabled="scheduleSaving" />
-        </label>
-        <label>
-          <span>{{ $t('viewer.aiScheduleTimezone') }}</span>
-          <input v-model="scheduleTimezone" type="text" :placeholder="$t('viewer.aiScheduleTimezoneDefault')" :disabled="scheduleSaving" />
-        </label>
-        <label class="ai-schedule-prompt-field">
-          <span>{{ $t('viewer.aiSchedulePrompt') }}</span>
-          <textarea v-model="schedulePrompt" rows="2" maxlength="2000" :placeholder="$t('viewer.aiSchedulePromptHint')" :disabled="scheduleSaving" />
-        </label>
-        <button type="submit" :disabled="scheduleSaving">
-          {{ scheduleSaving ? $t('viewer.aiScheduleSaving') : $t('viewer.aiScheduleCreate') }}
-        </button>
-      </form>
-
-      <p v-if="scheduleError" class="ai-error" role="alert">{{ scheduleError }}</p>
-      <p v-else-if="schedulesLoading" class="ai-schedule-help">{{ $t('common.loading') }}</p>
-      <p v-else-if="schedules.length === 0" class="ai-schedule-help">{{ $t('viewer.aiScheduleEmpty') }}</p>
-
-      <article v-for="schedule in schedules" :key="schedule.id" class="ai-schedule-card" :class="{ disabled: !schedule.enabled }">
-        <div class="ai-schedule-card-header">
-          <div>
-            <strong>{{ schedule.enabled ? $t('viewer.aiScheduleEnabled') : $t('viewer.aiScheduleDisabled') }}</strong>
-            <small>{{ $t('viewer.aiScheduleNextRun', { date: schedule.nextRunDate }) }}</small>
-          </div>
-          <label class="ai-schedule-switch">
-            <input
-              type="checkbox"
-              :checked="schedule.enabled"
-              :disabled="scheduleSaving"
-              @change="setScheduleEnabled(schedule, ($event.target as HTMLInputElement).checked)"
-            />
-            <span>{{ $t('viewer.aiScheduleEnabled') }}</span>
-          </label>
-        </div>
-        <template v-if="scheduleDrafts[schedule.id]">
-          <div class="ai-schedule-edit-grid">
-            <label>
-              <span>{{ $t('viewer.aiScheduleTime') }}</span>
-              <input v-model="scheduleDrafts[schedule.id].time" type="time" required :disabled="scheduleSaving" />
-            </label>
-            <label>
-              <span>{{ $t('viewer.aiScheduleTimezone') }}</span>
-              <input v-model="scheduleDrafts[schedule.id].timezone" type="text" :disabled="scheduleSaving" />
-            </label>
-          </div>
-          <label class="ai-schedule-prompt-field">
-            <span>{{ $t('viewer.aiSchedulePrompt') }}</span>
-            <textarea v-model="scheduleDrafts[schedule.id].prompt" rows="2" maxlength="2000" :disabled="scheduleSaving" />
-          </label>
-          <div class="ai-schedule-actions">
-            <button type="button" :disabled="scheduleSaving || !schedule.enabled" @click="triggerSchedule(schedule)">{{ $t('viewer.aiScheduleTrigger') }}</button>
-            <button type="button" :disabled="scheduleSaving" @click="saveSchedule(schedule)">{{ $t('viewer.aiScheduleSave') }}</button>
-            <button type="button" class="ai-schedule-delete" :disabled="scheduleSaving" @click="removeSchedule(schedule)">{{ $t('viewer.aiScheduleDelete') }}</button>
-          </div>
-        </template>
-        <details v-if="scheduleRuns[schedule.id]?.length" class="ai-schedule-runs">
-          <summary>{{ $t('viewer.aiScheduleRuns') }}</summary>
-          <article v-for="run in scheduleRuns[schedule.id]" :key="run.id" class="ai-schedule-run">
-            <div>
-              <strong>{{ run.summaryDate }}</strong>
-              <small>{{ $t(`viewer.aiScheduleRunStatus.${run.status}`) }}</small>
-            </div>
-            <p v-if="run.error" class="ai-result-warning">{{ run.error }}</p>
-            <p v-else-if="run.job?.error" class="ai-result-warning">{{ run.job.error }}</p>
-            <div v-if="run.job?.content" class="ai-answer"><AiAnswer :content="run.job.content" :account-id="accountId!" :group-id="groupId!" /></div>
-          </article>
-        </details>
       </article>
     </section>
 
@@ -936,93 +698,6 @@ onBeforeUnmount(clearAnalysisPoll);
   font-size: 12px;
   line-height: 1.72;
 }
-
-.ai-schedules {
-  display: grid;
-  gap: 10px;
-  padding: 0 16px 14px;
-}
-
-.ai-schedules-header,
-.ai-schedule-card-header,
-.ai-schedule-run > div,
-.ai-schedule-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ai-schedules-header h3 {
-  margin: 1px 0 0;
-  font-size: 13px;
-}
-
-.ai-schedule-kicker,
-.ai-schedule-help,
-.ai-schedule-card small,
-.ai-schedule-create label span,
-.ai-schedule-edit-grid label span,
-.ai-schedule-prompt-field > span,
-.ai-schedule-run small {
-  color: var(--color-muted);
-  font-size: 10px;
-  line-height: 1.45;
-}
-
-.ai-schedule-kicker { color: var(--color-accent); font-weight: 700; }
-.ai-schedule-count { color: var(--color-muted); font-family: var(--font-family-mono); font-size: 11px; }
-.ai-schedule-help { margin: 0; }
-
-.ai-schedule-create,
-.ai-schedule-card,
-.ai-schedule-edit-grid,
-.ai-schedule-prompt-field,
-.ai-schedule-runs,
-.ai-schedule-run {
-  display: grid;
-  gap: 8px;
-}
-
-.ai-schedule-create,
-.ai-schedule-card {
-  border: 1px solid var(--color-line);
-  border-radius: 7px;
-  padding: 10px;
-  background: var(--color-surface);
-}
-
-.ai-schedule-card.disabled { opacity: .68; }
-.ai-schedule-create label, .ai-schedule-edit-grid label, .ai-schedule-prompt-field { display: grid; gap: 4px; }
-.ai-schedule-create input, .ai-schedule-edit-grid input, .ai-schedule-prompt-field textarea {
-  width: 100%;
-  border: 1px solid var(--color-line);
-  border-radius: 5px;
-  padding: 6px 7px;
-  background: var(--color-panel);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 11px;
-}
-.ai-schedule-prompt-field textarea { resize: vertical; }
-.ai-schedule-create > button, .ai-schedule-actions button {
-  justify-self: start;
-  border: 1px solid var(--color-accent);
-  border-radius: 5px;
-  padding: 6px 8px;
-  background: var(--color-accent);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-}
-.ai-schedule-actions .ai-schedule-delete { border-color: var(--color-danger); background: transparent; color: var(--color-danger); }
-.ai-schedule-switch { display: flex; align-items: center; gap: 4px; color: var(--color-muted); font-size: 10px; }
-.ai-schedule-edit-grid { grid-template-columns: minmax(0, .65fr) minmax(0, 1.35fr); }
-.ai-schedule-runs { border-top: 1px solid var(--color-line); padding-top: 8px; }
-.ai-schedule-runs summary { cursor: pointer; color: var(--color-muted); font-size: 10px; }
-.ai-schedule-run { border-left: 2px solid var(--color-line); padding: 6px 0 6px 8px; }
-.ai-schedule-run strong { font-size: 11px; }
-.ai-schedule-run .ai-answer { margin-top: 0; font-size: 11px; }
 
 .ai-composer {
   margin-top: auto;
