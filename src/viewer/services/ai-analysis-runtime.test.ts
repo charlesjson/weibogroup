@@ -25,7 +25,7 @@ function testContext(
     profiles: {
       openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
       deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
-      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao-seed-2.1-turbo' },
+      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-latest' },
       opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
       custom: { baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey },
     },

@@ -254,7 +254,7 @@ describe('AI conversation routes', () => {
       deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
       volcengine: {
         baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
-        model: 'doubao-seed-2.1-turbo',
+        model: 'ark-code-latest',
       },
       opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
       custom: { baseUrl: providerBaseUrl, model: 'test-model', apiKey: 'test-provider-key' },

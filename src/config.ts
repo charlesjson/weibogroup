@@ -87,7 +87,7 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
   },
   volcengine: {
     baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
-    model: 'doubao-seed-2.1-turbo',
+    model: 'ark-code-latest',
     apiKeyEnv: 'ARK_API_KEY',
     apiKeyAliases: ['VOLCENGINE_API_KEY'],
   },
@@ -107,6 +107,14 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
 
 export function isLlmProvider(value: unknown): value is LlmProvider {
   return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'opencodego' || value === 'custom';
+}
+
+/** Normalize user-facing provider aliases to the canonical stored provider ID. */
+export function normalizeLlmProvider(value: unknown): LlmProvider | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized: string = value.trim().toLowerCase();
+  if (normalized === 'opencode-go') return 'opencodego';
+  return isLlmProvider(normalized) ? normalized : undefined;
 }
 
 export function isLlmReasoningEffort(value: unknown): value is LlmReasoningEffort {
@@ -228,10 +236,10 @@ export function loadConfig(path?: string): AppConfig {
   };
   const rawLlm: Partial<LlmConfig> = (raw.llm ?? {}) as Partial<LlmConfig>;
   const rawProvider: unknown = process.env.LLM_PROVIDER ?? rawLlm.provider ?? 'openai';
-  if (!isLlmProvider(rawProvider)) {
-    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, opencodego, or custom; got ${String(rawProvider)}`);
+  const provider: LlmProvider | undefined = normalizeLlmProvider(rawProvider);
+  if (!provider) {
+    throw new Error(`LLM_PROVIDER must be one of openai, deepseek, volcengine, opencodego (or opencode-go), or custom; got ${String(rawProvider)}`);
   }
-  const provider: LlmProvider = rawProvider;
   const providerPreset: LlmProviderPreset = LLM_PROVIDER_PRESETS[provider];
   const rawEffort: unknown = process.env.LLM_EFFORT ?? rawLlm.effort;
   const effort: LlmReasoningEffort | undefined = rawEffort === undefined || rawEffort === null || rawEffort === ''

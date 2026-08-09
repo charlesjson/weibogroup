@@ -170,7 +170,7 @@ describe('LLM settings routes', () => {
       app.inject({
         method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
         payload: {
-          provider: 'volcengine', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao-test', apiKey: 'volcengine-key',
+          provider: 'volcengine', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-test', apiKey: 'volcengine-key',
         },
       }),
     ]);

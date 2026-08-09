@@ -559,7 +559,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `StatsChart.vue` | 消息时间序列图表和过滤器。 |
 | `KeywordStats.vue` | 关键词时序统计。 |
 | `UserStats.vue` | 按用户消息量统计；监听匹配的 `group-updated`，合并短时间内的刷新请求，并丢弃筛选条件变化后的过期响应。 |
-| `LlmSettings.vue` | 管理 LLM provider/model/effort；模型列表和连接测试显式携带 provider。 |
+| `LlmSettings.vue` | 管理 LLM provider/model/effort；默认展示已保存配置，编辑与新增使用独立表单，模型列表和连接测试显式携带 provider。 |
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
 | `JobsLog.vue` | 历史任务过滤、轮询、分页和操作编排。 |

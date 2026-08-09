@@ -367,9 +367,11 @@ npm run viewer
 
 Built-in presets use these defaults: DeepSeek → `https://api.deepseek.com`,
 Volcano Engine Ark Coding → `https://ark.cn-beijing.volces.com/api/coding/v3`
-with model `doubao-seed-2.1-turbo`, and OpenCode Go →
-`https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. OpenCode Go's model
-list is available at `/models`; the backend selects the documented endpoint by
+with model `ark-code-latest`, and OpenCode Go →
+`https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. Startup YAML and
+`LLM_PROVIDER` accept either `opencodego` or the user-facing `opencode-go`
+alias; the Admin API stores the canonical `opencodego` ID. Its model list is
+available at `/models`; the backend selects the documented endpoint by
 model: ordinary Go models use `/chat/completions`, `gpt-5.6-luna` uses
 `/responses`, and MiniMax/Qwen models use Anthropic-compatible `/messages`.
 The API receives the raw model ID, so an optional OpenCode config prefix such as

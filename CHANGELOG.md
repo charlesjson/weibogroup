@@ -31,11 +31,15 @@ All notable changes to this project are documented here.
   tokens. DeepSeek V4 resolves to 616,000/384,000 and GPT-5.6 Luna/Terra/Sol
   resolves to 922,000/128,000; custom or unknown models retain the configured
   values. Preset matching is case-insensitive and accepts the `opencode-go/`
-  prefix.
+  prefix. Volcano Engine Ark now defaults to `ark-code-latest`, and the
+  OpenCode Go provider accepts both `opencodego` and `opencode-go` names.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
   controls moved out of the Viewer AI panel, recent run history loads only when
   expanded, and the desktop admin sidebar scrolls independently when the menu
   exceeds the viewport.
+- **LLM profiles no longer overwrite accidentally.** Admin now starts on the
+  saved-profile list; each row has an explicit edit action, and a trailing add
+  action opens a separate create form without sending the existing profile ID.
 - **Deployment builds reuse valid Docker layers.** `build.sh` still rebuilds
   all Compose service images from current source, but no longer discards the
   complete Docker cache on every run.

@@ -232,7 +232,7 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
     profiles: {
       openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKeyConfigured: false, apiKeyHint: null },
       deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKeyConfigured: false, apiKeyHint: null },
-      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao', apiKeyConfigured: false, apiKeyHint: null },
+      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-latest', apiKeyConfigured: false, apiKeyHint: null },
       opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash', apiKeyConfigured: false, apiKeyHint: null },
       custom: { baseUrl: 'https://provider.test/v1', model: 'old-model', apiKeyConfigured: true, apiKeyHint: 'sk-t…1234' },
     },
@@ -253,13 +253,38 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   });
   await page.route('**/api/admin/llm-settings/profiles', (route) => {
     saveRequest = requestJson(route.request());
-    return route.fulfill({ json: { ...settings, model: 'model-b', savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }] } });
+    const payload = saveRequest;
+    if (payload.profileId) {
+      return route.fulfill({ json: { ...settings, model: 'model-b', savedProfiles: [{ ...settings.savedProfiles[0], model: 'model-b' }] } });
+    }
+    return route.fulfill({
+      json: {
+        ...settings,
+        provider: payload.provider,
+        model: payload.model,
+        savedProfiles: [
+          settings.savedProfiles[0],
+          {
+            id: '22222222-2222-4222-8222-222222222222',
+            name: payload.name,
+            provider: payload.provider,
+            baseUrl: payload.baseUrl,
+            model: payload.model,
+            apiKeyConfigured: false,
+            apiKeyHint: null,
+            isActive: payload.activate === true,
+          },
+        ],
+      },
+    });
   });
 
   await assertMountedWithoutErrors(page, '/admin.html');
   await page.getByRole('tab', { name: '大模型配置' }).click();
+  await expect(page.locator('.llm-form')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '编辑配置' })).toBeVisible();
+  await page.getByRole('button', { name: '编辑配置' }).click();
   await expect(page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input')).toHaveValue('测试配置');
-  await page.locator('.profile-main').filter({ hasText: '测试配置' }).click();
   await expect(page.getByText('已保存 API Key：sk-t…1234（留空将复用）')).toBeVisible();
   await page.getByRole('button', { name: '获取模型' }).click();
   await expect(page.getByLabel('选择已获取的模型', { exact: true })).toBeVisible();
@@ -270,18 +295,25 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   expect(modelsRequest).toMatchObject({ baseUrl: 'https://provider.test/v1', profileId });
   expect(saveRequest).toMatchObject({ name: '测试配置', model: 'model-b', profileId });
   expect(saveRequest).not.toHaveProperty('apiKey');
+  await expect(page.locator('.llm-form')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '删除' })).toBeVisible();
 
   modelsRequest = undefined;
   saveRequest = undefined;
+  await page.getByRole('button', { name: /添加配置/ }).click();
+  await expect(page.locator('.llm-form')).toBeVisible();
+  await page.locator('.llm-field').filter({ hasText: '配置名称' }).locator('input').fill('第二套配置');
   await page.locator('.llm-field').filter({ hasText: '供应商' }).locator('select').selectOption('deepseek');
   await page.getByRole('button', { name: '获取模型' }).click();
   await expect.poll(() => modelsRequest).toBeTruthy();
-  expect(modelsRequest).toMatchObject({ baseUrl: 'https://api.deepseek.com', profileId });
+  expect(modelsRequest).toMatchObject({ baseUrl: 'https://api.deepseek.com' });
+  expect(modelsRequest).not.toHaveProperty('profileId');
   await page.getByLabel('选择已获取的模型', { exact: true }).selectOption('model-a');
   await page.getByRole('button', { name: '保存配置' }).click();
   await expect.poll(() => saveRequest).toBeTruthy();
-  expect(saveRequest).toMatchObject({ provider: 'deepseek', profileId });
+  expect(saveRequest).toMatchObject({ name: '第二套配置', provider: 'deepseek', model: 'model-a' });
+  expect(saveRequest).not.toHaveProperty('profileId');
+  await expect(page.getByText('第二套配置', { exact: true })).toBeVisible();
 });
 
 test('configures read-only market data providers without exposing API keys', async ({ page }) => {
