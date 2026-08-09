@@ -329,7 +329,7 @@ export default {
           liveBadge: '即时生效', enabled: '已启用', disabled: '未启用', provider: '供应商', baseUrl: 'Base URL', model: '模型', apiKey: 'API Key',
           keyConfigured: '已配置 · 显示脱敏提示', keyStored: '已保存 API Key：{hint}（留空将复用）', keyStoredPlaceholder: '已保存 {hint}，留空将复用', keyHelp: '完整 API Key 只保留在服务端。留空即可复用已保存密钥来获取模型、测试连接和保存配置。',
           saving: '保存中…', saved: '配置已保存并立即生效', loadFailed: '加载大模型配置失败，请重试。', saveFailed: '保存大模型配置失败，请重试。',
-          savedProfiles: '已保存配置', noSavedProfiles: '还没有保存的配置。点击“添加配置”开始。', addProfile: '添加配置', editProfile: '编辑配置', newProfile: '新建配置', cancel: '取消', profileName: '配置名称',
+          savedProfiles: '已保存配置', noSavedProfiles: '还没有保存的配置。点击“添加配置”开始。', addProfile: '添加配置', addProfileHint: '创建一套新的 Provider 配置', editProfile: '编辑配置', newProfile: '新建配置', cancel: '取消', profileName: '配置名称',
           active: '当前生效', activate: '启用', activateAfterSave: '保存后立即启用这套配置', saveProfile: '保存配置', profileSaved: '配置已保存', profileActivated: '已切换到该配置', profileDeleted: '已删除配置',
           fetchModels: '获取模型', chooseFetchedModel: '选择已获取的模型', modelsLoading: '正在获取模型…', modelsLoaded: '已获取 {count} 个模型', modelsFailed: '获取模型失败，请确认 Base URL 和 API Key。',
           testConnection: '测试连接', connectionTesting: '正在测试…', connectionSucceeded: '连接测试成功', connectionFailed: '连接测试失败，请确认 Base URL、模型和 API Key。', keyNeededForCheck: '填写后可获取模型或测试连接',

@@ -278,19 +278,27 @@ onMounted((): void => { void load(); });
           </div>
           <p v-if="settings?.savedProfiles.length === 0" class="llm-help">{{ $t('admin.ui.llmSettings.noSavedProfiles') }}</p>
           <article v-for="profile in settings?.savedProfiles" :key="profile.id" class="saved-profile" :class="{ active: profile.isActive }">
+            <div class="profile-mark" aria-hidden="true">{{ providerLabels[profile.provider].slice(0, 1) }}</div>
             <div class="profile-main">
-              <strong>{{ profile.name }}</strong>
-              <span>{{ providerLabels[profile.provider] }} · {{ profile.model }}</span>
-              <small>{{ profile.baseUrl }}</small>
+              <div class="profile-heading">
+                <strong>{{ profile.name }}</strong>
+                <span v-if="profile.isActive" class="profile-active">{{ $t('admin.ui.llmSettings.active') }}</span>
+              </div>
+              <span class="profile-provider">{{ providerLabels[profile.provider] }}</span>
+              <span class="profile-model">{{ profile.model }}</span>
+              <small class="profile-url">{{ profile.baseUrl }}</small>
             </div>
             <div class="profile-actions">
-              <span v-if="profile.isActive" class="profile-active">{{ $t('admin.ui.llmSettings.active') }}</span>
-              <button v-else type="button" :disabled="saving" @click="activateProfile(profile.id)">{{ $t('admin.ui.llmSettings.activate') }}</button>
-              <button type="button" :disabled="saving" @click="beginEdit(profile)">{{ $t('admin.ui.llmSettings.editProfile') }}</button>
+              <button v-if="!profile.isActive" type="button" class="profile-activate" :disabled="saving" @click="activateProfile(profile.id)">{{ $t('admin.ui.llmSettings.activate') }}</button>
+              <button type="button" class="profile-edit" :disabled="saving" @click="beginEdit(profile)">{{ $t('admin.ui.llmSettings.editProfile') }}</button>
               <button type="button" class="profile-delete" :disabled="saving" @click="removeProfile(profile.id)">{{ $t('common.delete') }}</button>
             </div>
           </article>
-          <button class="profile-add" type="button" :disabled="saving" @click="beginAdd">＋ {{ $t('admin.ui.llmSettings.addProfile') }}</button>
+          <button class="profile-add" type="button" :disabled="saving" @click="beginAdd">
+            <span class="profile-add-mark" aria-hidden="true">＋</span>
+            <span class="profile-add-copy"><strong>{{ $t('admin.ui.llmSettings.addProfile') }}</strong><small>{{ $t('admin.ui.llmSettings.addProfileHint') }}</small></span>
+            <span class="profile-add-arrow" aria-hidden="true">→</span>
+          </button>
         </section>
 
         <form v-if="formVisible" class="llm-form" @submit.prevent="saveProfile">
@@ -362,19 +370,34 @@ onMounted((): void => { void load(); });
 .llm-toggle { display: flex; align-items: center; gap: 8px; color: var(--color-ink); font-size: 12px; }
 .llm-layout { display: grid; grid-template-columns: minmax(260px, .8fr) minmax(0, 1.2fr); gap: 22px; align-items: start; }
 .llm-layout:not(.form-open) { grid-template-columns: minmax(0, 1fr); }
-.saved-profiles, .llm-form { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--color-line); border-radius: 7px; }
-.profile-list-header { display: flex; justify-content: space-between; align-items: center; }
+.saved-profiles, .llm-form { display: grid; gap: 12px; padding: 18px; border: 1px solid var(--color-line); border-radius: 10px; }
+.saved-profiles { align-content: start; background: linear-gradient(145deg, var(--color-panel), var(--color-wash)); }
+.profile-list-header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-bottom: 4px; }
 .profile-list-header h3 { margin: 0; }
-.profile-list-header span { color: var(--color-muted); font-size: 12px; }
-.saved-profile { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 10px; border: 1px solid var(--color-line); border-radius: 5px; }
-.saved-profile.active { border-color: var(--color-accent); }
-.profile-main { display: grid; gap: 2px; min-width: 0; color: var(--color-ink); text-align: left; }
-.profile-main span, .profile-main small { overflow: hidden; color: var(--color-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.profile-actions { display: grid; align-content: start; gap: 6px; }
-.profile-actions button, .llm-inline-actions button { padding: 5px 7px; border: 1px solid var(--color-line); border-radius: 4px; background: var(--color-surface); color: var(--color-ink); font-size: 11px; cursor: pointer; }
-.profile-add { padding: 9px 10px; border: 1px dashed var(--color-accent); border-radius: 5px; background: var(--color-accent-soft); color: var(--color-accent); font-size: 12px; cursor: pointer; }
-.profile-active { color: var(--color-accent); font-size: 11px; }
-.profile-actions .profile-delete { color: var(--color-danger); }
+.profile-list-header span { min-width: 26px; padding: 3px 7px; border: 1px solid var(--color-line); border-radius: 999px; color: var(--color-muted); text-align: center; font-family: var(--font-family-mono); font-size: 10px; }
+.saved-profile { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 14px; border: 1px solid color-mix(in srgb, var(--color-line) 82%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--color-panel) 86%, transparent); box-shadow: 0 4px 14px color-mix(in srgb, var(--color-ink) 4%, transparent); transition: border-color .16s, box-shadow .16s, transform .16s; }
+.saved-profile:hover { border-color: color-mix(in srgb, var(--color-accent) 48%, var(--color-line)); box-shadow: 0 7px 18px color-mix(in srgb, var(--color-ink) 7%, transparent); transform: translateY(-1px); }
+.saved-profile.active { border-color: var(--color-accent); background: linear-gradient(135deg, color-mix(in srgb, var(--color-accent-soft) 64%, var(--color-panel)), var(--color-panel)); box-shadow: 0 7px 20px color-mix(in srgb, var(--color-accent) 10%, transparent); }
+.profile-mark { display: grid; place-items: center; width: 38px; height: 38px; border: 1px solid color-mix(in srgb, var(--color-accent) 40%, var(--color-line)); border-radius: 11px; background: var(--color-accent-soft); color: var(--color-accent); font-family: var(--font-family-mono); font-size: 15px; font-weight: 700; }
+.profile-main { display: grid; gap: 3px; min-width: 0; color: var(--color-ink); text-align: left; }
+.profile-heading { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.profile-heading strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.profile-provider { color: var(--color-muted); font-size: 11px; }
+.profile-model { overflow: hidden; color: var(--color-ink); text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-family-mono); font-size: 11px; }
+.profile-url { overflow: hidden; color: var(--color-muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+.profile-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+.profile-actions button, .llm-inline-actions button { padding: 6px 8px; border: 1px solid var(--color-line); border-radius: 6px; background: var(--color-surface); color: var(--color-ink); font-size: 11px; cursor: pointer; transition: border-color .14s, background .14s, color .14s; }
+.profile-actions button:hover:not(:disabled) { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent); }
+.profile-active { padding: 3px 7px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent); font-size: 10px; white-space: nowrap; }
+.profile-actions .profile-delete { border-color: transparent; background: transparent; color: var(--color-danger); }
+.profile-actions .profile-delete:hover:not(:disabled) { border-color: color-mix(in srgb, var(--color-danger) 30%, var(--color-line)); background: color-mix(in srgb, var(--color-danger) 8%, transparent); color: var(--color-danger); }
+.profile-add { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; padding: 11px 12px; border: 1px dashed color-mix(in srgb, var(--color-accent) 62%, var(--color-line)); border-radius: 9px; background: color-mix(in srgb, var(--color-accent-soft) 48%, transparent); color: var(--color-accent); text-align: left; cursor: pointer; transition: border-color .14s, background .14s, transform .14s; }
+.profile-add:hover:not(:disabled) { border-color: var(--color-accent); background: var(--color-accent-soft); transform: translateY(-1px); }
+.profile-add-mark { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid color-mix(in srgb, var(--color-accent) 34%, transparent); border-radius: 9px; font-size: 20px; line-height: 1; }
+.profile-add-copy { display: grid; gap: 2px; }
+.profile-add-copy strong { font-size: 12px; }
+.profile-add-copy small { color: var(--color-muted); font-size: 10px; }
+.profile-add-arrow { padding-right: 2px; font-size: 18px; }
 .llm-form { max-width: 760px; }
 .form-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .form-heading h3 { margin: 0; }
@@ -392,4 +415,5 @@ button:disabled { opacity: .55; cursor: wait; }
 .llm-state.error { color: var(--color-danger); }
 .llm-feedback { color: var(--color-accent); font-size: 11px; }
 @media (max-width: 780px) { .llm-layout { grid-template-columns: 1fr; } }
+@media (max-width: 560px) { .saved-profile { grid-template-columns: 34px minmax(0, 1fr); } .profile-mark { width: 32px; height: 32px; border-radius: 9px; font-size: 13px; } .profile-actions { grid-column: 2; justify-content: flex-start; width: 100%; } }
 </style>
