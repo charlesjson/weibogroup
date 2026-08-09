@@ -16,3 +16,19 @@ export const LLM_BUDGET_LIMITS = {
     maximum: 100_000,
   },
 } as const;
+
+export interface LlmAnalysisOutputBudgets {
+  requestTokens: number;
+  mapTokens: number;
+}
+
+/** Derive per-stage targets without ever exceeding the configured maximum. */
+export function resolveLlmAnalysisOutputBudgets(
+  maxOutputTokens: number,
+  reasoningModel: boolean,
+): LlmAnalysisOutputBudgets {
+  return {
+    requestTokens: maxOutputTokens,
+    mapTokens: Math.min(maxOutputTokens, reasoningModel ? 4_000 : 2_000),
+  };
+}

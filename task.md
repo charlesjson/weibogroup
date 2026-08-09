@@ -4898,14 +4898,16 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 1. [x] 将 `llm.maxInputCharacters` 默认值和允许上限设为 1,000,000。
 2. [x] 将 `llm.maxOutputTokens` 默认值和允许上限设为 100,000，对所有 Provider 生效。
 3. [x] 将输入/输出预算的默认值、最小值和最大值收口到 `src/llm/limits.ts`，
-       配置加载和校验统一读取，业务流程不再设置第二套上下文上限。
+       配置加载、校验和分析阶段预算统一读取，业务流程不再设置第二套上下文上限；
+       YAML/JSON/环境变量显式下调后，reasoning、map、summary 和重试均不得突破该值。
 4. [x] 移除原始证据和派生证据路径中残留的 60,000 字符硬上限。
 5. [x] 解析 Chat Completions 的 `finish_reason=length`、Responses 的
        `incomplete/max_output_tokens` 和 Anthropic 的 `stop_reason=max_tokens`，统一返回
        `LLM_PROVIDER_OUTPUT_TRUNCATED`，不持久化为成功任务。
 6. [x] 在 DeepSeek 工具调用后回传 `reasoning_content`，保持思考模式多轮契约。
-7. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
-8. [ ] 完成最终双轴代码审查。
+7. [x] 工具循环降级的最终请求若被 Provider 截断，继续抛出截断错误而非返回成功提示。
+8. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
+9. [ ] 完成最终双轴代码审查。
 
 ## Guardrails
 
@@ -4915,6 +4917,6 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 
 ## Verification result
 
-- 配置、LLM transport、证据预算和 AI route 聚焦测试 68/68 通过。
-- 完整后端套件 863/863 通过；三套 TypeScript typecheck、生产构建、migration
-  check 与 `git diff --check` 通过。
+- 配置、LLM transport、证据预算、AI route 和 LLM settings 聚焦测试 75/75 通过。
+- 双轴审查修复后的完整套件 864/864 通过；三套 TypeScript typecheck、生产构建、
+  migration check 与 `git diff --check` 通过。

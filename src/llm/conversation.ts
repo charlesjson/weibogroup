@@ -53,8 +53,6 @@ export interface ConversationAiOptions {
   maxToolCalls?: number | null;
   maxChunkCharacters?: number;
   maxMapOutputTokens?: number;
-  /** Output token budget for the final summarize() call; defaults to a higher value than regular completions. */
-  maxSummaryOutputTokens?: number;
 }
 
 export interface ConversationAiResult {
@@ -714,8 +712,7 @@ export class ConversationAiService {
         ),
       },
     ];
-    const summaryMaxTokens: number = this.options.maxSummaryOutputTokens ?? 16_000;
-    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, true, summaryMaxTokens);
+    const { content: body, toolMessageIds }: { content: string; toolMessageIds: Set<string> } = await this.complete(messages, true);
     const knownIds: Set<string> = new Set<string>(input.messages.map((m: ExportMessageRow): string => m.messageId));
     for (const id of toolMessageIds) knownIds.add(id);
     const sanitizedBody: string = sanitizeCitations(body, knownIds);

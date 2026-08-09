@@ -280,7 +280,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
 | `llm.maxInputCharacters` | `1000000` | Maximum serialized evidence characters processed for one analysis; this is a provider-independent character budget, not an exact tokenizer count. Oversized message content is clipped before JSON serialization and marked. |
-| `llm.maxOutputTokens` | `100000` | Maximum generation budget sent to every configured model. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
+| `llm.maxOutputTokens` | `100000` | Maximum generation budget sent to every configured model and analysis stage. Explicitly lower values remain hard ceilings for map, summary, reasoning retries, and tool-degradation requests. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Cluster-wide maximum running AI analyses. PostgreSQL serializes admission; workers heartbeat running jobs and recover stale work. |

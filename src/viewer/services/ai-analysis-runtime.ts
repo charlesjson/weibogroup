@@ -10,6 +10,7 @@ import {
   type ConversationAiTool,
 } from '../../llm/conversation.js';
 import { LlmProviderError, OpenAiChatClient } from '../../llm/chat-client.js';
+import { resolveLlmAnalysisOutputBudgets } from '../../llm/limits.js';
 import { rootLogger } from '../../logger.js';
 import type { AiConversationBody, AiAnalysisJobKind } from '../contracts/ai.js';
 import { createApiError } from '../contracts/common.js';
@@ -75,7 +76,7 @@ function isReasoningModel(model: string): boolean {
 }
 
 function toolOutputCharacterBudget(config: ResolvedLlmConfig): number {
-  return Math.max(40_000, config.maxInputCharacters);
+  return config.maxInputCharacters;
 }
 
 function searchResultCharacterBudget(config: ResolvedLlmConfig): number {
@@ -87,13 +88,14 @@ function createConversationAiService(
   tools: readonly ConversationAiTool[],
 ): ConversationAiService {
   const reasoning = isReasoningModel(config.model);
+  const outputBudgets = resolveLlmAnalysisOutputBudgets(config.maxOutputTokens, reasoning);
   const client = new OpenAiChatClient({
     provider: config.provider,
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
     model: config.model,
     effort: config.effort,
-    maxOutputTokens: reasoning ? Math.max(config.maxOutputTokens, 6000) : config.maxOutputTokens,
+    maxOutputTokens: outputBudgets.requestTokens,
     waitForProviderResponse: true,
     maxRetries: 10,
     retryDelayMs: 1000,
@@ -105,8 +107,7 @@ function createConversationAiService(
     maxInputCharacters: config.maxInputCharacters,
     maxToolOutputCharacters: toolOutputCharacterBudget(config),
     maxToolCalls: null,
-    maxMapOutputTokens: reasoning ? 4000 : 2000,
-    maxSummaryOutputTokens: Math.max(config.maxOutputTokens, 16_000),
+    maxMapOutputTokens: outputBudgets.mapTokens,
     tools,
   });
 }

@@ -66,6 +66,7 @@ function providerRouteFailure(
   const transportCode = llmTransportErrorCode(error);
   const code: string = transportCode === 'LLM_PROVIDER_TIMEOUT'
     || transportCode === 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
+    || transportCode === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
     ? transportCode
     : fallbackCode;
   return {

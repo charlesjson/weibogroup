@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   listOpenAiCompatibleModels,
+  llmTransportErrorCode,
   OpenAiChatClient,
   LlmProviderError,
   resolveLlmTransportProtocol,
@@ -461,24 +462,27 @@ describe('OpenAiChatClient', () => {
     const client: OpenAiChatClient = new OpenAiChatClient({
       baseUrl: 'https://llm.example/v1',
       model: 'model',
-      maxOutputTokens: 400,
+      maxOutputTokens: 1_600,
+      waitForProviderResponse: true,
+      maxRetries: 3,
+      retryDelayMs: 0,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
         const body: Record<string, unknown> = JSON.parse(String(init?.body)) as Record<string, unknown>;
         tokenBudgets.push(body.max_tokens as number);
         return new Response(JSON.stringify(
-          requestCount < 3
+          requestCount < 4
             ? { choices: [{ message: { role: 'assistant', content: '', finish_reason: 'length' } }] }
             : { choices: [{ message: { role: 'assistant', content: '最终回答', finish_reason: 'stop' } }] },
         ), { status: 200 });
       },
     });
 
-    const result: string = await client.complete([{ role: 'user', content: '总结' }]);
+    const result: string = await client.complete([{ role: 'user', content: '总结' }], 400);
 
     assert.equal(result, '最终回答');
-    assert.equal(requestCount, 3);
-    assert.deepEqual(tokenBudgets, [400, 800, 1600]);
+    assert.equal(requestCount, 4);
+    assert.deepEqual(tokenBudgets, [400, 800, 1600, 1600]);
   });
 
   test('still rejects empty content when every retry is empty', async () => {
@@ -513,6 +517,57 @@ describe('OpenAiChatClient', () => {
 
     await assert.rejects(
       () => client.complete([{ role: 'user', content: '总结' }]),
+      (error: unknown) => error instanceof LlmProviderError
+        && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
+        && llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+    );
+  });
+
+  test('does not turn a truncated tool-degradation response into a successful notice', async () => {
+    let requestCount: number = 0;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 100_000,
+      maxToolRounds: 0,
+      fetch: async (): Promise<Response> => {
+        requestCount += 1;
+        return new Response(JSON.stringify(requestCount === 1
+          ? {
+            choices: [{
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant', content: '',
+                tool_calls: [{
+                  id: 'call-1', type: 'function',
+                  function: { name: 'search_chat_messages', arguments: '{}' },
+                }],
+              },
+            }],
+          }
+          : {
+            choices: [{
+              finish_reason: 'length',
+              message: { role: 'assistant', content: '工具降级后的半截回答' },
+            }],
+          }), { status: 200 });
+      },
+    });
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+
+    await assert.rejects(
+      () => client.completeWithTools(
+        [{ role: 'user', content: '总结' }],
+        [tool],
+        async (): Promise<string> => '{}',
+      ),
       (error: unknown) => error instanceof LlmProviderError
         && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
     );

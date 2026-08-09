@@ -30,7 +30,8 @@ All notable changes to this project are documented here.
   budget is now 1,000,000 serialized characters and the generation budget is
   100,000 tokens, independent of provider or model selection. Defaults and
   validation ceilings now share one definition instead of repeating limits in
-  individual model paths.
+  individual model paths; explicit lower values remain hard ceilings for every
+  analysis stage.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
   controls moved out of the Viewer AI panel, recent run history loads only when
   expanded, and the desktop admin sidebar scrolls independently when the menu
@@ -47,6 +48,9 @@ All notable changes to this project are documented here.
   `reasoning_content` when continuing after a function call.
 - **Large configured evidence budgets are honored end to end.** Removed the
   hidden 60,000-character caps from direct and map/reduce evidence preparation.
+- **Truncation errors survive tool-loop degradation.** A final no-tool request
+  that reaches the provider length limit now fails the job instead of turning
+  into a successful partial-evidence notice.
 
 ## [2026-08-08]
 

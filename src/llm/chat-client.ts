@@ -126,7 +126,8 @@ export type LlmTransportErrorCode =
   | 'LLM_PROVIDER_TIMEOUT'
   | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
   | 'LLM_PROVIDER_REQUEST_FAILED'
-  | 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+  | 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+  | 'LLM_PROVIDER_OUTPUT_TRUNCATED';
 
 export function llmTransportErrorCode(error: unknown): LlmTransportErrorCode | undefined {
   if (!(error instanceof LlmProviderError)) return undefined;
@@ -134,6 +135,7 @@ export function llmTransportErrorCode(error: unknown): LlmTransportErrorCode | u
     || error.code === 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
     || error.code === 'LLM_PROVIDER_REQUEST_FAILED'
     || error.code === 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+    || error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED'
     ? error.code
     : undefined;
 }
@@ -610,7 +612,10 @@ export class OpenAiChatClient {
     try {
       const response: LlmCompletionResponse = await this.request(finalMessages, [], maxOutputTokens);
       return response.content.trim() ? response.content : PARTIAL_EVIDENCE_NOTICE;
-    } catch {
+    } catch (error: unknown) {
+      if (error instanceof LlmProviderError && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED') {
+        throw error;
+      }
       // Tool exhaustion is a bounded degradation path. If the provider also
       // refuses the final no-tool request, keep the job answerable and make
       // the loss of completeness explicit instead of surfacing another 502.
@@ -628,7 +633,7 @@ export class OpenAiChatClient {
       ? 1 + Math.max(0, Math.floor(this.options.maxRetries ?? DEFAULT_WAIT_MAX_RETRIES))
       : 3;
     const delayMs: number = Math.max(0, Math.floor(this.options.retryDelayMs ?? 1000));
-    let tokenBudget: number = maxOutputTokens;
+    let tokenBudget: number = Math.min(maxOutputTokens, this.options.maxOutputTokens);
     for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         const response: LlmCompletionResponse = await this.requestOnce(messages, tools, tokenBudget);
@@ -649,7 +654,7 @@ export class OpenAiChatClient {
       await retryDelay(delayMs);
       // Reasoning models can spend the whole budget on reasoning_content and
       // then return empty content with no tool calls; give them more room.
-      tokenBudget = Math.min(32_768, Math.ceil(tokenBudget * 2));
+      tokenBudget = Math.min(this.options.maxOutputTokens, Math.ceil(tokenBudget * 2));
     }
     throw new LlmProviderError('LLM provider returned an empty chat message');
   }
@@ -770,14 +775,6 @@ export class OpenAiChatClient {
     const toolCalls: LlmToolCall[] = Array.isArray(rawToolCalls)
       ? rawToolCalls.map((toolCall: unknown, index: number): LlmToolCall => parseToolCall(toolCall, index))
       : [];
-    if (!content && toolCalls.length === 0) {
-      return {
-        content: '',
-        toolCalls,
-        ...(finishReason ? { finishReason } : {}),
-        ...(reasoningContent ? { reasoningContent } : {}),
-      };
-    }
     return {
       content,
       toolCalls,

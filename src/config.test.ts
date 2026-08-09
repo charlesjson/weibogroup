@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { loadConfig, type AppConfig } from './config.js';
-import { LLM_BUDGET_LIMITS } from './llm/limits.js';
+import { LLM_BUDGET_LIMITS, resolveLlmAnalysisOutputBudgets } from './llm/limits.js';
 import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
@@ -19,6 +19,14 @@ describe('loadConfig', () => {
     assert.deepEqual(LLM_BUDGET_LIMITS, {
       inputCharacters: { minimum: 1_000, default: 1_000_000, maximum: 1_000_000 },
       outputTokens: { minimum: 128, default: 100_000, maximum: 100_000 },
+    });
+    assert.deepEqual(resolveLlmAnalysisOutputBudgets(1_000, true), {
+      requestTokens: 1_000,
+      mapTokens: 1_000,
+    });
+    assert.deepEqual(resolveLlmAnalysisOutputBudgets(100_000, true), {
+      requestTokens: 100_000,
+      mapTokens: 4_000,
     });
   });
 
