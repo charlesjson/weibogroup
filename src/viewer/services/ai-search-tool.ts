@@ -23,7 +23,11 @@ export interface ConversationSearchAllowedHistoryRange {
 
 export type ConversationSearchToolOptions =
   | { rangeMode: 'selected-range'; allowedHistoryRange?: never }
-  | { rangeMode: 'group-history'; allowedHistoryRange?: ConversationSearchAllowedHistoryRange };
+  | {
+    rangeMode: 'group-history';
+    allowedHistoryRange?: ConversationSearchAllowedHistoryRange;
+    defaultRange?: 'selected-range' | 'entire-group-history';
+  };
 
 export interface ConversationSearchExecutionOptions {
   maximumResultCharacters?: number;
@@ -43,6 +47,7 @@ interface SearchChatToolArguments extends DateRangeToolArguments {
 
 interface ConversationSearchRangePolicy {
   allowsHistory: boolean;
+  defaultRange: 'selected-range' | 'entire-group-history';
   toolProperties: Readonly<Record<string, Record<string, unknown>>>;
   allowedHistoryRange?: ConversationSearchAllowedHistoryRange & { fromTs: number; toTs: number };
 }
@@ -70,6 +75,20 @@ function createConversationSearchRangePolicy(
   }
   const allowsHistory: boolean = options.rangeMode === 'group-history';
   const rawAllowedHistoryRange: unknown = (options as { allowedHistoryRange?: unknown }).allowedHistoryRange;
+  const rawDefaultRange: unknown = (options as { defaultRange?: unknown }).defaultRange;
+  if (rawDefaultRange !== undefined
+    && rawDefaultRange !== 'selected-range'
+    && rawDefaultRange !== 'entire-group-history'
+  ) {
+    throw new Error('conversation search default range is invalid');
+  }
+  if (!allowsHistory && rawDefaultRange !== undefined) {
+    throw new Error('a history default range is not permitted for selected-range mode');
+  }
+  const defaultRange: ConversationSearchRangePolicy['defaultRange'] = allowsHistory
+    && rawDefaultRange === 'entire-group-history'
+    ? 'entire-group-history'
+    : 'selected-range';
   let allowedHistoryRange: ConversationSearchRangePolicy['allowedHistoryRange'];
   if (allowsHistory && rawAllowedHistoryRange !== undefined) {
     if (!isRecord(rawAllowedHistoryRange)
@@ -98,12 +117,20 @@ function createConversationSearchRangePolicy(
   } else if (rawAllowedHistoryRange !== undefined) {
     throw new Error('allowed history range is not permitted for selected-range mode');
   }
+  if (allowedHistoryRange && defaultRange === 'entire-group-history') {
+    throw new Error('an approved history range cannot default to the entire group history');
+  }
   return {
     allowsHistory,
+    defaultRange,
     ...(allowedHistoryRange ? { allowedHistoryRange } : {}),
     toolProperties: {
       sender: { type: 'string', maxLength: 200, description: '发送人姓名或 UID。' },
-      query: { type: 'string', maxLength: 500, description: '消息内容的字面关键词；可留空。' },
+      query: {
+        type: 'string',
+        maxLength: 500,
+        description: '要检索的简短主题或关键词（例如“养生”）；填写后使用 hybrid 相关性检索。不要原样复制整句用户问题。',
+      },
       ...(allowsHistory ? {
         from: {
           type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$',
@@ -130,10 +157,14 @@ function createConversationSearchRangePolicy(
 function searchChatMessagesTool(policy: ConversationSearchRangePolicy): LlmToolDefinition {
   const approvedRangeDescription: string = policy.allowedHistoryRange
     ? `服务端批准的历史范围是 ${policy.allowedHistoryRange.from} 至 ${policy.allowedHistoryRange.to}。`
-    : '问题明确要求了时间范围（例如"最近几天""前几天""近期"）时，必须依据问题语义把范围换算成 from/to；只有问题完全没有提到时间范围时，才省略日期使用当前分析时段。';
+    : policy.defaultRange === 'entire-group-history'
+      ? '该问题明确要求分析当前群的整个归档；省略 from/to 时搜索当前群的整个归档，而不是当前展示时段。'
+      : '问题明确要求了时间范围（例如"最近几天""前几天""近期"）时，必须依据问题语义把范围换算成 from/to；只有问题完全没有提到时间范围时，才省略日期使用当前分析时段。';
   const historyRangeUsage: string = policy.allowedHistoryRange
     ? 'from/to 必须成对提供并位于批准范围内；省略时自动使用该批准范围。'
-    : 'from/to 必须成对提供；问题明确要求了时间范围时不允许省略日期。';
+    : policy.defaultRange === 'entire-group-history'
+      ? '必须从用户问题提取简短主题词填入 query；没有时间限制时省略 from/to，有明确时间限制时才成对提供。'
+      : 'from/to 必须成对提供；问题明确要求了时间范围时不允许省略日期。';
   return {
     type: 'function',
     function: {
@@ -145,6 +176,7 @@ function searchChatMessagesTool(policy: ConversationSearchRangePolicy): LlmToolD
         type: 'object',
         additionalProperties: false,
         properties: { ...policy.toolProperties },
+        ...(policy.defaultRange === 'entire-group-history' ? { required: ['query'] } : {}),
       },
     },
   };
@@ -156,6 +188,8 @@ function countChatMessagesTool(policy: ConversationSearchRangePolicy): LlmToolDe
   if (policy.toolProperties.to) properties.to = policy.toolProperties.to;
   const rangeDescription: string = policy.allowedHistoryRange
     ? `服务端批准的历史范围是 ${policy.allowedHistoryRange.from} 至 ${policy.allowedHistoryRange.to}；省略 from/to 时自动使用该范围。`
+    : policy.defaultRange === 'entire-group-history'
+      ? '省略 from/to 时统计当前群的整个归档；若问题指定日期，from/to 必须成对提供。'
     : policy.allowsHistory
       ? '查询问题指定的其他日期时，from/to 必须成对提供。'
       : '日期范围由当前分析时段锁定，不能扩展。';
@@ -217,9 +251,13 @@ function parseSearchChatToolArguments(
     }
     limit = rawLimit;
   }
+  const query: string | undefined = boundedToolString(parsed.query, 'query', 500);
+  if (policy.defaultRange === 'entire-group-history' && query === undefined) {
+    throw new Error('query is required for whole-group topic search');
+  }
   return {
     sender: boundedToolString(parsed.sender, 'sender', 200),
-    query: boundedToolString(parsed.query, 'query', 500),
+    query,
     from: boundedToolString(parsed.from, 'from', 10),
     to: boundedToolString(parsed.to, 'to', 10),
     limit,
@@ -255,7 +293,9 @@ function dateRangeForTool(
         fromTs: policy.allowedHistoryRange.fromTs,
         toTs: policy.allowedHistoryRange.toTs,
       }
-      : { fromTs: scope.fromTs, toTs: scope.toTs };
+      : policy.defaultRange === 'entire-group-history'
+        ? {}
+        : { fromTs: scope.fromTs, toTs: scope.toTs };
   }
   if (hasFrom !== hasTo) throw new Error('from and to must be provided together for history search');
   if (!policy.allowsHistory) throw new Error('history search is not allowed in this scope');
@@ -527,7 +567,8 @@ export function createConversationSearchTool(
             to: args.to ?? rangePolicy.allowedHistoryRange?.to ?? null,
             selectedRangeDefaulted: args.from === undefined
               && args.to === undefined
-              && rangePolicy.allowedHistoryRange === undefined,
+              && rangePolicy.allowedHistoryRange === undefined
+              && rangePolicy.defaultRange === 'selected-range',
           },
         });
       };

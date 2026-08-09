@@ -4808,3 +4808,78 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 - [x] 恢复后通过 `ChatDatabase.open()` 验证 Drizzle 接受该基线。
 - [x] 导出文件和建议的恢复命令均启用 `ON_ERROR_STOP`，防止部分恢复被标记完成。
 - [x] `npm run typecheck`、`npm run db:check` 与完整后端套件（852 项）通过。
+
+---
+
+# AI 群内主题问答使用完整历史搜索（2026-08-09）
+
+## Goal
+
+当用户问“你能分析一下群里的养生的东西吗，给我总结一下”这类没有指定日期、
+但明确要求分析“群里/群内”某个主题的问题时，内置 AI 必须先调用
+`search_chat_messages`，以主题词检索当前账号、当前群的已归档历史，而不是只总结
+界面当前选中的当天记录。
+
+## Background
+
+- `src/llm/conversation.ts:774-775` 只强制人物、精确日期、原文关键词或抽样不足时
+  搜索，没有把“群里某主题”定义为跨当前展示时段的检索意图，模型容易直接使用
+  已注入的当天证据。
+- `src/viewer/services/ai-question-range.ts:166-187` 对没有日期的问法返回
+  `model-resolved`；这保留了历史搜索能力，但没有区分普通的当前时段问答与明确的
+  全群主题回顾。
+- `src/viewer/services/ai-search-tool.ts:249-258` 在 `group-history` 模式省略
+  `from/to` 时仍回退到当前选择时段。因此即使模型调用 `{"query":"养生"}`，也只能
+  搜索当天。
+- `/api/ui/ai/ask` 的 route 测试已有真实 Job、LLM function calling 和数据库搜索
+  链路，适合锁定用户报告的完整症状。
+
+## Design decisions
+
+1. 新增一个服务端识别的“全群归档主题”范围意图，只匹配明确的群范围词与分析/
+   总结/查找主题语义组合；普通“今天谁说了什么”以及未声明群范围的问答继续默认
+   使用所选时段。
+2. 全群归档意图只扩大时间范围，不扩大 owner/account/group 边界。工具仍由服务端
+   固定当前用户、账号和群，关键词搜索仍受 50 条、两轮/调用预算及输出字符预算约束。
+3. 为该意图让省略 `from/to` 的工具调用表示“当前群全部已归档时间”；工具描述必须
+   明确要求模型提取精简主题词填入 `query`，并说明结果是有界相关性命中而非完整归档。
+4. 保留明确日期、相对日期、歧义日期和普通当前时段问题的现有 fail-closed 行为。
+
+## Implementation steps
+
+1. [x] 在 `/api/ui/ai/ask` 增加用户原句回归：当天没有养生消息，历史中有养生消息；
+       断言模型收到全群主题搜索指导、调用 `query=养生`、工具结果命中历史消息且有效
+       时间范围为空边界（完整当前群归档）。先观察测试失败。
+2. [x] 在问题范围解析器中增加最小的全群主题意图分类及单元测试，避免把普通当前
+       时段问答泛化为全历史。
+3. [x] 扩展内部搜索工具的范围策略，让该分类可以安全地默认搜索同群完整归档；同步
+       问答 prompt，明确主题分析必须先搜索。
+4. [x] 运行范围解析、搜索工具、AI route 聚焦测试，随后运行 typecheck、完整后端测试、
+       `git diff --check`，并确认本功能不依赖用户另行修改的 `build.sh` 构建策略。
+
+## Guardrails
+
+- 不允许跨 owner、账号或群搜索，不修改总结任务的锁定范围。
+- 不把所有无日期问题都升级为全历史；只有明确声明群范围的主题分析才触发。
+- 不声称相关性搜索覆盖了全部归档；继续暴露分页、候选集截断和检索 fallback 元数据。
+- 本功能不改变 `build.sh` 构建语义；其缓存复用修改按用户后续要求记录并随工作区提交。
+
+## Verification
+
+- [x] 用户原句端到端回归由红转绿。
+- [x] `ai-question-range`、`ai-search-tool` 和 `ai` route 聚焦测试通过。
+- [x] `npm run typecheck`、`npm test`、`git diff --check` 通过。
+
+## Verification result
+
+- 用户原句回归先稳定失败：prompt 未要求群内主题检索，工具描述也把省略日期解释为
+  当前分析时段；修复后实际调用 `{"query":"养生"}` 并命中所选日期之外的同群历史。
+- `resolveQuestionHistoryRange` 14/14 通过，包含昨天、前天、这两天、最近人物发言、
+  群内话题搜索/总结及“日期 + 话题”组合。
+- `conversation search history policy` 12/12 通过；全群主题模式 schema 强制 `query`，
+  服务端拒绝空 query，并确认 owner/account/group 固定且有效时间范围为完整群归档。
+- AI route 13/13 通过；“这两天”直接覆盖两日完整证据，“tombkeeper 最近”调用
+  `sender=tombkeeper` 与成对日期，全群养生主题调用 hybrid query。
+- 完整后端套件 858/858 通过；三套 TypeScript typecheck、生产构建、i18n contract、
+  migration check 与 `git diff --check` 通过。
+- 用户原有的 `build.sh` 缓存复用行为保持不变；文档收尾时仅同步了脚本注释和变更记录。

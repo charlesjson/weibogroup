@@ -366,7 +366,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `auth.test.ts` | 首位 admin setup、后续注册开关、登录/me/logout/改密、Session 过期、限速、单层代理 IP 防伪和 Cookie 契约。 |
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
-| `ai.test.ts` | 日报固定日期范围、问题显式/相对历史日期检索、工具 schema/结果和后台 job 轮询。 |
+| `ai.test.ts` | 日报固定日期范围、问题显式/相对日期与无日期群内主题的历史检索、工具 schema/结果和后台 job 轮询。 |
 | `services/market-data-tool.test.ts` | `market_quote` 严格输入、统一 quote 输出和结构化错误。 |
 | `services/common.test.ts` | account/group scope 的跨字段校验和稳定错误码。 |
 
@@ -380,13 +380,13 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
 | `src/viewer/services/pdf-export.ts` | 服务端 AI 日报/问答 PDF 导出：pdfkit + Noto Sans SC 子集字体，内容解析器区分标题/章节/话题/列表等样式，自动分页和页码；配置 `publicBaseUrl` 时消息引用 `[msgid]` 渲染为可点击的 PDF 超链接。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
-| `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；模糊/无效表达锁回所选范围，其他明确表达可由模型换算。 |
-| `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
+| `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；另识别无日期但明确要求分析/总结群内主题的全群归档意图，模糊/无效表达仍保持 fail-closed 或交给受限模型换算。 |
+| `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；全群主题模式强制精简 `query`，省略日期时只扩大到当前 owner/account/group 的完整归档；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
 | `src/viewer/services/ai-send-tool.ts` | 内置 AI 对话的 `send_chat_message` 工具：向当前分析群发送文本（账号/群由服务端固定，仅限 owner 名下 account）。 |
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/ai-analysis-context.ts` | HTTP/定时任务/Telegram 共用的最小 AI Runtime 依赖端口，避免后台 worker 构造 Fastify 假对象。 |
-| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置、集群 claim、heartbeat/recovery、工具能力装配、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
+| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置、集群 claim、heartbeat/recovery、按服务端问题范围策略装配搜索工具、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
@@ -543,10 +543,10 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`，并把当前 Application User 传给后台路由。 |
-| `AdminApp.vue` | 当前用户的管理后台路由和数据编排；按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
+| `AdminApp.vue` | 当前用户的管理后台路由和数据编排；桌面侧栏独立纵向滚动，按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
 | `navigation.ts` | 后台“采集/数据/自动化/系统”信息架构、路由、角色可见性、图标和数据加载元数据。 |
 | `AdminIcon.vue` | 后台统一的 16px 线性 SVG 图标库。 |
-| `AiSummarySchedules.vue` | 后台 owner-scoped 定时群聊日报管理：选择账号/群，创建、编辑、启停、删除、立即触发任务并查看最近运行。 |
+| `AiSummarySchedules.vue` | 后台 owner-scoped 定时群聊日报管理：选择账号/群，创建、编辑、启停、删除、立即触发任务；仅在展开任务行时延迟读取最近运行记录。 |
 | `ApplicationUserManager.vue` | admin 的双语注册用户管理表单：列表/资源计数、创建、角色/状态编辑、密码重置和 Session 撤销；当前 admin 行只读。 |
 | `AccountSecurity.vue` | 所有注册用户的自助改密页面；admin 额外查看最近身份/权限安全审计。 |
 | `AccountCard.vue` | 单账户卡片、状态、头像和账户操作入口。 |
@@ -619,7 +619,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `drizzle.config.ts` | Drizzle schema/migration 生成配置；只 generate，不对 live DB 使用 push。 |
 | `scripts/db-generate.mjs` | 包装 `drizzle-kit generate`，修复新 journal 的非单调时间戳并在结束后执行迁移元数据检查。 |
 | `scripts/check-migrations.mjs` | CI/本地检查 migration idx/tag/时间戳、SQL 文件、最新 snapshot 链和临时 journal。 |
-| `build.sh` | 构建前端、重建 Compose 并重启 Nginx 的便捷脚本。 |
+| `build.sh` | 构建前端、复用有效 Docker layer 重建全部 Compose 服务，并重启 Nginx 的便捷脚本。 |
 | `docker-compose.yml` | PostgreSQL/Redis/collector/viewer/matcher/Telegram/Discord/Nginx 服务、volume、healthcheck 和环境变量。 |
 | `docker/collector.Dockerfile` | 基于 Playwright 镜像，安装 Chrome，打包 collector + migration。 |
 | `docker/viewer.Dockerfile` | 构建 Vue 后打包 viewer、源码、migration 和 `public/`。 |

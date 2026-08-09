@@ -171,6 +171,9 @@ async function executeConversationAnalysis(options: {
       : {
         rangeMode: 'group-history',
         ...(questionRange?.kind === 'approved' ? { allowedHistoryRange: questionRange.range } : {}),
+        ...(questionRange?.kind === 'group-archive'
+          ? { defaultRange: 'entire-group-history' as const }
+          : {}),
       };
     const tools: ConversationAiTool[] = [];
     if (!completeHistoricalSummary) {

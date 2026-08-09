@@ -7,6 +7,7 @@ export interface ResolvedQuestionHistoryRange {
 
 export type QuestionHistoryRangeResolution =
   | { kind: 'approved'; range: ResolvedQuestionHistoryRange }
+  | { kind: 'group-archive' }
   | { kind: 'unsupported' }
   | { kind: 'model-resolved' };
 
@@ -16,6 +17,8 @@ const RELATIVE_DAY_PATTERN: RegExp = /前天|昨天|昨日|今天|今日/gu;
 const QUALIFIED_RELATIVE_DAY_WINDOW_PATTERN: RegExp = /(?:近|最近|过去|这|本)\s*([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:天|日)(内|前)?/gu;
 const SUFFIXED_RELATIVE_DAY_WINDOW_PATTERN: RegExp = /([0-9]{1,2}|[一二两三四五六七八九十]{1,3})\s*(?:天|日)(内|前)/gu;
 const AMBIGUOUS_RELATIVE_DATE_PATTERN: RegExp = /上周|本周|上个月|本月|今年|上次|那天|最近几天|最近一段时间|前几天|\blast\s+(?:week|month|year)\b/iu;
+const GROUP_SCOPE_PATTERN: RegExp = /群里(?:面)?|群内|群聊(?:里|中|内)|这个群|本群|当前群/u;
+const GROUP_ANALYSIS_PATTERN: RegExp = /分析|总结|归纳|梳理|整理|汇总|回顾|搜索|搜一下|查找|查一下|找找|看看/u;
 const CHINESE_NUMERAL_VALUE: Readonly<Record<string, number>> = {
   一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10,
 };
@@ -176,8 +179,13 @@ export function resolveQuestionHistoryRange(
   if (hasInvalidExplicitDay) {
     return { kind: 'unsupported' };
   }
-  if (days.size === 0 || hasUnresolvedRelativeWindow || AMBIGUOUS_RELATIVE_DATE_PATTERN.test(question)) {
+  if (hasUnresolvedRelativeWindow || AMBIGUOUS_RELATIVE_DATE_PATTERN.test(question)) {
     return { kind: 'model-resolved' };
+  }
+  if (days.size === 0) {
+    return GROUP_SCOPE_PATTERN.test(question) && GROUP_ANALYSIS_PATTERN.test(question)
+      ? { kind: 'group-archive' }
+      : { kind: 'model-resolved' };
   }
   const sortedDays: string[] = [...days].sort();
   return {

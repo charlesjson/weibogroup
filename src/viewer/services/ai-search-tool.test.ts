@@ -140,6 +140,55 @@ describe('conversation search history policy', () => {
     assert.match(tool.definition.function.description, /问题.*日期|question.*date/iu);
   });
 
+  test('defaults an explicit group-topic request to the server-fixed whole group archive', async () => {
+    let capturedQuery: MessagePageQuery | undefined;
+    const context: ViewerContext = {
+      semanticSearch: {
+        searchMessages: async (query: MessagePageQuery) => {
+          capturedQuery = query;
+          return {
+            page: {
+              messages: [{
+                messageId: 'archive-health',
+                messageTime: Date.parse('2026-06-15T09:30:00+08:00') / 1000,
+                accountId: scope.accountId,
+                groupId: scope.groupId,
+                content: '养生讨论',
+              }],
+            },
+            execution: null,
+          };
+        },
+      },
+    } as unknown as ViewerContext;
+    const tool = createConversationSearchTool(scope, context, {
+      rangeMode: 'group-history',
+      defaultRange: 'entire-group-history',
+    });
+
+    assert.match(tool.definition.function.description, /当前群的整个归档/u);
+    const parameters = tool.definition.function.parameters as {
+      required?: string[];
+      properties?: Record<string, { description?: string }>;
+    };
+    assert.deepEqual(parameters.required, ['query']);
+    assert.match(parameters.properties?.query?.description ?? '', /hybrid.*不要原样复制/u);
+    await assert.rejects(() => tool.execute('{}'), /query is required/iu);
+    const result = JSON.parse(await tool.execute('{"query":"养生"}')) as {
+      effectiveRange: { fromEpochSeconds: number | null; toEpochSeconds: number | null };
+      appliedFilters: Record<string, unknown>;
+    };
+    assert.equal(capturedQuery?.ownerUserId, scope.ownerUserId);
+    assert.equal(capturedQuery?.accountId, scope.accountId);
+    assert.equal(capturedQuery?.groupId, scope.groupId);
+    assert.equal(capturedQuery?.fromTs, undefined);
+    assert.equal(capturedQuery?.toTs, undefined);
+    assert.deepEqual(result.effectiveRange, { fromEpochSeconds: null, toEpochSeconds: null });
+    assert.deepEqual(result.appliedFilters, {
+      sender: null, query: '养生', from: null, to: null, selectedRangeDefaulted: false,
+    });
+  });
+
   test('rejects a one-sided history range requested by the model', async () => {
     await assert.rejects(
       groupHistoryTool().execute('{"from":"2026-07-02"}'),

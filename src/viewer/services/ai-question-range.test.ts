@@ -163,4 +163,72 @@ describe('resolveQuestionHistoryRange', () => {
       { kind: 'model-resolved' },
     );
   });
+
+  test('recognizes undated topical analysis requests that explicitly target the group archive', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange(
+        '你能分析一下群里的养生的东西吗，给我总结一下',
+        '2026-08-01',
+        'Asia/Shanghai',
+      ),
+      { kind: 'group-archive' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('帮我梳理群内关于发布计划的讨论', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'group-archive' },
+    );
+  });
+
+  test('does not broaden dated or ordinary undated questions to the whole group archive', () => {
+    assert.deepEqual(
+      resolveQuestionHistoryRange('总结今天群里的养生讨论', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'approved', range: { from: '2026-08-01', to: '2026-08-01' } },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('分析一下养生的东西', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+    assert.deepEqual(
+      resolveQuestionHistoryRange('谁在群里讨论了发布计划？', '2026-08-01', 'Asia/Shanghai'),
+      { kind: 'model-resolved' },
+    );
+  });
+
+  test('keeps common summary and topic-search phrasings on their intended policies', () => {
+    const cases: Array<{
+      question: string;
+      expected: ReturnType<typeof resolveQuestionHistoryRange>;
+    }> = [
+      {
+        question: '总结昨天的发言',
+        expected: { kind: 'approved', range: { from: '2026-07-31', to: '2026-07-31' } },
+      },
+      {
+        question: '总结前天的发言',
+        expected: { kind: 'approved', range: { from: '2026-07-30', to: '2026-07-30' } },
+      },
+      {
+        question: '总结这两天群内发言',
+        expected: { kind: 'approved', range: { from: '2026-07-31', to: '2026-08-01' } },
+      },
+      {
+        question: '总结一下tombkeeper最近的发言',
+        expected: { kind: 'model-resolved' },
+      },
+      { question: '搜索群里的养生话题', expected: { kind: 'group-archive' } },
+      { question: '总结群里的养生话题', expected: { kind: 'group-archive' } },
+      {
+        question: '总结昨天群里的养生话题',
+        expected: { kind: 'approved', range: { from: '2026-07-31', to: '2026-07-31' } },
+      },
+    ];
+
+    for (const { question, expected } of cases) {
+      assert.deepEqual(
+        resolveQuestionHistoryRange(question, '2026-08-01', 'Asia/Shanghai'),
+        expected,
+        question,
+      );
+    }
+  });
 });

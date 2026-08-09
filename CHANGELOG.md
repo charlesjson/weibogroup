@@ -6,6 +6,12 @@ All notable changes to this project are documented here.
 
 ### Added
 
+- **Undated group-topic questions search the owned group archive.** Requests
+  such as “summarize the health discussions in this group” must extract a
+  concise topic query and search archived messages beyond the Viewer-selected
+  day. Owner, account, group, result-count, call-count, and output bounds remain
+  server-enforced; relevance results are not presented as complete coverage.
+
 - **Exported AI reports keep clickable message citations.** The Markdown
   export renders `[messageId]` citations as `[[msgid]](viewer URL)` links —
   bracket groups are preserved so rendered ids stay visually separated — and
@@ -17,6 +23,16 @@ All notable changes to this project are documented here.
   with an underline, `◦`/`○`/`●` bullet lines follow the `・` bullet style,
   every page carries a centered `N / M` page number, and the document gets
   Title/Subject/Creator metadata.
+
+### Changed
+
+- **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
+  controls moved out of the Viewer AI panel, recent run history loads only when
+  expanded, and the desktop admin sidebar scrolls independently when the menu
+  exceeds the viewport.
+- **Deployment builds reuse valid Docker layers.** `build.sh` still rebuilds
+  all Compose service images from current source, but no longer discards the
+  complete Docker cache on every run.
 
 ## [2026-08-08]
 

@@ -33,9 +33,9 @@ fi
 # their own copies from source, so this is only a fast local check.
 npm run build:all
 
-# Recompile every service image from the latest source, bypassing all layer
-# caches so no component can be served stale.
-docker compose build --no-cache
+# Recompile every service image from the latest source while reusing valid
+# Docker layers; changed source still invalidates the corresponding layers.
+docker compose build
 
 # Recreate containers that run changed images (postgres/redis/nginx are
 # untouched when their config and image have not changed).

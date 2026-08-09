@@ -316,6 +316,11 @@ its natural-language request asks for another time. The server deterministically
 resolves unambiguous expressions such as `昨天`/`前天` and common explicit date
 forms against the selected range end, then constrains the tool to that approved
 range; that approved range is also the default if the model omits `from`/`to`.
+An undated request that explicitly asks to analyze or summarize a topic from
+`群里`/`群内` is classified separately: the model must extract a concise `query`,
+and omitting `from`/`to` searches the current owned group's archived history
+rather than the Viewer-selected day. This changes only the time default; the
+owner, account, group, result, call, and output bounds remain server-enforced.
 Other clear model-resolved dates must still be paired, while ambiguous wording
 such as `最近几天` stays in the selected range until the user supplies a concrete
 date. Tool results include the
@@ -450,6 +455,13 @@ deletion of the account's database rows and browser profile; message trash
 listing, restoration, and permanent purge; history-job pause/resume/retry; and
 manual group Profile synchronization. Destructive operations require explicit
 confirmation and remain separate from the read-only AI tool surface.
+
+Scheduled group-chat daily reports are managed under **Admin → Scheduled AI
+digests**, rather than in the Viewer AI panel. Each signed-in owner can create,
+edit, enable, disable, delete, or immediately run schedules for their own
+accounts and groups. Recent run history is fetched only when a schedule row is
+expanded. The desktop admin navigation scrolls independently when its menu is
+taller than the viewport.
 
 ### Registered-user administration
 
