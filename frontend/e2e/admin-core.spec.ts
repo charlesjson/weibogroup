@@ -148,6 +148,27 @@ test('switches admin navigation and title to English', async ({ page }) => {
   await expect(page).toHaveTitle('Weibo Group Admin');
 });
 
+test('keeps the complete desktop admin menu reachable in a short viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 520 });
+  await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/admin.html');
+
+  const sidebar = page.locator('.admin-sidebar');
+  const lastTab = page.getByRole('tab', { name: '市场数据' });
+  const scrolling = await sidebar.evaluate((element) => ({
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+    overflowY: getComputedStyle(element).overflowY,
+  }));
+  expect(scrolling.scrollHeight).toBeGreaterThan(scrolling.clientHeight);
+  expect(scrolling.overflowY).toBe('auto');
+
+  await lastTab.scrollIntoViewIfNeeded();
+  const lastTabBox = await lastTab.boundingBox();
+  expect(lastTabBox).not.toBeNull();
+  expect(lastTabBox!.y + lastTabBox!.height).toBeLessThanOrEqual(520);
+});
+
 test('opens the AI API token admin page and lists token metadata without its secret', async ({ page }) => {
   const api = await openAdminTab(page, 'AI API Token');
 

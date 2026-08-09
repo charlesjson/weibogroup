@@ -701,9 +701,12 @@ watch(activeTab, (tab) => {
 .admin-sidebar {
   width: clamp(220px, 14vw, 280px);
   flex: 0 0 clamp(220px, 14vw, 280px);
+  min-height: 0;
   display: grid;
   align-content: start;
   gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .users-panel,

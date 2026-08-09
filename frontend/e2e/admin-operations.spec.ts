@@ -77,7 +77,9 @@ test('creates and runs an editable scheduled chat digest from the admin console'
   await expect(schedule.locator('input[type="time"]')).toHaveValue('00:10');
   await expect(schedule.locator('textarea')).toHaveValue('只列明确的待办。');
   await schedule.getByRole('button', { name: '立即总结昨天' }).click();
-  await expect(schedule.getByText('最近执行结果')).toBeVisible();
+  expect(api.requestsFor('GET', '/api/ui/ai/schedules/schedule-1/runs')).toHaveLength(0);
+  await schedule.getByText('最近执行结果').click();
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/ai/schedules/schedule-1/runs').length).toBe(1);
   await expect(schedule).toContainText('2026-08-01');
 });
 
