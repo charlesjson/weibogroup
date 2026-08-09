@@ -1,8 +1,8 @@
 /**
- * Provider-independent LLM budgets.
+ * Provider-independent LLM budget definitions and model presets.
  *
- * Keep defaults and validation ceilings together so every configured model
- * receives the same limits and downstream services never invent a second cap.
+ * Keep defaults, validation ceilings, and recognized model budgets together so
+ * runtime paths cannot drift into separate context-limit tables.
  */
 export const LLM_BUDGET_LIMITS = {
   inputCharacters: {
