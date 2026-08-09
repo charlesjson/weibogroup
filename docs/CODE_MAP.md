@@ -1,6 +1,6 @@
 # 代码地图（未来阅读入口）
 
-> 最后更新：2026-08-08，基于当前工作树源码。
+> 最后更新：2026-08-10，基于当前工作树源码。
 >
 > 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
 
@@ -513,7 +513,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/auth/useAuthSession.ts` | Viewer/Admin 共享的 module-level Session 状态；恢复 me、登录、注册、退出和 401 失效处理。 |
 | `useAccounts.ts` | 加载账户并应用 WebSocket account-status。 |
 | `useGroups.ts` | 群加载、tracked toggle 和拖动排序持久化。 |
-| `useMessages.ts` | 消息分页、context/window、历史 job 联动、切组 generation 防竞态。 |
+| `useMessages.ts` | 消息分页、context/window、历史 job 联动、切组 generation 防竞态；切组时立即清理旧请求的 loading/hint 状态，并阻止旧请求清理新选择的状态。 |
 | `useSearch.ts` | 搜索请求、结果状态和 debounce/cancel。 |
 | `useComposer.ts` | 发送消息、长度限制、错误/倒计时状态。 |
 | `useWebSocket.ts` | 对受 `wg_session` 保护的 `/ws` 建连、重连和 owner-filtered 实时事件分发。 |
@@ -535,7 +535,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `QuoteBlock.vue` | 递归引用展示、引用昵称同行布局、URL linkify，以及仅对确定 `messageId` 显示的小箭头。 |
 | `SystemMessage.vue` | 系统消息独立展示；标签、时间和正文压缩到一行，附件保持在文本行之外。 |
 | `AssetRenderer.vue` | 图片/视频/fid/链接附件渲染、代理 URL、失败占位和 lightbox。 |
-| `Composer.vue` | 文本发送、reply quote、长度显示和快捷键。 |
+| `Composer.vue` | 文本发送、reply quote、长度显示和快捷键；@成员候选按账号/群缓存，并在切换选择或慢请求返回时丢弃旧群结果。 |
 | `ContextMenu.vue` | 原生定位的消息右键菜单及关闭行为。 |
 | `AiPanel.vue` | 当前群的时段总结与问答；定时日报配置已移至管理后台，避免挤占消息阅读侧栏。 |
 
@@ -544,7 +544,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `AdminRoot.vue` | 在管理后台外层挂载与 Viewer 相同的 `AuthGate`，并把当前 Application User 传给后台路由。 |
-| `AdminApp.vue` | 当前用户的管理后台路由和数据编排；桌面侧栏独立纵向滚动，按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
+| `AdminApp.vue` | 当前用户的管理后台路由和数据编排；桌面侧栏独立纵向滚动，移动端侧栏使用可访问的 hamburger drawer，浏览器历史切换时自动关闭；按页面需要延迟加载全量群组，不再为通知/用户/任务页预取每个账号的群。 |
 | `navigation.ts` | 后台“采集/数据/自动化/系统”信息架构、路由、角色可见性、图标和数据加载元数据。 |
 | `AdminIcon.vue` | 后台统一的 16px 线性 SVG 图标库。 |
 | `AiSummarySchedules.vue` | 后台 owner-scoped 定时群聊日报管理：选择账号/群，创建、编辑、启停、删除、立即触发任务；仅在展开任务行时延迟读取最近运行记录。 |
@@ -559,10 +559,11 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `StatsChart.vue` | 消息时间序列图表和过滤器。 |
 | `KeywordStats.vue` | 关键词时序统计。 |
 | `UserStats.vue` | 按用户消息量统计；监听匹配的 `group-updated`，合并短时间内的刷新请求，并丢弃筛选条件变化后的过期响应。 |
-| `LlmSettings.vue` | 管理 LLM provider/model/effort；默认展示已保存配置，编辑与新增使用独立表单，模型列表和连接测试显式携带 provider。 |
+| `LlmSettings.vue` | 管理 LLM provider/model/effort；默认展示已保存配置，编辑与新增使用独立表单，模型列表和连接测试显式携带 provider，删除保存配置前要求确认。 |
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
-| `JobsLog.vue` | 历史任务过滤、轮询、分页和操作编排。 |
+| `JobsLog.vue` | 历史任务过滤、分页和操作编排；仅在页面可见且存在活动任务时轮询，并丢弃过期筛选响应。 |
+| `AiJobsLog.vue` | AI 分析任务过滤、分页、结果导出和详情展示；页面隐藏时暂停活动任务轮询，重新可见时按需刷新。 |
 | `jobs/BackfillForm.vue` | 创建 backfill job 的表单。 |
 | `jobs/JobsTable.vue` | 历史任务表格与动作按钮。 |
 | `jobs/model.ts` | 任务状态 label、active 集合和时间/时长格式化。 |

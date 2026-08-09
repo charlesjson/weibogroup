@@ -58,6 +58,15 @@ const mentionQuery = ref('');
 const mentionActive = ref(false);
 const mentionIndex = ref(0);
 const mentionMembers = ref<UserProfile[]>([]);
+let memberLoadToken = 0;
+
+watch([() => props.accountId, () => props.groupId], () => {
+  memberLoadToken += 1;
+  mentionQuery.value = '';
+  mentionActive.value = false;
+  mentionIndex.value = 0;
+  mentionMembers.value = [];
+});
 
 const mentionCandidates = computed(() => {
   if (!mentionActive.value) return [];
@@ -71,18 +80,25 @@ async function loadMembers(): Promise<void> {
   const accountId = props.accountId;
   const groupId = props.groupId;
   if (!accountId || !groupId) return;
+  const token = ++memberLoadToken;
   const cacheKey = `${accountId}\0${groupId}`;
   if (memberCache.has(cacheKey)) {
-    mentionMembers.value = memberCache.get(cacheKey)!;
+    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
+      mentionMembers.value = memberCache.get(cacheKey)!;
+    }
     return;
   }
   try {
     const params = new URLSearchParams({ limit: String(MEMBER_FETCH_LIMIT) });
     const { members } = await listGroupMembers(accountId, groupId, params);
     memberCache.set(cacheKey, members);
-    mentionMembers.value = members;
+    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
+      mentionMembers.value = members;
+    }
   } catch {
-    mentionMembers.value = [];
+    if (token === memberLoadToken && accountId === props.accountId && groupId === props.groupId) {
+      mentionMembers.value = [];
+    }
   }
 }
 

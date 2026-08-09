@@ -28,10 +28,12 @@ const PAGE_SIZE = 50;
 const { t } = useI18n({ useScope: 'global' });
 
 const actingIds = ref<Set<number>>(new Set());
+let loadRevision = 0;
 
 const hasActiveJobs = computed(() => jobs.value.some((j) => ACTIVE_STATUSES.has(j.status)));
 
-async function load() {
+async function load(): Promise<void> {
+  const revision = ++loadRevision;
   loading.value = true;
   errorMsg.value = '';
   try {
@@ -41,14 +43,16 @@ async function load() {
       limit: PAGE_SIZE,
       offset: page.value * PAGE_SIZE,
     });
+    if (revision !== loadRevision) return;
     jobs.value = data.jobs;
     total.value = data.total;
   } catch (err) {
+    if (revision !== loadRevision) return;
     jobs.value = [];
     total.value = 0;
     errorMsg.value = localizedError(err, 'admin.ui.jobsLoadFailed');
   } finally {
-    loading.value = false;
+    if (revision === loadRevision) loading.value = false;
   }
 }
 
@@ -75,19 +79,29 @@ async function pauseJob(job: HistoryJobRow): Promise<void> { await runJobAction(
 async function resumeJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, resumeHistoryJob); }
 async function retryJob(job: HistoryJobRow): Promise<void> { await runJobAction(job, retryHistoryJob); }
 
-watch([filterAccountId, filterStatus], () => { page.value = 0; load(); });
+watch([filterAccountId, filterStatus], () => { page.value = 0; void load(); });
 
 // Poll while any job is in flight so the table tracks the collector live. The
 // interval self-suspends (via hasActiveJobs) once everything has settled.
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+function onVisibilityChange(): void {
+  if (!document.hidden && hasActiveJobs.value && !loading.value) void load();
+}
+
 onMounted(() => {
-  load();
+  void load();
+  document.addEventListener('visibilitychange', onVisibilityChange);
   pollTimer = setInterval(() => {
+    if (document.hidden) return;
     nowEpoch.value = Math.floor(Date.now() / 1000);
-    if (hasActiveJobs.value && !loading.value) load();
+    if (hasActiveJobs.value && !loading.value) void load();
   }, 4000);
 });
-onUnmounted(() => { if (pollTimer) clearInterval(pollTimer); });
+onUnmounted(() => {
+  loadRevision += 1;
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  if (pollTimer) clearInterval(pollTimer);
+});
 
 const totalPages = () => Math.max(1, Math.ceil(total.value / PAGE_SIZE));
 </script>

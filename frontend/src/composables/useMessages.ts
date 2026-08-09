@@ -34,9 +34,21 @@ export function useMessages() {
   // mid-flight — otherwise a slow loadOlder could merge a previous group's
   // messages into the newly-selected group's list.
   let generation = 0;
+  let hintTimer: ReturnType<typeof setTimeout> | null = null;
 
   function reset(): void {
     generation += 1;
+    // A reset can happen while an older request is still in flight (for
+    // example when switching groups quickly). Clear the visible busy state
+    // immediately; the generation checks below keep the old request from
+    // changing flags owned by a newer selection when it eventually settles.
+    loadingOlder.value = false;
+    loadingNewer.value = false;
+    initialLoading.value = false;
+    if (hintTimer !== null) {
+      clearTimeout(hintTimer);
+      hintTimer = null;
+    }
     messages.value = [];
     oldestId.value = null;
     newestId.value = null;
@@ -47,7 +59,6 @@ export function useMessages() {
     searchNextCursor.value = null;
   }
 
-  let hintTimer: ReturnType<typeof setTimeout> | null = null;
   function setHint(msg: string, ttlMs = 3000): void {
     if (hintTimer !== null) clearTimeout(hintTimer);
     historyHint.value = msg;
@@ -156,7 +167,7 @@ export function useMessages() {
     } catch (error) {
       console.error('load older history failed', error);
     } finally {
-      loadingOlder.value = false;
+      if (gen === generation) loadingOlder.value = false;
     }
     return { snapshot: null };
   }
@@ -207,7 +218,7 @@ export function useMessages() {
     } catch (error) {
       console.error('load newer messages failed', error);
     } finally {
-      loadingNewer.value = false;
+      if (gen === generation) loadingNewer.value = false;
     }
     return false;
   }

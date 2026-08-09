@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-10]
+
+### Changed
+
+- **Frontend navigation and background work are more resilient.** The admin
+  mobile sidebar now has an explicit state and localized accessible label;
+  history and AI job pages pause polling while the tab is hidden and ignore
+  stale filter responses. Viewer message loading and composer member lookups
+  also discard results from a previous account/group selection.
+- **LLM profile deletion is deliberate.** Removing a saved provider profile now
+  asks for confirmation and names the profile being deleted.
+
 ## [2026-08-09]
 
 ### Added

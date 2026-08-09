@@ -220,6 +220,7 @@ export default {
         trash: 'Message trash', alerts: 'Keyword alerts', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings', marketData: 'Market data',
       },
       ui: {
+        openNav: 'Open navigation',
         security: {
           kicker: 'Identity security', title: 'Account and password', description: 'Signed in as {username}. Changing your password signs out other Sessions.',
           currentPassword: 'Current password', newPassword: 'New password (12+ characters)', confirmPassword: 'Confirm new password', changePassword: 'Change password',
@@ -330,7 +331,7 @@ export default {
           keyConfigured: 'Configured · masked hint shown', keyStored: 'Saved API key: {hint} (leave blank to reuse it)', keyStoredPlaceholder: 'Saved key {hint} · leave blank to reuse', keyHelp: 'The full API key stays on the server. Leave this field blank to reuse the saved key for model discovery, connection tests, and saving.',
           saving: 'Saving…', saved: 'Settings saved and active immediately', loadFailed: 'Failed to load LLM settings. Try again.', saveFailed: 'Failed to save LLM settings. Try again.',
           savedProfiles: 'Saved configurations', noSavedProfiles: 'No saved configuration yet. Click “Add configuration” to begin.', addProfile: 'Add configuration', addProfileHint: 'Create a new provider configuration', editProfile: 'Edit configuration', newProfile: 'Create configuration', cancel: 'Cancel', profileName: 'Configuration name',
-          active: 'Active', activate: 'Activate', activateAfterSave: 'Activate this configuration after saving', saveProfile: 'Save configuration', profileSaved: 'Configuration saved', profileActivated: 'Switched to this configuration', profileDeleted: 'Configuration deleted',
+          active: 'Active', activate: 'Activate', activateAfterSave: 'Activate this configuration after saving', saveProfile: 'Save configuration', profileSaved: 'Configuration saved', profileActivated: 'Switched to this configuration', profileDeleted: 'Configuration deleted', confirmDeleteProfile: 'Delete configuration “{name}”? This cannot be undone.',
           fetchModels: 'Fetch models', chooseFetchedModel: 'Choose a fetched model', modelsLoading: 'Fetching models…', modelsLoaded: '{count} models loaded', modelsFailed: 'Could not fetch models. Check the Base URL and API key.',
           testConnection: 'Test connection', connectionTesting: 'Testing…', connectionSucceeded: 'Connection test succeeded', connectionFailed: 'Connection test failed. Check the Base URL, model, and API key.', keyNeededForCheck: 'Required to fetch models or test the connection',
         },

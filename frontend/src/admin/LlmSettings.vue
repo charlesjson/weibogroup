@@ -192,7 +192,8 @@ async function activateProfile(id: string): Promise<void> {
   }
 }
 
-async function removeProfile(id: string): Promise<void> {
+async function removeProfile(id: string, profileName: string): Promise<void> {
+  if (!window.confirm(t('admin.ui.llmSettings.confirmDeleteProfile', { name: profileName }))) return;
   saving.value = true;
   errorMessage.value = '';
   try {
@@ -291,7 +292,7 @@ onMounted((): void => { void load(); });
             <div class="profile-actions">
               <button v-if="!profile.isActive" type="button" class="profile-activate" :disabled="saving" @click="activateProfile(profile.id)">{{ $t('admin.ui.llmSettings.activate') }}</button>
               <button type="button" class="profile-edit" :disabled="saving" @click="beginEdit(profile)">{{ $t('admin.ui.llmSettings.editProfile') }}</button>
-              <button type="button" class="profile-delete" :disabled="saving" @click="removeProfile(profile.id)">{{ $t('common.delete') }}</button>
+              <button type="button" class="profile-delete" :disabled="saving" @click="removeProfile(profile.id, profile.name)">{{ $t('common.delete') }}</button>
             </div>
           </article>
           <button class="profile-add" type="button" :disabled="saving" @click="beginAdd">

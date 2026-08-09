@@ -172,14 +172,21 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
 watch([kind, status], () => { page.value = 0; void load(); });
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+function onVisibilityChange(): void {
+  if (!document.hidden && hasActiveJobs.value && !loading.value) void load();
+}
+
 onMounted(() => {
   void load();
+  document.addEventListener('visibilitychange', onVisibilityChange);
   pollTimer = setInterval(() => {
+    if (document.hidden) return;
     if (hasActiveJobs.value && !loading.value) void load();
   }, 4000);
 });
 onUnmounted(() => {
   loadRevision += 1;
+  document.removeEventListener('visibilitychange', onVisibilityChange);
   if (pollTimer) clearInterval(pollTimer);
 });
 </script>

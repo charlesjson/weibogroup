@@ -279,7 +279,7 @@ defineExpose({ focusSearch });
 }
 
 .id-input::placeholder {
-  font-family: var(--font-family-base);
+  font-family: var(--font-family-ui);
   color: var(--color-muted);
 }
 

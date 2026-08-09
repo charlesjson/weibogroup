@@ -51,6 +51,7 @@ const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
 const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
 function isLazyTab(tab: TabId): boolean { return Boolean(navigationItem(tab).lazy); }
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
+const sidebarOpen = ref(false);
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
 const accountEditLabel = ref('');
@@ -97,6 +98,7 @@ function setActiveTab(tab: TabId, mode: 'push' | 'replace' | 'silent' = 'push'):
 
 function syncTabFromLocation(): void {
   activeTab.value = tabFromPath(window.location.pathname);
+  sidebarOpen.value = false;
 }
 
 function onTabClick(e: MouseEvent, tab: TabId): void {
