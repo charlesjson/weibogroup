@@ -26,12 +26,12 @@ All notable changes to this project are documented here.
 
 ### Changed
 
-- **All LLM profiles receive larger analysis budgets.** The default evidence
-  budget is now 1,000,000 serialized characters and the generation budget is
-  100,000 tokens, independent of provider or model selection. Defaults and
-  validation ceilings now share one definition instead of repeating limits in
-  individual model paths; explicit lower values remain hard ceilings for every
-  analysis stage.
+- **LLM analysis budgets follow model presets.** Configuration ceilings now
+  allow 1,050,000 conservative serialized input characters and 384,000 output
+  tokens. DeepSeek V4 resolves to 616,000/384,000 and GPT-5.6 Luna/Terra/Sol
+  resolves to 922,000/128,000; custom or unknown models retain the configured
+  values. Preset matching is case-insensitive and accepts the `opencode-go/`
+  prefix.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
   controls moved out of the Viewer AI panel, recent run history loads only when
   expanded, and the desktop admin sidebar scrolls independently when the menu

@@ -10,7 +10,7 @@ import {
   type ConversationAiTool,
 } from '../../llm/conversation.js';
 import { LlmProviderError, OpenAiChatClient } from '../../llm/chat-client.js';
-import { resolveLlmAnalysisOutputBudgets } from '../../llm/limits.js';
+import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../../llm/limits.js';
 import { rootLogger } from '../../logger.js';
 import type { AiConversationBody, AiAnalysisJobKind } from '../contracts/ai.js';
 import { createApiError } from '../contracts/common.js';
@@ -60,6 +60,7 @@ export async function resolveLlmConfig(context: AiAnalysisContext): Promise<Reso
     : undefined;
   const provider = activeSavedProfile?.provider ?? stored.provider;
   const profile = activeSavedProfile ?? stored.profiles[provider];
+  const effectiveBudget = resolveEffectiveLlmBudget(profile.model, context.config.llm);
   return {
     ...context.config.llm,
     enabled: stored.enabled,
@@ -67,6 +68,8 @@ export async function resolveLlmConfig(context: AiAnalysisContext): Promise<Reso
     baseUrl: profile.baseUrl,
     model: profile.model,
     apiKey: profile.apiKey,
+    maxInputCharacters: effectiveBudget.maxInputCharacters,
+    maxOutputTokens: effectiveBudget.maxOutputTokens,
     configured: Boolean(profile.apiKey),
   };
 }

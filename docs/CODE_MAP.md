@@ -386,7 +386,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/ai-analysis-context.ts` | HTTP/定时任务/Telegram 共用的最小 AI Runtime 依赖端口，避免后台 worker 构造 Fastify 假对象。 |
-| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置、集群 claim、heartbeat/recovery、按服务端问题范围策略装配搜索工具、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
+| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置（合并活动 saved profile 后解析模型预算）、集群 claim、heartbeat/recovery、按服务端问题范围策略装配搜索工具、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
@@ -405,7 +405,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
-| `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算与输出 token 预算单一定义；配置默认值、校验上限和分析阶段输出预算均从这里读取，显式下调值是各阶段硬上限。 |
+| `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算与输出 token 预算单一定义；集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol 预设、模型 ID 规范化/匹配和 custom/unknown fallback，配置默认值、校验上限与分析阶段输出预算也从这里读取。输入预算按序列化字符数保守计量。 |
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和严格累计的工具成功/错误输出预算，耗尽后不再追加字符。 |
 | `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应；DeepSeek 工具轮次回传 `reasoning_content`，三种协议的长度截断都不会作为成功回答；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |

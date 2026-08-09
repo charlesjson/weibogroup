@@ -4886,20 +4886,23 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 
 ---
 
-# 统一扩大 LLM 上下文并拒绝半截回答（2026-08-09）
+# 按模型预设扩大 LLM 上下文并拒绝半截回答（2026-08-09）
 
 ## Goal
 
-所有 LLM profile 默认使用 1,000,000 字符的本地证据预算和 100,000 tokens 的
-生成预算；Provider 因长度限制返回半截正文时不得再把任务标记为成功。
+配置 ceiling 可容纳 1,050,000 个保守的序列化字符和 384,000 tokens；已知
+DeepSeek V4 预设使用 616,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
+922,000/128,000，custom/unknown model 继续使用用户配置值。Provider 因长度
+限制返回半截正文时不得再把任务标记为成功。
 
 ## Implementation
 
-1. [x] 将 `llm.maxInputCharacters` 默认值和允许上限设为 1,000,000。
-2. [x] 将 `llm.maxOutputTokens` 默认值和允许上限设为 100,000，对所有 Provider 生效。
+1. [x] 将 `llm.maxInputCharacters` 默认 ceiling 和允许上限设为 1,050,000。
+2. [x] 将 `llm.maxOutputTokens` 默认 ceiling 和允许上限设为 384,000。
 3. [x] 将输入/输出预算的默认值、最小值和最大值收口到 `src/llm/limits.ts`，
        配置加载、校验和分析阶段预算统一读取，业务流程不再设置第二套上下文上限；
-       YAML/JSON/环境变量显式下调后，reasoning、map、summary 和重试均不得突破该值。
+       对 custom/unknown model，YAML/JSON/环境变量显式下调后，reasoning、map、summary
+       和重试均不得突破该值。
 4. [x] 移除原始证据和派生证据路径中残留的 60,000 字符硬上限。
 5. [x] 解析 Chat Completions 的 `finish_reason=length`、Responses 的
        `incomplete/max_output_tokens` 和 Anthropic 的 `stop_reason=max_tokens`，统一返回
@@ -4908,18 +4911,22 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 7. [x] 工具循环降级的最终请求若被 Provider 截断，继续抛出截断错误而非返回成功提示。
 8. [x] 工具输出预算耗尽后不再追加错误 JSON，确保多轮累计字符数也不突破统一上限；
        map 阶段目标值只在 `src/llm/limits.ts` 定义。
-9. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
-10. [x] 完成最终双轴代码审查：Standards 与 Spec 均无发现。
+9. [x] 在 `src/llm/limits.ts` 集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol
+       预设；匹配时忽略大小写并去掉 `opencode-go/`，活动 saved profile 切换模型时
+       重新解析预算，未知模型保持配置 fallback。
+10. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
+11. [x] 完成最终双轴代码审查：Standards 与 Spec 均无发现。
 
 ## Guardrails
 
 - 输入预算仍以序列化字符数衡量，不伪装成精确 tokenizer 计数。
-- 保留 YAML/JSON 和环境变量显式下调预算的能力。
+- YAML/JSON 和环境变量字段是 custom/unknown model 的 fallback；已知模型使用集中
+  预设，运行时不向 Admin UI 暴露额外上下文字段。
 - 不根据 `/models` 猜测能力；该通用接口不提供可靠的上下文/输出限制字段。
 
 ## Verification result
 
-- 配置、LLM transport、证据预算、AI route 和 LLM settings 聚焦测试 76/76 通过。
-- 双轴审查修复后的完整套件 865/865 通过；三套 TypeScript typecheck、生产构建、
+- 配置、模型预算、LLM transport、证据预算、AI route 和 LLM settings 聚焦测试 80/80 通过。
+- 模型预设改动后的完整套件 869/869 通过；三套 TypeScript typecheck、生产构建、
   migration check 与 `git diff --check` 通过。
 - 最终 Standards / Spec 双轴复核均无发现。

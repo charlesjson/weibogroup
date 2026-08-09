@@ -214,12 +214,16 @@ semanticSearch:
   lexicalWeight: 0.45
   semanticWeight: 0.55
 
-# Service-level limits for time-range chat analysis. Provider, model, enabled
-# state, and API keys are configured at runtime in Admin → 大模型配置.
+# Service-level ceilings for time-range chat analysis. Provider, model, enabled
+# state, and API keys are configured at runtime in Admin → 大模型配置. The
+# active DeepSeek V4 profile resolves to 616,000 input characters/384,000
+# output tokens; GPT-5.6 Luna/Terra/Sol resolves to 922,000/128,000. Unknown
+# models use these configured ceilings. Presets are authoritative when a
+# recognized model is active; these fields remain the custom-model fallback.
 llm:
   maxMessages: 2000
-  maxInputCharacters: 1000000
-  maxOutputTokens: 100000
+  maxInputCharacters: 1050000
+  maxOutputTokens: 384000
   requestsPerWindow: 10
   rateLimitWindowSeconds: 60
   maxConcurrentRequests: 2
@@ -279,8 +283,8 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
 | `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
-| `llm.maxInputCharacters` | `1000000` | Maximum serialized evidence and cumulative tool-result characters processed for one analysis; this is a provider-independent character budget, not an exact tokenizer count. Oversized message content is clipped before JSON serialization and marked. |
-| `llm.maxOutputTokens` | `100000` | Maximum generation budget sent to every configured model and analysis stage. Explicitly lower values remain hard ceilings for map, summary, reasoning retries, and tool-degradation requests. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
+| `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 616,000 and GPT-5.6 Luna/Terra/Sol use 922,000; recognized presets are authoritative. Unknown models use this configured value. |
+| `llm.maxOutputTokens` | `384000` | Generation fallback ceiling. DeepSeek V4 presets allow 384,000 tokens and GPT-5.6 Luna/Terra/Sol allow 128,000; recognized presets are authoritative. Unknown models use this configured value. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Cluster-wide maximum running AI analyses. PostgreSQL serializes admission; workers heartbeat running jobs and recover stale work. |

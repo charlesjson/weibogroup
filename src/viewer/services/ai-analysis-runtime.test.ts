@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import type { AppConfig } from '../../config.js';
+import type { LlmSavedProfile, LlmSettingsRecord } from '../../db/repo/llm-settings.js';
+import type { AiAnalysisContext } from './ai-analysis-context.js';
+import { resolveLlmConfig } from './ai-analysis-runtime.js';
+
+function testContext(
+  model: string,
+  ceilings: { maxInputCharacters: number; maxOutputTokens: number },
+): AiAnalysisContext {
+  const profile: LlmSavedProfile = {
+    id: 'saved-profile',
+    name: 'Saved profile',
+    provider: 'custom',
+    baseUrl: 'https://llm.example/v1',
+    model,
+    apiKey: 'saved-key',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const stored: LlmSettingsRecord = {
+    enabled: true,
+    provider: 'custom',
+    profiles: {
+      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
+      volcengine: { baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'doubao-seed-2.1-turbo' },
+      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
+      custom: { baseUrl: profile.baseUrl, model: profile.model, apiKey: profile.apiKey },
+    },
+    activeProfileId: profile.id,
+    updatedAt: 1,
+  };
+  return {
+    config: { llm: { ...ceilings } } as AppConfig,
+    db: {
+      llmSettings: {
+        ensure: async () => stored,
+        getSavedProfile: async () => profile,
+      },
+    },
+  } as unknown as AiAnalysisContext;
+}
+
+describe('resolveLlmConfig model budgets', () => {
+  test('applies the active GPT profile model preset', async () => {
+    const resolved = await resolveLlmConfig(testContext('gpt-5.6-terra', {
+      maxInputCharacters: 1_050_000,
+      maxOutputTokens: 384_000,
+    }));
+    assert.equal(resolved.maxInputCharacters, 922_000);
+    assert.equal(resolved.maxOutputTokens, 128_000);
+  });
+
+  test('applies the active DeepSeek profile model preset', async () => {
+    const resolved = await resolveLlmConfig(testContext('opencode-go/DeepSeek-V4-Pro', {
+      maxInputCharacters: 600_000,
+      maxOutputTokens: 100_000,
+    }));
+    assert.equal(resolved.maxInputCharacters, 616_000);
+    assert.equal(resolved.maxOutputTokens, 384_000);
+  });
+
+  test('preserves the legacy unknown-model safety defaults', async () => {
+    const resolved = await resolveLlmConfig(testContext('test-model', {
+      maxInputCharacters: 1_000_000,
+      maxOutputTokens: 100_000,
+    }));
+    assert.equal(resolved.maxInputCharacters, 1_000_000);
+    assert.equal(resolved.maxOutputTokens, 100_000);
+  });
+});

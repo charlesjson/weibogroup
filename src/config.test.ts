@@ -4,7 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { loadConfig, type AppConfig } from './config.js';
-import { LLM_BUDGET_LIMITS, resolveLlmAnalysisOutputBudgets } from './llm/limits.js';
+import {
+  LLM_BUDGET_LIMITS,
+  parseLlmModelId,
+  resolveEffectiveLlmBudget,
+  resolveLlmAnalysisOutputBudgets,
+  resolveLlmModelBudget,
+} from './llm/limits.js';
 import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
@@ -17,8 +23,8 @@ function writeConfig(body: Record<string, unknown>): string {
 describe('loadConfig', () => {
   test('uses one provider-independent source for LLM input and output budgets', () => {
     assert.deepEqual(LLM_BUDGET_LIMITS, {
-      inputCharacters: { minimum: 1_000, default: 1_000_000, maximum: 1_000_000 },
-      outputTokens: { minimum: 128, default: 100_000, maximum: 100_000 },
+      inputCharacters: { minimum: 1_000, default: 1_050_000, maximum: 1_050_000 },
+      outputTokens: { minimum: 128, default: 384_000, maximum: 384_000 },
     });
     assert.deepEqual(resolveLlmAnalysisOutputBudgets(1_000, true), {
       requestTokens: 1_000,
@@ -27,6 +33,36 @@ describe('loadConfig', () => {
     assert.deepEqual(resolveLlmAnalysisOutputBudgets(100_000, true), {
       requestTokens: 100_000,
       mapTokens: 4_000,
+    });
+  });
+
+  test('resolves model budget families and uses configured values for unknown models', () => {
+    assert.equal(parseLlmModelId('deepseek-v4'), 'deepseek-v4');
+    assert.equal(parseLlmModelId('DeepSeek-V4-Pro'), 'deepseek-v4');
+    assert.equal(parseLlmModelId('opencode-go/deepseek-v4-flash'), 'deepseek-v4');
+    assert.equal(parseLlmModelId('OPENCODE-GO/GPT-5.6-TERRA'), 'gpt-5.6-terra');
+    assert.equal(parseLlmModelId('gpt-5.6-luna'), 'gpt-5.6-luna');
+    assert.equal(parseLlmModelId('gpt-5.6-sol'), 'gpt-5.6-sol');
+    assert.equal(parseLlmModelId('test-model'), undefined);
+
+    assert.deepEqual(resolveLlmModelBudget('gpt-5.6-terra'), {
+      maxInputCharacters: 922_000,
+      maxOutputTokens: 128_000,
+    });
+    assert.deepEqual(resolveLlmModelBudget('deepseek-v4-pro'), {
+      maxInputCharacters: 616_000,
+      maxOutputTokens: 384_000,
+    });
+    assert.deepEqual(resolveLlmModelBudget('test-model'), {
+      maxInputCharacters: 1_000_000,
+      maxOutputTokens: 100_000,
+    });
+    assert.deepEqual(resolveEffectiveLlmBudget('gpt-5.6-terra', {
+      maxInputCharacters: 500_000,
+      maxOutputTokens: 50_000,
+    }), {
+      maxInputCharacters: 922_000,
+      maxOutputTokens: 128_000,
     });
   });
 
@@ -125,8 +161,8 @@ describe('loadConfig', () => {
       assert.equal(defaults.llm.enabled, false);
       assert.equal(defaults.llm.provider, 'openai');
       assert.equal(defaults.llm.model, 'gpt-4o-mini');
-      assert.equal(defaults.llm.maxInputCharacters, 1_000_000);
-      assert.equal(defaults.llm.maxOutputTokens, 100_000);
+      assert.equal(defaults.llm.maxInputCharacters, 1_050_000);
+      assert.equal(defaults.llm.maxOutputTokens, 384_000);
       process.env.LLM_PROVIDER = 'deepseek';
       const deepseek: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
       assert.equal(deepseek.llm.provider, 'deepseek');
@@ -244,19 +280,19 @@ describe('loadConfig', () => {
 
   test('rejects unsafe LLM resource limits', () => {
     assert.equal(
-      loadConfig(writeConfig({ llm: { maxInputCharacters: 1_000_000 } })).llm.maxInputCharacters,
-      1_000_000,
+      loadConfig(writeConfig({ llm: { maxInputCharacters: 1_050_000 } })).llm.maxInputCharacters,
+      1_050_000,
     );
     assert.throws(
-      () => loadConfig(writeConfig({ llm: { maxInputCharacters: 1_000_001 } })),
+      () => loadConfig(writeConfig({ llm: { maxInputCharacters: 1_050_001 } })),
       /llm\.maxInputCharacters/,
     );
     assert.equal(
-      loadConfig(writeConfig({ llm: { maxOutputTokens: 100_000 } })).llm.maxOutputTokens,
-      100_000,
+      loadConfig(writeConfig({ llm: { maxOutputTokens: 384_000 } })).llm.maxOutputTokens,
+      384_000,
     );
     assert.throws(
-      () => loadConfig(writeConfig({ llm: { maxOutputTokens: 100_001 } })),
+      () => loadConfig(writeConfig({ llm: { maxOutputTokens: 384_001 } })),
       /llm\.maxOutputTokens/,
     );
     assert.throws(
