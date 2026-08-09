@@ -461,6 +461,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `scripts/verify-matcher-parity.ts` | 检查 matcher/规则结果与数据库数据一致性。 |
 | `scripts/backfill-quotes.ts` | 对历史消息按同账号/群、发送者、时间和确定文本规则回填引用来源；清理媒体占位符的错误导航 ID。 |
 | `scripts/dump-db.sh` | 使用 `pg_dump` 生成数据库备份。 |
+| `scripts/export-latest-schema.sh` | 在临时数据库重放完整迁移链，导出不含业务数据、带 Drizzle 最新标记的可恢复 schema SQL。 |
 | `tests/search-from-filter.mjs` | 针对 `from:` 搜索过滤的独立浏览器/接口验证脚本。 |
 
 ## 13. 前端 `frontend/`

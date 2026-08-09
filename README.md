@@ -860,9 +860,28 @@ Schema is defined with [Drizzle ORM](https://orm.drizzle.team/) in `src/db/schem
 
 ```bash
 npm run db:generate            # regenerate migration after editing schema
+npm run db:schema:export       # export a restorable bootstrap of the latest schema
 ```
 
 Never run `drizzle-kit push` against a populated database.
+
+`db:schema:export` replays the committed migrations into a disposable database
+inside the Compose PostgreSQL container, then writes a schema-only SQL file to
+`backups/`. It does not read application data. The export includes a Drizzle
+migration marker, so after it is restored into an empty database the application
+will not replay the historical migration chain; migrations added later still run
+normally. The SQL enables psql's `ON_ERROR_STOP`, preventing a partial restore
+from being marked as current. Pass an explicit output path after `--` when needed:
+
+```bash
+npm run db:schema:export -- ./backups/weibogroup-current-schema.sql
+```
+
+Restore it only into an empty database:
+
+```bash
+docker exec -i <postgres-container> psql -X -v ON_ERROR_STOP=1 -U postgres -d weibogroup < ./backups/weibogroup-current-schema.sql
+```
 
 ## Validation
 

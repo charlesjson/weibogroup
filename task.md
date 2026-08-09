@@ -4768,3 +4768,43 @@ build.sh：宿主 `build:all` 后，`docker compose build --no-cache viewer`（w
 - `npm run typecheck`（后端 + frontend + e2e 三套 tsconfig）通过。
 - PDF 冒烟验证：生成的 PDF 内三个 messageId 均出现对应 `messageId=` URL 注解。
 - 完整后端测试套件按需重跑（本次改动只触及 message-links、pdf-export、AiJobsLog）。
+
+---
+
+# 导出最新数据库结构（2026-08-09）
+
+## Goal
+
+提供一个单命令脚本，从仓库中的完整 Drizzle 迁移链构建并导出当前最终
+PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据。
+
+## Background
+
+- `src/db/index.ts:118-146` 会在服务启动时读取 `drizzle-pg/` 并自动迁移。
+- `drizzle-pg/meta/_journal.json` 是迁移顺序与时间戳的唯一来源。
+- `docker-compose.yml:2-18` 提供带 pgvector 的 PostgreSQL 16 服务，能够
+  执行包含扩展、函数、索引和约束的完整迁移链。
+
+## Implementation
+
+- [x] 新增 `scripts/export-latest-schema.sh`：校验迁移元数据，在 Compose
+      PostgreSQL 中创建临时数据库，顺序重放迁移并用 `pg_dump` 导出结构。
+- [x] 在导出中加入最新 Drizzle 迁移标记，使恢复后的数据库跳过历史迁移、
+      但仍能继续执行未来迁移。
+- [x] 加入失败清理保护、CLI 帮助、可选输出路径和 npm 命令。
+- [x] 更新 README 与代码地图，并增加隔离脚本测试。
+
+## Design decisions / guardrails
+
+- 从迁移文件构建临时库，而不是复制当前业务库，避免 schema drift 和业务数据
+  进入导出文件。
+- 只有 `createdb` 成功后才允许清理临时库，避免创建失败时误删碰巧同名的库。
+- 输出只面向空数据库；恢复通过 `psql` 完成，应用随后沿用正常自动迁移机制。
+
+## Verification
+
+- [x] 脚本单元测试：成功路径重放 55 个迁移并写入 marker；创建失败不 dropdb。
+- [x] 在真实 Compose PostgreSQL 中导出并恢复到空数据库。
+- [x] 恢复后通过 `ChatDatabase.open()` 验证 Drizzle 接受该基线。
+- [x] 导出文件和建议的恢复命令均启用 `ON_ERROR_STOP`，防止部分恢复被标记完成。
+- [x] `npm run typecheck`、`npm run db:check` 与完整后端套件（852 项）通过。

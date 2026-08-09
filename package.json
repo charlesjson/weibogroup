@@ -24,6 +24,7 @@
     "build:server": "node scripts/build-server.mjs",
     "build:all": "vite build && node scripts/build-server.mjs",
     "db:generate": "node scripts/db-generate.mjs",
+    "db:schema:export": "bash scripts/export-latest-schema.sh",
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/app/viewer.ts\" \"vite\"",
     "telegram-worker": "tsx src/app/telegram-worker.ts",
     "test": "env -u NODE -u npm_node_execpath node --import tsx --test --test-concurrency=1 --test-reporter=spec \"src/**/*.test.ts\"",
