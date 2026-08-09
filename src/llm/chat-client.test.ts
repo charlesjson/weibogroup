@@ -269,6 +269,59 @@ describe('OpenAiChatClient', () => {
     assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
 
+  test('replays DeepSeek reasoning content across tool-call rounds', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    let requestCount: number = 0;
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-flash',
+      maxOutputTokens: 100_000,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify(requestCount === 1
+          ? {
+            choices: [{
+              finish_reason: 'tool_calls',
+              message: {
+                role: 'assistant',
+                content: '',
+                reasoning_content: '需要先检索群聊证据。',
+                tool_calls: [{
+                  id: 'call-1', type: 'function',
+                  function: { name: 'search_chat_messages', arguments: '{"query":"养生"}' },
+                }],
+              },
+            }],
+          }
+          : {
+            choices: [{
+              finish_reason: 'stop',
+              message: { role: 'assistant', content: '完整回答。' },
+            }],
+          }), { status: 200 });
+      },
+    });
+
+    assert.equal(await client.completeWithTools(
+      [{ role: 'user', content: '总结群里的养生内容' }],
+      [tool],
+      async (): Promise<string> => '{"messages":[]}',
+    ), '完整回答。');
+    const secondMessages = requests[1]?.messages as Array<Record<string, unknown>>;
+    assert.equal(secondMessages[1]?.role, 'assistant');
+    assert.equal(secondMessages[1]?.reasoning_content, '需要先检索群聊证据。');
+  });
+
   test('degrades to a final answer instead of throwing when the total call budget is exceeded', async () => {
     const tool: LlmToolDefinition = {
       type: 'function',
@@ -443,6 +496,58 @@ describe('OpenAiChatClient', () => {
       (error: unknown) => error instanceof LlmProviderError
         && /empty chat message/u.test(error.message),
     );
+  });
+
+  test('rejects non-empty content when the provider reports a length cutoff', async () => {
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      baseUrl: 'https://llm.example/v1',
+      model: 'model',
+      maxOutputTokens: 100_000,
+      fetch: async (): Promise<Response> => new Response(JSON.stringify({
+        choices: [{
+          message: { role: 'assistant', content: '七大话题：第一项写到一半，与群内' },
+          finish_reason: 'length',
+        }],
+      }), { status: 200 }),
+    });
+
+    await assert.rejects(
+      () => client.complete([{ role: 'user', content: '总结' }]),
+      (error: unknown) => error instanceof LlmProviderError
+        && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+    );
+  });
+
+  test('rejects length cutoffs from Responses and Anthropic transports', async () => {
+    const responsesClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'responses',
+      baseUrl: 'https://llm.example/v1',
+      model: 'responses-model',
+      maxOutputTokens: 100_000,
+      fetch: async (): Promise<Response> => new Response(JSON.stringify({
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '半截回答' }] }],
+      }), { status: 200 }),
+    });
+    const anthropicClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'anthropic-messages',
+      baseUrl: 'https://llm.example/v1',
+      model: 'anthropic-model',
+      maxOutputTokens: 100_000,
+      fetch: async (): Promise<Response> => new Response(JSON.stringify({
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: '半截回答' }],
+      }), { status: 200 }),
+    });
+
+    for (const client of [responsesClient, anthropicClient]) {
+      await assert.rejects(
+        () => client.complete([{ role: 'user', content: '总结' }]),
+        (error: unknown) => error instanceof LlmProviderError
+          && error.code === 'LLM_PROVIDER_OUTPUT_TRUNCATED',
+      );
+    }
   });
 
   test('keeps waiting and retries non-HTTP failures until a provider response arrives', async () => {

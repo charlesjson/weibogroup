@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
+import { LLM_BUDGET_LIMITS } from './llm/limits.js';
 import { requireQueryMessagesCount } from './weibo/urls.js';
 import { loadMarketDataConfig } from './market-data/config.js';
 import type { MarketDataConfig } from './market-data/types.js';
@@ -259,8 +260,16 @@ export function loadConfig(path?: string): AppConfig {
       || providerPreset.model).trim(),
     effort,
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
-    maxInputCharacters: Number(process.env.LLM_MAX_INPUT_CHARACTERS ?? rawLlm.maxInputCharacters ?? 120_000),
-    maxOutputTokens: Number(process.env.LLM_MAX_OUTPUT_TOKENS ?? rawLlm.maxOutputTokens ?? 3_000),
+    maxInputCharacters: Number(
+      process.env.LLM_MAX_INPUT_CHARACTERS
+      ?? rawLlm.maxInputCharacters
+      ?? LLM_BUDGET_LIMITS.inputCharacters.default,
+    ),
+    maxOutputTokens: Number(
+      process.env.LLM_MAX_OUTPUT_TOKENS
+      ?? rawLlm.maxOutputTokens
+      ?? LLM_BUDGET_LIMITS.outputTokens.default,
+    ),
     requestsPerWindow: Number(process.env.LLM_REQUESTS_PER_WINDOW ?? rawLlm.requestsPerWindow ?? 10),
     rateLimitWindowSeconds: Number(process.env.LLM_RATE_LIMIT_WINDOW_SECONDS ?? rawLlm.rateLimitWindowSeconds ?? 60),
     maxConcurrentRequests: Number(process.env.LLM_MAX_CONCURRENT_REQUESTS ?? rawLlm.maxConcurrentRequests ?? 2),
@@ -380,8 +389,18 @@ export function loadConfig(path?: string): AppConfig {
   if (!result.llm.model) throw new Error('llm.model must not be blank');
   const llmValidationRanges: ReadonlyArray<readonly [string, number, number, number]> = [
     ['maxMessages', result.llm.maxMessages, 1, 20_000],
-    ['maxInputCharacters', result.llm.maxInputCharacters, 1000, 500_000],
-    ['maxOutputTokens', result.llm.maxOutputTokens, 128, 32_000],
+    [
+      'maxInputCharacters',
+      result.llm.maxInputCharacters,
+      LLM_BUDGET_LIMITS.inputCharacters.minimum,
+      LLM_BUDGET_LIMITS.inputCharacters.maximum,
+    ],
+    [
+      'maxOutputTokens',
+      result.llm.maxOutputTokens,
+      LLM_BUDGET_LIMITS.outputTokens.minimum,
+      LLM_BUDGET_LIMITS.outputTokens.maximum,
+    ],
     ['requestsPerWindow', result.llm.requestsPerWindow, 1, 1000],
     ['rateLimitWindowSeconds', result.llm.rateLimitWindowSeconds, 1, 86_400],
     ['maxConcurrentRequests', result.llm.maxConcurrentRequests, 1, 32],

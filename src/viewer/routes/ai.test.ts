@@ -60,8 +60,8 @@ function testConfig(baseUrl: string): AppConfig {
       apiKey: 'test-provider-key',
       model: 'test-model',
       maxMessages: 2000,
-      maxInputCharacters: 120_000,
-      maxOutputTokens: 3000,
+      maxInputCharacters: 1_000_000,
+      maxOutputTokens: 100_000,
       requestsPerWindow: 10,
       rateLimitWindowSeconds: 60,
       maxConcurrentRequests: 2,
@@ -514,6 +514,7 @@ describe('AI conversation routes', () => {
     assert.equal(job.json().status, 'succeeded', job.body);
 
     const initialRequest: Record<string, unknown> = providerRequests[providerRequestOffset]!;
+    assert.equal(initialRequest.max_tokens, 100_000);
     const initialPrompt: string = ((initialRequest.messages as Array<{ role: string; content: string }>)
       .find((message) => message.role === 'user')?.content) ?? '';
     assert.match(initialPrompt, /群里.*主题.*搜索工具/u);

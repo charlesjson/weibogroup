@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { loadConfig, type AppConfig } from './config.js';
+import { LLM_BUDGET_LIMITS } from './llm/limits.js';
 import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
@@ -14,6 +15,13 @@ function writeConfig(body: Record<string, unknown>): string {
 }
 
 describe('loadConfig', () => {
+  test('uses one provider-independent source for LLM input and output budgets', () => {
+    assert.deepEqual(LLM_BUDGET_LIMITS, {
+      inputCharacters: { minimum: 1_000, default: 1_000_000, maximum: 1_000_000 },
+      outputTokens: { minimum: 128, default: 100_000, maximum: 100_000 },
+    });
+  });
+
   test('loads and validates the public browser base URL', () => {
     const previous = process.env.WEIBOGROUP_PUBLIC_BASE_URL;
     try {
@@ -109,6 +117,8 @@ describe('loadConfig', () => {
       assert.equal(defaults.llm.enabled, false);
       assert.equal(defaults.llm.provider, 'openai');
       assert.equal(defaults.llm.model, 'gpt-4o-mini');
+      assert.equal(defaults.llm.maxInputCharacters, 1_000_000);
+      assert.equal(defaults.llm.maxOutputTokens, 100_000);
       process.env.LLM_PROVIDER = 'deepseek';
       const deepseek: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
       assert.equal(deepseek.llm.provider, 'deepseek');
@@ -225,6 +235,22 @@ describe('loadConfig', () => {
   });
 
   test('rejects unsafe LLM resource limits', () => {
+    assert.equal(
+      loadConfig(writeConfig({ llm: { maxInputCharacters: 1_000_000 } })).llm.maxInputCharacters,
+      1_000_000,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ llm: { maxInputCharacters: 1_000_001 } })),
+      /llm\.maxInputCharacters/,
+    );
+    assert.equal(
+      loadConfig(writeConfig({ llm: { maxOutputTokens: 100_000 } })).llm.maxOutputTokens,
+      100_000,
+    );
+    assert.throws(
+      () => loadConfig(writeConfig({ llm: { maxOutputTokens: 100_001 } })),
+      /llm\.maxOutputTokens/,
+    );
     assert.throws(
       () => loadConfig(writeConfig({ llm: { requestTimeoutMs: 500 } })),
       /llm\.requestTimeoutMs/,

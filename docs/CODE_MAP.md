@@ -54,7 +54,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索、市场数据 Provider，以及 OpenCode Go/LLM provider preset 和可选 reasoning effort。 |
+| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索、市场数据 Provider，以及 OpenCode Go/LLM provider preset 和可选 reasoning effort。LLM 预算的默认值与校验边界统一读取 `src/llm/limits.ts`。 |
 | `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索/市场数据边界、LLM provider preset/effort、抓取 page size 和联系人同步周期。 |
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
@@ -405,8 +405,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
+| `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算与输出 token 预算单一定义；配置默认值和校验上限均从这里读取。 |
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和统一的工具成功/错误输出预算。 |
-| `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应，并仅向 Responses 传 reasoning effort；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
+| `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应；DeepSeek 工具轮次回传 `reasoning_content`，三种协议的长度截断都不会作为成功回答；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | 三类 provider 请求/响应、Bearer 与 Anthropic credential header、模型路由、effort、tool-call continuation、错误响应和超额并行 batch 拒绝。 |
 | `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |

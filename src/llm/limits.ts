@@ -1,0 +1,18 @@
+/**
+ * Provider-independent LLM budgets.
+ *
+ * Keep defaults and validation ceilings together so every configured model
+ * receives the same limits and downstream services never invent a second cap.
+ */
+export const LLM_BUDGET_LIMITS = {
+  inputCharacters: {
+    minimum: 1_000,
+    default: 1_000_000,
+    maximum: 1_000_000,
+  },
+  outputTokens: {
+    minimum: 128,
+    default: 100_000,
+    maximum: 100_000,
+  },
+} as const;

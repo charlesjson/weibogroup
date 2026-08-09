@@ -36,8 +36,8 @@ llm:
   requestTimeoutMs: 60000
   maxResponseBytes: 2097152
   maxMessages: 2000
-  maxInputCharacters: 120000
-  maxOutputTokens: 3000
+  maxInputCharacters: 1000000
+  maxOutputTokens: 100000
   requestsPerWindow: 10
   rateLimitWindowSeconds: 60
   maxConcurrentRequests: 2

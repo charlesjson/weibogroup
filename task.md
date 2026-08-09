@@ -4883,3 +4883,38 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 - 完整后端套件 858/858 通过；三套 TypeScript typecheck、生产构建、i18n contract、
   migration check 与 `git diff --check` 通过。
 - 用户原有的 `build.sh` 缓存复用行为保持不变；文档收尾时仅同步了脚本注释和变更记录。
+
+---
+
+# 统一扩大 LLM 上下文并拒绝半截回答（2026-08-09）
+
+## Goal
+
+所有 LLM profile 默认使用 1,000,000 字符的本地证据预算和 100,000 tokens 的
+生成预算；Provider 因长度限制返回半截正文时不得再把任务标记为成功。
+
+## Implementation
+
+1. [x] 将 `llm.maxInputCharacters` 默认值和允许上限设为 1,000,000。
+2. [x] 将 `llm.maxOutputTokens` 默认值和允许上限设为 100,000，对所有 Provider 生效。
+3. [x] 将输入/输出预算的默认值、最小值和最大值收口到 `src/llm/limits.ts`，
+       配置加载和校验统一读取，业务流程不再设置第二套上下文上限。
+4. [x] 移除原始证据和派生证据路径中残留的 60,000 字符硬上限。
+5. [x] 解析 Chat Completions 的 `finish_reason=length`、Responses 的
+       `incomplete/max_output_tokens` 和 Anthropic 的 `stop_reason=max_tokens`，统一返回
+       `LLM_PROVIDER_OUTPUT_TRUNCATED`，不持久化为成功任务。
+6. [x] 在 DeepSeek 工具调用后回传 `reasoning_content`，保持思考模式多轮契约。
+7. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
+8. [ ] 完成最终双轴代码审查。
+
+## Guardrails
+
+- 输入预算仍以序列化字符数衡量，不伪装成精确 tokenizer 计数。
+- 保留 YAML/JSON 和环境变量显式下调预算的能力。
+- 不根据 `/models` 猜测能力；该通用接口不提供可靠的上下文/输出限制字段。
+
+## Verification result
+
+- 配置、LLM transport、证据预算和 AI route 聚焦测试 68/68 通过。
+- 完整后端套件 863/863 通过；三套 TypeScript typecheck、生产构建、migration
+  check 与 `git diff --check` 通过。

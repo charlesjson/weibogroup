@@ -26,6 +26,11 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- **All LLM profiles receive larger analysis budgets.** The default evidence
+  budget is now 1,000,000 serialized characters and the generation budget is
+  100,000 tokens, independent of provider or model selection. Defaults and
+  validation ceilings now share one definition instead of repeating limits in
+  individual model paths.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
   controls moved out of the Viewer AI panel, recent run history loads only when
   expanded, and the desktop admin sidebar scrolls independently when the menu
@@ -33,6 +38,15 @@ All notable changes to this project are documented here.
 - **Deployment builds reuse valid Docker layers.** `build.sh` still rebuilds
   all Compose service images from current source, but no longer discards the
   complete Docker cache on every run.
+
+### Fixed
+
+- **Provider length cutoffs no longer become successful partial answers.**
+  Chat Completions, Responses, and Anthropic transports surface token-limit
+  termination as an error, and DeepSeek tool rounds preserve the required
+  `reasoning_content` when continuing after a function call.
+- **Large configured evidence budgets are honored end to end.** Removed the
+  hidden 60,000-character caps from direct and map/reduce evidence preparation.
 
 ## [2026-08-08]
 

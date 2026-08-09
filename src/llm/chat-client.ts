@@ -13,6 +13,8 @@ export interface LlmChatMessage {
   role: LlmMessageRole;
   content: string;
   tool_calls?: readonly LlmToolCall[];
+  /** DeepSeek thinking trace required when continuing a tool-call turn. */
+  reasoning_content?: string;
   /** Raw Responses output items that must be replayed for reasoning-model tool turns. */
   responsesOutput?: readonly Record<string, unknown>[];
 }
@@ -47,6 +49,10 @@ export type LlmToolExecutor = (toolCall: LlmToolCall) => Promise<string>;
 export interface LlmCompletionResponse {
   content: string;
   toolCalls: LlmToolCall[];
+  /** Provider termination reason when the transport exposes one. */
+  finishReason?: string;
+  /** DeepSeek thinking trace required when continuing a tool-call turn. */
+  reasoningContent?: string;
   /** Full Responses output, including reasoning items required on the next turn. */
   responsesOutput?: readonly Record<string, unknown>[];
 }
@@ -100,7 +106,8 @@ export type LlmProviderErrorCode =
   | 'LLM_PROVIDER_TIMEOUT'
   | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'
   | 'LLM_PROVIDER_REQUEST_FAILED'
-  | 'LLM_PROVIDER_RESPONSE_READ_FAILED';
+  | 'LLM_PROVIDER_RESPONSE_READ_FAILED'
+  | 'LLM_PROVIDER_OUTPUT_TRUNCATED';
 
 export type LlmTransportProtocol = 'chat-completions' | 'responses' | 'anthropic-messages';
 
@@ -424,10 +431,18 @@ function parseResponsesResponse(body: unknown): LlmCompletionResponse {
     if (item.type === 'function_call') toolCalls.push(parseResponsesToolCall(item, toolCalls.length));
   }
   const fallbackText: string = typeof body.output_text === 'string' ? body.output_text : '';
+  const incompleteReason: unknown = isRecord(body.incomplete_details)
+    ? body.incomplete_details.reason
+    : undefined;
+  const finishReason: string | undefined = body.status === 'incomplete'
+    && incompleteReason === 'max_output_tokens'
+    ? 'length'
+    : undefined;
   return {
     content: (contentParts.join('') || fallbackText).trim(),
     toolCalls,
     responsesOutput: outputItems,
+    ...(finishReason ? { finishReason } : {}),
   };
 }
 
@@ -442,7 +457,14 @@ function parseAnthropicResponse(body: unknown): LlmCompletionResponse {
     if (item.type === 'text' && typeof item.text === 'string') contentParts.push(item.text);
     if (item.type === 'tool_use') toolCalls.push(parseAnthropicToolCall(item, toolCalls.length));
   }
-  return { content: contentParts.join('').trim(), toolCalls };
+  const finishReason: string | undefined = body.stop_reason === 'max_tokens'
+    ? 'length'
+    : undefined;
+  return {
+    content: contentParts.join('').trim(),
+    toolCalls,
+    ...(finishReason ? { finishReason } : {}),
+  };
 }
 
 export async function listOpenAiCompatibleModels(options: ListLlmModelsOptions): Promise<string[]> {
@@ -555,6 +577,7 @@ export class OpenAiChatClient {
         role: 'assistant',
         content: response.content,
         tool_calls: response.toolCalls,
+        ...(response.reasoningContent ? { reasoning_content: response.reasoningContent } : {}),
         ...(response.responsesOutput ? { responsesOutput: response.responsesOutput } : {}),
       });
       completedToolCalls += response.toolCalls.length;
@@ -609,6 +632,13 @@ export class OpenAiChatClient {
     for (let attempt: number = 1; attempt <= maxAttempts; attempt += 1) {
       try {
         const response: LlmCompletionResponse = await this.requestOnce(messages, tools, tokenBudget);
+        if (response.finishReason === 'length') {
+          throw new LlmProviderError(
+            'LLM provider stopped because the output or context token limit was reached',
+            undefined,
+            'LLM_PROVIDER_OUTPUT_TRUNCATED',
+          );
+        }
         if (response.content !== '' || response.toolCalls.length > 0) return response;
         if (attempt === maxAttempts) {
           throw new LlmProviderError('LLM provider returned an empty chat message');
@@ -728,13 +758,31 @@ export class OpenAiChatClient {
       throw new LlmProviderError('LLM provider returned no chat message');
     }
     const content: string = typeof message.content === 'string' ? message.content.trim() : '';
+    const reasoningContent: string | undefined = typeof message.reasoning_content === 'string'
+      && message.reasoning_content.trim()
+      ? message.reasoning_content
+      : undefined;
+    const finishReason: string | undefined = isRecord(firstChoice)
+      && typeof firstChoice.finish_reason === 'string'
+      ? firstChoice.finish_reason
+      : undefined;
     const rawToolCalls: unknown = message.tool_calls;
     const toolCalls: LlmToolCall[] = Array.isArray(rawToolCalls)
       ? rawToolCalls.map((toolCall: unknown, index: number): LlmToolCall => parseToolCall(toolCall, index))
       : [];
     if (!content && toolCalls.length === 0) {
-      return { content: '', toolCalls };
+      return {
+        content: '',
+        toolCalls,
+        ...(finishReason ? { finishReason } : {}),
+        ...(reasoningContent ? { reasoningContent } : {}),
+      };
     }
-    return { content, toolCalls };
+    return {
+      content,
+      toolCalls,
+      ...(finishReason ? { finishReason } : {}),
+      ...(reasoningContent ? { reasoningContent } : {}),
+    };
   }
 }

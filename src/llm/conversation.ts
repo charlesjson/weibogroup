@@ -605,7 +605,7 @@ export class ConversationAiService {
     const truncated: boolean = chunks.some((chunk: TranscriptResult): boolean => chunk.truncated)
       || usedMessageCount < substantiveSampleCount;
     if (chunks.length <= 1 || skipMapReduce) {
-      const directBudget: number = Math.max(1, Math.min(60_000, this.options.maxInputCharacters));
+      const directBudget: number = Math.max(1, this.options.maxInputCharacters);
       const combinedText: string = chunks.map((chunk: TranscriptResult): string => chunk.text).join('\n').slice(0, directBudget);
       return {
         text: combinedText,
@@ -617,7 +617,7 @@ export class ConversationAiService {
     }
     const digests: DerivedDigestRecord[] = [];
     const maxMapOutputTokens: number = Math.max(128, Math.min(this.options.maxMapOutputTokens ?? 2000, 4000));
-    const finalEvidenceBudget: number = Math.max(1, Math.min(60_000, this.options.maxInputCharacters));
+    const finalEvidenceBudget: number = Math.max(1, this.options.maxInputCharacters);
     for (let index: number = 0; index < chunks.length; index += 1) {
       const chunk: TranscriptResult = chunks[index]!;
       const digest: string = (await this.complete([
