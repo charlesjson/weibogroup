@@ -5,6 +5,7 @@ import {
   type LlmToolDefinition,
   type LlmToolExecutor,
 } from './chat-client.js';
+import { LLM_ANALYSIS_STAGE_TARGETS, LLM_BUDGET_LIMITS } from './limits.js';
 import { formatZonedMinute } from '../time.js';
 import { isRecord } from '../utils/helpers.js';
 import { rootLogger, type Logger } from '../logger.js';
@@ -556,7 +557,7 @@ export class ConversationAiService {
         }
         if (remainingToolCalls !== undefined) remainingToolCalls -= 1;
         if (remainingToolOutputCharacters <= 0) {
-          return toolError('TOOL_OUTPUT_BUDGET_EXCEEDED', 'Tool output budget exhausted');
+          return '';
         }
         const tool: ConversationAiTool | undefined = tools.find(
           (candidate: ConversationAiTool): boolean => candidate.definition.function.name === toolCall.function.name,
@@ -614,7 +615,10 @@ export class ConversationAiService {
       };
     }
     const digests: DerivedDigestRecord[] = [];
-    const maxMapOutputTokens: number = Math.max(128, Math.min(this.options.maxMapOutputTokens ?? 2000, 4000));
+    const maxMapOutputTokens: number = Math.max(
+      LLM_BUDGET_LIMITS.outputTokens.minimum,
+      this.options.maxMapOutputTokens ?? LLM_ANALYSIS_STAGE_TARGETS.mapOutputTokens.standard,
+    );
     const finalEvidenceBudget: number = Math.max(1, this.options.maxInputCharacters);
     for (let index: number = 0; index < chunks.length; index += 1) {
       const chunk: TranscriptResult = chunks[index]!;

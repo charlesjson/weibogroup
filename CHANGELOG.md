@@ -51,6 +51,9 @@ All notable changes to this project are documented here.
 - **Truncation errors survive tool-loop degradation.** A final no-tool request
   that reaches the provider length limit now fails the job instead of turning
   into a successful partial-evidence notice.
+- **Exhausted tool output cannot overflow the context budget.** Even repeated
+  tool calls after exhaustion add no more characters, and map-stage targets
+  now come from the shared LLM limits module.
 
 ## [2026-08-08]
 

@@ -4906,8 +4906,10 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
        `LLM_PROVIDER_OUTPUT_TRUNCATED`，不持久化为成功任务。
 6. [x] 在 DeepSeek 工具调用后回传 `reasoning_content`，保持思考模式多轮契约。
 7. [x] 工具循环降级的最终请求若被 Provider 截断，继续抛出截断错误而非返回成功提示。
-8. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
-9. [ ] 完成最终双轴代码审查。
+8. [x] 工具输出预算耗尽后不再追加错误 JSON，确保多轮累计字符数也不突破统一上限；
+       map 阶段目标值只在 `src/llm/limits.ts` 定义。
+9. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
+10. [ ] 完成最终双轴代码审查。
 
 ## Guardrails
 
@@ -4917,6 +4919,6 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 
 ## Verification result
 
-- 配置、LLM transport、证据预算、AI route 和 LLM settings 聚焦测试 75/75 通过。
-- 双轴审查修复后的完整套件 864/864 通过；三套 TypeScript typecheck、生产构建、
+- 配置、LLM transport、证据预算、AI route 和 LLM settings 聚焦测试 76/76 通过。
+- 双轴审查修复后的完整套件 865/865 通过；三套 TypeScript typecheck、生产构建、
   migration check 与 `git diff --check` 通过。

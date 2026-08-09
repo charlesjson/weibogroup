@@ -17,6 +17,13 @@ export const LLM_BUDGET_LIMITS = {
   },
 } as const;
 
+export const LLM_ANALYSIS_STAGE_TARGETS = {
+  mapOutputTokens: {
+    standard: 2_000,
+    reasoning: 4_000,
+  },
+} as const;
+
 export interface LlmAnalysisOutputBudgets {
   requestTokens: number;
   mapTokens: number;
@@ -29,6 +36,11 @@ export function resolveLlmAnalysisOutputBudgets(
 ): LlmAnalysisOutputBudgets {
   return {
     requestTokens: maxOutputTokens,
-    mapTokens: Math.min(maxOutputTokens, reasoningModel ? 4_000 : 2_000),
+    mapTokens: Math.min(
+      maxOutputTokens,
+      reasoningModel
+        ? LLM_ANALYSIS_STAGE_TARGETS.mapOutputTokens.reasoning
+        : LLM_ANALYSIS_STAGE_TARGETS.mapOutputTokens.standard,
+    ),
   };
 }

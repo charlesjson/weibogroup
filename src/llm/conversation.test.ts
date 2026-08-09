@@ -399,6 +399,41 @@ describe('ConversationAiService', () => {
     });
   });
 
+  test('never exceeds the cumulative tool-output budget after it is exhausted', async () => {
+    const completer: ScriptedToolCompleter = new ScriptedToolCompleter(
+      repeatedToolCalls('search_chat_messages', 3),
+    );
+    const tool: ConversationAiTool = {
+      definition: {
+        type: 'function',
+        function: {
+          name: 'search_chat_messages',
+          description: '测试搜索',
+          parameters: { type: 'object', additionalProperties: false, properties: {} },
+        },
+      },
+      execute: async (): Promise<string> => JSON.stringify({ payload: 'x'.repeat(985) }),
+    };
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'question-model',
+      maxInputCharacters: 2000,
+      maxToolCalls: null,
+      maxToolOutputCharacters: 1000,
+      tools: [tool],
+    });
+    const messages: ExportMessageRow[] = [{
+      messageId: 'tool-budget-cumulative', messageTime: 1_751_846_400,
+      senderUid: 'u1', senderName: '甲', content: '测试', messageKind: 'user',
+    }];
+
+    await service.ask(input(messages, 1), '测试累计工具结果预算');
+
+    assert.ok(
+      completer.toolResults.reduce((total: number, result: string): number => total + result.length, 0) <= 1000,
+    );
+    assert.equal(completer.toolResults.at(-1), '');
+  });
+
   test('charges failed tool calls against both call and output budgets', async () => {
     const completer: ScriptedToolCompleter = new ScriptedToolCompleter([
       {

@@ -406,7 +406,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算与输出 token 预算单一定义；配置默认值、校验上限和分析阶段输出预算均从这里读取，显式下调值是各阶段硬上限。 |
-| `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和统一的工具成功/错误输出预算。 |
+| `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和严格累计的工具成功/错误输出预算，耗尽后不再追加字符。 |
 | `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应；DeepSeek 工具轮次回传 `reasoning_content`，三种协议的长度截断都不会作为成功回答；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | 三类 provider 请求/响应、Bearer 与 Anthropic credential header、模型路由、effort、tool-call continuation、错误响应和超额并行 batch 拒绝。 |
