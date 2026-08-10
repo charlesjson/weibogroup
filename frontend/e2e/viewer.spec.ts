@@ -232,6 +232,7 @@ test('replies to a message from its context menu', async ({ page }) => {
   await startReply(page);
 
   const composer = page.locator('.composer textarea');
+  expect(api.requestsFor('GET', '/api/ui/messages/context')).toHaveLength(0);
   await expect(page.locator('.composer-reply')).toContainText('张三');
   await expect(page.locator('.composer-reply')).toContainText('服务运行正常 https://example.com');
   await expect(composer).toBeFocused();
@@ -256,6 +257,33 @@ test('replies to a message from its context menu', async ({ page }) => {
     content: '「@张三:服务运行正常 https://example.com」\n- - - - - - - - - - - - - - -\n 收到 ',
   });
   await expect(page.locator('.composer-reply')).toHaveCount(0);
+});
+
+test('fetches raw quote content before replying to a nested message', async ({ page }) => {
+  const api = await installMockApi(page);
+
+  await startReply(page, '1005');
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages/context').length).toBe(1);
+  const contextRequest = api.requestsFor('GET', '/api/ui/messages/context')[0]!;
+  const contextUrl = new URL(contextRequest.url());
+  expect(contextUrl.searchParams.get('messageId')).toBe('1005');
+  expect(contextUrl.searchParams.get('before')).toBe('0');
+  expect(contextUrl.searchParams.get('after')).toBe('0');
+  expect(contextUrl.searchParams.get('raw')).toBe('1');
+
+  await expect(page.locator('.composer-reply')).toContainText('张三');
+  await page.locator('.composer textarea').fill('再次回复');
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
+  await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
+  expect(api.requestsFor('POST', sendPath)[0]!.postDataJSON()).toEqual({
+    content: '「@张三:「服务运行正常 https://example.com」\n'
+      + '- - - - - - - - - - - - - - -\n'
+      + '@王五 引用后的回复」\n'
+      + '- - - - - - - - - - - - - - -\n'
+      + '再次回复',
+  });
 });
 
 test('normalizes an image placeholder inside the native sender-prefixed quote', async ({ page }) => {

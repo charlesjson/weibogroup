@@ -5048,3 +5048,59 @@ DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 - [x] LLM/config、transport 和撤回聚焦测试通过（43/43）。
 - [x] `npm run typecheck`、`npm run db:check`、`npm run build:all` 和 `git diff --check` 通过。
 - [x] `npm test` 通过：878/878。
+
+# Fix: preserve raw content when replying to nested Weibo messages (2026-08-10)
+
+## Goal
+
+修复 Viewer 回复“已经是回复的消息”时发送人层级反转的问题。目标格式应保留
+Weibo 原始回复内容，例如外层使用被引用原作者，内层保留当前目标回复人的昵称，
+最后只追加新的回复分隔线和草稿。
+
+## Background
+
+- `frontend/src/utils/messageReply.ts:21-87` 负责引用内容选择、发送人前缀和长度预算；
+  这里必须区分展示用 `content` 与回复目标的 `rawJson.content`。
+- `frontend/src/viewer/ViewerApp.vue:361-392` 负责从消息右键菜单启动回复；消息窗口默认
+  不携带 raw JSON，因此嵌套目标需要通过 `messages/context?raw=1` 补取一次原始消息。
+- `frontend/e2e/models.spec.ts:100-178` 和 `frontend/e2e/viewer.spec.ts:262-287`
+  是纯格式与真实 Viewer 发送请求的回归 seam。
+
+## Root cause
+
+回复格式化器把目标消息的 `senderName` 当成了最外层引用发送人，并直接复用展示用
+`content`。对于嵌套回复，这会生成 `@教皇: ... @陈陈 ...`，而不是原生的
+`@陈陈: ... @教皇 ...` 层级。
+
+## Implementation
+
+1. [x] 回滚前一版在前端重建结构化 quote 树的实现。
+2. [x] 回复嵌套消息时通过现有消息上下文接口获取 `raw=1` 的 `rawJson.content`；
+       普通消息不增加额外请求，获取失败时回退已加载消息。
+3. [x] 优先使用 raw 内容，并从 quote/raw envelope 中确定外层发送人；保留普通消息、
+       媒体占位符和 5000 字符预算行为。
+4. [x] 增加用户案例、完整 raw envelope、移动端消息 `5330469241753292`/其上一层
+       envelope 和 Viewer 发送请求回归测试。
+
+## Design decisions / guardrails
+
+- `rawJson.content` 是嵌套回复的发送依据，不再从 `quote.nested` 重新序列化；如果
+  raw 文本已经带有一个完整的 `「@sender:...」` 外层 envelope，前端只剥掉这一层
+  边界用于回复预览，再由统一格式化器添加新的边界，内层原文和回复顺序保持不变。
+  后端引用解析器保持不变。
+- 只为已有 `quote` 且尚未携带 raw JSON 的目标补取单条上下文，普通消息不增加请求；
+  账号/群组切换期间丢弃过期请求结果。
+- raw 内容获取失败时保留原有回复能力；媒体占位符、草稿内容和 5000 字符总长度预算
+  的既有行为不变。
+- 不提交工作树中既有的 LLM 配置、迁移和设置路由改动。
+
+## Verification
+
+- [x] 回复格式前端聚焦测试通过（11/11：models 8/8、Viewer 3/3），覆盖移动端
+       raw payload `5330469241753292` 与其上一层 envelope。
+- [x] 后端引用回归测试通过（20/20）；未修改后端引用解析器。
+- [x] `npm run typecheck` 和 `git diff --check` 通过。
+- [x] 完整前端套件 74/77；剩余 3 个为既有认证页密码选择器/登录时序失败，
+       不属于本修复。
+- [ ] `npm test` 878/879；唯一失败是既有 `client.test.ts` collector 同步时序断言，
+       单独重跑该测试通过。

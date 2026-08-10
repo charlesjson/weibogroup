@@ -179,6 +179,11 @@ export const messages = [
   {
     messageId: '1005', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
     messageTime: 1_700_000_500, senderUid: '80004', senderName: '王五', content: '引用后的回复',
+    rawJson: {
+      content: '「服务运行正常 https://example.com」\n'
+        + '- - - - - - - - - - - - - - -\n'
+        + '@王五 引用后的回复',
+    },
     quote: {
       sender: '张三',
       text: '引用后的回复',
@@ -627,6 +632,10 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       return route.fulfill({ json: { members: [user], total: 1 } });
     }
     if (path === '/api/ui/messages') {
+      const includeRaw = url.searchParams.get('raw') === '1';
+      const visibleMessages = includeRaw
+        ? messages
+        : messages.map(({ rawJson: _rawJson, ...message }) => message);
       // Both the search dropdown and the main pane hit this endpoint. Only the
       // dropdown (useSearch) sends order=desc + limit=100 — give it the marker
       // fixture; every other query (incl. the main pane's q filter) gets the
@@ -635,15 +644,21 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         && url.searchParams.get('order') === 'desc'
         && url.searchParams.get('limit') === '100';
       if (isSearchDropdown) {
-        return route.fulfill({ json: { messages: [{ ...messages[0], content: '搜索命中的消息' }], nextCursor: null } });
+        return route.fulfill({ json: { messages: [{ ...visibleMessages[0], content: '搜索命中的消息' }], nextCursor: null } });
       }
-      return route.fulfill({ json: { messages, nextCursor: null } });
+      return route.fulfill({ json: { messages: visibleMessages, nextCursor: null } });
     }
     if (path === '/api/ui/messages/window' || path === '/api/ui/messages/context') {
+      const includeRaw = url.searchParams.get('raw') === '1';
+      const visibleMessages = includeRaw
+        ? messages
+        : messages.map(({ rawJson: _rawJson, ...message }) => message);
       if (path === '/api/ui/messages/context' && url.searchParams.get('messageId') === '1005') {
-        return route.fulfill({ json: { messages: messages.filter((message) => message.messageId === '1005') } });
+        return route.fulfill({ json: {
+          messages: visibleMessages.filter((message) => message.messageId === '1005'),
+        } });
       }
-      return route.fulfill({ json: { messages } });
+      return route.fulfill({ json: { messages: visibleMessages } });
     }
     if (path === '/api/ui/messages/jump') return route.fulfill({ json: { messageId: '1001' } });
     if (path === '/api/admin/stats/timeseries') {

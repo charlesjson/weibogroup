@@ -14,6 +14,15 @@ All notable changes to this project are documented here.
 - **LLM profile deletion is deliberate.** Removing a saved provider profile now
   asks for confirmation and names the profile being deleted.
 
+### Fixed
+
+- **Nested Viewer replies preserve Weibo's raw quote content.** Replying to a
+  message that already contains a quote now loads that message's raw content,
+  keeps the quoted sender and inner reply order intact, normalizes one
+  duplicated outer envelope boundary in the preview, and appends only the new
+  separator and draft. Plain and media replies retain their existing
+  formatting.
+
 ## [2026-08-09]
 
 ### Added

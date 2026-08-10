@@ -1,6 +1,7 @@
 import { MAX_MESSAGE_CONTENT_LENGTH, WEIBO_MEDIA_TYPES, type Message } from '../types';
 const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
 const REPLY_SUFFIX = `」\n${REPLY_SEPARATOR}\n`;
+const REPLY_SEPARATOR_LINE = `\n${REPLY_SEPARATOR}\n`;
 const REPLY_BODY_BUDGET = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
 
 export interface ReplyTargetDetails {
@@ -9,7 +10,7 @@ export interface ReplyTargetDetails {
 }
 
 type ReplySourceMessage = Pick<Message, 'messageId' | 'accountId' | 'groupId'>
-  & Partial<Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid'>>;
+  & Partial<Pick<Message, 'mediaType' | 'assets' | 'content' | 'senderName' | 'senderUid' | 'quote' | 'rawJson'>>;
 
 function isImagePlaceholder(message: ReplySourceMessage, content: string): boolean {
   const hasImage = Number(message.mediaType) === WEIBO_MEDIA_TYPES.IMAGE
@@ -17,18 +18,53 @@ function isImagePlaceholder(message: ReplySourceMessage, content: string): boole
   return Boolean(hasImage && (!content || content === '分享图片'));
 }
 
+function rawMessageContent(message: ReplySourceMessage): { content: string; fromRaw: boolean } {
+  const rawContent = message.rawJson?.content;
+  if (typeof rawContent === 'string' && rawContent) return { content: rawContent, fromRaw: true };
+  return { content: message.content || '', fromRaw: false };
+}
+
+function rawEnvelopeSender(content: string): string {
+  return content.trimStart().match(/^「@([^:]{1,80}):/u)?.[1]?.trim() || '';
+}
+
+/**
+ * Mobile nested payloads can already contain one complete outer envelope.
+ * Remove only that boundary for the composer preview; the inner raw text and
+ * its reply order stay untouched before the canonical wrapper is rebuilt.
+ */
+function unprefixRawEnvelope(content: string, sender: string): string {
+  if (!sender) return content;
+  const prefix = `「@${sender}:`;
+  const normalized = content.trimStart();
+  if (!normalized.startsWith(prefix)) return content;
+  const body = normalized.slice(prefix.length);
+  const boundary = body.lastIndexOf(REPLY_SUFFIX);
+  if (boundary < 0) return content;
+  const nested = body.slice(0, boundary);
+  const quoted = nested.startsWith('「') ? nested : `「${nested}」`;
+  return `${quoted}${REPLY_SEPARATOR_LINE}${body.slice(boundary + REPLY_SUFFIX.length)}`;
+}
+
 export function replyTargetDetails(
   message: ReplySourceMessage,
   mediaFallback: string,
   imageFallback: string,
 ): ReplyTargetDetails {
-  const content = message.content || '';
+  const raw = rawMessageContent(message);
+  const content = raw.content;
   const normalizedContent = content.trim();
+  const rawSender = raw.fromRaw ? rawEnvelopeSender(content) : '';
+  const sourceSender = normalizedContent.startsWith('「')
+    ? rawSender || message.quote?.sender?.trim() || ''
+    : '';
+  const sender = sourceSender || message.senderName?.trim() || message.senderUid?.trim() || '';
+  const quotedContent = sourceSender ? unprefixRawEnvelope(content, sourceSender) : content;
   return {
     quotedContent: isImagePlaceholder(message, normalizedContent)
       ? imageFallback.trim()
-      : normalizedContent ? content : mediaFallback.trim(),
-    sender: message.senderName?.trim() || message.senderUid?.trim() || '',
+      : normalizedContent ? quotedContent : mediaFallback.trim(),
+    sender,
   };
 }
 

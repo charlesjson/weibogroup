@@ -14,7 +14,7 @@ import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
-import { jumpToMessage } from '../api/messages';
+import { jumpToMessage, messageContext } from '../api/messages';
 import { localizedError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
@@ -361,9 +361,35 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
       id: 'reply-to-message',
       label: t('viewer.replyToMessage'),
       action: async () => {
-        replyToMessage.value = message;
+        const accountId = message.accountId;
+        const groupId = message.groupId;
+        const sameScope = (): boolean => (
+          activeAccountId.value === accountId && activeGroupId.value === groupId
+        );
+        let replyTarget = message;
+        const hasRawContent = typeof message.rawJson?.content === 'string';
+        if (message.quote && !hasRawContent) {
+          try {
+            const params = new URLSearchParams({
+              accountId,
+              groupId,
+              messageId: String(message.messageId),
+              before: '0',
+              after: '0',
+              raw: '1',
+            });
+            const context = await messageContext(params);
+            const fetched = context.find((candidate) => String(candidate.messageId) === String(message.messageId));
+            if (fetched) replyTarget = { ...message, ...fetched };
+          } catch {
+            // Keep the already-rendered message usable if the raw context fetch fails.
+          }
+          if (!sameScope()) return;
+        }
+        if (!sameScope()) return;
+        replyToMessage.value = replyTarget;
         await nextTick();
-        composerRef.value?.focus();
+        if (sameScope()) composerRef.value?.focus();
       },
     },
     {

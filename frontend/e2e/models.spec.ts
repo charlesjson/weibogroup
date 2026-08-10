@@ -96,3 +96,83 @@ test('message reply formatting matches Weibo and stays within the send limit', (
   expect(content).toContain('「@张三:…」\n- - - - - - - - - - - - - - -\n');
   expect(content.endsWith(draft)).toBe(true);
 });
+
+test('replies to a nested target using its raw JSON quote content', () => {
+  const target = {
+    messageId: 'nested-quote', accountId: 'a', groupId: 'g', senderName: '教皇_28527',
+    content: '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
+      + '- - - - - - - - - - - - - - -\n'
+      + '@陈陈想吃西瓜 邮箱有发通知吗',
+    rawJson: {
+      content: '「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
+        + '- - - - - - - - - - - - - - -\n'
+        + '@教皇_28527 邮箱有发通知吗',
+    },
+    quote: {
+      sender: '陈陈想吃西瓜',
+      text: '@陈陈想吃西瓜 邮箱有发通知吗',
+      quotedContent: 'giffgaff有信号发短信发不出去是不是就是被干掉了',
+      nested: {
+        sender: null,
+        text: 'giffgaff有信号发短信发不出去是不是就是被干掉了',
+        nested: null,
+      },
+    },
+  };
+  const draft = '是的，7.31发了，一直没处理，想着把余额捐了，发不出去短信';
+  const expected = '「@陈陈想吃西瓜:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
+    + '- - - - - - - - - - - - - - -\n'
+    + '@教皇_28527 邮箱有发通知吗」\n'
+    + '- - - - - - - - - - - - - - -\n'
+    + draft;
+  const details = replyTargetDetails(target, '媒体消息', '图片');
+  expect(buildReplyContent(draft, details)).toBe(expected);
+
+  const fullEnvelopeTarget = {
+    ...target,
+    quote: { ...target.quote, sender: '过期陈陈想吃西瓜' },
+    rawJson: {
+      content: '「@陈陈想吃西瓜:giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
+        + '- - - - - - - - - - - - - - -\n'
+        + '@教皇_28527 邮箱有发通知吗',
+    },
+  };
+  expect(buildReplyContent(draft, replyTargetDetails(fullEnvelopeTarget, '媒体消息', '图片'))).toBe(expected);
+});
+
+test('flattens the extra outer boundary in the mobile nested reply preview', () => {
+  const separator = '- - - - - - - - - - - - - - -';
+  const mobileReply = '「@筰也的大哥哥:「nihao」\n'
+    + `${separator}\n22」\n${separator}\n222`;
+  const details = replyTargetDetails({
+    messageId: '5330468976203797', accountId: 'a', groupId: 'g', senderName: '陈陈想吃西瓜',
+    content: mobileReply,
+    rawJson: { content: mobileReply },
+    quote: { sender: null, text: '222', nested: null },
+  }, '媒体消息', '图片');
+
+  expect(details.sender).toBe('筰也的大哥哥');
+  expect(details.quotedContent).toBe('「nihao」\n'
+    + `${separator}\n22\n${separator}\n222`);
+  expect(buildReplyContent('格式探测', details)).toBe(
+    '「@筰也的大哥哥:「nihao」\n'
+      + `${separator}\n22\n${separator}\n222」\n${separator}\n格式探测`,
+  );
+});
+
+test('preserves the double-opening raw payload used by mobile message 5330469241753292', () => {
+  const separator = '- - - - - - - - - - - - - - -';
+  const mobileReply = '「「@筰也的大哥哥:nihao」\n'
+    + `${separator}\n22」\n${separator}\n2222`;
+  const details = replyTargetDetails({
+    messageId: '5330469241753292', accountId: 'a', groupId: 'g', senderName: '陈陈想吃西瓜',
+    content: mobileReply,
+    rawJson: { content: mobileReply },
+    quote: { sender: null, text: '2222', nested: null },
+  }, '媒体消息', '图片');
+
+  expect(buildReplyContent('格式探测', details)).toBe(
+    '「@陈陈想吃西瓜:「「@筰也的大哥哥:nihao」\n'
+      + `${separator}\n22」\n${separator}\n2222」\n${separator}\n格式探测`,
+  );
+});
