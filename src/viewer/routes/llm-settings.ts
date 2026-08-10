@@ -1,9 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { LLM_PROVIDER_PRESETS, type LlmProvider } from '../../llm/config.js';
+import { LLM_PROVIDERS, LLM_PROVIDER_PRESETS, type LlmProvider } from '../../llm/config.js';
 import type { LlmTransportProtocol } from '../../llm/protocol.js';
 import type {
   SaveLlmSavedProfileInput,
   LlmSavedProfile,
+  LlmProviderProfile,
   LlmProviderProfiles,
   LlmSettingsMutation,
   LlmSettingsRecord,
@@ -29,6 +30,7 @@ import {
   type TestLlmConnectionBody,
   updateLlmSettingsContract,
   type LlmProfileResponses,
+  type LlmProfileResponse,
   type LlmSavedProfileResponse,
   type LlmSettingsResponse,
   type UpdateLlmSettingsBody,
@@ -76,44 +78,21 @@ function providerRouteFailure(
   };
 }
 
-function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly LlmSavedProfile[]): LlmSettingsResponse {
-  const profiles: LlmProfileResponses = {
-    openai: {
-      baseUrl: settings.profiles.openai.baseUrl,
-      model: settings.profiles.openai.model,
-      protocol: settings.profiles.openai.protocol,
-      apiKeyConfigured: Boolean(settings.profiles.openai.apiKey),
-      apiKeyHint: maskApiKey(settings.profiles.openai.apiKey),
-    },
-    deepseek: {
-      baseUrl: settings.profiles.deepseek.baseUrl,
-      model: settings.profiles.deepseek.model,
-      protocol: settings.profiles.deepseek.protocol,
-      apiKeyConfigured: Boolean(settings.profiles.deepseek.apiKey),
-      apiKeyHint: maskApiKey(settings.profiles.deepseek.apiKey),
-    },
-    volcengine: {
-      baseUrl: settings.profiles.volcengine.baseUrl,
-      model: settings.profiles.volcengine.model,
-      protocol: settings.profiles.volcengine.protocol,
-      apiKeyConfigured: Boolean(settings.profiles.volcengine.apiKey),
-      apiKeyHint: maskApiKey(settings.profiles.volcengine.apiKey),
-    },
-    opencodego: {
-      baseUrl: settings.profiles.opencodego.baseUrl,
-      model: settings.profiles.opencodego.model,
-      protocol: settings.profiles.opencodego.protocol,
-      apiKeyConfigured: Boolean(settings.profiles.opencodego.apiKey),
-      apiKeyHint: maskApiKey(settings.profiles.opencodego.apiKey),
-    },
-    custom: {
-      baseUrl: settings.profiles.custom.baseUrl,
-      model: settings.profiles.custom.model,
-      protocol: settings.profiles.custom.protocol,
-      apiKeyConfigured: Boolean(settings.profiles.custom.apiKey),
-      apiKeyHint: maskApiKey(settings.profiles.custom.apiKey),
-    },
+function publicProfile(profile: LlmProviderProfile): LlmProfileResponse {
+  return {
+    baseUrl: profile.baseUrl,
+    model: profile.model,
+    protocol: profile.protocol,
+    apiKeyConfigured: Boolean(profile.apiKey),
+    apiKeyHint: maskApiKey(profile.apiKey),
   };
+}
+
+function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly LlmSavedProfile[]): LlmSettingsResponse {
+  const profiles: LlmProfileResponses = {} as LlmProfileResponses;
+  for (const provider of LLM_PROVIDERS) {
+    profiles[provider] = publicProfile(settings.profiles[provider]);
+  }
   const activeSavedProfile: LlmSavedProfile | undefined = savedProfiles.find(
     (profile: LlmSavedProfile): boolean => profile.id === settings.activeProfileId,
   );

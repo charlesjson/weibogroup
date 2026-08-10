@@ -221,6 +221,7 @@ semanticSearch:
 # models use these configured ceilings. Presets are authoritative when a
 # recognized model is active; these fields remain the custom-model fallback.
 llm:
+  protocol: responses
   maxMessages: 2000
   maxInputCharacters: 1050000
   maxOutputTokens: 384000

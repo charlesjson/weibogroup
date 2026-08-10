@@ -393,6 +393,13 @@
       "when": 1790302200021,
       "tag": "0055_natural_silver_sable",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1790302200022,
+      "tag": "0056_llm_profile_defaults",
+      "breakpoints": true
     }
   ]
 }

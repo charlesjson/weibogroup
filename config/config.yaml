@@ -22,3 +22,8 @@ redisUrl: redis://redis:6379
 redisChannel: weibogroup:group-updates
 redisConnectTimeoutMs: 2000
 registrationEnabled: true
+
+llm:
+  # The transport protocol is intentionally explicit; the service never
+  # guesses it from the provider or model name.
+  protocol: responses

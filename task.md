@@ -5104,3 +5104,47 @@ Weibo 原始回复内容，例如外层使用被引用原作者，内层保留�
        不属于本修复。
 - [ ] `npm test` 878/879；唯一失败是既有 `client.test.ts` collector 同步时序断言，
        单独重跑该测试通过。
+
+# Fix: repair persisted LLM provider profiles (2026-08-10)
+
+## Goal
+
+让启用显式 transport protocol 后的 LLM 设置在旧数据库上可安全升级：补齐 provider
+profile 默认值、保留管理员已经填写的字段，并让管理 API 跟随统一 provider catalog
+序列化，避免新增 provider 时遗漏响应字段。
+
+## Background
+
+- `src/db/repo/llm-settings.ts:80-112` 现在要求已有 `llm_settings` 行包含完整的
+  `LLM_PROVIDERS` 集合；旧行可能只保存当时存在的 provider。
+- `config/config.yaml:26-29` 是当前 Compose 配置，显式 protocol 是启动校验的必填项，
+  不能再依赖 provider/model 推断。
+- `src/viewer/routes/llm-settings.ts:78-105` 现在从共享 catalog 生成五个 provider
+  响应，替代原先容易漏项的手写映射。
+
+## Implementation
+
+1. [x] 新增 `drizzle-pg/0056_llm_profile_defaults.sql`，为 singleton LLM 设置行补齐
+       openai、deepseek、volcengine、opencodego、custom 五个 profile；已有 profile
+       字段和 API key 优先保留。
+2. [x] 注册 migration journal 和 PostgreSQL snapshot，保持新旧数据库升级路径一致。
+3. [x] 在 `llm-settings` 管理路由中遍历 `LLM_PROVIDERS`，统一生成 public profile，
+       保持 API key 只返回配置状态和掩码。
+4. [x] 为部署配置和 README 示例补上 `llm.protocol: responses`，明确协议必须显式配置。
+5. [x] 增加 migration 回归测试，验证不完整旧行会失败、迁移后恢复，并且 operator
+       的 custom URL/model/protocol/API key 不被默认值覆盖。
+
+## Design decisions / guardrails
+
+- migration 只更新 `llm_settings.id = 1`，不创建第二份运行时 provider catalog。
+- JSON 合并顺序是“默认值在前、已有 profile 在后”，未知扩展字段也会随已有 profile 保留。
+- migration 不写入 API key；环境变量只用于首次初始化或运行时 fallback。
+- public settings 继续只暴露 `apiKeyConfigured` 和 `apiKeyHint`，不会返回密钥原文。
+- 不修改已经提交的嵌套回复修复；本提交只包含本节列出的 LLM 配置、迁移、路由和文档，
+  其他工作树改动仍保持未提交。
+
+## Verification
+
+- [x] LLM migration/config/routes 聚焦测试 23/23 通过。
+- [x] `npm run typecheck`、`npm run build`、`npm run db:check` 和 `git diff --check` 通过。
+- [ ] 完整后端套件此前为 878/879；唯一失败是既有 collector 同步时序断言，单独重跑通过。

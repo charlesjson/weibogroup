@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createTestDatabase } from './testing.js';
+
+type QueryPool = {
+  query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+};
+
+function rawPool(db: unknown): QueryPool {
+  return (db as { pool: QueryPool }).pool;
+}
+
+test('LLM profile upgrade repairs rows missing a catalog provider without overwriting operator values', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool: QueryPool = rawPool(db);
+    await pool.query(
+      `INSERT INTO llm_settings (id, enabled, provider, profiles_json, updated_at)
+       VALUES (1, 1, 'custom', $1::jsonb, 123)`,
+      [JSON.stringify({
+        custom: {
+          baseUrl: 'https://operator.example/v1',
+          model: 'operator-model',
+          protocol: 'chat-completions',
+          apiKey: 'operator-secret',
+          futureFlag: 'preserve-me',
+        },
+      })],
+    );
+
+    await assert.rejects(
+      db.llmSettings.get(),
+      /llm profile openai is missing from persisted settings/u,
+    );
+
+    const migrationPath: string = path.resolve('drizzle-pg/0056_llm_profile_defaults.sql');
+    await pool.query(await fs.readFile(migrationPath, 'utf8'));
+
+    const repaired = await db.llmSettings.get();
+    assert.ok(repaired);
+    assert.deepEqual(repaired.profiles.opencodego, {
+      baseUrl: 'https://opencode.ai/zen/go/v1',
+      model: 'deepseek-v4-flash',
+      protocol: 'chat-completions',
+    });
+    assert.deepEqual(repaired.profiles.custom, {
+      baseUrl: 'https://operator.example/v1',
+      model: 'operator-model',
+      protocol: 'chat-completions',
+      apiKey: 'operator-secret',
+    });
+    const raw = await pool.query('SELECT profiles_json FROM llm_settings WHERE id = 1');
+    const rawProfiles = raw.rows[0]?.profiles_json as { custom?: { futureFlag?: string } } | undefined;
+    assert.equal(rawProfiles?.custom?.futureFlag, 'preserve-me');
+  } finally {
+    await db.close();
+  }
+});

@@ -13,6 +13,10 @@ All notable changes to this project are documented here.
   also discard results from a previous account/group selection.
 - **LLM profile deletion is deliberate.** Removing a saved provider profile now
   asks for confirmation and names the profile being deleted.
+- **LLM provider settings migrate safely.** Existing database rows now receive
+  defaults for every catalog provider without overwriting operator values, and
+  the Admin settings response is generated from the shared provider catalog.
+  Deployment examples explicitly set the required transport protocol.
 
 ### Fixed
 
