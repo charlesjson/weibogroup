@@ -5148,3 +5148,118 @@ profile 默认值、保留管理员已经填写的字段，并让管理 API 跟�
 - [x] LLM migration/config/routes 聚焦测试 23/23 通过。
 - [x] `npm run typecheck`、`npm run build`、`npm run db:check` 和 `git diff --check` 通过。
 - [ ] 完整后端套件此前为 878/879；唯一失败是既有 collector 同步时序断言，单独重跑通过。
+
+# Fix: recover malformed runtime sessions without a restart (2026-08-10)
+
+## Goal
+
+当运行期 Weibo 会话探测返回 `WeiboApiError` code `malformed`，自动、受控地复用
+启动阶段的 Weibo 登录刷新流程；刷新后同步 cookies，并以 `queryPrimaryInfo` 验证
+profile。只有刷新、cookie 同步和 profile 验证全部成功，才把 governor 恢复为
+`sessionStatus=active`、`breakerState=closed`，让正常拉取继续进行。明确的 auth 或
+risk-control 失败不得被伪装成 active；刷新失败不得形成每秒一次的浏览器导航循环。
+
+## Confirmed background and evidence
+
+- 陈陈账号运行期 `queryPrimaryInfo`、`queryContacts`、`queryMessages` 连续返回
+  malformed，governor 进入 `session=degraded` / `breaker=open`；进程重启后，
+  `waitForLogin` 的启动刷新依次访问 `weibo.com` 与 chat URL、更新 cookies，随后
+  profile 验证成功并恢复 `active/closed`。这是本修复要复用的实证流程。
+- `src/services/collector/session.ts:105-110` 现在导出不吞错的
+  `refreshLoginSession`（Weibo 首页 → chat URL），而
+  `src/services/collector/session.ts:137-174` 的 `waitForLogin` 仍保留启动时单次
+  静默刷新和登录确认路径。
+- `src/services/collector-service.ts:114-167` 的
+  `recoverSessionAfterProbeFailure` 负责运行期恢复 seam；
+  `src/services/collector-service.ts:408-448` 在 governor probe failure 分支接线，
+  包含 refresh、cookie sync、profile probe 和状态发布。
+- `src/services/collector/governor.ts:157-209` 提供显式
+  `beginSessionRecovery`、`recoverSession`、`recordProbeRecoveryFailure` 生命周期；
+  `setSessionStatus('active')` 会清理 breaker/cooldown/degraded/breakerTrips，但不
+  清理独立的 rate-limit 窗口。
+- 回归 seam 位于 `src/services/collector-service.test.ts:133-330`，覆盖 malformed
+  成功恢复、refresh/cookie/profile 失败退避、错误状态边界拒绝恢复、并发 auth/risk
+  失效恢复令牌，以及 rate-limit 窗口保留。
+
+## Implementation
+
+1. [x] 从启动登录流程抽出并导出会抛出导航错误的 refresh helper；保留启动调用方的
+       容错包装，避免运行期复用会吞错的 `refreshSessionViaWeibo`。
+2. [x] 在 collector-service 增加可注入的运行期恢复 helper，按
+       refresh → sync cookies → queryPrimaryInfo/profile 校验顺序执行。
+3. [x] 在 probe failure 分支只对 malformed（且未锁定 needs-login）调用恢复 helper；
+       成功后显式恢复 governor 并更新 DB/account-status；失败保留 degraded/open 状态
+       并记录不含 cookie 值的结构化 cooldown 日志。
+4. [x] 在 governor 增加恢复期间的 paused/open seam、失败重开指数 cooldown，以及
+       成功时 active/closed 和 breakerTrips 清零语义。
+5. [x] 增加 malformed 成功/失败、profile 无效、明确 auth/risk 拒绝恢复的回归测试。
+
+## Design decisions
+
+- **仅 malformed：** 运行期自动登录刷新只由 `WeiboApiError.code === 'malformed'`
+  触发；明确 `auth`、`risk-control`（以及其它非 malformed 传输失败）沿用原有
+  governor 状态，避免把需要人工处理的会话问题伪装为 active。
+- **refresh 期间 pause：** malformed probe 将 governor 置为 half-open 后，恢复 helper
+  首先调用 `beginSessionRecovery()` 把 breaker 置为 open/paused；该动作本身不增加
+  breaker trip，避免恢复过程与后台请求竞争同一会话。
+- **profile 验证后 active：** refresh 完成后必须同步 cookies，并通过
+  `queryPrimaryInfo` 返回带 `profile.id` 的结果；验证前不调用 `recoverSession()`。
+- **失败使用 cooldown：** 任一 refresh、cookie sync 或 profile 验证失败都会调用
+  `recordProbeRecoveryFailure()` 重开 breaker，并沿用 governor 的指数退避；因此同一
+  breaker cooldown/probe 周期最多有一次浏览器刷新尝试。
+- **auth/risk 不触发：** probe 的显式 auth/risk code 不进入恢复 helper，保留
+  `needs-login` 或 degraded/open 语义与原有告警路径。
+- **rate-limit 独立：** active 恢复只清 session breaker、cooldown、degraded 和
+  breakerTrips，不清除 `rateLimitUntil`；上游限流窗口仍独立生效。
+
+## Guardrails
+
+- 运行期 refresh 使用启动时同一 page 的导航 helper，不复用吞错的后台
+  `refreshSessionViaWeibo`；失败必须可见并阻止 active 假象。
+- `syncAccountCookies` 的日志仅包含 cookie 数量/名称差异，不打印 cookie 值；恢复
+  失败日志仅包含 `sessionStatus` 与 `breakerState`。
+- profile 验证、状态迁移和 cooldown 由窄 seam 负责，避免无关 collector 重构；显式
+  auth/risk 和 existing rate-limit 行为保持不变。
+- 本节包含完整套件验证与最终双轴复核结论，并随本次修复统一提交。
+
+## Verification
+
+- [x] Focused collector/governor/session command：
+      `node --import tsx --test --test-concurrency=1 src/services/collector-service.test.ts src/services/collector/governor.test.ts src/services/collector/session.test.ts`
+      —— 38/38 通过。
+- [x] `npm run typecheck` —— 后端、frontend 与 frontend/e2e TypeScript 检查通过。
+- [x] Full test suite：`npm test` —— 885/885 通过（0 failed，718978ms）。
+- [x] Final Standards/Spec review：双轴复核通过，无未解决 blocker。
+- [x] Commit：修复、回归测试与文档已准备并纳入本次提交。
+
+## Review follow-up: guard runtime recovery against concurrent failures (2026-08-10)
+
+### Goal
+
+防止运行期 malformed 恢复期间并发的 realtime/session auth 或 risk-control 失败被
+成功 profile 验证覆盖为 `active`。恢复必须绑定 governor recovery token：只有发起本次
+恢复时的唯一 token 仍有效、且仍处于本次 recovery 边界，才允许关闭 breaker；否则保留并发
+失败后的状态/cooldown。
+
+### Plan
+
+1. [x] 在 `AccountSessionGovernor` 增加唯一 recovery token；普通 session-bearing
+       auth/risk outcome 与 probe auth/risk failure 都会使该 token 失效。
+2. [x] 让 `beginSessionRecovery` 仅在 enforce、degraded/half-open 的正确边界发放 token
+       并暂停 breaker；helper 拿不到 token 时不导航、不同步 cookies、不探测 profile。
+3. [x] 让 token 校验保护 `recoverSession`；token 失效时返回失败且不覆盖并发 failure
+       的现有状态或 cooldown。
+4. [x] 补回归测试：错误 governor 边界不刷新；refresh 中并发 auth/risk 后 profile 成功
+       仍不 active；先记录 rate-limit 后成功恢复仍保留限流节奏。
+5. [x] 在 `design.md` 增加 2026-08-10 dated inline deviation/completion note，并
+       同步本节验证结果；运行 focused tests 与 typecheck，full suite/review/commit
+       仍交由主代理完成。
+
+### Verification
+
+- [x] Focused collector/governor/session tests：38/38 通过。
+- [x] `npm run typecheck`：后端、frontend 与 frontend/e2e TypeScript 检查通过。
+- [x] `git diff --check`：通过。
+- [x] Full test suite：`npm test` —— 885/885 通过（0 failed，718978ms）。
+- [x] 最终 Standards/Spec 双轴复核：通过，无未解决 blocker。
+- [x] Commit：并发保护、测试和文档已准备并纳入本次提交。

@@ -7,6 +7,8 @@ export type GovernorRequestClass = 'latest' | 'command' | 'job';
 export type GovernorOutcome = 'ok' | 'auth' | 'rate-limit' | 'risk' | 'transient';
 export type BreakerState = 'closed' | 'open' | 'half-open';
 export type AccountSessionStatus = 'unknown' | 'active' | 'degraded' | 'needs-login';
+/** Opaque lease for one malformed-probe browser recovery attempt. */
+export type SessionRecoveryToken = symbol;
 
 export interface GovernorClock {
   now(): number;
@@ -107,6 +109,7 @@ export class AccountSessionGovernor {
   private degradedUntil = 0;
   private rateLimitUntil = 0;
   private breakerTrips = 0;
+  private recoveryToken: SessionRecoveryToken | undefined;
   private readonly requestTimes: number[] = [];
   private readonly outcomeEvents: Array<{ at: number; requestClass: GovernorRequestClass; outcome: GovernorOutcome; count: number }> = [];
   private readonly activityEvents: Array<{ at: number; pagesPersisted: number; messagesSaved: number; breakerTrips: number; commandsFinished: number; commandLatencyMsTotal: number }> = [];
@@ -137,10 +140,73 @@ export class AccountSessionGovernor {
 
   setSessionStatus(status: AccountSessionStatus): void {
     this.setStatus(status);
+    if (status === 'active' || status === 'needs-login') this.invalidateSessionRecovery();
     if (status === 'active') {
       this.breaker = 'closed';
       this.cooldownUntil = 0;
+      this.degradedUntil = 0;
+      this.breakerTrips = 0;
     }
+  }
+
+  /**
+   * Reserve the session while a browser refresh and profile validation are in
+   * flight.  This transition does not count as another breaker trip; a failed
+   * refresh calls `recordProbeRecoveryFailure` to apply the normal backoff.
+   */
+  beginSessionRecovery(): SessionRecoveryToken | undefined {
+    // Runtime browser recovery is deliberately an enforce-mode operation. In
+    // observe mode the governor is telemetry-only, so navigating here would
+    // create an ungoverned side effect.
+    if (this.mode !== 'enforce') return undefined;
+    this.refreshBreaker();
+    if (this.status !== 'degraded' || this.breaker !== 'half-open') return undefined;
+
+    const token = Symbol('session-recovery');
+    this.recoveryToken = token;
+    this.breaker = 'open';
+    // Pause acquisition while the browser refresh and profile validation run.
+    // This is a temporary guard, not another breaker trip; a failed attempt
+    // replaces it with the normal exponential cooldown below.
+    this.cooldownUntil = this.clock.now() + this.cooldownBaseMs;
+    this.degradedUntil = 0;
+    return token;
+  }
+
+  /**
+   * Mark a session as usable only after an independent browser refresh and
+   * profile probe have both succeeded.  Keep this as an explicit operation so
+   * callers do not accidentally clear a degraded/open session before the
+   * refreshed cookies have been validated.
+   */
+  recoverSession(token: SessionRecoveryToken): boolean {
+    if (
+      this.mode !== 'enforce'
+      || this.recoveryToken !== token
+      || this.status !== 'degraded'
+      || this.breaker !== 'open'
+    ) return false;
+
+    this.recoveryToken = undefined;
+    this.setSessionStatus('active');
+    return true;
+  }
+
+  /**
+   * A refresh attempt following an inconclusive probe failed.  Re-open the
+   * breaker so the next attempt waits for the normal exponential cooldown;
+   * otherwise a half-open malformed probe would be retried on every
+   * maintenance tick and could continuously navigate the browser.
+   */
+  recordProbeRecoveryFailure(token: SessionRecoveryToken): AccountSessionStatus {
+    // A stale refresh must not overwrite a concurrent auth/risk outcome or
+    // apply a second exponential trip.
+    if (token !== this.recoveryToken) return this.status;
+    if (this.status === 'needs-login' || this.breaker !== 'open') return this.status;
+    this.recoveryToken = undefined;
+    this.setStatus('degraded');
+    this.openBreaker();
+    return this.status;
   }
 
   async acquire(requestClass: GovernorRequestClass): Promise<{ waitedMs: number }> {
@@ -211,6 +277,7 @@ export class AccountSessionGovernor {
       return;
     }
     if (outcome === 'auth' || outcome === 'risk') {
+      this.invalidateSessionRecovery();
       if (this.status !== 'needs-login') this.setStatus('degraded');
       this.openBreaker();
     }
@@ -259,6 +326,7 @@ export class AccountSessionGovernor {
   }
 
   recordProbeSuccess(): AccountSessionStatus {
+    this.invalidateSessionRecovery();
     this.breaker = 'half-open';
     this.setStatus('degraded');
     this.degradedUntil = this.clock.now() + this.cooldownBaseMs;
@@ -268,6 +336,7 @@ export class AccountSessionGovernor {
   }
 
   recordConfirmedAuthFailure(): AccountSessionStatus {
+    this.invalidateSessionRecovery();
     this.breaker = 'open';
     this.setStatus('needs-login');
     this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
@@ -360,6 +429,7 @@ export class AccountSessionGovernor {
       this.breaker = 'open';
       this.cooldownUntil = this.clock.now() + this.cooldownMaxMs;
     } else if (code === 'risk-control') {
+      this.invalidateSessionRecovery();
       this.setStatus('degraded');
       this.openBreaker();
     } else {
@@ -384,6 +454,7 @@ export class AccountSessionGovernor {
   private refreshBreaker(): void {
     if (this.breaker === 'half-open' && this.status === 'degraded' && this.degradedUntil > 0 && this.clock.now() >= this.degradedUntil) {
       this.breaker = 'closed';
+      this.invalidateSessionRecovery();
       this.setStatus('active');
       this.breakerTrips = 0;
       this.degradedUntil = 0;
@@ -449,6 +520,10 @@ export class AccountSessionGovernor {
     const previous = this.status;
     this.status = status;
     this.emitEvent('session.status_changed', { previous, sessionStatus: status });
+  }
+
+  private invalidateSessionRecovery(): void {
+    this.recoveryToken = undefined;
   }
 
   private emitEvent(event: string, fields: Record<string, unknown>): void {

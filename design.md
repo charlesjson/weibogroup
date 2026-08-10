@@ -796,6 +796,17 @@ Six phases; each is one commit/PR, independently revertable, with
   minimum approved exceptions to rule 9 needed to satisfy §15 and the auth
   material rule; Bayeux transport behavior remains unchanged.
 
+  **Approved runtime extension note 2026-08-10:** a malformed runtime probe may
+  perform one controlled, startup-style browser refresh (Weibo home → chat URL),
+  cookie synchronization, and authenticated primary-profile verification. Message
+  acquisition is paused for the duration of that refresh. The recovery is bound to
+  an opaque governor token: any concurrent auth or risk outcome invalidates it, so
+  a stale profile success cannot manufacture `active`; a failed refresh keeps the
+  breaker in its normal exponential cooldown. The independent rate-limit window
+  remains effective after a successful session recovery. This is a narrow runtime
+  extension of the probe state machine, not a new acquisition path or a change to
+  the existing pacing policy.
+
 ## 24. Acceptance criteria for each phase
 
 **Phase 0**

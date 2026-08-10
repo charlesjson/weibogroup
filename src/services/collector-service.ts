@@ -8,7 +8,7 @@ import { childLogger, rootLogger, type Logger } from '../logger.js';
 import { sleepInterruptibly } from '../utils/navigation.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { errorSummaryLogFields, summarizeError } from '../utils/error-summary.js';
-import { queryPrimaryInfo } from '../weibo/api.js';
+import { WeiboApiError, queryPrimaryInfo } from '../weibo/api.js';
 import { launchWeiboContext } from '../weibo/browser.js';
 import { createPageWeiboGateway, type WeiboGateway } from '../weibo/gateway.js';
 import { runProfileSyncBatch } from './profile-scraper.js';
@@ -16,7 +16,7 @@ import { restoreStagedAccountProfile } from './account-profile.js';
 import { loadRuntimeAccounts, syncContactGroups } from './collector/accounts.js';
 import { runCommandQuantum } from './collector/commands.js';
 import { createFidWorkQueue, enqueueMissingFidRepairs, type FidWorkQueue } from './collector/fid-queue.js';
-import { AccountSessionGovernor, withGovernor } from './collector/governor.js';
+import { AccountSessionGovernor, withGovernor, type SessionRecoveryToken } from './collector/governor.js';
 import {
   initSessionAndQueueGapFills,
   reconcileOpenGapCatchups,
@@ -33,9 +33,16 @@ import {
 import { runOnboardingLoop } from './collector/onboarding.js';
 import { recordRealtimeFailure, runRealtimeWorker } from './collector/realtime-worker.js';
 import { pollLatest } from './collector/messages.js';
-import { refreshSessionViaWeibo, syncAccountCookies, syncAccountProfile, waitForLogin } from './collector/session.js';
+import {
+  refreshLoginSession,
+  refreshSessionViaWeibo,
+  syncAccountCookies,
+  syncAccountProfile,
+  waitForLogin,
+} from './collector/session.js';
 import { createAccountSupervisor } from './collector/supervisor.js';
 import type { ResolvedGroup, RuntimeAccount } from './collector/types.js';
+import { isRecord } from '../utils/helpers.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -102,6 +109,61 @@ export async function runIndependentWatchdog(options: {
     await options.runPass();
     await sleep(options.intervalMs, options.shouldStop);
   }
+}
+
+export interface SessionProbeRecoveryActions {
+  /** Re-run the browser navigation used by headless startup login recovery. */
+  refreshSession: () => Promise<void>;
+  /** Persist the browser context cookies after the refresh navigation. */
+  syncCookies: () => Promise<void>;
+  /** Query and validate the authenticated primary profile. */
+  queryPrimaryInfo: () => Promise<unknown>;
+}
+
+function hasAuthenticatedPrimaryProfile(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.profile)) return false;
+  return value.profile.id != null;
+}
+
+/**
+ * Recover an inconclusive runtime session probe using the startup browser
+ * refresh flow.  Only a Weibo `malformed` probe is eligible: explicit auth or
+ * risk-control responses stay latched in their existing governor state.
+ *
+ * The governor is reopened when any refresh/cookie/profile step fails.  This
+ * preserves the normal cooldown boundary and prevents maintenance from
+ * navigating once per second while the session is still unhealthy.
+ */
+export async function recoverSessionAfterProbeFailure(
+  governor: AccountSessionGovernor,
+  error: unknown,
+  actions: SessionProbeRecoveryActions,
+): Promise<boolean> {
+  if (!(error instanceof WeiboApiError) || error.code !== 'malformed' || governor.sessionStatus === 'needs-login') {
+    return false;
+  }
+
+  // The probe has moved the breaker to half-open.  Close that race before
+  // touching the browser: callers sharing the governor must stay paused until
+  // the refreshed cookies and profile have been validated.
+  const recoveryToken: SessionRecoveryToken | undefined = governor.beginSessionRecovery();
+  // A malformed probe is recoverable only at the enforce-mode half-open
+  // boundary.  If another caller already owns/changed that boundary, do not
+  // touch the browser or mutate its governor state.
+  if (recoveryToken === undefined) return false;
+  try {
+    await actions.refreshSession();
+    await actions.syncCookies();
+    const primary = await actions.queryPrimaryInfo();
+    if (!hasAuthenticatedPrimaryProfile(primary)) {
+      throw new Error('session recovery profile probe did not return an authenticated profile');
+    }
+  } catch {
+    governor.recordProbeRecoveryFailure(recoveryToken);
+    return false;
+  }
+
+  return governor.recoverSession(recoveryToken);
 }
 
 async function runAccountWorker(
@@ -355,6 +417,26 @@ async function runAccountWorker(
             { err: error instanceof Error ? error.message : String(error), sessionStatus },
             'governor auth probe failed',
           );
+          const recovered = await recoverSessionAfterProbeFailure(governor, error, {
+            refreshSession: () => refreshLoginSession(page, config),
+            syncCookies: () => syncAccountCookies(db, ctx, effectiveAccountId, log),
+            queryPrimaryInfo: () => queryPrimaryInfo(page),
+          });
+          if (recovered) {
+            sessionStatus = governor.sessionStatus;
+            log.info({ sessionStatus, breakerState: governor.breakerState }, 'governor session recovered via login refresh');
+          } else {
+            // The helper either declined an explicit auth/risk failure or
+            // re-opened the breaker after a refresh/profile failure. Publish
+            // the governor's current state; never manufacture `active` here.
+            sessionStatus = governor.sessionStatus;
+            if (error instanceof WeiboApiError && error.code === 'malformed' && sessionStatus !== 'needs-login') {
+              log.warn(
+                { sessionStatus, breakerState: governor.breakerState },
+                'governor session recovery failed; retaining breaker cooldown',
+              );
+            }
+          }
         }
         await db.accounts.updateSessionStatus(effectiveAccountId, sessionStatus).catch(() => undefined);
         await publisher.publishAccountStatus({

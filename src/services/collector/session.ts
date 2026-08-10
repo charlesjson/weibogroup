@@ -94,7 +94,15 @@ async function browseRandomWeiboPosts(page: Page, log: Logger): Promise<number> 
   return visited;
 }
 
-async function refreshLoginSession(page: Page, config: AppConfig): Promise<void> {
+/**
+ * Re-run the same browser navigation used by headless startup login recovery.
+ *
+ * This helper deliberately lets navigation/wait errors escape.  Startup wraps
+ * it in `tryRefreshLoginSession` because startup can continue waiting for a
+ * manual login, while runtime session recovery must know that refresh failed
+ * and keep the governor degraded instead of reporting a false recovery.
+ */
+export async function refreshLoginSession(page: Page, config: AppConfig): Promise<void> {
   collectorLog.info('chat UI visible but API auth failed — refreshing Weibo session');
   await page.goto('https://weibo.com', { waitUntil: 'domcontentloaded', timeout: 15000 });
   await page.waitForTimeout(randomInt(4000, 8000));
