@@ -273,6 +273,30 @@ export class AiSummarySchedulesRepo {
         ))
         .limit(1))[0];
       if (!run) throw new Error('failed to create or retrieve AI summary schedule run');
+      if (!inserted[0] && run.status === 'submitted') {
+        // A manual trigger is also the retry affordance for a schedule whose
+        // submitted analysis job reached a terminal failure. Keep the one
+        // logical run row (the schedule/date uniqueness fence) but detach the
+        // failed job so the scheduler can submit a fresh analysis job.
+        const submittedJob = run.jobId
+          ? (await tx.select({ status: aiAnalysisJobs.status }).from(aiAnalysisJobs)
+            .where(eq(aiAnalysisJobs.id, run.jobId))
+            .limit(1))[0]
+          : undefined;
+        if (!submittedJob || submittedJob.status === 'failed') {
+          const reset = await tx.update(aiSummaryScheduleRuns).set({
+            status: 'pending',
+            jobId: null,
+            nextAttemptAt: now,
+            error: null,
+            updatedAt: now,
+          }).where(and(
+            eq(aiSummaryScheduleRuns.id, run.id),
+            eq(aiSummaryScheduleRuns.status, 'submitted'),
+          )).returning();
+          if (reset[0]) return runFromRow(reset[0]);
+        }
+      }
       if (schedule.nextRunDate === local.date) {
         await tx.update(aiSummarySchedules).set({
           nextRunDate: addCalendarDays(local.date, 1),

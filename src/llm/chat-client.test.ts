@@ -54,6 +54,15 @@ describe('OpenAiChatClient', () => {
     assert.equal(resolveLlmTransportProtocol('custom', 'gpt-5.6-luna'), 'chat-completions');
   });
 
+  test('routes native OpenAI and DeepSeek V4 Flash models to Responses', () => {
+    assert.equal(resolveLlmTransportProtocol('openai', 'gpt-4o-mini'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('openai', 'any-chat-model'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('deepseek', 'deepseek-v4-flash'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('deepseek', 'DeepSeek-V4-Flash'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('deepseek', 'opencode-go/deepseek-v4-flash'), 'responses');
+    assert.equal(resolveLlmTransportProtocol('deepseek', 'deepseek-v4-pro'), 'chat-completions');
+  });
+
   test('sends OpenCode Go Responses requests with the API model id', async () => {
     let requestUrl: string = '';
     let requestInit: RequestInit | undefined;
@@ -87,6 +96,42 @@ describe('OpenAiChatClient', () => {
       reasoning: { effort: 'high' },
     });
     assert.equal(result, 'Responses answer.');
+  });
+
+  test('sends DeepSeek V4 Flash requests through Responses', async () => {
+    let requestUrl: string = '';
+    let requestInit: RequestInit | undefined;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'secret',
+      model: 'opencode-go/deepseek-v4-flash',
+      maxOutputTokens: 400,
+      fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestUrl = String(input);
+        requestInit = init;
+        return new Response(JSON.stringify({
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek answer.' }] }],
+        }), { status: 200 });
+      },
+    });
+
+    const result: string = await client.complete([
+      { role: 'system', content: 'You are concise.' },
+      { role: 'user', content: 'Summarize this.' },
+    ]);
+
+    assert.equal(requestUrl, 'https://api.deepseek.com/responses');
+    assert.equal((requestInit?.headers as Record<string, string>).authorization, 'Bearer secret');
+    assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+      model: 'deepseek-v4-flash',
+      input: [
+        { role: 'system', content: [{ type: 'input_text', text: 'You are concise.' }] },
+        { role: 'user', content: [{ type: 'input_text', text: 'Summarize this.' }] },
+      ],
+      max_output_tokens: 400,
+    });
+    assert.equal(result, 'DeepSeek answer.');
   });
 
   test('converts OpenCode Go Responses function calls into the next input', async () => {
@@ -130,6 +175,55 @@ describe('OpenAiChatClient', () => {
     assert.deepEqual((requests[1]?.input as unknown[]).slice(-3), [
       { type: 'reasoning', id: 'reasoning-1', summary: [] },
       { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{"sender":"甲"}' },
+      { type: 'function_call_output', call_id: 'call-1', output: 'tool-result' },
+    ]);
+  });
+
+  test('omits unsupported reasoning metadata when DeepSeek Responses resumes a tool call', async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    let requestCount: number = 0;
+    const tool: LlmToolDefinition = {
+      type: 'function',
+      function: {
+        name: 'search_chat_messages',
+        description: 'Search messages',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+      },
+    };
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-flash',
+      maxOutputTokens: 400,
+      fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestCount += 1;
+        requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response(JSON.stringify(requestCount === 1
+          ? {
+            output: [
+              {
+                type: 'reasoning',
+                id: 'reasoning-1',
+                summary: [{ type: 'summary_text', text: 'internal summary' }],
+                encrypted_content: 'unsupported',
+              },
+              { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{}' },
+            ],
+          }
+          : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek tool answer.' }] }] }),
+        { status: 200 });
+      },
+    });
+
+    const result: string = await client.completeWithTools(
+      [{ role: 'user', content: 'Summarize the evidence.' }],
+      [tool],
+      async (): Promise<string> => 'tool-result',
+    );
+
+    assert.equal(result, 'DeepSeek tool answer.');
+    assert.deepEqual((requests[1]?.input as unknown[]).slice(-2), [
+      { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{}' },
       { type: 'function_call_output', call_id: 'call-1', output: 'tool-result' },
     ]);
   });
@@ -270,7 +364,7 @@ describe('OpenAiChatClient', () => {
     assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
 
-  test('replays DeepSeek reasoning content across tool-call rounds', async () => {
+  test('replays DeepSeek V4 Pro reasoning content across chat tool-call rounds', async () => {
     const requests: Array<Record<string, unknown>> = [];
     let requestCount: number = 0;
     const tool: LlmToolDefinition = {
@@ -284,7 +378,7 @@ describe('OpenAiChatClient', () => {
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'deepseek',
       baseUrl: 'https://api.deepseek.com',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-v4-pro',
       maxOutputTokens: 100_000,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;

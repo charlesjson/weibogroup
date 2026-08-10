@@ -407,7 +407,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 |---|---|
 | `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算与输出 token 预算单一定义；集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol 预设、模型 ID 规范化/匹配和 custom/unknown fallback，配置默认值、校验上限与分析阶段输出预算也从这里读取。输入预算按序列化字符数保守计量。 |
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和严格累计的工具成功/错误输出预算，耗尽后不再追加字符。 |
-| `src/llm/chat-client.ts` | LLM transport 适配与模型列表：按 OpenCode Go 模型路由 Chat Completions、Responses 或 Anthropic Messages，统一系统消息/工具循环/文本响应；DeepSeek 工具轮次回传 `reasoning_content`，三种协议的长度截断都不会作为成功回答；同时限制 round 与总调用数，复用公共 bounded-fetch。 |
+| `src/llm/chat-client.ts` | LLM transport 适配与模型列表：OpenAI 与 DeepSeek V4 Flash 使用 Responses，DeepSeek V4 Pro 保留 Chat Completions，OpenCode Go 按模型路由 Chat Completions、Responses 或 Anthropic Messages；统一系统消息/工具循环/文本响应，Responses 工具轮次保留兼容的输出项；三种协议的长度截断都不会作为成功回答，同时限制 round 与总调用数，复用公共 bounded-fetch。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
 | `src/llm/chat-client.test.ts` | 三类 provider 请求/响应、Bearer 与 Anthropic credential header、模型路由、effort、tool-call continuation、错误响应和超额并行 batch 拒绝。 |
 | `src/mcp/openapi-tools.ts` | 读取 OpenAPI，只编译 `/api/v1/*` 操作；解析 `$ref`/参数/body/response，扁平化并编译严格 MCP input/output validator。 |

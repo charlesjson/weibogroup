@@ -26,13 +26,13 @@ describe('loadConfig', () => {
       inputCharacters: { minimum: 1_000, default: 1_050_000, maximum: 1_050_000 },
       outputTokens: { minimum: 128, default: 384_000, maximum: 384_000 },
     });
-    assert.deepEqual(resolveLlmAnalysisOutputBudgets(1_000, true), {
+    assert.deepEqual(resolveLlmAnalysisOutputBudgets(1_000), {
       requestTokens: 1_000,
       mapTokens: 1_000,
     });
-    assert.deepEqual(resolveLlmAnalysisOutputBudgets(100_000, true), {
+    assert.deepEqual(resolveLlmAnalysisOutputBudgets(100_000), {
       requestTokens: 100_000,
-      mapTokens: 4_000,
+      mapTokens: 100_000,
     });
   });
 
@@ -50,7 +50,7 @@ describe('loadConfig', () => {
       maxOutputTokens: 128_000,
     });
     assert.deepEqual(resolveLlmModelBudget('deepseek-v4-pro'), {
-      maxInputCharacters: 616_000,
+      maxInputCharacters: 1_000_000,
       maxOutputTokens: 384_000,
     });
     assert.deepEqual(resolveLlmModelBudget('test-model'), {

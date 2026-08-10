@@ -881,6 +881,7 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 
 - [x] 保留 `https://opencode.ai/zen/go/v1` 作为 provider service base URL，并从 `/models` 读取当前模型列表。
 - [x] 按模型 ID 路由：普通 Go 模型使用 `/chat/completions`，`gpt-5.6-luna` 使用 `/responses`，MiniMax/Qwen 使用 Anthropic-compatible `/messages`。
+- [x] 原生 OpenAI provider 的模型统一使用 `/responses`；DeepSeek `deepseek-v4-flash` 使用 `/responses`，`deepseek-v4-pro` 保留 `/chat/completions` 以兼容 `reasoning_content` 工具轮次。
 - [x] 支持可选 `llm.effort`/`LLM_EFFORT`（`low`、`medium`、`high`），仅向 Responses 模型发送 `reasoning.effort`。
 - [x] 统一转换系统消息、工具调用、工具结果和文本响应；向 API 发送模型 ID 时移除可选的 `opencode-go/` 配置前缀。
 - [x] 管理端的模型读取、连接测试和 Viewer AI 分析都传递 provider；修复后端 credential helper 丢失 provider 的问题，避免 OpenCode Go 选中非 Chat Completions 模型后请求协议错误。
@@ -890,7 +891,7 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 
 ## Design decisions / guardrails
 
-- 只有 `provider=opencodego` 才启用按模型路由；其它 provider 继续使用原有 Chat Completions 行为。发送前只移除 OpenCode 配置前缀，不改写模型 ID 的其它部分。
+- OpenCode Go 继续按模型启用 Chat Completions、Responses 或 Anthropic Messages 路由；原生 OpenAI 统一使用 Responses，DeepSeek 仅 `deepseek-v4-flash` 使用 Responses，`deepseek-v4-pro` 保留 Chat Completions。发送前只移除 OpenCode 配置前缀，不改写模型 ID 的其它部分。
 - `/chat/completions` 和 `/responses` 使用 Bearer；Anthropic-compatible `/messages` 使用 `x-api-key` 与 `anthropic-version`，请求体分别遵循对应协议。`effort` 只写入 Responses 的 `reasoning.effort`。
 - `llm.effort` 是服务配置/YAML/环境变量设置，数据库中保存的 provider profile 不复制 API key 或 effort；未设置时交给 provider 默认值。
 - 媒体占位符（`图片`、`文件`、`视频`、`链接`、`微博`、`表情`、`动画表情`）不产生可导航来源；回填只在同账号/群组、前序时间和确定发送者约束下链接文本引用。
@@ -4891,7 +4892,7 @@ PostgreSQL 结构，供全新环境直接恢复，且不读取现有业务数据
 ## Goal
 
 配置 ceiling 可容纳 1,050,000 个保守的序列化字符和 384,000 tokens；已知
-DeepSeek V4 预设使用 616,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
+DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 922,000/128,000，custom/unknown model 继续使用用户配置值。Provider 因长度
 限制返回半截正文时不得再把任务标记为成功。
 
@@ -4910,7 +4911,7 @@ DeepSeek V4 预设使用 616,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 6. [x] 在 DeepSeek 工具调用后回传 `reasoning_content`，保持思考模式多轮契约。
 7. [x] 工具循环降级的最终请求若被 Provider 截断，继续抛出截断错误而非返回成功提示。
 8. [x] 工具输出预算耗尽后不再追加错误 JSON，确保多轮累计字符数也不突破统一上限；
-       map 阶段目标值只在 `src/llm/limits.ts` 定义。
+       分段摘要与最终回答统一使用活动模型的输入/输出 ceiling，不再设置额外的 2K/4K 或 8K 阶段上限。
 9. [x] 在 `src/llm/limits.ts` 集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol
        预设；匹配时忽略大小写并去掉 `opencode-go/`，活动 saved profile 切换模型时
        重新解析预算，未知模型保持配置 fallback。

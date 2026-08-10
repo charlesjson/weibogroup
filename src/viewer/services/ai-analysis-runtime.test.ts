@@ -58,7 +58,7 @@ describe('resolveLlmConfig model budgets', () => {
       maxInputCharacters: 600_000,
       maxOutputTokens: 100_000,
     }));
-    assert.equal(resolved.maxInputCharacters, 616_000);
+    assert.equal(resolved.maxInputCharacters, 1_000_000);
     assert.equal(resolved.maxOutputTokens, 384_000);
   });
 

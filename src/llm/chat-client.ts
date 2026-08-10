@@ -184,8 +184,13 @@ export function resolveLlmTransportProtocol(
   provider: LlmProvider | undefined,
   model: string,
 ): LlmTransportProtocol {
-  if (provider !== 'opencodego') return 'chat-completions';
   const modelId: string = normalizeOpenCodeGoModel(model).toLocaleLowerCase();
+  // OpenAI's native client protocol is Responses.  DeepSeek exposes the
+  // Responses-compatible wire format for V4 Flash, while V4 Pro remains on
+  // the existing Chat Completions transport.
+  if (provider === 'openai') return 'responses';
+  if (provider === 'deepseek' && modelId === 'deepseek-v4-flash') return 'responses';
+  if (provider !== 'opencodego') return 'chat-completions';
   if (modelId === 'gpt-5.6-luna') return 'responses';
   if (modelId.startsWith('minimax-') || modelId.startsWith('qwen')) return 'anthropic-messages';
   return 'chat-completions';
@@ -320,7 +325,10 @@ function anthropicToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Re
   }));
 }
 
-function responsesInput(messages: readonly LlmCompletionMessage[]): Array<Record<string, unknown>> {
+function responsesInput(
+  messages: readonly LlmCompletionMessage[],
+  omitUnsupportedReasoningItems: boolean = false,
+): Array<Record<string, unknown>> {
   const input: Array<Record<string, unknown>> = [];
   for (const message of messages) {
     if (message.role === 'tool') {
@@ -329,7 +337,14 @@ function responsesInput(messages: readonly LlmCompletionMessage[]): Array<Record
     }
     if (message.role === 'assistant') {
       if (message.responsesOutput) {
-        input.push(...message.responsesOutput);
+        input.push(...message.responsesOutput.filter((item: Record<string, unknown>): boolean => {
+          // DeepSeek's Responses compatibility accepts plain reasoning input,
+          // but rejects OpenAI's summary/encrypted reasoning fields. Omitting
+          // those output items leaves the function call/output pair intact and
+          // keeps the existing raw replay behavior for OpenCode Go.
+          if (!omitUnsupportedReasoningItems || item.type !== 'reasoning') return true;
+          return !('summary' in item || 'encrypted_content' in item);
+        }));
         continue;
       }
       if (message.content) {
@@ -675,13 +690,14 @@ export class OpenAiChatClient {
       }
     }
 
-    const model: string = this.options.provider === 'opencodego'
-      ? normalizeOpenCodeGoModel(this.options.model)
-      : this.options.model;
+    // Configuration profiles may carry the optional OpenCode decoration even
+    // when the selected provider is native DeepSeek/OpenAI. Strip only that
+    // decoration before sending; preserve the rest of the model identifier.
+    const model: string = normalizeOpenCodeGoModel(this.options.model);
     const requestBody: Record<string, unknown> = this.protocol === 'responses'
       ? {
         model,
-        input: responsesInput(messages),
+        input: responsesInput(messages, this.options.provider === 'deepseek'),
         max_output_tokens: maxOutputTokens,
         ...(this.options.effort ? { reasoning: { effort: this.options.effort } } : {}),
         ...(tools.length > 0 ? { tools: responsesToolDefinitions(tools) } : {}),

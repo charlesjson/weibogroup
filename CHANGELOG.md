@@ -40,11 +40,13 @@ All notable changes to this project are documented here.
 
 - **LLM analysis budgets follow model presets.** Configuration ceilings now
   allow 1,050,000 conservative serialized input characters and 384,000 output
-  tokens. DeepSeek V4 resolves to 616,000/384,000 and GPT-5.6 Luna/Terra/Sol
+  tokens. DeepSeek V4 resolves to 1,000,000/384,000 and GPT-5.6 Luna/Terra/Sol
   resolves to 922,000/128,000; custom or unknown models retain the configured
   values. Preset matching is case-insensitive and accepts the `opencode-go/`
-  prefix. Volcano Engine Ark now defaults to `ark-code-latest`, and the
-  OpenCode Go provider accepts both `opencodego` and `opencode-go` names.
+  prefix. Native OpenAI and DeepSeek V4 Flash use the Responses transport;
+  DeepSeek V4 Pro retains Chat Completions for reasoning-content tool rounds.
+  Volcano Engine Ark now defaults to `ark-code-latest`, and the OpenCode Go
+  provider accepts both `opencodego` and `opencode-go` names.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
   controls moved out of the Viewer AI panel, recent run history loads only when
   expanded, and the desktop admin sidebar scrolls independently when the menu
@@ -58,6 +60,13 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **Failed scheduled summaries can be retried manually.** When a same-day
+  schedule run points at an AI job that has failed, “立即总结昨天” now
+  requeues that durable run and submits a fresh analysis job; active and
+  successful runs remain deduplicated.
+- **Mapped summary chunks use the model budget.** Removed the hidden 2K/4K
+  per-chunk output cap and the 8K digest clipping cap; chunk digests and final
+  answers now share the selected model's configured input/output ceilings.
 - **Provider length cutoffs no longer become successful partial answers.**
   Chat Completions, Responses, and Anthropic transports surface token-limit
   termination as an error, and DeepSeek tool rounds preserve the required

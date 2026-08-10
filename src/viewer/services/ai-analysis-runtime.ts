@@ -46,7 +46,6 @@ type ConversationOperation = (
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>,
 ) => Promise<ConversationAiResult>;
 
-const REASONING_MODEL_PATTERN: RegExp = /gpt-5\.6-luna|deepseek-v4(?:[-_.]|$)|deepseek-reasoner|deepseek-r1|\bo1\b|\bo3\b|\bo4\b|reasoner|thinking|claude-3.*thinking|qwq/iu;
 const SEARCH_RESULT_BUDGET_PARTITIONS = 7;
 const AI_JOB_STALE_AFTER_SECONDS = 300;
 const RECOVERY_INTERVAL_MS = 2_000;
@@ -74,10 +73,6 @@ export async function resolveLlmConfig(context: AiAnalysisContext): Promise<Reso
   };
 }
 
-function isReasoningModel(model: string): boolean {
-  return REASONING_MODEL_PATTERN.test(model);
-}
-
 function toolOutputCharacterBudget(config: ResolvedLlmConfig): number {
   return config.maxInputCharacters;
 }
@@ -90,8 +85,7 @@ function createConversationAiService(
   config: ResolvedLlmConfig,
   tools: readonly ConversationAiTool[],
 ): ConversationAiService {
-  const reasoning = isReasoningModel(config.model);
-  const outputBudgets = resolveLlmAnalysisOutputBudgets(config.maxOutputTokens, reasoning);
+  const outputBudgets = resolveLlmAnalysisOutputBudgets(config.maxOutputTokens);
   const client = new OpenAiChatClient({
     provider: config.provider,
     baseUrl: config.baseUrl,
@@ -110,7 +104,7 @@ function createConversationAiService(
     maxInputCharacters: config.maxInputCharacters,
     maxToolOutputCharacters: toolOutputCharacterBudget(config),
     maxToolCalls: null,
-    maxMapOutputTokens: outputBudgets.mapTokens,
+    maxOutputTokens: outputBudgets.mapTokens,
     tools,
   });
 }

@@ -221,6 +221,37 @@ describe('ConversationAiService', () => {
     assert.equal(evidence.chunks[0]?.digest, maliciousDigest);
   });
 
+  test('does not impose a per-chunk digest character cap below the input budget', async () => {
+    const longDigest: string = `${'详细证据'.repeat(3_000)}[long-digest]`;
+    const completer: SequenceCompleter = new SequenceCompleter([
+      longDigest,
+      '第二段证据 [m-2]',
+      '核心讨论话题\n无',
+    ]);
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 20_000,
+      maxChunkCharacters: 180,
+    });
+    const messages: ExportMessageRow[] = [
+      { messageId: 'm-1', messageTime: 1_751_846_400, senderUid: 'u1', senderName: '甲', content: '第一段', messageKind: 'user' },
+      { messageId: 'm-2', messageTime: 1_751_846_460, senderUid: 'u2', senderName: '乙', content: '第二段', messageKind: 'user' },
+    ];
+
+    await service.summarize(input(messages, 2));
+
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    const evidenceMatch: RegExpMatchArray | null = finalPrompt.match(
+      /<derived_evidence_json>\n([\s\S]*?)\n<\/derived_evidence_json>/u,
+    );
+    assert.ok(evidenceMatch);
+    const evidence = JSON.parse(evidenceMatch[1]!) as {
+      chunks: Array<{ digest: string; digestTruncated: boolean }>;
+    };
+    assert.equal(evidence.chunks[0]?.digest, longDigest);
+    assert.equal(evidence.chunks[0]?.digestTruncated, false);
+  });
+
   test('does not cut a bracketed message ID when bounding a mapped digest', async () => {
     const longDigest: string = `${'证'.repeat(490)}[message-id-must-stay-whole]尾部`;
     const completer: SequenceCompleter = new SequenceCompleter([

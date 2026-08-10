@@ -216,7 +216,7 @@ semanticSearch:
 
 # Service-level ceilings for time-range chat analysis. Provider, model, enabled
 # state, and API keys are configured at runtime in Admin → 大模型配置. The
-# active DeepSeek V4 profile resolves to 616,000 input characters/384,000
+# active DeepSeek V4 profile resolves to 1,000,000 input characters/384,000
 # output tokens; GPT-5.6 Luna/Terra/Sol resolves to 922,000/128,000. Unknown
 # models use these configured ceilings. Presets are authoritative when a
 # recognized model is active; these fields remain the custom-model fallback.
@@ -281,9 +281,9 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.provider` | `openai` | Legacy/bootstrap default only. The live provider and per-provider profiles are stored in the database. |
 | `llm.baseUrl` | `https://api.openai.com/v1` | Legacy/bootstrap default only; live Base URLs are edited without restarting the container. |
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
-| `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
+| `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenAI, DeepSeek V4 Flash, and OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
-| `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 616,000 and GPT-5.6 Luna/Terra/Sol use 922,000; recognized presets are authoritative. Unknown models use this configured value. |
+| `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 1,000,000 and GPT-5.6 Luna/Terra/Sol use 922,000; recognized presets are authoritative. Unknown models use this configured value. |
 | `llm.maxOutputTokens` | `384000` | Generation fallback ceiling. DeepSeek V4 presets allow 384,000 tokens and GPT-5.6 Luna/Terra/Sol allow 128,000; recognized presets are authoritative. Unknown models use this configured value. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
@@ -378,6 +378,10 @@ The API receives the raw model ID, so an optional OpenCode config prefix such as
 `opencode-go/deepseek-v4-flash` is removed before sending. Fetch the current
 model list from the admin page before choosing a model. The admin page pre-fills
 all provider values when you select one.
+
+The native OpenAI provider uses `/responses` for all models. DeepSeek
+`deepseek-v4-flash` also uses `/responses`; `deepseek-v4-pro` remains on
+`/chat/completions` for its reasoning-content tool-call compatibility.
 
 For OpenCode Go's Responses-backed reasoning models, set the optional effort
 level in `llm.effort` (or `LLM_EFFORT=low|medium|high`). The backend sends it as
