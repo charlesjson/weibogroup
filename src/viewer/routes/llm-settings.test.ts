@@ -25,6 +25,7 @@ function testConfig(): AppConfig {
     llm: {
       enabled: false,
       provider: 'openai',
+      protocol: 'responses',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
       maxMessages: 2000,
@@ -116,6 +117,7 @@ describe('LLM settings routes', () => {
     assert.deepEqual(initial.json().profiles.opencodego, {
       baseUrl: 'https://opencode.ai/zen/go/v1',
       model: 'deepseek-v4-flash',
+      protocol: 'chat-completions',
       apiKeyConfigured: false,
       apiKeyHint: null,
     });
@@ -125,6 +127,7 @@ describe('LLM settings routes', () => {
       payload: {
         enabled: true,
         provider: 'deepseek',
+        protocol: 'chat-completions',
         baseUrl: 'https://api.deepseek.com',
         model: 'deepseek-chat',
         apiKey: 'secret-that-must-not-be-returned',
@@ -148,6 +151,7 @@ describe('LLM settings routes', () => {
       method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
       payload: {
         provider: 'opencodego',
+        protocol: 'chat-completions',
         baseUrl: 'https://opencode.ai/zen/go/v1',
         model: 'deepseek-v4-flash',
         apiKey: 'opencode-go-secret',
@@ -165,12 +169,13 @@ describe('LLM settings routes', () => {
         method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
         payload: {
           provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', apiKey: 'deepseek-key',
+          protocol: 'chat-completions',
         },
       }),
       app.inject({
         method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
         payload: {
-          provider: 'volcengine', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-test', apiKey: 'volcengine-key',
+          provider: 'volcengine', protocol: 'chat-completions', baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3', model: 'ark-code-test', apiKey: 'volcengine-key',
         },
       }),
     ]);
@@ -188,7 +193,7 @@ describe('LLM settings routes', () => {
   test('rejects provider URLs that contain embedded credentials', async () => {
     const response: LightMyRequestResponse = await app.inject({
       method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
-      payload: { provider: 'custom', baseUrl: 'https://user:secret@example.test/v1', model: 'custom-model' },
+      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: 'https://user:secret@example.test/v1', model: 'custom-model' },
     });
     assert.equal(response.statusCode, 400);
     assert.equal(response.json().code, 'INVALID_LLM_SETTINGS');
@@ -198,7 +203,7 @@ describe('LLM settings routes', () => {
     const first: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
       payload: {
-        name: '测试配置 A', provider: 'custom', baseUrl: providerBaseUrl, model: 'model-a',
+        name: '测试配置 A', provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, model: 'model-a',
         apiKey: 'connection-test-key', activate: true,
       },
     });
@@ -214,7 +219,7 @@ describe('LLM settings routes', () => {
     const edited: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
       payload: {
-        profileId: firstProfile.id, name: '测试配置 A', provider: 'custom', baseUrl: providerBaseUrl,
+        profileId: firstProfile.id, name: '测试配置 A', provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl,
         model: 'model-a-edited', activate: true,
       },
     });
@@ -239,7 +244,7 @@ describe('LLM settings routes', () => {
     const second: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
       payload: {
-        name: '测试配置 B', provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat',
+        name: '测试配置 B', provider: 'deepseek', protocol: 'chat-completions', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat',
         apiKey: 'second-test-key', activate: false,
       },
     });
@@ -259,7 +264,7 @@ describe('LLM settings routes', () => {
 
     const legacyOverride: LightMyRequestResponse = await app.inject({
       method: 'PATCH', url: '/api/admin/llm-settings', headers: { cookie },
-      payload: { provider: 'custom', baseUrl: providerBaseUrl, model: 'legacy-model', apiKey: 'connection-test-key' },
+      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, model: 'legacy-model', apiKey: 'connection-test-key' },
     });
     assert.equal(legacyOverride.statusCode, 200, legacyOverride.body);
     const legacyBody: { savedProfiles: SavedProfileResponse[] } = legacyOverride.json();
@@ -275,7 +280,7 @@ describe('LLM settings routes', () => {
     const missingEdit: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/profiles', headers: { cookie },
       payload: {
-        profileId: '22222222-2222-4222-8222-222222222222', name: '不存在的配置', provider: 'custom',
+        profileId: '22222222-2222-4222-8222-222222222222', name: '不存在的配置', provider: 'custom', protocol: 'chat-completions',
         baseUrl: providerBaseUrl, model: 'missing-model', apiKey: 'connection-test-key', activate: true,
       },
     });
@@ -286,20 +291,20 @@ describe('LLM settings routes', () => {
   test('lists models and tests a provider connection', async () => {
     const models: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/models', headers: { cookie },
-      payload: { provider: 'custom', baseUrl: providerBaseUrl },
+      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl },
     });
     assert.equal(models.statusCode, 200, models.body);
     assert.deepEqual(models.json(), { models: ['model-a', 'model-z'] });
 
     const tested: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { provider: 'custom', baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
+      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, apiKey: 'connection-test-key', model: 'model-a' },
     });
     assert.deepEqual(tested.json(), { ok: true, model: 'model-a' });
 
     const rejected: LightMyRequestResponse = await app.inject({
       method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
-      payload: { provider: 'custom', baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
+      payload: { provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, apiKey: 'wrong-key', model: 'model-a' },
     });
     assert.equal(rejected.statusCode, 502);
     assert.equal(rejected.json().code, 'LLM_CONNECTION_FAILED');
@@ -311,6 +316,7 @@ describe('LLM settings routes', () => {
       method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
       payload: {
         provider: 'opencodego',
+        protocol: 'responses',
         baseUrl: providerBaseUrl,
         apiKey: 'connection-test-key',
         model: 'gpt-5.6-luna',

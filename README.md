@@ -279,6 +279,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `semanticSearch.candidateLimit` | `200` | Maximum lexical/vector candidates fused for one semantic/hybrid query. |
 | `llm.enabled` | `false` | Legacy/bootstrap default only. The live enabled state is stored in the database and changed from Admin → 大模型配置. |
 | `llm.provider` | `openai` | Legacy/bootstrap default only. The live provider and per-provider profiles are stored in the database. |
+| `llm.protocol` | required | Explicit wire protocol (`chat-completions`, `responses`, or `anthropic-messages`). `LLM_PROTOCOL` overrides YAML; startup rejects a missing or invalid protocol and never guesses from provider/model. |
 | `llm.baseUrl` | `https://api.openai.com/v1` | Legacy/bootstrap default only; live Base URLs are edited without restarting the container. |
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
 | `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenAI, DeepSeek V4 Flash, and OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
@@ -359,6 +360,7 @@ can be used for the initial bootstrap without putting its key in a config file:
 ```bash
 LLM_ENABLED=true \
 LLM_PROVIDER=custom \
+LLM_PROTOCOL=responses \
 LLM_BASE_URL=https://code.ch35tnut.com/v1 \
 LLM_MODEL=gpt-5.6-sol \
 LLM_API_KEY='replace-with-provider-key' \
@@ -371,13 +373,11 @@ with model `ark-code-latest`, and OpenCode Go →
 `https://opencode.ai/zen/go/v1` with `deepseek-v4-flash`. Startup YAML and
 `LLM_PROVIDER` accept either `opencodego` or the user-facing `opencode-go`
 alias; the Admin API stores the canonical `opencodego` ID. Its model list is
-available at `/models`; the backend selects the documented endpoint by
-model: ordinary Go models use `/chat/completions`, `gpt-5.6-luna` uses
-`/responses`, and MiniMax/Qwen models use Anthropic-compatible `/messages`.
-The API receives the raw model ID, so an optional OpenCode config prefix such as
-`opencode-go/deepseek-v4-flash` is removed before sending. Fetch the current
-model list from the admin page before choosing a model. The admin page pre-fills
-all provider values when you select one.
+available at `/models`; every saved profile stores its explicit protocol, so
+model names never select a transport implicitly. The API receives the raw model
+ID, with an optional `opencode-go/` decoration removed before sending. Fetch the
+current model list from the admin page before choosing a model. The admin page
+pre-fills all provider and protocol values when you select one.
 
 The native OpenAI provider uses `/responses` for all models. DeepSeek
 `deepseek-v4-flash` also uses `/responses`; `deepseek-v4-pro` remains on

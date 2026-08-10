@@ -1,6 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 import { LLM_BUDGET_LIMITS } from './llm/limits.js';
+import {
+  parseLlmTransportProtocol,
+  type LlmTransportProtocol,
+} from './llm/protocol.js';
 import { requireQueryMessagesCount } from './weibo/urls.js';
 import { loadMarketDataConfig } from './market-data/config.js';
 import type { MarketDataConfig } from './market-data/types.js';
@@ -70,6 +74,7 @@ export type LlmReasoningEffort = 'low' | 'medium' | 'high';
 export interface LlmProviderPreset {
   baseUrl: string;
   model: string;
+  protocol: LlmTransportProtocol;
   apiKeyEnv: string;
   apiKeyAliases?: readonly string[];
 }
@@ -78,29 +83,34 @@ export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPrese
   openai: {
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
+    protocol: 'responses',
     apiKeyEnv: 'OPENAI_API_KEY',
   },
   deepseek: {
     baseUrl: 'https://api.deepseek.com',
     model: 'deepseek-v4-flash',
+    protocol: 'responses',
     apiKeyEnv: 'DEEPSEEK_API_KEY',
   },
   volcengine: {
     baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
     model: 'ark-code-latest',
+    protocol: 'chat-completions',
     apiKeyEnv: 'ARK_API_KEY',
     apiKeyAliases: ['VOLCENGINE_API_KEY'],
   },
   opencodego: {
-    // OpenCode Go exposes all documented model protocols below one /v1 service
-    // base URL; chat-client.ts selects the endpoint from the model family.
+    // OpenCode Go exposes all documented model protocols below one /v1 service;
+    // the selected profile stores the explicit protocol for each model.
     baseUrl: 'https://opencode.ai/zen/go/v1',
     model: 'deepseek-v4-flash',
+    protocol: 'chat-completions',
     apiKeyEnv: 'OPENCODE_GO_API_KEY',
   },
   custom: {
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
+    protocol: 'chat-completions',
     apiKeyEnv: 'LLM_API_KEY',
   },
 };
@@ -134,7 +144,9 @@ export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | un
 export interface LlmConfig {
   enabled: boolean;
   provider: LlmProvider;
-  /** Provider service base URL; the client selects the provider endpoint per model. */
+  /** Explicit wire protocol selected for this provider profile. */
+  protocol: LlmTransportProtocol;
+  /** Provider service base URL. */
   baseUrl: string;
   apiKey?: string;
   model: string;
@@ -250,6 +262,18 @@ export function loadConfig(path?: string): AppConfig {
   }
   const configuredBaseUrl: string | undefined = process.env.LLM_BASE_URL
     || (typeof rawLlm.baseUrl === 'string' && rawLlm.baseUrl.trim() ? rawLlm.baseUrl.trim() : undefined);
+  const configuredModel: string = (process.env.LLM_MODEL
+    || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
+    || providerPreset.model).trim();
+  const configuredProtocol: unknown = process.env.LLM_PROTOCOL ?? rawLlm.protocol;
+  if (configuredProtocol === undefined || configuredProtocol === null
+    || (typeof configuredProtocol === 'string' && configuredProtocol.trim() === '')) {
+    throw new Error('LLM_PROTOCOL or llm.protocol must be explicitly configured');
+  }
+  const protocol: LlmTransportProtocol = parseLlmTransportProtocol(
+    configuredProtocol,
+    process.env.LLM_PROTOCOL !== undefined ? 'LLM_PROTOCOL' : 'llm.protocol',
+  );
   const providerApiKey: string | undefined = resolveLlmProviderApiKey(providerPreset);
   const llmEnabled: boolean = parseBooleanSetting(
     process.env.LLM_ENABLED !== undefined ? process.env.LLM_ENABLED : rawLlm.enabled,
@@ -258,14 +282,13 @@ export function loadConfig(path?: string): AppConfig {
   const llm: LlmConfig = {
     enabled: llmEnabled,
     provider,
+    protocol,
     baseUrl: configuredBaseUrl || providerPreset.baseUrl,
     apiKey: (process.env.LLM_API_KEY
       || providerApiKey
       || (typeof rawLlm.apiKey === 'string' ? rawLlm.apiKey : '')
       || undefined)?.trim() || undefined,
-    model: (process.env.LLM_MODEL
-      || (typeof rawLlm.model === 'string' ? rawLlm.model : '')
-      || providerPreset.model).trim(),
+    model: configuredModel,
     effort,
     maxMessages: Number(process.env.LLM_MAX_MESSAGES ?? rawLlm.maxMessages ?? 2_000),
     maxInputCharacters: Number(

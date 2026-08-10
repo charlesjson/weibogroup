@@ -1,3 +1,5 @@
+import type { LlmTransportProtocol } from './protocol.js';
+
 /**
  * Provider-independent LLM budget definitions and model presets.
  *
@@ -17,7 +19,7 @@ export const LLM_BUDGET_LIMITS = {
   },
 } as const;
 
-/** Compatibility budget used when a model has no known provider preset. */
+/** Budget used when a model has no known provider preset. */
 export const LLM_UNKNOWN_MODEL_BUDGET = {
   maxInputCharacters: 1_000_000,
   maxOutputTokens: 100_000,
@@ -37,29 +39,46 @@ export interface LlmModelBudget {
 
 export interface LlmModelBudgetPreset extends LlmModelBudget {
   totalContext: number;
+  protocol: LlmTransportProtocol;
 }
 
-/** Canonical model-family budgets. Variants resolve to their family key. */
+/** Canonical model budgets with the wire protocol documented for each family. */
 export const LLM_MODEL_BUDGET_PRESETS = {
   'deepseek-v4': {
     totalContext: 1_000_000,
     maxInputCharacters: 1_000_000,
     maxOutputTokens: 384_000,
+    protocol: 'chat-completions',
+  },
+  'deepseek-v4-flash': {
+    totalContext: 1_000_000,
+    maxInputCharacters: 1_000_000,
+    maxOutputTokens: 384_000,
+    protocol: 'responses',
+  },
+  'deepseek-v4-pro': {
+    totalContext: 1_000_000,
+    maxInputCharacters: 1_000_000,
+    maxOutputTokens: 384_000,
+    protocol: 'chat-completions',
   },
   'gpt-5.6-luna': {
     totalContext: 1_050_000,
     maxInputCharacters: 922_000,
     maxOutputTokens: 128_000,
+    protocol: 'responses',
   },
   'gpt-5.6-terra': {
     totalContext: 1_050_000,
     maxInputCharacters: 922_000,
     maxOutputTokens: 128_000,
+    protocol: 'responses',
   },
   'gpt-5.6-sol': {
     totalContext: 1_050_000,
     maxInputCharacters: 922_000,
     maxOutputTokens: 128_000,
+    protocol: 'responses',
   },
 } as const satisfies Readonly<Record<string, LlmModelBudgetPreset>>;
 
@@ -73,6 +92,8 @@ export function normalizeLlmModelId(model: string): string {
 /** Resolve a model ID to a canonical budget-family key, or undefined when unknown. */
 export function parseLlmModelId(model: string): LlmModelPresetId | undefined {
   const normalized: string = normalizeLlmModelId(model);
+  if (/^deepseek-v4-flash(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4-flash';
+  if (/^deepseek-v4-pro(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4-pro';
   if (/^deepseek-v4(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4';
   if (normalized === 'gpt-5.6-luna') return 'gpt-5.6-luna';
   if (normalized === 'gpt-5.6-terra') return 'gpt-5.6-terra';
@@ -80,7 +101,13 @@ export function parseLlmModelId(model: string): LlmModelPresetId | undefined {
   return undefined;
 }
 
-/** Return the model preset, or the legacy safe default for unknown models. */
+/** Resolve a known model's declared protocol; unknown models remain explicit-only. */
+export function resolveLlmModelProtocol(model: string): LlmTransportProtocol | undefined {
+  const presetId: LlmModelPresetId | undefined = parseLlmModelId(model);
+  return presetId ? LLM_MODEL_BUDGET_PRESETS[presetId].protocol : undefined;
+}
+
+/** Return the model preset, or the configured unknown-model budget. */
 export function resolveLlmModelBudget(model: string): LlmModelBudget {
   const presetId: LlmModelPresetId | undefined = parseLlmModelId(model);
   if (presetId) {
@@ -103,7 +130,7 @@ export interface LlmBudgetCeiling {
 
 /**
  * Resolve the active model budget. Known model presets are authoritative;
- * configured values are the compatibility fallback for custom/unknown models.
+ * configured values are the explicit budget for custom/unknown models.
  */
 export function resolveEffectiveLlmBudget(
   model: string,

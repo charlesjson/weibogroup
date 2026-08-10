@@ -2,6 +2,7 @@ import { desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { LlmConfig, LlmProvider } from '../../config.js';
 import { LLM_PROVIDER_PRESETS, resolveLlmProviderApiKey } from '../../config.js';
+import { parseLlmTransportProtocol } from '../../llm/protocol.js';
 import {
   llmSettings,
   llmSavedProfiles,
@@ -38,6 +39,7 @@ export interface LlmSavedProfile {
   id: string;
   name: string;
   provider: LlmProvider;
+  protocol: LlmProviderProfileRecord['protocol'];
   baseUrl: string;
   model: string;
   apiKey: string;
@@ -49,17 +51,19 @@ export interface SaveLlmSavedProfileInput {
   profileId?: string;
   name: string;
   provider: LlmProvider;
+  protocol: LlmProviderProfileRecord['protocol'];
   baseUrl: string;
   model: string;
   apiKey: string;
 }
 
-type SavedProfileValues = Pick<LlmSavedProfile, 'name' | 'provider' | 'baseUrl' | 'model' | 'apiKey'>;
+type SavedProfileValues = Pick<LlmSavedProfile, 'name' | 'provider' | 'protocol' | 'baseUrl' | 'model' | 'apiKey'>;
 
 function savedProfileValues(input: SaveLlmSavedProfileInput): SavedProfileValues {
   return {
     name: input.name,
     provider: input.provider,
+    protocol: input.protocol,
     baseUrl: input.baseUrl,
     model: input.model,
     apiKey: input.apiKey,
@@ -77,7 +81,7 @@ function newSavedProfile(input: SaveLlmSavedProfileInput, now: number): LlmSaved
 
 function profileFromPreset(provider: LlmProvider): LlmProviderProfile {
   const preset = LLM_PROVIDER_PRESETS[provider];
-  return { baseUrl: preset.baseUrl, model: preset.model };
+  return { baseUrl: preset.baseUrl, model: preset.model, protocol: preset.protocol };
 }
 
 function normalizeProfiles(rawProfiles: LlmProviderProfilesJson | null | undefined): LlmProviderProfiles {
@@ -85,14 +89,24 @@ function normalizeProfiles(rawProfiles: LlmProviderProfilesJson | null | undefin
   for (const provider of LLM_PROVIDERS) {
     const rawProfile: LlmProviderProfileRecord | undefined = rawProfiles?.[provider];
     const presetProfile: LlmProviderProfile = profileFromPreset(provider);
+    if (!rawProfile) {
+      if (!rawProfiles) {
+        profiles[provider] = presetProfile;
+        continue;
+      }
+      throw new Error(`llm profile ${provider} is missing from persisted settings`);
+    }
+    if (typeof rawProfile.baseUrl !== 'string' || !rawProfile.baseUrl.trim()) {
+      throw new Error(`llm profile ${provider}.baseUrl must not be blank`);
+    }
+    if (typeof rawProfile.model !== 'string' || !rawProfile.model.trim()) {
+      throw new Error(`llm profile ${provider}.model must not be blank`);
+    }
     profiles[provider] = {
-      baseUrl: typeof rawProfile?.baseUrl === 'string' && rawProfile.baseUrl.trim()
-        ? rawProfile.baseUrl.trim()
-        : presetProfile.baseUrl,
-      model: typeof rawProfile?.model === 'string' && rawProfile.model.trim()
-        ? rawProfile.model.trim()
-        : presetProfile.model,
-      ...(typeof rawProfile?.apiKey === 'string' && rawProfile.apiKey.trim()
+      baseUrl: rawProfile.baseUrl.trim(),
+      model: rawProfile.model.trim(),
+      protocol: parseLlmTransportProtocol(rawProfile.protocol, `llm profile ${provider}.protocol`),
+      ...(typeof rawProfile.apiKey === 'string' && rawProfile.apiKey.trim()
         ? { apiKey: rawProfile.apiKey.trim() }
         : {}),
     };
@@ -108,12 +122,14 @@ function initialProfiles(fallback: LlmConfig): LlmProviderProfiles {
     profiles[provider] = {
       baseUrl: preset.baseUrl,
       model: preset.model,
+      protocol: preset.protocol,
       ...(environmentApiKey ? { apiKey: environmentApiKey } : {}),
     };
   }
   profiles[fallback.provider] = {
     baseUrl: fallback.baseUrl,
     model: fallback.model,
+    protocol: fallback.protocol,
     ...(fallback.apiKey ? { apiKey: fallback.apiKey } : {}),
   };
   return normalizeProfiles(profiles);
@@ -137,6 +153,7 @@ export class LlmSettingsRepo {
       id: row.id,
       name: row.name,
       provider: row.provider as LlmProvider,
+      protocol: row.protocol as LlmProviderProfileRecord['protocol'],
       baseUrl: row.baseUrl,
       model: row.model,
       apiKey: row.apiKey,
@@ -241,6 +258,7 @@ export class LlmSettingsRepo {
           .set({
             name: profile.name,
             provider: profile.provider,
+            protocol: profile.protocol,
             baseUrl: profile.baseUrl,
             model: profile.model,
             apiKey: profile.apiKey,

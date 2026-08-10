@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { LLM_PROVIDER_PRESETS, type LlmProvider } from '../../config.js';
+import type { LlmTransportProtocol } from '../../llm/protocol.js';
 import type {
   SaveLlmSavedProfileInput,
   LlmSavedProfile,
@@ -80,30 +81,35 @@ function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly Llm
     openai: {
       baseUrl: settings.profiles.openai.baseUrl,
       model: settings.profiles.openai.model,
+      protocol: settings.profiles.openai.protocol,
       apiKeyConfigured: Boolean(settings.profiles.openai.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.openai.apiKey),
     },
     deepseek: {
       baseUrl: settings.profiles.deepseek.baseUrl,
       model: settings.profiles.deepseek.model,
+      protocol: settings.profiles.deepseek.protocol,
       apiKeyConfigured: Boolean(settings.profiles.deepseek.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.deepseek.apiKey),
     },
     volcengine: {
       baseUrl: settings.profiles.volcengine.baseUrl,
       model: settings.profiles.volcengine.model,
+      protocol: settings.profiles.volcengine.protocol,
       apiKeyConfigured: Boolean(settings.profiles.volcengine.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.volcengine.apiKey),
     },
     opencodego: {
       baseUrl: settings.profiles.opencodego.baseUrl,
       model: settings.profiles.opencodego.model,
+      protocol: settings.profiles.opencodego.protocol,
       apiKeyConfigured: Boolean(settings.profiles.opencodego.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.opencodego.apiKey),
     },
     custom: {
       baseUrl: settings.profiles.custom.baseUrl,
       model: settings.profiles.custom.model,
+      protocol: settings.profiles.custom.protocol,
       apiKeyConfigured: Boolean(settings.profiles.custom.apiKey),
       apiKeyHint: maskApiKey(settings.profiles.custom.apiKey),
     },
@@ -117,6 +123,7 @@ function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly Llm
       id: profile.id,
       name: profile.name,
       provider: profile.provider,
+      protocol: profile.protocol,
       baseUrl: profile.baseUrl,
       model: profile.model,
       apiKeyConfigured: Boolean(profile.apiKey),
@@ -127,6 +134,7 @@ function publicSettings(settings: LlmSettingsRecord, savedProfiles: readonly Llm
   return {
     enabled: settings.enabled,
     provider: activeSavedProfile?.provider ?? settings.provider,
+    protocol: activeProfile.protocol,
     baseUrl: activeProfile.baseUrl,
     model: activeProfile.model,
     profiles,
@@ -149,12 +157,14 @@ function updateProfiles(
   const currentProfile = current.profiles[provider];
   const baseUrl: string = body.baseUrl?.trim() || currentProfile.baseUrl || LLM_PROVIDER_PRESETS[provider].baseUrl;
   const model: string = body.model?.trim() || currentProfile.model || LLM_PROVIDER_PRESETS[provider].model;
+  const protocol: LlmTransportProtocol = body.protocol ?? currentProfile.protocol;
   const normalizedBaseUrl: string | undefined = validateHttpUrl(baseUrl);
   if (!normalizedBaseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
   if (!model) return { error: 'model must not be blank' };
   const nextProfile = {
     baseUrl: normalizedBaseUrl,
     model,
+    protocol,
     ...(body.apiKey === null
       ? {}
       : body.apiKey === undefined || !body.apiKey.trim()
@@ -163,6 +173,7 @@ function updateProfiles(
   };
   const profiles: LlmProviderProfiles = { ...current.profiles, [provider]: nextProfile };
   const changesProviderProfile: boolean = body.provider !== undefined
+    || body.protocol !== undefined
     || body.baseUrl !== undefined
     || body.model !== undefined
     || body.apiKey !== undefined;
@@ -197,6 +208,7 @@ async function storedApiKey(
 
 interface LlmCredentialInput {
   provider?: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;
@@ -205,12 +217,12 @@ interface LlmCredentialInput {
 async function connectionInput(
   context: ViewerContext,
   body: LlmCredentialInput,
-): Promise<{ provider?: LlmProvider; baseUrl: string; apiKey: string } | { error: string }> {
+): Promise<{ provider?: LlmProvider; protocol: LlmTransportProtocol; baseUrl: string; apiKey: string } | { error: string }> {
   const baseUrl: string | undefined = validateHttpUrl(body.baseUrl.trim());
   const apiKey: string = body.apiKey?.trim() || (baseUrl ? await storedApiKey(context, baseUrl, body.profileId) ?? '' : '');
   if (!baseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
   if (!apiKey) return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
-  return { provider: body.provider, baseUrl, apiKey };
+  return { provider: body.provider, protocol: body.protocol, baseUrl, apiKey };
 }
 
 async function saveProfileInput(
@@ -309,7 +321,9 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
     try {
       return {
         models: await listOpenAiCompatibleModels({
-          ...input,
+          protocol: input.protocol,
+          baseUrl: input.baseUrl,
+          apiKey: input.apiKey,
           requestTimeoutMs: context.config.llm.requestTimeoutMs,
           maxResponseBytes: context.config.llm.maxResponseBytes,
         }),

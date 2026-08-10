@@ -1,12 +1,15 @@
 import type { LlmProvider } from '../../config.js';
+import { LLM_PROTOCOLS, type LlmTransportProtocol } from '../../llm/protocol.js';
 import { apiErrorSchema, defineRouteContract } from './common.js';
 
 const providers: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'];
 const providerEnum: string[] = [...providers];
+const protocolEnum: string[] = [...LLM_PROTOCOLS];
 
 export interface LlmProfileResponse {
   baseUrl: string;
   model: string;
+  protocol: LlmTransportProtocol;
   apiKeyConfigured: boolean;
   apiKeyHint: string | null;
 }
@@ -16,6 +19,7 @@ export type LlmProfileResponses = Record<LlmProvider, LlmProfileResponse>;
 export interface LlmSettingsResponse {
   enabled: boolean;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   profiles: LlmProfileResponses;
@@ -27,6 +31,7 @@ export interface LlmSavedProfileResponse {
   id: string;
   name: string;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
@@ -37,6 +42,7 @@ export interface LlmSavedProfileResponse {
 export interface UpdateLlmSettingsBody {
   enabled?: boolean;
   provider?: LlmProvider;
+  protocol?: LlmTransportProtocol;
   baseUrl?: string;
   model?: string;
   /** null clears the selected provider key; an omitted value keeps it unchanged. */
@@ -46,6 +52,7 @@ export interface UpdateLlmSettingsBody {
 export interface CreateLlmSavedProfileBody {
   name: string;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   apiKey?: string;
@@ -59,6 +66,7 @@ export interface LlmProfileIdParams {
 
 export interface ListLlmModelsBody {
   provider?: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;
@@ -71,10 +79,11 @@ export interface TestLlmConnectionBody extends ListLlmModelsBody {
 const providerProfileSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint'],
+  required: ['baseUrl', 'model', 'protocol', 'apiKeyConfigured', 'apiKeyHint'],
   properties: {
     baseUrl: { type: 'string' },
     model: { type: 'string' },
+    protocol: { type: 'string', enum: protocolEnum },
     apiKeyConfigured: { type: 'boolean' },
     apiKeyHint: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
@@ -90,10 +99,11 @@ const providerProfilesSchema: Record<string, unknown> = {
 const llmSettingsResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['enabled', 'provider', 'baseUrl', 'model', 'profiles', 'savedProfiles', 'updatedAt'],
+  required: ['enabled', 'provider', 'protocol', 'baseUrl', 'model', 'profiles', 'savedProfiles', 'updatedAt'],
   properties: {
     enabled: { type: 'boolean' },
     provider: { type: 'string', enum: providerEnum },
+    protocol: { type: 'string', enum: protocolEnum },
     baseUrl: { type: 'string' },
     model: { type: 'string' },
     profiles: providerProfilesSchema,
@@ -102,11 +112,12 @@ const llmSettingsResponseSchema: Record<string, unknown> = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['id', 'name', 'provider', 'baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint', 'isActive'],
+        required: ['id', 'name', 'provider', 'protocol', 'baseUrl', 'model', 'apiKeyConfigured', 'apiKeyHint', 'isActive'],
         properties: {
           id: { type: 'string' },
           name: { type: 'string' },
           provider: { type: 'string', enum: providerEnum },
+          protocol: { type: 'string', enum: protocolEnum },
           baseUrl: { type: 'string' },
           model: { type: 'string' },
           apiKeyConfigured: { type: 'boolean' },
@@ -137,6 +148,7 @@ export const updateLlmSettingsContract = defineRouteContract({
       properties: {
         enabled: { type: 'boolean' },
         provider: { type: 'string', enum: providerEnum },
+        protocol: { type: 'string', enum: protocolEnum },
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         model: { type: 'string', minLength: 1, maxLength: 200 },
         apiKey: { type: ['string', 'null'], maxLength: 1000 },
@@ -149,10 +161,11 @@ export const updateLlmSettingsContract = defineRouteContract({
 const savedProfileBodySchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['name', 'provider', 'baseUrl', 'model'],
+  required: ['name', 'provider', 'protocol', 'baseUrl', 'model'],
   properties: {
     name: { type: 'string', minLength: 1, maxLength: 100 },
     provider: { type: 'string', enum: providerEnum },
+    protocol: { type: 'string', enum: protocolEnum },
     baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
     model: { type: 'string', minLength: 1, maxLength: 200 },
     apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
@@ -194,9 +207,10 @@ export const listLlmModelsContract = defineRouteContract({
     body: {
       type: 'object',
       additionalProperties: false,
-      required: ['baseUrl'],
+      required: ['baseUrl', 'protocol'],
       properties: {
         provider: { type: 'string', enum: providerEnum },
+        protocol: { type: 'string', enum: protocolEnum },
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
         profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
@@ -222,9 +236,10 @@ export const testLlmConnectionContract = defineRouteContract({
     body: {
       type: 'object',
       additionalProperties: false,
-      required: ['baseUrl', 'model'],
+      required: ['baseUrl', 'protocol', 'model'],
       properties: {
         provider: { type: 'string', enum: providerEnum },
+        protocol: { type: 'string', enum: protocolEnum },
         baseUrl: { type: 'string', minLength: 1, maxLength: 2000 },
         apiKey: { type: 'string', minLength: 1, maxLength: 1000 },
         profileId: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },

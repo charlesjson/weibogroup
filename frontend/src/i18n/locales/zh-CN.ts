@@ -327,7 +327,7 @@ export default {
         },
         llmSettings: {
           kicker: '运行时配置', title: '大模型配置', description: '可保存多套供应商、模型和 API Key 配置，并随时切换当前生效项；所有新分析请求立即使用所选配置，无需重启容器。',
-          liveBadge: '即时生效', enabled: '已启用', disabled: '未启用', provider: '供应商', baseUrl: 'Base URL', model: '模型', apiKey: 'API Key',
+          liveBadge: '即时生效', enabled: '已启用', disabled: '未启用', provider: '供应商', protocol: '协议', baseUrl: 'Base URL', model: '模型', apiKey: 'API Key',
           keyConfigured: '已配置 · 显示脱敏提示', keyStored: '已保存 API Key：{hint}（留空将复用）', keyStoredPlaceholder: '已保存 {hint}，留空将复用', keyHelp: '完整 API Key 只保留在服务端。留空即可复用已保存密钥来获取模型、测试连接和保存配置。',
           saving: '保存中…', saved: '配置已保存并立即生效', loadFailed: '加载大模型配置失败，请重试。', saveFailed: '保存大模型配置失败，请重试。',
           savedProfiles: '已保存配置', noSavedProfiles: '还没有保存的配置。点击“添加配置”开始。', addProfile: '添加配置', addProfileHint: '创建一套新的 Provider 配置', editProfile: '编辑配置', newProfile: '新建配置', cancel: '取消', profileName: '配置名称',

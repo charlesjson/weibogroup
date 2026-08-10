@@ -72,12 +72,12 @@ semanticSearch:
 
 # Service-level limits for time-range AI analysis. Provider, model, enabled state,
 # and API keys are stored and changed at runtime from Admin → 大模型配置.
-# OpenAI uses /responses; DeepSeek V4 Flash uses /responses while V4 Pro uses
-# /chat/completions; OpenCode Go routes its model families to the documented
-# /chat/completions, /responses, or Anthropic-compatible /messages endpoint.
+# Protocol is explicit and is persisted with each provider profile. Model
+# presets provide budget metadata only; `protocol`/LLM_PROTOCOL is required.
 # The database is initialized from legacy LLM_* environment/config values only
 # when no database row exists.
 llm:
+  protocol: responses
   maxMessages: 2000
   # Conservative serialized-character fallback for custom/unknown models.
   maxInputCharacters: 1050000

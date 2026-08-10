@@ -8,9 +8,11 @@ import {
   getLlmSettings,
   listLlmModels,
   LLM_PROVIDERS,
+  LLM_PROTOCOLS,
   testLlmConnection,
   updateLlmSettings,
   type LlmProvider,
+  type LlmTransportProtocol,
   type LlmSavedProfile,
   type LlmSettingsResponse,
 } from '../api/llmSettings';
@@ -20,6 +22,7 @@ const { t } = useI18n({ useScope: 'global' });
 const settings: Ref<LlmSettingsResponse | null> = ref<LlmSettingsResponse | null>(null);
 const name: Ref<string> = ref<string>('');
 const provider: Ref<LlmProvider> = ref<LlmProvider>('openai');
+const protocol: Ref<LlmTransportProtocol> = ref<LlmTransportProtocol>('responses');
 const enabled: Ref<boolean> = ref<boolean>(false);
 const baseUrl: Ref<string> = ref<string>('');
 const model: Ref<string> = ref<string>('');
@@ -39,6 +42,11 @@ const feedback: Ref<string> = ref<string>('');
 const providerLabels: Readonly<Record<LlmProvider, string>> = {
   openai: 'OpenAI', deepseek: 'DeepSeek', volcengine: '火山 Ark', opencodego: 'OpenCode Go', custom: 'Custom',
 };
+const protocolLabels: Readonly<Record<LlmTransportProtocol, string>> = {
+  'chat-completions': 'Chat Completions',
+  responses: 'Responses',
+  'anthropic-messages': 'Anthropic Messages',
+};
 
 function maskApiKey(value: string): string {
   if (value.length <= 8) return `${value.slice(0, 2)}…${value.slice(-2)}`;
@@ -56,6 +64,7 @@ function applySettings(response: LlmSettingsResponse, syncForm = true): void {
   editingProfileId.value = null;
   name.value = activeProfile?.name ?? '';
   provider.value = activeProfile?.provider ?? response.provider;
+  protocol.value = activeProfile?.protocol ?? response.protocol;
   baseUrl.value = activeProfile?.baseUrl ?? response.baseUrl;
   model.value = activeProfile?.model ?? response.model;
   apiKey.value = '';
@@ -68,6 +77,7 @@ function applyProviderPreset(nextProvider: LlmProvider): void {
   if (!profile) return;
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;
+  protocol.value = profile.protocol;
   apiKey.value = '';
   const editingProfile: LlmSavedProfile | undefined = settings.value?.savedProfiles.find(
     (savedProfile: LlmSavedProfile): boolean => savedProfile.id === editingProfileId.value,
@@ -98,6 +108,7 @@ function beginEdit(profile: LlmSavedProfile): void {
   editingProfileId.value = profile.id;
   name.value = profile.name;
   provider.value = profile.provider;
+  protocol.value = profile.protocol;
   baseUrl.value = profile.baseUrl;
   model.value = profile.model;
   apiKey.value = '';
@@ -147,11 +158,13 @@ async function saveProfile(): Promise<void> {
     const enteredApiKey: string = apiKey.value.trim();
     const submittedName: string = name.value.trim();
     const submittedProvider: LlmProvider = provider.value;
+    const submittedProtocol: LlmTransportProtocol = protocol.value;
     const submittedModel: string = model.value.trim();
     const savedProfileId: string | null = editingProfileId.value;
     const response: LlmSettingsResponse = await createLlmSavedProfile({
       name: submittedName,
       provider: submittedProvider,
+      protocol: submittedProtocol,
       baseUrl: baseUrl.value.trim(),
       model: submittedModel,
       ...(enteredApiKey ? { apiKey: enteredApiKey } : {}),
@@ -214,6 +227,7 @@ async function fetchModels(): Promise<void> {
   try {
     modelOptions.value = await listLlmModels({
       provider: provider.value,
+      protocol: protocol.value,
       baseUrl: baseUrl.value.trim(),
       ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
       ...(editingProfileId.value ? { profileId: editingProfileId.value } : {}),
@@ -234,6 +248,7 @@ async function testConnection(): Promise<void> {
   try {
     await testLlmConnection({
       provider: provider.value,
+      protocol: protocol.value,
       baseUrl: baseUrl.value.trim(),
       ...(apiKey.value.trim() ? { apiKey: apiKey.value.trim() } : {}),
       ...(editingProfileId.value ? { profileId: editingProfileId.value } : {}),
@@ -286,6 +301,7 @@ onMounted((): void => { void load(); });
                 <span v-if="profile.isActive" class="profile-active">{{ $t('admin.ui.llmSettings.active') }}</span>
               </div>
               <span class="profile-provider">{{ providerLabels[profile.provider] }}</span>
+              <span class="profile-protocol">{{ protocolLabels[profile.protocol] }}</span>
               <span class="profile-model">{{ profile.model }}</span>
               <small class="profile-url">{{ profile.baseUrl }}</small>
             </div>
@@ -315,6 +331,12 @@ onMounted((): void => { void load(); });
             <span>{{ $t('admin.ui.llmSettings.provider') }}</span>
             <select v-model="provider" @change="applyProviderPreset(provider)">
               <option v-for="item in LLM_PROVIDERS" :key="item" :value="item">{{ providerLabels[item] }}</option>
+            </select>
+          </label>
+          <label class="llm-field">
+            <span>{{ $t('admin.ui.llmSettings.protocol') }}</span>
+            <select v-model="protocol">
+              <option v-for="item in LLM_PROTOCOLS" :key="item" :value="item">{{ protocolLabels[item] }}</option>
             </select>
           </label>
           <label class="llm-field">

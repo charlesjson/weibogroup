@@ -327,7 +327,7 @@ export default {
         },
         llmSettings: {
           kicker: 'Runtime configuration', title: 'LLM settings', description: 'Save multiple provider, model, and API-key configurations, then switch the active one at any time. New analyses use it immediately without a container restart.',
-          liveBadge: 'Live', enabled: 'Enabled', disabled: 'Disabled', provider: 'Provider', baseUrl: 'Base URL', model: 'Model', apiKey: 'API key',
+          liveBadge: 'Live', enabled: 'Enabled', disabled: 'Disabled', provider: 'Provider', protocol: 'Protocol', baseUrl: 'Base URL', model: 'Model', apiKey: 'API key',
           keyConfigured: 'Configured · masked hint shown', keyStored: 'Saved API key: {hint} (leave blank to reuse it)', keyStoredPlaceholder: 'Saved key {hint} · leave blank to reuse', keyHelp: 'The full API key stays on the server. Leave this field blank to reuse the saved key for model discovery, connection tests, and saving.',
           saving: 'Saving…', saved: 'Settings saved and active immediately', loadFailed: 'Failed to load LLM settings. Try again.', saveFailed: 'Failed to save LLM settings. Try again.',
           savedProfiles: 'Saved configurations', noSavedProfiles: 'No saved configuration yet. Click “Add configuration” to begin.', addProfile: 'Add configuration', addProfileHint: 'Create a new provider configuration', editProfile: 'Edit configuration', newProfile: 'Create configuration', cancel: 'Cancel', profileName: 'Configuration name',

@@ -880,18 +880,17 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 ## Implementation
 
 - [x] 保留 `https://opencode.ai/zen/go/v1` 作为 provider service base URL，并从 `/models` 读取当前模型列表。
-- [x] 按模型 ID 路由：普通 Go 模型使用 `/chat/completions`，`gpt-5.6-luna` 使用 `/responses`，MiniMax/Qwen 使用 Anthropic-compatible `/messages`。
-- [x] 原生 OpenAI provider 的模型统一使用 `/responses`；DeepSeek `deepseek-v4-flash` 使用 `/responses`，`deepseek-v4-pro` 保留 `/chat/completions` 以兼容 `reasoning_content` 工具轮次。
+- [x] 将 Chat Completions、Responses 和 Anthropic-compatible Messages 作为显式 profile protocol 保存；运行时配置必须提供 `llm.protocol`/`LLM_PROTOCOL`，不再按 provider/model 猜协议；数据库 bootstrap 预设保留 OpenAI/DeepSeek Flash 的 Responses 默认及其它 provider 的 Chat Completions 默认。
 - [x] 支持可选 `llm.effort`/`LLM_EFFORT`（`low`、`medium`、`high`），仅向 Responses 模型发送 `reasoning.effort`。
 - [x] 统一转换系统消息、工具调用、工具结果和文本响应；向 API 发送模型 ID 时移除可选的 `opencode-go/` 配置前缀。
-- [x] 管理端的模型读取、连接测试和 Viewer AI 分析都传递 provider；修复后端 credential helper 丢失 provider 的问题，避免 OpenCode Go 选中非 Chat Completions 模型后请求协议错误。
+- [x] 管理端的模型读取、连接测试和 Viewer AI 分析都传递 provider 与显式 protocol；模型名不再隐式选择请求协议。
 - [x] 将 `gpt-5.6-luna` 识别为推理模型，使用更大的分析输出预算，避免高 effort 时预算被思考过程耗尽。
 - [x] 重新抓取时清除媒体占位符上遗留的错误 `messageId`，并让历史回填使用同一清理规则。
 - [x] 覆盖三类请求/响应、工具循环、密钥头和模型路由回归测试，并更新使用说明。
 
 ## Design decisions / guardrails
 
-- OpenCode Go 继续按模型启用 Chat Completions、Responses 或 Anthropic Messages 路由；原生 OpenAI 统一使用 Responses，DeepSeek 仅 `deepseek-v4-flash` 使用 Responses，`deepseek-v4-pro` 保留 Chat Completions。发送前只移除 OpenCode 配置前缀，不改写模型 ID 的其它部分。
+- 所有 provider profile 都必须显式选择 Chat Completions、Responses 或 Anthropic Messages；模型名不再触发 transport 猜测。发送前只移除可选 OpenCode 配置前缀，不改写模型 ID 的其它部分。
 - `/chat/completions` 和 `/responses` 使用 Bearer；Anthropic-compatible `/messages` 使用 `x-api-key` 与 `anthropic-version`，请求体分别遵循对应协议。`effort` 只写入 Responses 的 `reasoning.effort`。
 - `llm.effort` 是服务配置/YAML/环境变量设置，数据库中保存的 provider profile 不复制 API key 或 effort；未设置时交给 provider 默认值。
 - 媒体占位符（`图片`、`文件`、`视频`、`链接`、`微博`、`表情`、`动画表情`）不产生可导航来源；回填只在同账号/群组、前序时间和确定发送者约束下链接文本引用。
@@ -4978,3 +4977,50 @@ DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 - [x] `npm test` 完成：871/872 通过；唯一失败为既有
       `src/db.test.ts` profile pagination fixture 的 equal-`updatedAt` 断言，
       与本功能无关。
+
+# Refactor: reduce coupling in the LLM provider transport (2026-08-10)
+
+## Goal
+
+在不改变 OpenAI、DeepSeek、OpenCode Go、Volcengine 和 Anthropic-compatible 请求行为的
+前提下，降低 provider 相关代码的耦合：协议适配只依赖统一 transport seam，客户端只
+负责重试、工具循环和统一错误边界。
+
+## Background
+
+- `src/llm/chat-client.ts` 同时负责 provider/model 路由、endpoint 解析、三种 wire body
+  转换、三种响应解析、HTTP 错误映射、重试、工具循环和模型列表，约 800 行。
+- 协议分支散落在 `requestOnce()`、`responsesInput()`、`anthropicMessages()` 和响应
+  parser 中；一个 provider 的变化容易牵连其他协议。
+- `OpenAiChatClient`、`LlmCompleter` 和 `listOpenAiCompatibleModels` 保持稳定调用接口；
+  protocol 字段本次贯穿配置、数据库 profile、后台 API、前端设置和运行时。
+
+## Implementation
+
+1. [x] 抽出小而深的内部 transport seam，集中 endpoint、wire request 构造、response
+       解析、协议 operation name 和协议专属 header。
+2. [x] 将协议类型和严格校验集中到 `src/llm/protocol.ts`，移除 provider/model 名称
+       猜协议；运行时 `llm.protocol`/`LLM_PROTOCOL` 必须显式提供，模型预设只保留预算和
+       数据库 bootstrap 元数据，未知模型不得隐式选择协议。
+3. [x] 让 `OpenAiChatClient` 只编排重试、工具循环、超时和统一错误边界；保持公开
+       构造参数、`complete()`/`completeWithTools()` 和错误码不变。
+4. [x] 将显式 protocol 贯穿 LLM 配置/环境变量、预算 preset、DB JSON/profile 列、
+       migration、运行时、后台 API、模型列表/连接测试和管理端下拉表单。
+5. [x] 按 transport seam 整理测试，覆盖三种请求体、响应解析、工具续接、截断和 header，
+       不增加真实 provider 网络调用。
+6. [x] 运行 focused tests、typecheck、完整测试、`git diff --check` 和双轴 code review。
+
+## Design decisions / guardrails
+
+- 这是内部重构，不改变 provider 默认路由或 wire schema。
+- 调用方不感知 `input`/`messages`、`output`/`choices` 或 `tool_use`/`function_call` 的差异。
+- protocol 字段是不兼容升级：旧 profile/config 必须由 migration/显式配置填充，运行时
+  不再从 provider/model 名称猜测，也不接受缺失或非法 protocol。
+- 不增加 fallback 重试协议切换；provider 错误仍按现有错误码传播。
+
+## Verification
+
+- [x] LLM/config/settings transport 和 AI runtime focused tests 通过（49/49）。
+- [x] `npm run typecheck`、`npm run db:check` 和 `git diff --check` 通过。
+- [x] `npm test` 通过：878/878；未发现本次回归或既有失败。
+- [x] `npm run build:all` 与双轴 code review 通过。

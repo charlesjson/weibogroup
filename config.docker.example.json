@@ -22,6 +22,7 @@
   "redisConnectTimeoutMs": 2000,
   "registrationEnabled": true,
   "llm": {
+    "protocol": "responses",
     "requestTimeoutMs": 60000,
     "maxMessages": 2000,
     "maxInputCharacters": 1050000,

@@ -2,10 +2,13 @@ import { fetchJson } from '../utils/api';
 
 export const LLM_PROVIDERS = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
+export const LLM_PROTOCOLS = ['chat-completions', 'responses', 'anthropic-messages'] as const;
+export type LlmTransportProtocol = (typeof LLM_PROTOCOLS)[number];
 
 export interface LlmProfileResponse {
   baseUrl: string;
   model: string;
+  protocol: LlmTransportProtocol;
   apiKeyConfigured: boolean;
   apiKeyHint: string | null;
 }
@@ -15,6 +18,7 @@ export type LlmProfiles = Record<LlmProvider, LlmProfileResponse>;
 export interface LlmSettingsResponse {
   enabled: boolean;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   profiles: LlmProfiles;
@@ -26,6 +30,7 @@ export interface LlmSavedProfile {
   id: string;
   name: string;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   apiKeyConfigured: boolean;
@@ -36,6 +41,7 @@ export interface LlmSavedProfile {
 export interface UpdateLlmSettingsInput {
   enabled?: boolean;
   provider?: LlmProvider;
+  protocol?: LlmTransportProtocol;
   baseUrl?: string;
   model?: string;
   apiKey?: string | null;
@@ -44,6 +50,7 @@ export interface UpdateLlmSettingsInput {
 export interface CreateLlmSavedProfileInput {
   name: string;
   provider: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   model: string;
   apiKey?: string;
@@ -53,6 +60,7 @@ export interface CreateLlmSavedProfileInput {
 
 export interface ListLlmModelsInput {
   provider?: LlmProvider;
+  protocol: LlmTransportProtocol;
   baseUrl: string;
   apiKey?: string;
   profileId?: string;

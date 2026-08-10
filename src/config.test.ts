@@ -9,11 +9,26 @@ import {
   parseLlmModelId,
   resolveEffectiveLlmBudget,
   resolveLlmAnalysisOutputBudgets,
+  resolveLlmModelProtocol,
   resolveLlmModelBudget,
 } from './llm/limits.js';
 import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {
+  const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
+  const path = join(dir, 'config.json');
+  const rawLlm: unknown = body.llm;
+  const llm: Record<string, unknown> = rawLlm && typeof rawLlm === 'object' && !Array.isArray(rawLlm)
+    ? { ...(rawLlm as Record<string, unknown>) }
+    : {};
+  // Every normal fixture supplies the now-required explicit protocol. Tests
+  // that exercise the missing-protocol rejection use writeConfigWithoutLlmProtocol.
+  if (llm.protocol === undefined) llm.protocol = 'responses';
+  writeFileSync(path, JSON.stringify({ ...body, llm }));
+  return path;
+}
+
+function writeConfigWithoutLlmProtocol(body: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'weibogroup-config-'));
   const path = join(dir, 'config.json');
   writeFileSync(path, JSON.stringify(body));
@@ -38,12 +53,15 @@ describe('loadConfig', () => {
 
   test('resolves model budget families and uses configured values for unknown models', () => {
     assert.equal(parseLlmModelId('deepseek-v4'), 'deepseek-v4');
-    assert.equal(parseLlmModelId('DeepSeek-V4-Pro'), 'deepseek-v4');
-    assert.equal(parseLlmModelId('opencode-go/deepseek-v4-flash'), 'deepseek-v4');
+    assert.equal(parseLlmModelId('DeepSeek-V4-Pro'), 'deepseek-v4-pro');
+    assert.equal(parseLlmModelId('opencode-go/deepseek-v4-flash'), 'deepseek-v4-flash');
     assert.equal(parseLlmModelId('OPENCODE-GO/GPT-5.6-TERRA'), 'gpt-5.6-terra');
     assert.equal(parseLlmModelId('gpt-5.6-luna'), 'gpt-5.6-luna');
     assert.equal(parseLlmModelId('gpt-5.6-sol'), 'gpt-5.6-sol');
     assert.equal(parseLlmModelId('test-model'), undefined);
+    assert.equal(resolveLlmModelProtocol('deepseek-v4-flash'), 'responses');
+    assert.equal(resolveLlmModelProtocol('deepseek-v4-pro'), 'chat-completions');
+    assert.equal(resolveLlmModelProtocol('test-model'), undefined);
 
     assert.deepEqual(resolveLlmModelBudget('gpt-5.6-terra'), {
       maxInputCharacters: 922_000,
@@ -145,6 +163,7 @@ describe('loadConfig', () => {
     const previousProvider: string | undefined = process.env.LLM_PROVIDER;
     const previousBaseUrl: string | undefined = process.env.LLM_BASE_URL;
     const previousModel: string | undefined = process.env.LLM_MODEL;
+    const previousProtocol: string | undefined = process.env.LLM_PROTOCOL;
     const previousEffort: string | undefined = process.env.LLM_EFFORT;
     const previousArkApiKey: string | undefined = process.env.ARK_API_KEY;
     const previousVolcengineApiKey: string | undefined = process.env.VOLCENGINE_API_KEY;
@@ -154,49 +173,57 @@ describe('loadConfig', () => {
       delete process.env.LLM_PROVIDER;
       delete process.env.LLM_BASE_URL;
       delete process.env.LLM_MODEL;
+      delete process.env.LLM_PROTOCOL;
       delete process.env.LLM_EFFORT;
       delete process.env.ARK_API_KEY;
       delete process.env.VOLCENGINE_API_KEY;
       const defaults: AppConfig = loadConfig(writeConfig({}));
       assert.equal(defaults.llm.enabled, false);
       assert.equal(defaults.llm.provider, 'openai');
+      assert.equal(defaults.llm.protocol, 'responses');
       assert.equal(defaults.llm.model, 'gpt-4o-mini');
       assert.equal(defaults.llm.maxInputCharacters, 1_050_000);
       assert.equal(defaults.llm.maxOutputTokens, 384_000);
       process.env.LLM_PROVIDER = 'deepseek';
-      const deepseek: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      const deepseek: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'responses' } }));
       assert.equal(deepseek.llm.provider, 'deepseek');
       assert.equal(deepseek.llm.baseUrl, 'https://api.deepseek.com');
       assert.equal(deepseek.llm.model, 'deepseek-v4-flash');
+      assert.equal(deepseek.llm.protocol, 'responses');
       process.env.LLM_PROVIDER = 'volcengine';
       process.env.ARK_API_KEY = 'ark-test-key';
-      const volcengine: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      const volcengine: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
       assert.equal(volcengine.llm.provider, 'volcengine');
       assert.equal(volcengine.llm.baseUrl, 'https://ark.cn-beijing.volces.com/api/coding/v3');
       assert.equal(volcengine.llm.model, 'ark-code-latest');
+      assert.equal(volcengine.llm.protocol, 'chat-completions');
       assert.equal(volcengine.llm.apiKey, 'ark-test-key');
       process.env.LLM_PROVIDER = 'opencodego';
       process.env.OPENCODE_GO_API_KEY = 'opencode-go-test-key';
-      const opencodego: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      const opencodego: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
       assert.equal(opencodego.llm.provider, 'opencodego');
       assert.equal(opencodego.llm.baseUrl, 'https://opencode.ai/zen/go/v1');
       assert.equal(opencodego.llm.model, 'deepseek-v4-flash');
+      assert.equal(opencodego.llm.protocol, 'chat-completions');
       assert.equal(opencodego.llm.apiKey, 'opencode-go-test-key');
       process.env.LLM_PROVIDER = 'opencode-go';
-      const opencodeGoAlias: AppConfig = loadConfig(writeConfig({ llm: { enabled: true } }));
+      const opencodeGoAlias: AppConfig = loadConfig(writeConfig({ llm: { enabled: true, protocol: 'chat-completions' } }));
       assert.equal(opencodeGoAlias.llm.provider, 'opencodego');
       assert.equal(opencodeGoAlias.llm.baseUrl, 'https://opencode.ai/zen/go/v1');
       assert.equal(opencodeGoAlias.llm.model, 'deepseek-v4-flash');
+      assert.equal(opencodeGoAlias.llm.protocol, 'chat-completions');
       process.env.LLM_PROVIDER = 'deepseek';
       process.env.LLM_ENABLED = 'true';
       process.env.LLM_BASE_URL = 'http://llm.internal/v1';
       process.env.LLM_MODEL = 'local-chat-model';
+      process.env.LLM_PROTOCOL = 'anthropic-messages';
       process.env.LLM_EFFORT = 'high';
       const config: AppConfig = loadConfig(writeConfig({ llm: { maxMessages: 100 } }));
       assert.equal(config.llm.enabled, true);
       assert.equal(config.llm.provider, 'deepseek');
       assert.equal(config.llm.baseUrl, 'http://llm.internal/v1');
       assert.equal(config.llm.model, 'local-chat-model');
+      assert.equal(config.llm.protocol, 'anthropic-messages');
       assert.equal(config.llm.effort, 'high');
       assert.equal(config.llm.maxMessages, 100);
       assert.equal(config.llm.requestsPerWindow, 10);
@@ -214,6 +241,8 @@ describe('loadConfig', () => {
       else process.env.LLM_BASE_URL = previousBaseUrl;
       if (previousModel == null) delete process.env.LLM_MODEL;
       else process.env.LLM_MODEL = previousModel;
+      if (previousProtocol == null) delete process.env.LLM_PROTOCOL;
+      else process.env.LLM_PROTOCOL = previousProtocol;
       if (previousEffort == null) delete process.env.LLM_EFFORT;
       else process.env.LLM_EFFORT = previousEffort;
       if (previousArkApiKey == null) delete process.env.ARK_API_KEY;
@@ -322,6 +351,31 @@ describe('loadConfig', () => {
     } finally {
       if (previous == null) delete process.env.LLM_EFFORT;
       else process.env.LLM_EFFORT = previous;
+    }
+  });
+
+  test('rejects unsupported explicit LLM protocols', () => {
+    const previous = process.env.LLM_PROTOCOL;
+    try {
+      process.env.LLM_PROTOCOL = 'legacy-chat';
+      assert.throws(() => loadConfig(writeConfig({})), /LLM_PROTOCOL must be one of/u);
+    } finally {
+      if (previous == null) delete process.env.LLM_PROTOCOL;
+      else process.env.LLM_PROTOCOL = previous;
+    }
+  });
+
+  test('requires an explicit LLM protocol instead of guessing from provider or model', () => {
+    const previous = process.env.LLM_PROTOCOL;
+    try {
+      delete process.env.LLM_PROTOCOL;
+      assert.throws(
+        () => loadConfig(writeConfigWithoutLlmProtocol({ llm: { provider: 'custom', model: 'unknown-model' } })),
+        /LLM_PROTOCOL or llm\.protocol must be explicitly configured/u,
+      );
+    } finally {
+      if (previous == null) delete process.env.LLM_PROTOCOL;
+      else process.env.LLM_PROTOCOL = previous;
     }
   });
 

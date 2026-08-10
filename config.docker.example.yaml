@@ -33,6 +33,7 @@ registrationEnabled: true
 # Service-level limits for time-range AI analysis. Configure the provider,
 # model, enabled state, and API keys from Admin → 大模型配置 after startup.
 llm:
+  protocol: responses
   requestTimeoutMs: 60000
   maxResponseBytes: 2097152
   maxMessages: 2000

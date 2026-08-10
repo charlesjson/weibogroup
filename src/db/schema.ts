@@ -5,6 +5,7 @@ import {
 import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
 import type { LlmProvider } from '../config.js';
+import type { LlmTransportProtocol } from '../llm/protocol.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import type { MarketDataConfig } from '../market-data/types.js';
 
@@ -43,6 +44,7 @@ export const appUsers = pgTable(
 export interface LlmProviderProfileRecord {
   baseUrl: string;
   model: string;
+  protocol: LlmTransportProtocol;
   apiKey?: string;
 }
 
@@ -54,6 +56,7 @@ export const llmSavedProfiles = pgTable(
     id: text('id').primaryKey(),
     name: text('name').notNull(),
     provider: text('provider').notNull(),
+    protocol: text('protocol').notNull(),
     baseUrl: text('base_url').notNull(),
     model: text('model').notNull(),
     apiKey: text('api_key').notNull(),
@@ -63,6 +66,7 @@ export const llmSavedProfiles = pgTable(
   (t) => [
     index('idx_llm_saved_profiles_updated').on(t.updatedAt, t.id),
     check('llm_saved_profiles_provider_check', sql`${t.provider} in ('openai', 'deepseek', 'volcengine', 'opencodego', 'custom')`),
+    check('llm_saved_profiles_protocol_check', sql`${t.protocol} in ('chat-completions', 'responses', 'anthropic-messages')`),
   ],
 );
 

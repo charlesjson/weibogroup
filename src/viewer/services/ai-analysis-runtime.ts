@@ -65,6 +65,7 @@ export async function resolveLlmConfig(context: AiAnalysisContext): Promise<Reso
     enabled: stored.enabled,
     provider,
     baseUrl: profile.baseUrl,
+    protocol: profile.protocol,
     model: profile.model,
     apiKey: profile.apiKey,
     maxInputCharacters: effectiveBudget.maxInputCharacters,
@@ -88,6 +89,7 @@ function createConversationAiService(
   const outputBudgets = resolveLlmAnalysisOutputBudgets(config.maxOutputTokens);
   const client = new OpenAiChatClient({
     provider: config.provider,
+    protocol: config.protocol,
     baseUrl: config.baseUrl,
     apiKey: config.apiKey,
     model: config.model,

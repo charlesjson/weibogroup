@@ -48,6 +48,7 @@ function testConfig(registrationEnabled = false): AppConfig {
     llm: {
       enabled: false,
       provider: 'openai',
+      protocol: 'responses',
       baseUrl: 'https://api.openai.com/v1',
       model: 'gpt-4o-mini',
       maxMessages: 2000,

@@ -56,6 +56,7 @@ function testConfig(baseUrl: string): AppConfig {
     llm: {
       enabled: true,
       provider: 'custom',
+      protocol: 'chat-completions',
       baseUrl,
       apiKey: 'test-provider-key',
       model: 'test-model',
@@ -250,18 +251,19 @@ describe('AI conversation routes', () => {
       content: '养生讨论：早睡、适量运动，并提醒不要轻信偏方。', rawJson: {},
     });
     const profiles: LlmProviderProfiles = {
-      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' },
+      openai: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', protocol: 'responses' },
+      deepseek: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', protocol: 'chat-completions' },
       volcengine: {
         baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
         model: 'ark-code-latest',
+        protocol: 'chat-completions',
       },
-      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
-      custom: { baseUrl: providerBaseUrl, model: 'test-model', apiKey: 'test-provider-key' },
+      opencodego: { baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash', protocol: 'chat-completions' },
+      custom: { baseUrl: providerBaseUrl, model: 'test-model', protocol: 'chat-completions', apiKey: 'test-provider-key' },
     };
     await db.llmSettings.upsert({ enabled: true, provider: 'custom', profiles });
     const savedProfile = await db.llmSettings.createSavedProfile({
-      name: 'AI active profile', provider: 'custom', baseUrl: providerBaseUrl, model: 'saved-test-model', apiKey: 'test-provider-key',
+      name: 'AI active profile', provider: 'custom', protocol: 'chat-completions', baseUrl: providerBaseUrl, model: 'saved-test-model', apiKey: 'test-provider-key',
     });
     await db.llmSettings.activateSavedProfile(testConfig(providerBaseUrl).llm, savedProfile.id);
 

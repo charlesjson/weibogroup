@@ -30,7 +30,7 @@ const config = {
     lexicalWeight: 0.45, semanticWeight: 0.55,
   },
   llm: {
-    enabled: false, provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
+    enabled: false, provider: 'openai', protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini',
     maxMessages: 2000, maxInputCharacters: 120000, maxOutputTokens: 3000,
     requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
     requestTimeoutMs: 60_000, maxResponseBytes: 2 * 1024 * 1024, maxQueuedJobsPerUser: 8,

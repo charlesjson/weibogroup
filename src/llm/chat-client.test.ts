@@ -5,7 +5,6 @@ import {
   llmTransportErrorCode,
   OpenAiChatClient,
   LlmProviderError,
-  resolveLlmTransportProtocol,
   type LlmChatMessage,
   type LlmToolCall,
   type LlmToolDefinition,
@@ -20,6 +19,7 @@ describe('OpenAiChatClient', () => {
       { role: 'user', content: 'Summarize this.' },
     ];
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1/',
       apiKey: 'secret',
       model: 'chat-model',
@@ -46,28 +46,12 @@ describe('OpenAiChatClient', () => {
     assert.equal(result, 'A concise answer.');
   });
 
-  test('routes OpenCode Go model families to their documented protocols', () => {
-    assert.equal(resolveLlmTransportProtocol('opencodego', 'deepseek-v4-flash'), 'chat-completions');
-    assert.equal(resolveLlmTransportProtocol('opencodego', 'opencode-go/gpt-5.6-luna'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('opencodego', 'qwen3.8-max'), 'anthropic-messages');
-    assert.equal(resolveLlmTransportProtocol('opencodego', 'minimax-m3'), 'anthropic-messages');
-    assert.equal(resolveLlmTransportProtocol('custom', 'gpt-5.6-luna'), 'chat-completions');
-  });
-
-  test('routes native OpenAI and DeepSeek V4 Flash models to Responses', () => {
-    assert.equal(resolveLlmTransportProtocol('openai', 'gpt-4o-mini'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('openai', 'any-chat-model'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('deepseek', 'deepseek-v4-flash'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('deepseek', 'DeepSeek-V4-Flash'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('deepseek', 'opencode-go/deepseek-v4-flash'), 'responses');
-    assert.equal(resolveLlmTransportProtocol('deepseek', 'deepseek-v4-pro'), 'chat-completions');
-  });
-
   test('sends OpenCode Go Responses requests with the API model id', async () => {
     let requestUrl: string = '';
     let requestInit: RequestInit | undefined;
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'opencodego',
+      protocol: 'responses',
       baseUrl: 'https://opencode.ai/zen/go/v1',
       apiKey: 'secret',
       model: 'opencode-go/gpt-5.6-luna',
@@ -103,6 +87,7 @@ describe('OpenAiChatClient', () => {
     let requestInit: RequestInit | undefined;
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'deepseek',
+      protocol: 'responses',
       baseUrl: 'https://api.deepseek.com',
       apiKey: 'secret',
       model: 'opencode-go/deepseek-v4-flash',
@@ -147,6 +132,7 @@ describe('OpenAiChatClient', () => {
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'opencodego',
+      protocol: 'responses',
       baseUrl: 'https://opencode.ai/zen/go/v1',
       model: 'gpt-5.6-luna',
       maxOutputTokens: 400,
@@ -192,6 +178,7 @@ describe('OpenAiChatClient', () => {
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'deepseek',
+      protocol: 'responses',
       baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-v4-flash',
       maxOutputTokens: 400,
@@ -242,6 +229,7 @@ describe('OpenAiChatClient', () => {
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'opencodego',
+      protocol: 'anthropic-messages',
       baseUrl: 'https://opencode.ai/zen/go/v1',
       apiKey: 'secret',
       model: 'qwen3.8-max',
@@ -294,6 +282,7 @@ describe('OpenAiChatClient', () => {
 
   test('rejects provider failures and malformed responses', async () => {
     const failingClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response('overloaded', { status: 503 }),
     });
@@ -305,6 +294,7 @@ describe('OpenAiChatClient', () => {
     );
 
     const malformedClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (): Promise<Response> => new Response(JSON.stringify({ choices: [] }), { status: 200 }),
     });
@@ -323,6 +313,7 @@ describe('OpenAiChatClient', () => {
       },
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
@@ -377,6 +368,7 @@ describe('OpenAiChatClient', () => {
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
       provider: 'deepseek',
+      protocol: 'chat-completions',
       baseUrl: 'https://api.deepseek.com',
       model: 'deepseek-v4-pro',
       maxOutputTokens: 100_000,
@@ -429,6 +421,7 @@ describe('OpenAiChatClient', () => {
     let requestCount: number = 0;
     let executionCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -476,6 +469,7 @@ describe('OpenAiChatClient', () => {
       },
     };
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -513,6 +507,7 @@ describe('OpenAiChatClient', () => {
     let executionCount: number = 0;
     let safetyPrompt: string = '';
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       maxToolLoopDurationMs: 1,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
@@ -554,6 +549,7 @@ describe('OpenAiChatClient', () => {
     let requestCount: number = 0;
     const tokenBudgets: number[] = [];
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 1_600,
@@ -581,6 +577,7 @@ describe('OpenAiChatClient', () => {
 
   test('still rejects empty content when every retry is empty', async () => {
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -598,6 +595,7 @@ describe('OpenAiChatClient', () => {
 
   test('rejects non-empty content when the provider reports a length cutoff', async () => {
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 100_000,
@@ -620,6 +618,7 @@ describe('OpenAiChatClient', () => {
   test('does not turn a truncated tool-degradation response into a successful notice', async () => {
     let requestCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 100_000,
@@ -702,6 +701,7 @@ describe('OpenAiChatClient', () => {
   test('keeps waiting and retries non-HTTP failures until a provider response arrives', async () => {
     let requestCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -727,6 +727,7 @@ describe('OpenAiChatClient', () => {
   test('stops open-ended waiting only for an explicit provider HTTP error', async () => {
     let requestCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -755,6 +756,7 @@ describe('OpenAiChatClient', () => {
   test('does not retry deterministic protocol or response-size failures', async () => {
     let requestCount: number = 0;
     const client: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -781,6 +783,7 @@ describe('OpenAiChatClient', () => {
 
   test('maps chat timeouts and oversized responses to stable provider errors', async () => {
     const hangingClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1',
       model: 'model',
       maxOutputTokens: 400,
@@ -795,6 +798,7 @@ describe('OpenAiChatClient', () => {
     );
 
     const oversizedClient: OpenAiChatClient = new OpenAiChatClient({
+      protocol: 'chat-completions',
       baseUrl: 'https://llm.example/v1', model: 'model', maxOutputTokens: 400,
       maxResponseBytes: 10,
       fetch: async (): Promise<Response> => new Response('0123456789abc', {
@@ -811,6 +815,7 @@ describe('OpenAiChatClient', () => {
   test('bounds model-list responses with the same transport module', async () => {
     await assert.rejects(
       () => listOpenAiCompatibleModels({
+        protocol: 'chat-completions',
         baseUrl: 'https://llm.example/v1',
         apiKey: 'secret',
         requestTimeoutMs: 20,
