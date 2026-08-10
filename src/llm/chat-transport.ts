@@ -1,4 +1,4 @@
-import type { LlmProvider, LlmReasoningEffort } from '../config.js';
+import type { LlmProvider, LlmReasoningEffort } from './config.js';
 import { isRecord } from '../utils/helpers.js';
 import { LlmProviderError } from './chat-errors.js';
 import {

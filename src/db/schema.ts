@@ -4,7 +4,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import type { ApiTokenScope } from '../api-token.js';
-import type { LlmProvider } from '../config.js';
+import type { LlmProvider } from '../llm/config.js';
 import type { LlmTransportProtocol } from '../llm/protocol.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import type { MarketDataConfig } from '../market-data/types.js';

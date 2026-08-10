@@ -11,7 +11,7 @@ import {
   resolveLlmAnalysisOutputBudgets,
   resolveLlmModelProtocol,
   resolveLlmModelBudget,
-} from './llm/limits.js';
+} from './llm/config.js';
 import { loadMarketDataConfig, normalizeStoredMarketDataConfig } from './market-data/config.js';
 
 function writeConfig(body: Record<string, unknown>): string {

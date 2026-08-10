@@ -5,7 +5,7 @@ import {
   type LlmToolDefinition,
   type LlmToolExecutor,
 } from './chat-client.js';
-import { LLM_BUDGET_LIMITS } from './limits.js';
+import { LLM_BUDGET_LIMITS } from './config.js';
 import { formatZonedMinute } from '../time.js';
 import { isRecord } from '../utils/helpers.js';
 import { rootLogger, type Logger } from '../logger.js';

@@ -1,10 +1,22 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
-import { LLM_BUDGET_LIMITS } from './llm/limits.js';
 import {
-  parseLlmTransportProtocol,
+  DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER,
+  DEFAULT_LLM_MAX_RESPONSE_BYTES,
+  DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+  isLlmProvider,
+  isLlmReasoningEffort,
+  LLM_BUDGET_LIMITS,
+  LLM_PROVIDER_PRESETS,
+  normalizeLlmProvider,
+  resolveLlmProviderApiKey,
+  type LlmConfig,
+  type LlmProvider,
+  type LlmProviderPreset,
+  type LlmReasoningEffort,
   type LlmTransportProtocol,
-} from './llm/protocol.js';
+} from './llm/config.js';
+import { parseLlmTransportProtocol } from './llm/protocol.js';
 import { requireQueryMessagesCount } from './weibo/urls.js';
 import { loadMarketDataConfig } from './market-data/config.js';
 import type { MarketDataConfig } from './market-data/types.js';
@@ -67,108 +79,6 @@ export interface SemanticSearchConfig {
   lexicalWeight: number;
   semanticWeight: number;
 }
-
-export type LlmProvider = 'openai' | 'deepseek' | 'volcengine' | 'opencodego' | 'custom';
-export type LlmReasoningEffort = 'low' | 'medium' | 'high';
-
-export interface LlmProviderPreset {
-  baseUrl: string;
-  model: string;
-  protocol: LlmTransportProtocol;
-  apiKeyEnv: string;
-  apiKeyAliases?: readonly string[];
-}
-
-export const LLM_PROVIDER_PRESETS: Readonly<Record<LlmProvider, LlmProviderPreset>> = {
-  openai: {
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    protocol: 'responses',
-    apiKeyEnv: 'OPENAI_API_KEY',
-  },
-  deepseek: {
-    baseUrl: 'https://api.deepseek.com',
-    model: 'deepseek-v4-flash',
-    protocol: 'responses',
-    apiKeyEnv: 'DEEPSEEK_API_KEY',
-  },
-  volcengine: {
-    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3',
-    model: 'ark-code-latest',
-    protocol: 'chat-completions',
-    apiKeyEnv: 'ARK_API_KEY',
-    apiKeyAliases: ['VOLCENGINE_API_KEY'],
-  },
-  opencodego: {
-    // OpenCode Go exposes all documented model protocols below one /v1 service;
-    // the selected profile stores the explicit protocol for each model.
-    baseUrl: 'https://opencode.ai/zen/go/v1',
-    model: 'deepseek-v4-flash',
-    protocol: 'chat-completions',
-    apiKeyEnv: 'OPENCODE_GO_API_KEY',
-  },
-  custom: {
-    baseUrl: 'https://api.openai.com/v1',
-    model: 'gpt-4o-mini',
-    protocol: 'chat-completions',
-    apiKeyEnv: 'LLM_API_KEY',
-  },
-};
-
-export function isLlmProvider(value: unknown): value is LlmProvider {
-  return value === 'openai' || value === 'deepseek' || value === 'volcengine' || value === 'opencodego' || value === 'custom';
-}
-
-/** Normalize user-facing provider aliases to the canonical stored provider ID. */
-export function normalizeLlmProvider(value: unknown): LlmProvider | undefined {
-  if (typeof value !== 'string') return undefined;
-  const normalized: string = value.trim().toLowerCase();
-  if (normalized === 'opencode-go') return 'opencodego';
-  return isLlmProvider(normalized) ? normalized : undefined;
-}
-
-export function isLlmReasoningEffort(value: unknown): value is LlmReasoningEffort {
-  return value === 'low' || value === 'medium' || value === 'high';
-}
-
-export function resolveLlmProviderApiKey(preset: LlmProviderPreset): string | undefined {
-  const environmentNames: readonly string[] = [preset.apiKeyEnv, ...(preset.apiKeyAliases ?? [])];
-  for (let environmentIndex: number = 0; environmentIndex < environmentNames.length; environmentIndex += 1) {
-    const environmentName: string = environmentNames[environmentIndex]!;
-    const value: string | undefined = process.env[environmentName]?.trim();
-    if (value) return value;
-  }
-  return undefined;
-}
-
-export interface LlmConfig {
-  enabled: boolean;
-  provider: LlmProvider;
-  /** Explicit wire protocol selected for this provider profile. */
-  protocol: LlmTransportProtocol;
-  /** Provider service base URL. */
-  baseUrl: string;
-  apiKey?: string;
-  model: string;
-  /** Optional reasoning intensity; currently emitted only for Responses API models. */
-  effort?: LlmReasoningEffort;
-  maxMessages: number;
-  maxInputCharacters: number;
-  maxOutputTokens: number;
-  requestsPerWindow: number;
-  rateLimitWindowSeconds: number;
-  maxConcurrentRequests: number;
-  /** Maximum time allowed for an LLM request, including streamed body reads. */
-  requestTimeoutMs: number;
-  /** Maximum bytes buffered from one provider response. */
-  maxResponseBytes: number;
-  /** Maximum queued or running analysis jobs retained for one application user. */
-  maxQueuedJobsPerUser: number;
-}
-
-export const DEFAULT_LLM_REQUEST_TIMEOUT_MS = 60_000 as const;
-export const DEFAULT_LLM_MAX_RESPONSE_BYTES = 2_097_152 as const;
-export const DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER = 8 as const;
 
 function resolveConfigPath(envPath?: string): string {
   if (envPath && existsSync(envPath)) return envPath;

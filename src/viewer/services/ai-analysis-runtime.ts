@@ -1,4 +1,4 @@
-import type { LlmConfig } from '../../config.js';
+import type { LlmConfig } from '../../llm/config.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
@@ -10,7 +10,7 @@ import {
   type ConversationAiTool,
 } from '../../llm/conversation.js';
 import { LlmProviderError, OpenAiChatClient } from '../../llm/chat-client.js';
-import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../../llm/limits.js';
+import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../../llm/config.js';
 import { rootLogger } from '../../logger.js';
 import type { AiConversationBody, AiAnalysisJobKind } from '../contracts/ai.js';
 import { createApiError } from '../contracts/common.js';

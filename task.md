@@ -4899,7 +4899,7 @@ DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 
 1. [x] 将 `llm.maxInputCharacters` 默认 ceiling 和允许上限设为 1,050,000。
 2. [x] 将 `llm.maxOutputTokens` 默认 ceiling 和允许上限设为 384,000。
-3. [x] 将输入/输出预算的默认值、最小值和最大值收口到 `src/llm/limits.ts`，
+3. [x] 将输入/输出预算的默认值、最小值和最大值收口到 `src/llm/config.ts`，
        配置加载、校验和分析阶段预算统一读取，业务流程不再设置第二套上下文上限；
        对 custom/unknown model，YAML/JSON/环境变量显式下调后，reasoning、map、summary
        和重试均不得突破该值。
@@ -4911,7 +4911,7 @@ DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 7. [x] 工具循环降级的最终请求若被 Provider 截断，继续抛出截断错误而非返回成功提示。
 8. [x] 工具输出预算耗尽后不再追加错误 JSON，确保多轮累计字符数也不突破统一上限；
        分段摘要与最终回答统一使用活动模型的输入/输出 ceiling，不再设置额外的 2K/4K 或 8K 阶段上限。
-9. [x] 在 `src/llm/limits.ts` 集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol
+9. [x] 在 `src/llm/config.ts` 集中维护 DeepSeek V4 与 GPT-5.6 Luna/Terra/Sol
        预设；匹配时忽略大小写并去掉 `opencode-go/`，活动 saved profile 切换模型时
        重新解析预算，未知模型保持配置 fallback。
 10. [x] 运行完整后端套件、三套 TypeScript typecheck、生产构建和迁移检查。
@@ -5024,3 +5024,27 @@ DeepSeek V4 预设使用 1,000,000/384,000，GPT-5.6 Luna/Terra/Sol 预设使用
 - [x] `npm run typecheck`、`npm run db:check` 和 `git diff --check` 通过。
 - [x] `npm test` 通过：878/878；未发现本次回归或既有失败。
 - [x] `npm run build:all` 与双轴 code review 通过。
+
+# Refactor: consolidate LLM configuration and preserve recalled raw payloads (2026-08-10)
+
+## Goal
+
+让 provider bootstrap、模型预算、协议元数据和运行时 LLM 类型由一个深模块统一拥有，
+并避免 Weibo 撤回占位消息覆盖原消息的 `raw_json`。
+
+## Implementation
+
+1. [x] 将 `src/config.ts` 与原 `src/llm/limits.ts` 的 LLM 定义合并到
+       `src/llm/config.ts`；provider 列表、preset、API key 环境变量、协议、预算和默认
+       ceiling 不再分散，后端 repository/contract 复用同一 provider catalog。
+2. [x] 保留前端独立 bundle 所需的 provider/protocol API 类型镜像，并明确这是跨 bundle
+       的接口副本，不在后端维护第二份 provider 目录。
+3. [x] 撤回占位 upsert 只更新撤回状态，已有消息的 `raw_json` 保持不变；后续普通重轮询
+       仍可刷新真实 payload，不会把撤回 envelope 当成原始消息。
+4. [x] 增加撤回 raw payload 回归测试，并先复现红测再修复。
+
+## Verification
+
+- [x] LLM/config、transport 和撤回聚焦测试通过（43/43）。
+- [x] `npm run typecheck`、`npm run db:check`、`npm run build:all` 和 `git diff --check` 通过。
+- [x] `npm test` 通过：878/878。

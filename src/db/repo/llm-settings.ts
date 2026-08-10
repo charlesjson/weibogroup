@@ -1,7 +1,7 @@
 import { desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
-import type { LlmConfig, LlmProvider } from '../../config.js';
-import { LLM_PROVIDER_PRESETS, resolveLlmProviderApiKey } from '../../config.js';
+import type { LlmConfig, LlmProvider } from '../../llm/config.js';
+import { LLM_PROVIDERS, LLM_PROVIDER_PRESETS, resolveLlmProviderApiKey } from '../../llm/config.js';
 import { parseLlmTransportProtocol } from '../../llm/protocol.js';
 import {
   llmSettings,
@@ -13,8 +13,6 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type * as schema from '../schema.js';
 
 const LLM_SETTINGS_ID: number = 1;
-const LLM_PROVIDERS: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'];
-
 export type LlmProviderProfile = LlmProviderProfileRecord;
 export type LlmProviderProfiles = Record<LlmProvider, LlmProviderProfile>;
 

@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { LLM_PROVIDER_PRESETS, type LlmProvider } from '../../config.js';
+import { LLM_PROVIDER_PRESETS, type LlmProvider } from '../../llm/config.js';
 import type { LlmTransportProtocol } from '../../llm/protocol.js';
 import type {
   SaveLlmSavedProfileInput,

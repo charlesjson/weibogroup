@@ -54,7 +54,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索、市场数据 Provider，以及带显式 protocol 的 LLM provider preset 和可选 reasoning effort。LLM 预算与已知模型 protocol 元数据集中维护在 `src/llm/limits.ts`。 |
+| `src/config.ts` | 从 YAML/JSON 和环境变量加载、合并、校验 `AppConfig`；包含抓取、Redis、鉴权、时区、限速、语义搜索和市场数据配置。LLM provider preset、模型预算、协议元数据和运行时配置类型集中维护在 `src/llm/config.ts`。 |
 | `src/config.test.ts` | 覆盖环境变量优先级、布尔值解析、废弃静态账户配置、语义搜索/市场数据边界、LLM provider preset/effort、抓取 page size 和联系人同步周期。 |
 | `src/logger.ts` | Pino 风格结构化日志封装，提供 root/child logger，并控制服务名和日志目标。 |
 | `src/event-bus.ts` | Redis publisher/subscriber 封装；发布和订阅实时事件，允许 Redis 缺失时由上层降级。 |
@@ -357,7 +357,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `onboarding.ts` | 管理端登录 session、验证码、SMS resend、人工验证和取消。 |
 | `semantic-search.ts` | 管理端语义索引状态、运行和全量 reindex。 |
 | `ai.ts` | owner-scoped AI HTTP adapter：时段 context、Job submit/poll、每日总结配置与结果；不再拥有 LLM 执行循环。 |
-| `llm-settings.ts` | 管理端 LLM 配置读取、provider/model/effort 合并、模型列表和连接测试；credential helper 保持 provider 一致。 |
+| `llm-settings.ts` | 管理端 LLM 配置读取、provider/model/protocol/effort 合并、模型列表和连接测试；credential helper 保持 provider 一致。 |
 | `notify.ts` | 通知中心完整 REST：channel、target、grant/auth-code、rule、hit、push job、统计和 activity log。 |
 | `assets.ts` | 受浏览器 session 保护的 `/api/ui/assets/proxy` Weibo 媒体反向代理入口。 |
 | `crawler-status.ts` | `/health/live`、`/health/ready` 和 admin crawler/lease/job/heartbeat 状态。 |
@@ -405,7 +405,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
-| `src/llm/limits.ts` | 全部 Provider/模型共用的 LLM 输入字符预算、输出 token 预算和已知模型 protocol 单一定义；集中维护 DeepSeek V4 Flash/Pro 与 GPT-5.6 Luna/Terra/Sol 预设、模型 ID 规范化/匹配和 custom/unknown explicit fallback，配置默认值、校验上限与分析阶段输出预算也从这里读取。输入预算按序列化字符数保守计量。 |
+| `src/llm/config.ts` | LLM 唯一配置目录：provider bootstrap preset/API key 环境变量、运行时配置类型、输入字符/输出 token 限额、DeepSeek V4 Flash/Pro 与 GPT-5.6 Luna/Terra/Sol 模型协议预设、模型 ID 规范化/匹配和 custom/unknown explicit fallback。输入预算按序列化字符数保守计量。 |
 | `src/llm/conversation.ts` | 把聊天记录构造成合法、有界、抗注入的 NDJSON 证据；按转义后的完整 envelope 限制派生摘要；分段 map/reduce；服务端日报头/gap 警告；总结/问答提示和严格累计的工具成功/错误输出预算，耗尽后不再追加字符。 |
 | `src/llm/chat-client.ts` | LLM client orchestration 与模型列表：从 provider profile 接收显式 protocol，保留重试、超时、工具循环和统一错误边界；`src/llm/chat-transport.ts` 负责三种协议的 endpoint/header/body/parser，Responses 工具轮次保留兼容的输出项，三种协议的长度截断都不会作为成功回答。 |
 | `src/llm/conversation.test.ts` | 超长消息合法截断、派生 envelope/引用边界、二阶注入、日报结构/gap、问答 grounding 和工具预算。 |
@@ -559,7 +559,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `StatsChart.vue` | 消息时间序列图表和过滤器。 |
 | `KeywordStats.vue` | 关键词时序统计。 |
 | `UserStats.vue` | 按用户消息量统计；监听匹配的 `group-updated`，合并短时间内的刷新请求，并丢弃筛选条件变化后的过期响应。 |
-| `LlmSettings.vue` | 管理 LLM provider/model/effort；默认展示已保存配置，编辑与新增使用独立表单，模型列表和连接测试显式携带 provider，删除保存配置前要求确认。 |
+| `LlmSettings.vue` | 管理 LLM provider/model/protocol/effort；默认展示已保存配置，编辑与新增使用独立表单，模型列表和连接测试显式携带 provider/protocol，删除保存配置前要求确认。 |
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
 | `JobsLog.vue` | 历史任务过滤、分页和操作编排；仅在页面可见且存在活动任务时轮询，并丢弃过期筛选响应。 |

@@ -1,4 +1,4 @@
-import type { LlmConfig } from '../../config.js';
+import type { LlmConfig } from '../../llm/config.js';
 import { isConversationSummaryQuestion } from '../../llm/conversation.js';
 import type {
   AiAnalysisJob,

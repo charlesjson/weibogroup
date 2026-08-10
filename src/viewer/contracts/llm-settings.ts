@@ -1,8 +1,8 @@
-import type { LlmProvider } from '../../config.js';
+import { LLM_PROVIDERS, type LlmProvider } from '../../llm/config.js';
 import { LLM_PROTOCOLS, type LlmTransportProtocol } from '../../llm/protocol.js';
 import { apiErrorSchema, defineRouteContract } from './common.js';
 
-const providers: readonly LlmProvider[] = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'];
+const providers: readonly LlmProvider[] = LLM_PROVIDERS;
 const providerEnum: string[] = [...providers];
 const protocolEnum: string[] = [...LLM_PROTOCOLS];
 

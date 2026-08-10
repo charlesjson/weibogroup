@@ -174,6 +174,14 @@ const incomingPreservesExistingContent: SQL = sql`
   ${incomingIsRecallPlaceholder} AND ${existingContentIsPreservable}
 `;
 
+// The raw payload is the only copy of some media/metadata details that are not
+// projected into relational columns. A recall envelope is a state change for
+// the existing message, not a replacement payload, so keep the prior raw
+// document whenever one already exists.
+const incomingPreservesExistingRaw: SQL = sql`
+  ${incomingIsRecallPlaceholder} AND ${messages.rawJson} IS NOT NULL
+`;
+
 // Classification columns a recall envelope must not clobber when it lands on an
 // existing real user message (the row keeps its user classification).
 const resolvedIncomingIsSystem: SQL = sql`
@@ -374,7 +382,13 @@ export class MessagesRepo {
           // Provenance keeps the first writer; eligibility only upgrades (a later
           // realtime sighting may enable alerts, a re-crawl must never disable them).
           alertEligible: sql`GREATEST(${messages.alertEligible}, excluded.alert_eligible)`,
-          rawJson: sql`excluded.raw_json`,
+          rawJson: sql`
+            CASE
+              WHEN ${incomingPreservesExistingRaw}
+              THEN ${messages.rawJson}
+              ELSE excluded.raw_json
+            END
+          `,
           quote: effectiveIncomingQuote,
           embeddingRevision: sql`
             CASE

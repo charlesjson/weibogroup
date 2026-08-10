@@ -2,8 +2,8 @@ import {
   DEFAULT_LLM_MAX_RESPONSE_BYTES,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
   type LlmReasoningEffort,
-} from '../config.js';
-import type { LlmProvider } from '../config.js';
+  type LlmProvider,
+} from './config.js';
 import { boundedFetch, BoundedFetchError } from '../http/bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
 import { LlmProviderError } from './chat-errors.js';

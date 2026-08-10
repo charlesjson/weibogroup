@@ -1,5 +1,8 @@
 import { fetchJson } from '../utils/api';
 
+// These literals are typed API-boundary mirrors of the backend LLM catalog;
+// frontend and backend are built as separate bundles and share the contract,
+// not runtime modules.
 export const LLM_PROVIDERS = ['openai', 'deepseek', 'volcengine', 'opencodego', 'custom'] as const;
 export type LlmProvider = (typeof LLM_PROVIDERS)[number];
 export const LLM_PROTOCOLS = ['chat-completions', 'responses', 'anthropic-messages'] as const;

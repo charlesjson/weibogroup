@@ -1,5 +1,5 @@
 import { apiErrorSchema, defineRouteContract } from './common.js';
-import type { LlmProvider } from '../../config.js';
+import type { LlmProvider } from '../../llm/config.js';
 
 export interface AiConversationBody {
   accountId: string;

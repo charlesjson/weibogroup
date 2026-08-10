@@ -876,6 +876,9 @@ notification rules/targets/jobs, and activity logs. PostgreSQL remains the
 system of record; Redis data can be rebuilt.
 
 The primary message key is `(account_id, group_id, message_id)`. Every message stores its full `raw_json`, so unknown future Weibo message types are preserved.
+If Weibo later replaces a message with a recall envelope, the existing `raw_json`
+is retained and `is_recalled` records the state change; a subsequent ordinary
+message observation may refresh the payload again.
 
 ### Migrations
 
