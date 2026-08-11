@@ -1,6 +1,6 @@
 # 代码地图（未来阅读入口）
 
-> 最后更新：2026-08-10，基于当前工作树源码。
+> 最后更新：2026-08-12，基于当前工作树源码。
 >
 > 本文的目标不是替代源码，而是让下一次接手的人先用 5～10 分钟确定入口、边界和文件职责，再进入具体实现。
 
@@ -623,9 +623,9 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `scripts/check-migrations.mjs` | CI/本地检查 migration idx/tag/时间戳、SQL 文件、最新 snapshot 链和临时 journal。 |
 | `build.sh` | 构建前端、复用有效 Docker layer 重建全部 Compose 服务，并重启 Nginx 的便捷脚本。 |
 | `docker-compose.yml` | PostgreSQL/Redis/collector/viewer/matcher/Telegram/Discord/Nginx 服务、volume、healthcheck 和环境变量。 |
-| `docker/collector.Dockerfile` | 基于 Playwright 镜像，安装 Chrome，打包 collector + migration。 |
-| `docker/viewer.Dockerfile` | 构建 Vue 后打包 viewer、源码、migration 和 `public/`。 |
-| `docker/telegram.Dockerfile` | worker 共用镜像；也构建前端，因为共享源码边界在 build 阶段需要。 |
+| `docker/collector.Dockerfile` | 使用 Node slim 构建 bundle，运行时安装 Chrome stable，打包 collector entry 和 migration。 |
+| `docker/viewer.Dockerfile` | 构建 Vue 后只打包 viewer entry、migration 和 `public/`。 |
+| `docker/telegram.Dockerfile` | worker 共用镜像；构建 server bundles，不携带 viewer 前端资源。 |
 | `nginx/nginx.conf` | HTTPS 终止、安全头、gzip、静态 cache、WebSocket 和 viewer reverse proxy。 |
 | `nginx/gen-cert.sh` | 生成本地自签名 TLS 证书。 |
 | `.dockerignore` | 缩小 Docker build context，排除运行数据、测试、工具和本地报告。 |

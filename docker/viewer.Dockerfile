@@ -7,21 +7,23 @@ COPY scripts ./scripts
 COPY frontend ./frontend
 COPY src ./src
 RUN npm run build:all
+RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 WORKDIR /app
-# node_modules from the builder stage: includes dev deps (tsx, esbuild, vite),
-# which are unused at runtime, but avoids a second network-dependent npm ci in
-# the runtime stage and keeps the two stages' dependency trees identical.
-COPY --from=builder /app/node_modules ./node_modules
-COPY package.json ./
-COPY drizzle-pg ./drizzle-pg
-COPY src/weibo/certs ./src/weibo/certs
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/public ./public
-COPY config.example.yaml README.md ./
+# Build-time tools are pruned before the runtime copy; ownership is assigned at
+# copy time so no full-tree chown layer duplicates node_modules and dist.
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --chown=node:node package.json ./
+COPY --chown=node:node drizzle-pg ./drizzle-pg
+COPY --chown=node:node src/weibo/certs ./src/weibo/certs
+# Only the viewer entry point is executed in this image; source maps and other
+# service bundles stay in the builder stage.
+COPY --from=builder --chown=node:node /app/dist/app/viewer.js ./dist/app/viewer.js
+COPY --from=builder --chown=node:node /app/public ./public
+COPY --chown=node:node config.example.yaml README.md ./
 RUN mkdir -p /app/config /app/data /app/logs && \
-    chown -R node:node /app
+    chown node:node /app/config /app/data /app/logs
 
 USER node
 

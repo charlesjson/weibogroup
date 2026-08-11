@@ -2,26 +2,28 @@ FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json vite.config.ts ./
+COPY tsconfig.json ./
 COPY scripts ./scripts
-COPY frontend ./frontend
 COPY src ./src
-RUN npm run build:all
+RUN npm run build:server
+RUN npm prune --omit=dev
 
 FROM node:22-bookworm-slim
 WORKDIR /app
-# node_modules from the builder stage: includes dev deps (tsx, esbuild, vite),
-# which are unused at runtime, but avoids a second network-dependent npm ci in
-# the runtime stage and keeps the two stages' dependency trees identical.
-COPY --from=builder /app/node_modules ./node_modules
-COPY package.json ./
-COPY drizzle-pg ./drizzle-pg
-COPY src/weibo/certs ./src/weibo/certs
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/public ./public
-COPY config.example.yaml README.md ./
+# The worker images execute bundled server entry points only; frontend assets
+# belong to the viewer image and are not copied into matcher/bot workers.
+COPY --from=builder --chown=node:node /app/node_modules ./node_modules
+COPY --chown=node:node package.json ./
+COPY --chown=node:node drizzle-pg ./drizzle-pg
+COPY --chown=node:node src/weibo/certs ./src/weibo/certs
+# This shared worker image is used by matcher, Telegram, and Discord. Keep
+# just those three entry bundles; viewer/collector/tool bundles are unrelated.
+COPY --from=builder --chown=node:node /app/dist/app/matcher.js ./dist/app/matcher.js
+COPY --from=builder --chown=node:node /app/dist/app/telegram-worker.js ./dist/app/telegram-worker.js
+COPY --from=builder --chown=node:node /app/dist/app/discord-worker.js ./dist/app/discord-worker.js
+COPY --chown=node:node config.example.yaml README.md ./
 RUN mkdir -p /app/config /app/data /app/logs && \
-    chown -R node:node /app
+    chown node:node /app/config /app/data /app/logs
 
 USER node
 
