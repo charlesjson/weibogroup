@@ -2,6 +2,38 @@ import weiboEmojiImagesJson from './weibo-emoji-images.json';
 
 const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
 
+// Older Weibo API responses can encode an image by its CDN filename rather
+// than by the human-readable phrase (for example `[/ee8c92.png]`).  Keep the
+// filename grammar deliberately narrow so arbitrary bracketed text is still
+// rendered as text and paths cannot escape the local emoji directory.
+const LEGACY_FILENAME_PATTERN = /^\/([^/\\\0]{1,160}\.(?:png|gif))$/iu;
+const localEmojiImagesByFilename = new Map<string, string>();
+for (const image of Object.values(weiboEmojiImages)) {
+  const filename = image.slice(image.lastIndexOf('/') + 1);
+  localEmojiImagesByFilename.set(filename, image);
+}
+
+function resolveWeiboEmojiImage(code: string): string | undefined {
+  const mapped = weiboEmojiImages[code];
+  if (mapped) return mapped;
+
+  const legacyFilename = LEGACY_FILENAME_PATTERN.exec(code)?.[1];
+  if (!legacyFilename) return undefined;
+
+  // Only resolve filenames for assets that are actually part of the local
+  // downloaded pack. Unknown filenames stay as text instead of creating a
+  // broken image request (or allowing an arbitrary path to be rendered).
+  const decodedFilename = (() => {
+    try {
+      return decodeURIComponent(legacyFilename);
+    } catch {
+      return legacyFilename;
+    }
+  })();
+  return localEmojiImagesByFilename.get(legacyFilename)
+    ?? localEmojiImagesByFilename.get(decodedFilename);
+}
+
 const WEIBO_EMOJI_MAP: Record<string, string> = {
   doge: '🐶', nosweat: '😅', smile: '🙂', funny: '😄', happy: '😀', haha: '😆',
   '笑cry': '😂', '偷笑': '🤭', '微笑': '🙂', '可爱': '😘', '色': '😍',
@@ -37,7 +69,7 @@ const WEIBO_EMOJI_MAP: Record<string, string> = {
   '圣诞老人': '🎅', '礼物盒': '🎁', '铃铛球': '🔔', '丝带': '🎀', '气球飞': '🎈',
 };
 
-const EMOJI_PATTERN: RegExp = /\[([^\[\]]{1,20})\]/gu;
+const EMOJI_PATTERN: RegExp = /\[([^\[\]]{1,160})\]/gu;
 
 export interface WeiboEmojiSegment {
   text: string;
@@ -46,7 +78,7 @@ export interface WeiboEmojiSegment {
   alt?: string;
 }
 
-const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,20})\]/gu;
+const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,160})\]/gu;
 
 export function parseWeiboEmojiSegments(text: string): WeiboEmojiSegment[] {
   const segments: WeiboEmojiSegment[] = [];
@@ -60,7 +92,7 @@ export function parseWeiboEmojiSegments(text: string): WeiboEmojiSegment[] {
       lastIndex = index + full.length;
       continue;
     }
-    const img = weiboEmojiImages[code];
+    const img = resolveWeiboEmojiImage(code);
     if (img) {
       segments.push({ text: full, img, alt: full });
     } else {
@@ -82,6 +114,10 @@ export interface WeiboEmojiItem {
 export function weiboEmojiList(): WeiboEmojiItem[] {
   const items: WeiboEmojiItem[] = [];
   for (const [code, img] of Object.entries(weiboEmojiImages)) {
+    // Filename aliases are parser-only compatibility entries. Keeping them
+    // out of the picker avoids showing hundreds of opaque `[/name.gif]`
+    // buttons alongside the human-readable Weibo phrases.
+    if (code.startsWith('/')) continue;
     items.push({ code, emoji: `[${code}]`, img });
   }
   for (const [code, emoji] of Object.entries(WEIBO_EMOJI_MAP)) {

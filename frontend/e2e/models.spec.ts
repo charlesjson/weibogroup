@@ -17,6 +17,7 @@ import {
   replyDraftLimit,
   replyTargetDetails,
 } from '../src/utils/messageReply';
+import { parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
 
 const route: RouteEntry = {
   id: 1, botId: 2, label: '测试规则', targetChats: '@alerts', keywords: '故障,超时',
@@ -62,6 +63,24 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
   expect(resolvedAssetUrl(image, message)).toContain('/api/ui/assets/proxy?accountId=a%2Fb');
   expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
   expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
+});
+
+test('renders legacy Weibo filename emoji tokens from local assets', () => {
+  expect(parseWeiboEmojiSegments('之前 [/ee8c92.png] 之后')).toEqual([
+    { text: '之前 ' },
+    { text: '[/ee8c92.png]', img: '/emoji/ee8c92.png', alt: '[/ee8c92.png]' },
+    { text: ' 之后' },
+  ]);
+
+  const [png, gif, sprint] = parseWeiboEmojiSegments('[/2018new_haha_org.png][/lxhxiudada_org.gif][/2023_sprint_org.png]')
+    .filter((segment) => segment.img);
+  expect(png?.img).toBe('/emoji/2018new_haha_org.png');
+  expect(gif?.img).toBe('/emoji/lxhxiudada_org.gif');
+  expect(sprint?.img).toBe('/emoji/2023_sprint_org.png');
+  expect(parseWeiboEmojiSegments('[/jxz_org.gif]')).toEqual([
+    { text: '[/jxz_org.gif]', img: '/emoji/jxz_org.gif', alt: '[/jxz_org.gif]' },
+  ]);
+  expect(parseWeiboEmojiSegments('[/not-downloaded.png]')).toEqual([{ text: '[/not-downloaded.png]' }]);
 });
 
 test('message reply formatting matches Weibo and stays within the send limit', () => {
