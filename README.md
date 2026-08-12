@@ -162,6 +162,17 @@ cp config.example.yaml config.yaml
 
 The browser login profile lives in `.weibo-profile/`. Keep it to preserve session state.
 
+### Maintenance cleanup
+
+`npm run clean` performs a dry-run over the fixed allowlist of rebuildable
+`dist/`, `public/`, `test-results/`, and `playwright-report/` files. Review the
+printed list, then use `npm run clean -- --apply` to remove those files. The
+command keeps directories and skips symlinks while collecting; before apply it
+re-checks each path component, so run it while the workspace is not being
+concurrently rewritten. It does not accept a path argument and does not touch
+`logs/` (including container service logs), data, backups, captures, profiles,
+browser state, config, or `node_modules`.
+
 ## Configuration
 
 `config.yaml` (or `config.json`, or `config/config.yaml` for Docker):

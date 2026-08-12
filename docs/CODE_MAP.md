@@ -319,7 +319,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `common.ts` | Contract 基础类型、factory 和 `registerContractRoute()`；运行时 method/path/schema 全部从 Contract 注册。另含错误/空对象/nullable/整数 ID 等公共 Schema，用户名和密码长度直接引用 `src/auth/password.ts` 的领域常量。 |
+| `common.ts` | Contract 基础类型、factory 和 `registerContractRoute()`；运行时 method/path/schema 全部从 Contract 注册。另含错误/空对象/nullable/整数 ID 等公共 Schema；PostgreSQL signed-integer bounds 从中立的 `src/utils/pg-integer.ts` re-export，用户名和密码长度直接引用 `src/auth/password.ts` 的领域常量。 |
 | `index.ts` | 所有 Viewer Contract 和实际 external/browser 注册路径的 registry，用于唯一性与架构测试。 |
 | `auth.ts` | 注册、登录、当前用户、退出和自助改密 Contract。 |
 | `application-users.ts` | admin 管理注册用户和安全审计 Contract。 |
@@ -375,6 +375,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `src/viewer/services/common.ts` | 日期范围严格解析、active 群判断，并重导出通用解析/compact helper。 |
+| `src/viewer/services/cursors.ts` | account/group/message opaque keyset cursor 的 typed encode/decode、filter binding、message legacy v1 compatibility 与 PostgreSQL integer bounds 校验。 |
 | `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
@@ -424,6 +425,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | 文件 | 作用 |
 |---|---|
 | `src/utils/helpers.ts` | `isRecord`、安全数字/字符串解析、limit 和公开消息 compact。 |
+| `src/utils/pg-integer.ts` | PostgreSQL signed `integer` 的最小/最大边界中立共享常量，供 HTTP contract、cursor 和 AI search 使用。 |
 | `src/utils/message-id.ts` | 用 BigInt-safe 语义比较超长 message ID。 |
 | `src/utils/message-links.ts` | 解析单个/成组 `[msgid]` citation、构造 `publicBaseUrl` Viewer URL，并为 Telegram 输出转义后的 HTML anchor；也支持经 `buildHref` 回调输出 Markdown 链接 `[msgid](url)` 供导出复用。 |
 | `src/auth/continuation.ts` | 浏览器页面认证 continuation：只接受同源绝对路径，拒绝协议相对地址、反斜杠、控制字符和 login loop。 |
@@ -463,6 +465,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `scripts/backfill-quotes.ts` | 对历史消息按同账号/群、发送者、时间和确定文本规则回填引用来源；清理媒体占位符的错误导航 ID。 |
 | `scripts/dump-db.sh` | 使用 `pg_dump` 生成数据库备份。 |
 | `scripts/export-latest-schema.sh` | 在临时数据库重放完整迁移链，导出不含业务数据、带 Drizzle 最新标记的可恢复 schema SQL。 |
+| `scripts/clean-workspace.mjs` / `scripts/clean-workspace.test.mjs` | 固定生成目录 allowlist 的 workspace cleanup；默认 dry-run、显式 `--apply`，收集时跳过 symlink 并在 apply 前逐段复查，不遍历/删除 `logs/` 或业务数据。 |
 | `tests/search-from-filter.mjs` | 针对 `from:` 搜索过滤的独立浏览器/接口验证脚本。 |
 
 ## 13. 前端 `frontend/`
@@ -478,7 +481,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/types.ts` | 重导出后端共享 wire types，并补前端 search/scroll 类型。 |
 | `frontend/src/env.d.ts` | Vue/Vite 模块类型声明。 |
 | `frontend/src/style.css` | viewer 全局布局、主题和响应式样式。 |
-| `frontend/src/design-preview.css` | 历史设计预览/实验样式，不是核心业务状态。 |
+| `docs/archive/frontend-designs/design-preview.css` | 历史设计预览/实验样式归档，不是生产核心业务状态；同目录 HTML 通过相对路径引用。 |
 | `frontend/src/i18n/index.ts` | Vue I18n 实例、locale 切换、持久化和非组件翻译 helper。 |
 | `frontend/src/i18n/locales/zh-CN.ts` | 简体中文全部 UI 文案。 |
 | `frontend/src/i18n/locales/en.ts` | 英文全部 UI 文案；新增 key 必须与中文同步。 |

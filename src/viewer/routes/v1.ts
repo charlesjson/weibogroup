@@ -10,8 +10,17 @@ import type { ViewerContext } from '../context.js';
 import {
   compactMessages, parseAccountGroupScope, parseDayRange, withActiveFlag,
 } from '../services/common.js';
+import {
+  decodeAccountCursor,
+  decodeGroupCursor,
+  decodeMessageCursor,
+  encodeAccountCursor,
+  encodeGroupCursor,
+  encodeMessageCursor,
+  createMessageCursorScope,
+  type MessageCursorScope,
+} from '../services/cursors.js';
 import { sendGroupImageMessage, sendGroupTextMessage, sendGroupVideoMessage, uploadGroupImage, uploadGroupVideo } from '../services/weibo/client.js';
-import { isRecord } from '../../utils/helpers.js';
 import { presentSearchRows } from '../services/search-presentation.js';
 
 /** Max image payload for viewer image sends (base64-decoded bytes). */
@@ -23,7 +32,7 @@ import {
   SemanticSearchUnavailableError,
   type SearchMessagesResult,
 } from '../../semantic-search/service.js';
-import { PG_INTEGER_MAX, PG_INTEGER_MIN, registerContractRoute } from '../contracts/common.js';
+import { registerContractRoute } from '../contracts/common.js';
 import {
   findFirstMessageInRangeContract,
   getAssetsBatchContract,
@@ -80,176 +89,11 @@ function textField(row: Record<string, unknown>, key: string): string | undefine
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-function messageCursorFilterKey(
-  query: MessagePageQuery,
-  from: string | number | null,
-  to: string | number | null,
-): string {
-  const key: unknown[] = [
-    query.accountId ?? null,
-    query.groupId ?? null,
-    query.senderUid ?? null,
-    query.search ?? null,
-    from,
-    to,
-    query.order ?? 'desc',
-  ];
-  // Preserve compatibility with existing chronological cursors. Relevance is
-  // a distinct ordering and therefore gets a distinct filter key.
-  if (query.sort === 'relevance') key.push('relevance');
-  // Preserve existing lexical relevance cursors while separating semantic and
-  // hybrid rankings, which use a different candidate set and score scale.
-  if (query.sort === 'relevance' && query.searchMode && query.searchMode !== 'lexical') {
-    key.push(query.searchMode);
-  }
-  return JSON.stringify(key);
-}
-
-interface MessageCursorFilterKeys {
-  current: string;
-  legacy: string;
-}
-
-function encodeMessageCursor(cursor: MessagePageCursor | undefined, filterKey: string): string | null {
-  if (!cursor) return null;
-  return Buffer.from(JSON.stringify({ version: 2, position: cursor, filterKey }), 'utf8')
-    .toString('base64url');
-}
-
-function decodeMessageCursor(
-  cursor: string | undefined,
-  expectedFilterKeys: MessageCursorFilterKeys,
-  sort: 'time' | 'relevance',
-): MessagePageCursor | undefined {
-  if (!cursor) return undefined;
-  const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-  if (!isRecord(decoded)) throw new Error('invalid cursor');
-  const position = decoded.position;
-  const filterMatches: boolean = decoded.version === 2
-    ? decoded.filterKey === expectedFilterKeys.current
-    : decoded.version === 1 && decoded.filterKey === expectedFilterKeys.legacy;
-  if (
-    !filterMatches
-    || !isRecord(position)
-  ) {
-    throw new Error('invalid cursor');
-  }
-  const messageTime = position.messageTime;
-  const messageId = typeof position.messageId === 'string' ? position.messageId : '';
-  const accountId = typeof position.accountId === 'string' ? position.accountId : '';
-  const groupId = typeof position.groupId === 'string' ? position.groupId : '';
-  const relevance = position.relevance;
-  const searchMode = position.searchMode;
-  const embeddingModel = position.embeddingModel;
-  if (
-    typeof messageTime !== 'number'
-    || !Number.isInteger(messageTime)
-    || messageTime < PG_INTEGER_MIN
-    || messageTime > PG_INTEGER_MAX
-    || !messageId
-    || !accountId
-    || !groupId
-    || (sort === 'relevance' && (typeof relevance !== 'number' || !Number.isFinite(relevance)))
-    || (sort === 'time' && relevance !== undefined)
-    || (searchMode !== undefined && searchMode !== 'lexical' && searchMode !== 'semantic' && searchMode !== 'hybrid')
-    || (sort === 'time' && (searchMode !== undefined || embeddingModel !== undefined))
-    || ((searchMode === 'semantic' || searchMode === 'hybrid') && (typeof embeddingModel !== 'string' || !embeddingModel))
-    || ((searchMode === undefined || searchMode === 'lexical') && embeddingModel !== undefined)
-  ) {
-    throw new Error('invalid cursor');
-  }
-  return {
-    messageTime, messageId, accountId, groupId,
-    ...(sort === 'relevance' ? { relevance: relevance as number } : {}),
-    ...(searchMode !== undefined ? { searchMode } : {}),
-    ...(typeof embeddingModel === 'string' ? { embeddingModel } : {}),
-  };
-}
-
-interface ResourceCursorEnvelope {
-  version: 1;
-  resource: 'accounts' | 'groups';
-  filterKey: string;
-  position: Record<string, unknown>;
-}
-
-function encodeResourceCursor(
-  resource: ResourceCursorEnvelope['resource'],
-  filterKey: string,
-  position: object | undefined,
-): string | null {
-  if (!position) return null;
-  return Buffer.from(JSON.stringify({ version: 1, resource, filterKey, position }), 'utf8').toString('base64url');
-}
-
-function decodeResourceCursor(
-  rawCursor: string | undefined,
-  resource: ResourceCursorEnvelope['resource'],
-  filterKey: string,
-): Record<string, unknown> | undefined {
-  if (!rawCursor) return undefined;
-  const decoded: unknown = JSON.parse(Buffer.from(rawCursor, 'base64url').toString('utf8'));
-  if (
-    !isRecord(decoded)
-    || decoded.version !== 1
-    || decoded.resource !== resource
-    || decoded.filterKey !== filterKey
-    || !isRecord(decoded.position)
-  ) throw new Error('invalid cursor');
-  return decoded.position;
-}
-
-function decodeAccountCursor(rawCursor: string | undefined): AccountListCursor | undefined {
-  const position = decodeResourceCursor(rawCursor, 'accounts', 'all');
-  if (!position) return undefined;
-  const displayOrder = position.displayOrder;
-  if (
-    (displayOrder !== null && (
-      typeof displayOrder !== 'number'
-      || !Number.isInteger(displayOrder)
-      || displayOrder < PG_INTEGER_MIN
-      || displayOrder > PG_INTEGER_MAX
-    ))
-    || typeof position.accountId !== 'string'
-    || !position.accountId
-  ) throw new Error('invalid cursor');
-  return { displayOrder: displayOrder as number | null, accountId: position.accountId };
-}
-
-function groupCursorFilterKey(accountId?: string): string {
-  return JSON.stringify([accountId ?? null]);
-}
-
-function decodeGroupCursor(rawCursor: string | undefined, accountId?: string): GroupListCursor | undefined {
-  const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId));
-  if (!position) return undefined;
-  const displayOrder = position.displayOrder;
-  if (
-    typeof position.accountId !== 'string'
-    || !position.accountId
-    || typeof position.groupId !== 'string'
-    || !position.groupId
-    || typeof position.name !== 'string'
-    || (displayOrder !== null && (
-      typeof displayOrder !== 'number'
-      || !Number.isInteger(displayOrder)
-      || displayOrder < PG_INTEGER_MIN
-      || displayOrder > PG_INTEGER_MAX
-    ))
-  ) throw new Error('invalid cursor');
-  return {
-    accountId: position.accountId,
-    groupId: position.groupId,
-    name: position.name,
-    displayOrder: displayOrder as number | null,
-  };
-}
-
 function parseMessagePageQuery(
   query: MessageListQuery,
   range: { fromTs?: number; toTs?: number },
   defaultLimit = 100,
-): { pageQuery: MessagePageQuery; raw: boolean; cursorFilterKey: string } {
+): { pageQuery: MessagePageQuery; raw: boolean; cursorScope: MessageCursorScope } {
   const order = query.order === 'asc' ? 'asc' : 'desc';
   const sort = query.sort === 'relevance' ? 'relevance' : 'time';
   const searchMode: MessageSearchMode = query.searchMode === 'semantic' || query.searchMode === 'hybrid'
@@ -267,15 +111,18 @@ function parseMessagePageQuery(
     sort,
     searchMode,
   };
-  const cursorFilterKeys: MessageCursorFilterKeys = {
-    current: messageCursorFilterKey(pageQuery, query.from ?? null, query.to ?? null),
-    legacy: messageCursorFilterKey(pageQuery, range.fromTs ?? null, range.toTs ?? null),
-  };
-  pageQuery.cursor = decodeMessageCursor(query.cursor, cursorFilterKeys, sort);
+  const cursorScope = createMessageCursorScope(
+    pageQuery,
+    query.from ?? null,
+    query.to ?? null,
+    range.fromTs ?? null,
+    range.toTs ?? null,
+  );
+  pageQuery.cursor = decodeMessageCursor(query.cursor, cursorScope);
   return {
     pageQuery,
     raw: query.raw === '1',
-    cursorFilterKey: cursorFilterKeys.current,
+    cursorScope,
   };
 }
 
@@ -337,7 +184,7 @@ export function registerQueryRoutes(
       accounts: page.accounts.map(({ configId: _configId, profileDir: _profileDir, ...account }) => ({
         ...account, enabled: account.enabled !== 0,
       })),
-      nextCursor: encodeResourceCursor('accounts', 'all', page.nextCursor),
+      nextCursor: encodeAccountCursor(page.nextCursor),
     };
   });
 
@@ -354,7 +201,7 @@ export function registerQueryRoutes(
     const page = await db.groups.listGroupsPage({ accountId, limit, cursor, ownerUserId });
     return {
       groups: await addGroupCrawlHealth(context, page.groups, accountId, ownerUserId),
-      nextCursor: encodeResourceCursor('groups', groupCursorFilterKey(accountId), page.nextCursor),
+      nextCursor: encodeGroupCursor(page.nextCursor, accountId),
     };
   });
 
@@ -438,7 +285,7 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError(range.code, range.error);
     }
-    let parsed: { pageQuery: MessagePageQuery; raw: boolean; cursorFilterKey: string };
+    let parsed: { pageQuery: MessagePageQuery; raw: boolean; cursorScope: MessageCursorScope };
     try {
       parsed = parseMessagePageQuery(query, range);
     } catch {
@@ -467,7 +314,7 @@ export function registerQueryRoutes(
       throw error;
     }
     const messages = presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search);
-    const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorFilterKey);
+    const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorScope);
     const searchTruncated = result.execution?.candidateSetTruncated === true;
     return {
       messages,

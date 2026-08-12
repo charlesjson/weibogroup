@@ -5265,3 +5265,78 @@ risk-control 失败不得被伪装成 active；刷新失败不得形成每秒一
 - [x] Full test suite：`npm test` —— 885/885 通过（0 failed，718978ms）。
 - [x] 最终 Standards/Spec 双轴复核：通过，无未解决 blocker。
 - [x] Commit：并发保护、测试和文档已准备并纳入本次提交。
+
+# Maintenance: safe cleanup and deep cursor module (2026-08-12)
+
+## Goal
+
+删除已确认无运行时引用的根目录样例二进制与可重建产物；把历史设计资源移出
+`frontend/src` 生产源码树；将 `src/viewer/routes/v1.ts` 内分散的游标 envelope、
+filter binding、版本兼容与 PostgreSQL 范围校验集中到一个 deep cursor module；提供
+默认只预览、显式执行的安全清理命令。
+
+## Background
+
+- `simple.png` 与 `茧房日报260730.pdf` 只来自提交 `afb6f64`（提交信息“例子”），
+  生产代码与文档均无引用；它们不是运行资产。
+- `frontend/src/design-preview.css` 只被 `docs/archive/frontend-designs/*.html` 引用，
+  但当前位置让生产 TypeScript/CSS 源码树承载历史设计素材。
+- `src/viewer/routes/v1.ts:82-241` 同时实现 message/account/group 三类 opaque cursor，
+  route 需要知道 envelope version、resource tag、filter key、旧 message cursor 兼容、
+  relevance 字段约束与 PostgreSQL integer 范围，interface 与 implementation 几乎等宽。
+- `public/`、`dist/`、`test-results/` 与根级日志是 `.gitignore` 中明确的可重建产物；
+  `data/`、`backups/`、`captures/`、`profiles/`、`.weibo-profile/` 可能包含业务数据、
+  登录状态或诊断证据，不应由一般清理命令触碰。
+
+## Implementation
+
+1. [x] 新增 `src/viewer/services/cursors.ts`，以 typed encode/decode interface 封装
+       message/account/group cursor；保持现有 token 格式、v1 message cursor 兼容、
+       filter binding、relevance/searchMode/embeddingModel 约束和错误响应语义不变。
+2. [x] 新增 `src/viewer/services/cursors.test.ts`，直接通过新 module interface 覆盖
+       round-trip、resource/filter 误用、malformed base64/JSON、PG integer 范围、
+       relevance shape 和 legacy message cursor。
+3. [x] 精简 `src/viewer/routes/v1.ts`，只负责 query/range 组装、调用 cursor module 和
+       把 decode failure 映射为现有 `INVALID_CURSOR` 响应。
+4. [x] 新增 `scripts/clean-workspace.mjs` 与 `npm run clean`：默认 dry-run；仅接受
+       `--apply` 执行；只清理 `dist/`、`public/`、`test-results/`、`playwright-report/`
+       中的文件，同时保留目录；收集时跳过 symlink，apply 前逐段复查路径；不触碰
+       `logs/`、数据、备份、captures、scratchpad、profiles、浏览器登录 Profile、config、
+       `node_modules`。本地维护要求清理期间工作区不被并发改写。
+5. [x] 为清理 interface 增加 `scripts/clean-workspace.test.mjs`，在临时目录验证
+       dry-run 无写入、apply 精确删除允许目标、保留目录/不在 allowlist 的数据和
+       symlink target，以及 plan→apply ancestor replacement；更新 README 的维护命令说明。
+6. [x] 将 `frontend/src/design-preview.css` 移至 `docs/archive/frontend-designs/` 并更新
+       归档 HTML 引用；删除无引用的 `simple.png` 与 `茧房日报260730.pdf`。
+7. [x] 执行一次旧版 `npm run clean -- --apply`：删除 2,543 个可重建文件（69,947,526
+       bytes），当时范围为 dist/public/test-results、playwright-report 与 3 个根级旧日志；
+       当前命令不再清理 logs，所有目录、Docker service 日志和不可重建/可能有取证价值的数据均保留。
+
+## Design decisions and guardrails
+
+- Cursor module 是 in-process seam；不引入 speculative adapter，也不改变 REST contract。
+- Deletion test：删除 cursor module 会把版本、filter 和范围约束重新复制到三类 route
+  调用点，因此该 module 提供真实 locality 与 leverage。
+- 清理命令采用固定 allowlist，没有任意路径参数；`--apply` 是唯一写入开关；收集时跳过
+  symlink，apply 前逐段 lstat 复查路径。Node 没有原子 openat2 seam，因此清理期间应避免
+  工作区并发改写。
+- `public/` 是 Vite 输出，`dist/` 是 esbuild 输出，均可通过 `npm run build:all` 重建。
+- 清理命令完全不遍历/删除 `logs/`，Docker 日志原样保留。
+- 不删除 `node_modules`，避免为了验证重新联网安装；不删除 PostgreSQL dump、SQLite、
+  captures、scratchpad 或浏览器 Profile。
+- 不改 Weibo transport、history job lease、ingest policy、Application User ownership 或 ADR。
+
+## Verification
+
+- [x] Cursor module focused tests pass：`node --import tsx --test --test-concurrency=1 src/viewer/services/cursors.test.ts` —— 7/7 通过。
+- [x] Cleanup script focused tests pass；dry-run/apply、symlink 及 plan→apply ancestor replacement behavior in temporary roots —— 4/4 通过；`logs/default.log` 与 `logs/collector/active.log` 均不在 targets，apply 后保留。
+- [x] Existing Viewer cursor integration tests pass：`node --import tsx --test --test-concurrency=1 src/viewer/routes/api.test.ts` —— 71/71 通过。
+- [x] `npm run typecheck` —— 通过；`git diff --check` —— 通过。
+- [x] `npm run build:all` —— 通过；`npm run db:check` —— 57 个 migration metadata
+      完整，latest 为 `0056_llm_profile_defaults`。
+- [ ] Full `npm test`：runner 在最初两个 PostgreSQL 文件只报告 file-level failure、
+      无断言细节，随后终端会话未正常回收；单独复跑 `src/db-admin.test.ts` 24/24、
+      `src/db.test.ts` 107/107，且 Viewer API 71/71、新增 cursor 7/7、cleanup 4/4
+      均通过。没有发现本次改动的断言回归，但不把异常 runner 记作 full-suite pass。
+- [x] Standards and Spec 双轴复审：active logs、symlink safety wording、共享 PostgreSQL
+      integer 常量分层和测试计数均已修正；两轴均未发现新 blocker。

@@ -1,4 +1,5 @@
 import type { MessagePageCursor, MessagePageQuery, MessageSearchMode } from '../../db/types.js';
+import { PG_INTEGER_MAX, PG_INTEGER_MIN } from '../../utils/pg-integer.js';
 import { formatZonedMinute } from '../../time.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { ConversationAiTool } from '../../llm/conversation.js';
@@ -63,9 +64,6 @@ interface SearchChatToolCursor {
 
 const SEARCH_TOOL_CONTENT_LIMIT: number = 1000;
 const MAX_AUTO_PAGINATED_MESSAGES: number = 20_000;
-const PG_INTEGER_MIN: number = -2147483648;
-const PG_INTEGER_MAX: number = 2147483647;
-
 function createConversationSearchRangePolicy(
   options: ConversationSearchToolOptions,
   timezone: string,

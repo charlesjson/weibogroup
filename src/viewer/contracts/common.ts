@@ -14,6 +14,9 @@ import {
   MIN_PASSWORD_LENGTH,
   MIN_USERNAME_LENGTH,
 } from '../../auth/password.js';
+import { PG_INTEGER_MAX } from '../../utils/pg-integer.js';
+
+export { PG_INTEGER_MAX, PG_INTEGER_MIN } from '../../utils/pg-integer.js';
 
 export type HttpMethod = 'DELETE' | 'GET' | 'PATCH' | 'POST' | 'PUT';
 
@@ -85,9 +88,6 @@ export function defineAiRouteContract<
     readonly schema: T['schema'] & { readonly operationId: OperationId };
   };
 }
-
-export const PG_INTEGER_MIN = -2_147_483_648;
-export const PG_INTEGER_MAX = 2_147_483_647;
 
 export const nullableStringSchema = { anyOf: [{ type: 'string' }, { type: 'null' }] } as const;
 export const nullableIntegerSchema = { anyOf: [{ type: 'integer' }, { type: 'null' }] } as const;
