@@ -4651,28 +4651,30 @@ semantics, and actionable server-level usage instructions.
 
 ## Goal
 
-前端消息/引用/表情面板中渲染微博原生表情图片（官方全套 537 个），替代当前未映射的裸文本/Unicode 近似。
+前端消息/引用/表情面板中渲染微博原生表情图片（主清单 545 条记录、538 个唯一文件名，合并旧索引 2004 条记录、总计 2509 个资源和 2521 个映射），替代当前未映射的裸文本/Unicode 近似；同时兼容微博历史 `[/<filename>.png|gif]` 表情 token。
 
 ## Background
 
 - 前端已有 `[xxx]` → Unicode emoji 解析：`frontend/src/utils/weibo-emoji.ts:36`（`parseWeiboEmoji`）。
 - 消费方：`MessageItem.vue:37`、`QuoteBlock.vue:26`（字符串替换 + URL 分段）；`Composer.vue:246`（表情面板插入 `[xxx]` 文本）。
 - 二哈不在 Unicode 映射表中，目前显示为 `[二哈]` 原样文本。
-- 微博真实图片 URL（多仓库验证）：`https://img.t.sinajs.cn/t4/appstyle/expression/ext/normal/22/2018new_erha_org.png`（36×36 PNG）。
+- 微博真实图片 URL（多仓库验证）：`https://img.t.sinajs.cn/t4/appstyle/expression/ext/normal/22/2018new_erha_org.png`（36×36 PNG）；旧版 `convert_emoji=1` 还会返回 `[/ee8c92.png]` 等文件名 token。
 
 ## Design decisions
 
-1. 图片本地化到 `frontend/public/emoji/erha.png`，不依赖外网 CDN。
+1. 图片本地化到 `frontend/public/emoji/`，不依赖外网 CDN；主清单和旧索引按文件名去重，重复短语保留主清单映射。
 2. 不引入 v-html（XSS 风险）；改为 token 分段：`parseWeiboEmojiSegments()` 一次完成 URL/图片表情/文本切分，模板按 segment 类型渲染。
 3. 图片表情走独立映射表 `WEIBO_EMOJI_IMG_MAP`，unicode 映射保持不动。
 
 ## Implementation steps
 
-1. [x] scripts/fetch-weibo-emojis.mjs 下载全套 537 表情（touchfish dump，face.t.sinajs.cn）→ frontend/public/emoji/，生成 weibo-emoji-images.json 映射
+1. [x] scripts/fetch-weibo-emojis.mjs 下载主清单 545/538 unique 与旧索引 2004/1986 unique，合并为 2509 个本地资源并生成 2521 条映射；支持 `WEIBO_EMOJI_INCLUDE_SECONDARY=0` 的主清单-only 模式
 2. [x] weibo-emoji.ts：新增图片映射 + 分段函数；weiboEmojiList 携带 img 字段
 3. [x] MessageItem.vue / QuoteBlock.vue 改用分段渲染（<img class="weibo-emoji">）
 4. [x] Composer.vue 表情面板显示图片表情
-5. [x] 验证：typecheck / build（537 表情进入产物）
+5. [x] 解析器支持 `[/<filename>.png|gif]`，仅渲染已下载的本地文件名别名，未知文件名保留文本；别名不进入 Composer 选择器
+6. [x] 安全校验：HTTP(S) URL、解码后文件名、控制字符/路径分隔符/dot segment/不安全扩展名均拒绝；下载前再次确认目标是 `frontend/public/emoji/` 直接子项
+7. [x] 验证：`node scripts/weibo-emoji-files.test.mjs`、`npm run typecheck`、`npm run build`；主清单/旧索引资源下载 0 失败
 
 ---
 

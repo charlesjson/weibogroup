@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseEmojiAssetUrl, resolveEmojiAssetPath } from './weibo-emoji-files.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EMOJI_DIR = path.join(projectRoot, 'frontend', 'public', 'emoji');
@@ -26,6 +27,21 @@ const LEGACY_FILE_EMOJIS = [
 ];
 
 const CONCURRENCY = 16;
+
+function addEmojiEntry(phrase, rawUrl, map, seenPhrase, seenFilename, targets) {
+  if (typeof phrase !== 'string' || phrase.length === 0 || typeof rawUrl !== 'string') return;
+  const { url, filename } = parseEmojiAssetUrl(rawUrl);
+  const code = phrase.replace(/^\[/, '').replace(/\]$/, '');
+  const localUrl = `/emoji/${filename}`;
+  if (!seenPhrase.has(code)) {
+    seenPhrase.add(code);
+    map[code] = localUrl;
+  }
+  if (!seenFilename.has(filename)) {
+    seenFilename.add(filename);
+    targets.push({ url, filename });
+  }
+}
 
 async function fetchJson(url) {
   const res = await fetch(url, { headers: { 'User-Agent': 'weibo-emoji-fetcher' } });
@@ -101,54 +117,15 @@ const seenPhrase = new Set();
 const seenFilename = new Set();
 const targets = [];
 for (const entry of list) {
-  const phrase = entry.phrase;
-  const url = entry.url;
-  if (!phrase || !url) continue;
-  const code = phrase.replace(/^\[/, '').replace(/\]$/, '');
-  const filename = decodeURIComponent(new URL(url, 'https://face.t.sinajs.cn').pathname.split('/').pop() ?? '');
-  if (!filename) continue;
-  const localUrl = `/emoji/${filename}`;
-  if (!seenPhrase.has(code)) {
-    seenPhrase.add(code);
-    map[code] = localUrl;
-  }
-  if (!seenFilename.has(filename)) {
-    seenFilename.add(filename);
-    targets.push({ url, filename });
-  }
+  addEmojiEntry(entry.phrase, entry.url, map, seenPhrase, seenFilename, targets);
 }
 for (const entry of secondaryList) {
-  const phrase = entry.phrase;
-  const url = entry.url;
-  if (!phrase || typeof url !== 'string' || !url) continue;
-  const code = phrase.replace(/^\[/, '').replace(/\]$/, '');
-  const filename = decodeURIComponent(new URL(url, 'https://img.t.sinajs.cn').pathname.split('/').pop() ?? '');
-  if (!filename) continue;
-  const localUrl = `/emoji/${filename}`;
-  // TouchFish is the authoritative current set: a duplicate phrase keeps
-  // its existing image, while new phrases are added from the secondary
-  // legacy registry.
-  if (!seenPhrase.has(code)) {
-    seenPhrase.add(code);
-    map[code] = localUrl;
-  }
-  // Keep one download target per filename. When both registries reference
-  // the same name, the primary URL wins deterministically.
-  if (!seenFilename.has(filename)) {
-    seenFilename.add(filename);
-    targets.push({ url, filename });
-  }
+  // TouchFish is authoritative for duplicate phrases; new legacy phrases
+  // extend the map while targets remain deduplicated by safe filename.
+  addEmojiEntry(entry.phrase, entry.url, map, seenPhrase, seenFilename, targets);
 }
 for (const entry of LEGACY_FILE_EMOJIS) {
-  const localUrl = `/emoji/${entry.filename}`;
-  if (!seenPhrase.has(entry.code)) {
-    seenPhrase.add(entry.code);
-    map[entry.code] = localUrl;
-  }
-  if (!seenFilename.has(entry.filename)) {
-    seenFilename.add(entry.filename);
-    targets.push({ url: entry.url, filename: entry.filename });
-  }
+  addEmojiEntry(entry.code, entry.url, map, seenPhrase, seenFilename, targets);
 }
 // Preserve a stable filename alias for resources that are only reachable via
 // a duplicate phrase (the source currently has two distinct images named
@@ -168,7 +145,8 @@ let skipped = 0;
 const failed = [];
 await pool(targets, CONCURRENCY, async ({ url, filename }) => {
   try {
-    const { skipped: wasSkipped } = await download(url, path.join(EMOJI_DIR, filename));
+    const destination = resolveEmojiAssetPath(EMOJI_DIR, filename);
+    const { skipped: wasSkipped } = await download(url, destination);
     if (wasSkipped) skipped += 1;
     else ok += 1;
   } catch (err) {
