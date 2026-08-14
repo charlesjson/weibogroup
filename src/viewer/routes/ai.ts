@@ -7,7 +7,7 @@ import {
   isDailyTime,
   isValidTimeZone,
 } from '../../ai-summary-schedules/time.js';
-import { submitAiAnalysisJob, type AiAnalysisSubmissionResult } from '../services/ai-analysis-submission.js';
+import { composePromptOverlay, submitAiAnalysisJob, type AiAnalysisSubmissionResult } from '../services/ai-analysis-submission.js';
 import { AiSummaryScheduleScheduler } from '../services/ai-summary-scheduler.js';
 import {
   loadAiConversation,
@@ -21,6 +21,7 @@ import {
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
+import { summarizeError } from '../../utils/error-summary.js';
 import {
   aiAskContract,
   aiAnalysisJobContract,
@@ -38,12 +39,20 @@ import {
   type AiSummaryScheduleRunsQuery,
   type CreateAiSummaryScheduleBody,
   type UpdateAiSummaryScheduleBody,
+  type CreateAiPromptProfileBody,
+  type UpdateAiPromptProfileBody,
+  type AiPromptProfileParams,
+  type AiPromptProfileResponse,
   createAiSummaryScheduleContract,
   deleteAiSummaryScheduleContract,
   listAiSummaryScheduleRunsContract,
   listAiSummarySchedulesContract,
   triggerAiSummaryScheduleContract,
   updateAiSummaryScheduleContract,
+  listAiPromptProfilesContract,
+  createAiPromptProfileContract,
+  updateAiPromptProfileContract,
+  deleteAiPromptProfileContract,
 } from '../contracts/ai.js';
 
 function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJobResponse {
@@ -62,6 +71,11 @@ function publicAiAnalysisJob(job: AiAnalysisJob, reused?: boolean): AiAnalysisJo
     content: job.content,
     errorCode: job.errorCode,
     error: job.error,
+    promptTemplateId: job.promptTemplateId,
+    promptTemplateVersion: job.promptTemplateVersion,
+    promptProfileId: job.promptProfileId,
+    promptProfileVersion: job.promptProfileVersion,
+    promptProfileName: job.promptProfileName,
   };
   if (reused !== undefined) response.reused = reused;
   return response;
@@ -76,10 +90,15 @@ function publicAiSummarySchedule(schedule: AiSummarySchedule): AiSummarySchedule
     time: schedule.scheduledTime,
     timezone: schedule.timeZone,
     prompt: schedule.prompt,
+    promptProfileId: schedule.promptProfileId,
     nextRunDate: schedule.nextRunDate,
     createdAt: schedule.createdAt,
     updatedAt: schedule.updatedAt,
   };
+}
+function publicPromptProfile(profile: Awaited<ReturnType<ViewerContext['db']['aiPromptProfiles']['getForOwner']>>): AiPromptProfileResponse {
+  if (!profile) throw new Error('prompt profile missing');
+  return profile;
 }
 
 async function publicAiSummaryScheduleRun(
@@ -116,6 +135,9 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
     db: context.db,
     submit: async (schedule: AiSummarySchedule, summaryDate: string) => {
       const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
+      const profile = schedule.promptProfileId
+        ? await context.db.aiPromptProfiles.getForOwner(schedule.promptProfileId, schedule.ownerUserId)
+        : undefined;
       const submission: AiAnalysisSubmissionResult = await submitAiAnalysisJob({
         body: {
           accountId: schedule.accountId,
@@ -125,7 +147,15 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
         },
         ownerUserId: schedule.ownerUserId,
         kind: 'summary',
-        summaryPrompt: schedule.prompt,
+        summaryPrompt: profile
+          ? composePromptOverlay([
+            { source: 'profile', text: profile.promptOverlay },
+            { source: 'schedule', text: schedule.prompt },
+          ])
+          : schedule.prompt,
+        promptProfileId: profile?.id ?? null,
+        promptProfileVersion: profile?.version ?? null,
+        promptProfileName: profile?.name ?? null,
         timeZone: schedule.timeZone,
         context,
         llmConfig,
@@ -155,6 +185,30 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   app.addHook('onClose', async (): Promise<void> => {
     scheduleScheduler.stop();
     await runtime.close();
+  });
+  registerContractRoute(app, listAiPromptProfilesContract, {}, async (request) => ({ profiles: (await context.db.aiPromptProfiles.listForOwner(requirePrincipal(request).userId)).map(publicPromptProfile) }));
+  registerContractRoute<{ Body: CreateAiPromptProfileBody }>(app, createAiPromptProfileContract, {}, async (request, reply) => {
+    try {
+      const profile = await context.db.aiPromptProfiles.create({ ownerUserId: requirePrincipal(request).userId, name: request.body.name, promptOverlay: request.body.promptOverlay, isDefault: request.body.isDefault });
+      return reply.code(201).send(publicPromptProfile(profile));
+    } catch (error) {
+      if (summarizeError(error).code === '23505' || String(error).includes('duplicate')) return reply.code(409).send(createApiError('AI_PROMPT_PROFILE_CONFLICT', 'A prompt profile with this name already exists'));
+      return reply.code(400).send(createApiError('INVALID_AI_PROMPT_PROFILE', error instanceof Error ? error.message : String(error)));
+    }
+  });
+  registerContractRoute<{ Params: AiPromptProfileParams; Body: UpdateAiPromptProfileBody }>(app, updateAiPromptProfileContract, {}, async (request, reply) => {
+    try {
+      const profile = await context.db.aiPromptProfiles.update(request.params.id, requirePrincipal(request).userId, request.body);
+      if (!profile) return reply.code(404).send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
+      return publicPromptProfile(profile);
+    } catch (error) {
+      if (summarizeError(error).code === '23505') return reply.code(409).send(createApiError('AI_PROMPT_PROFILE_CONFLICT', 'A prompt profile with this name already exists'));
+      return reply.code(400).send(createApiError('INVALID_AI_PROMPT_PROFILE', error instanceof Error ? error.message : String(error)));
+    }
+  });
+  registerContractRoute<{ Params: AiPromptProfileParams }>(app, deleteAiPromptProfileContract, {}, async (request, reply) => {
+    if (!await context.db.aiPromptProfiles.deleteForOwner(request.params.id, requirePrincipal(request).userId)) return reply.code(404).send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
+    return reply.code(204).send();
   });
   registerContractRoute<{ Body: AiConversationBody }>(app, aiContextContract, {}, async (request, reply) => {
     const ownerUserId: string = requirePrincipal(request).userId;
@@ -234,6 +288,9 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
       return reply.code(400).send(createApiError('INVALID_SCHEDULE_TIME', 'time must be a daily HH:mm value'));
     }
     const prompt: string | null = request.body.prompt?.trim() || null;
+    if (request.body.promptProfileId && !await context.db.aiPromptProfiles.getForOwner(request.body.promptProfileId, ownerUserId)) {
+      return reply.code(404).send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
+    }
     const now: number = await context.db.groups.currentEpoch();
     const schedule = await context.db.aiSummarySchedules.create({
       ownerUserId,
@@ -242,6 +299,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
       timeZone: timezone,
       scheduledTime: time,
       prompt,
+      promptProfileId: request.body.promptProfileId ?? null,
       nextRunDate: initialNextRunDate(now, timezone, time),
     });
     return reply.code(201).send(publicAiSummarySchedule(schedule));
@@ -280,6 +338,9 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
       const prompt: string | null | undefined = Object.hasOwn(request.body, 'prompt')
         ? request.body.prompt?.trim() || null
         : undefined;
+      if (request.body.promptProfileId && !await context.db.aiPromptProfiles.getForOwner(request.body.promptProfileId, ownerUserId)) {
+        return reply.code(404).send(createApiError('AI_PROMPT_PROFILE_NOT_FOUND', 'The prompt profile was not found'));
+      }
       const updated: AiSummarySchedule | undefined = await context.db.aiSummarySchedules.updateForOwner(
         existing.id,
         ownerUserId,
@@ -288,6 +349,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
           timeZone: timezone,
           scheduledTime: time,
           prompt,
+          promptProfileId: Object.hasOwn(request.body, 'promptProfileId') ? request.body.promptProfileId ?? null : undefined,
           ...(shouldResetNextRun ? { nextRunDate: initialNextRunDate(now, timezone, time) } : {}),
         },
       );

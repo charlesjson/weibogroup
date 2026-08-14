@@ -54,12 +54,23 @@ test('creates and runs an editable scheduled chat digest from the admin console'
   await expect(page).toHaveURL(/\/admin\/ai-schedules$/);
   await expect(page.getByRole('heading', { name: '定时群聊日报' })).toBeVisible();
 
+  const profileManager = page.locator('.ai-profile-manager');
+  await profileManager.getByPlaceholder('配置名称（最多80字）').fill('待办关注');
+  await profileManager.getByPlaceholder('关注点内容（最多2000字）').fill('只列明确的待办、负责人和截止时间。');
+  await profileManager.getByRole('button', { name: '新建配置' }).click();
+  await expect.poll(() => api.requestsFor('POST', '/api/ui/ai/prompt-profiles').length).toBe(1);
+  expect(api.requestsFor('POST', '/api/ui/ai/prompt-profiles')[0].postDataJSON()).toEqual({
+    name: '待办关注',
+    promptOverlay: '只列明确的待办、负责人和截止时间。',
+  });
+
   const scheduleForm = page.locator('.ai-schedule-create');
   await scheduleForm.getByLabel('账号').selectOption('acc-1');
   await scheduleForm.getByLabel('群组').selectOption('group-1');
   await scheduleForm.locator('input[type="time"]').fill('00:10');
   await scheduleForm.getByPlaceholder('应用默认时区').fill('Asia/Shanghai');
   await scheduleForm.getByPlaceholder('例如：只列明确的待办、负责人和截止时间').fill('只列明确的待办。');
+  await scheduleForm.getByLabel('提示词配置').selectOption('profile-1');
   await scheduleForm.getByRole('button', { name: '创建每日任务' }).click();
 
   await expect.poll(() => api.requestsFor('POST', '/api/ui/ai/schedules').length).toBe(1);
@@ -69,6 +80,7 @@ test('creates and runs an editable scheduled chat digest from the admin console'
     time: '00:10',
     timezone: 'Asia/Shanghai',
     prompt: '只列明确的待办。',
+    promptProfileId: 'profile-1',
   });
   const schedule = page.locator('.ai-schedule-card');
   await expect(schedule).toHaveCount(1);

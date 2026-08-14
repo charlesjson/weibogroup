@@ -106,7 +106,7 @@ test('logs in with the shared username and password session', async ({ page }) =
   await page.reload();
   await expect(page.getByRole('heading', { name: '登录 WeiboGroup' })).toBeVisible();
   await page.getByLabel('用户名').fill('viewer');
-  await page.getByLabel(/密码/).fill('viewer-password-123');
+  await page.locator('input[name="password"]').fill('viewer-password-123');
   await page.getByRole('button', { name: '登录', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
@@ -139,7 +139,8 @@ test('registers an ordinary intranet user after the administrator exists', async
   await page.getByRole('button', { name: '没有账号？注册' }).click();
   await expect(page.getByRole('heading', { name: '注册 WeiboGroup' })).toBeVisible();
   await page.getByLabel('用户名').fill('member');
-  await page.getByLabel(/密码/).fill('member-password-123');
+  await page.locator('input[name="password"]').fill('member-password-123');
+  await page.locator('input[name="confirmPassword"]').fill('member-password-123');
   await page.getByRole('button', { name: '注册', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
@@ -147,6 +148,10 @@ test('registers an ordinary intranet user after the administrator exists', async
 });
 
 test('returns to the login gate when the established browser session expires', async ({ page }) => {
+  await page.route('**/api/auth/me', (route) => route.fulfill({
+    status: 401,
+    json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+  }));
   await page.route('**/api/ui/accounts/*/groups/*/messages', (route) => route.fulfill({
     status: 401,
     json: { code: 'UI_SESSION_REQUIRED', error: 'A signed browser session is required' },
@@ -156,27 +161,32 @@ test('returns to the login gate when the established browser session expires', a
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: '登录 WeiboGroup' })).toBeVisible();
-  await expect(page.getByLabel(/密码/)).toBeVisible();
+  await expect(page.locator('input[name="password"]')).toBeVisible();
 });
 
 test('first intranet setup registers the administrator without a deployment token', async ({ page }) => {
+  let authenticated = false;
   let submitted: Record<string, unknown> = {};
-  await page.route('**/api/auth/me', (route) => route.fulfill({
-    status: 401,
-    json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
-  }));
+  await page.route('**/api/auth/me', (route) => authenticated
+    ? route.fulfill({ json: { user: { id: 'legacy-owner', username: 'first-admin', role: 'admin' } } })
+    : route.fulfill({
+      status: 401,
+      json: { code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' },
+    }));
   await page.route('**/api/auth/status', (route) => route.fulfill({
     json: { setupRequired: true, registrationEnabled: true },
   }));
   await page.route('**/api/auth/register', (route) => {
     submitted = route.request().postDataJSON() as Record<string, unknown>;
+    authenticated = true;
     return route.fulfill({ json: { user: { id: 'legacy-owner', username: 'first-admin', role: 'admin' } } });
   });
 
   await page.reload();
   await expect(page.getByRole('heading', { name: '创建首个管理员' })).toBeVisible();
   await page.getByLabel('用户名').fill('first-admin');
-  await page.getByLabel(/密码/).fill('first-admin-password');
+  await page.locator('input[name="password"]').fill('first-admin-password');
+  await page.locator('input[name="confirmPassword"]').fill('first-admin-password');
   await page.getByRole('button', { name: '创建管理员' }).click();
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
   expect(submitted).toEqual({

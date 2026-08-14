@@ -26,6 +26,12 @@ export interface ChannelRow {
   defaultTarget?: string;
   remarks?: string;
   locale: AppLocale;
+  pollingStatus?: {
+    sessionStatus: string;
+    breakerState: string;
+    lastPollOkAt: number | null;
+    counters: unknown;
+  } | null;
 }
 
 export interface TargetRow {

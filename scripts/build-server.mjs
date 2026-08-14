@@ -2,8 +2,9 @@ import { build, context } from 'esbuild';
 import { mkdir, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const ENTRY_POINTS = [
+export const ENTRY_POINTS = [
   'src/app/collector.ts',
   'src/app/viewer.ts',
   'src/app/matcher.ts',
@@ -16,7 +17,7 @@ const ENTRY_POINTS = [
   'src/tools/research.ts',
 ];
 
-const EXTERNAL = [
+export const EXTERNAL = [
   // Plugins that resolve their own assets via __dirname (swagger-ui serves
   // logo.svg etc.) must stay in node_modules — bundling them breaks the paths.
   '@fastify/static',
@@ -36,9 +37,15 @@ const EXTERNAL = [
   'canvas',
   'pino-pretty',
   'pdfkit',
+  // Telegram's polling stack currently reaches node-fetch v2 and its
+  // abort-controller polyfill. Keep all three packages in node_modules so
+  // npm prune in the worker image preserves the runtime resolution boundary.
+  'telegraf',
+  'node-fetch',
+  'abort-controller',
 ];
 
-const sharedOptions = {
+export const sharedOptions = {
   bundle: true,
   platform: 'node',
   format: 'cjs',
@@ -91,7 +98,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

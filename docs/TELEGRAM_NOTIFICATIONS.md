@@ -114,8 +114,8 @@ Telegram 已接收当前分段、但进程在写 checkpoint 前中断，则当�
 | 权限 | 命令 |
 |---|---|
 | 未绑定 | `/start`、`/bind <授权码>`、`/help`、`/status` |
-| viewer | `/rules`、`/stats [天数]`、`/recent [数量]`、`/groups`、`/usegroup <序号或账号/群ID>`、`/ask <问题>`、`/daily [YYYY-MM-DD]` |
-| admin | `/addrule <关键词>`、`/watchuser <微博UID> [关键词]`；单路由规则可用 `/setrule`、`/mute`、`/unmute`，共享规则只能修改当前路由 `template` |
+| viewer | `/rules`、`/stats [天数]`、`/recent [数量]`、`/groups`、`/usegroup <序号或账号/群ID>`、`/prompts`、`/ask <问题>`、`/daily [YYYY-MM-DD] [配置名称或序号]` |
+| admin | `/addrule <关键词>`、`/watchuser <微博UID> [关键词]`、`/useprompt <序号、名称或 off>`；单路由规则可用 `/setrule`、`/mute`、`/unmute`，共享规则只能修改当前路由 `template` |
 | owner | `/delrule`、`/grant <userId> <level>`、`/revoke <userId>` |
 
 `/watchuser 1823418263` 监控该 UID 的全部发言；
@@ -128,7 +128,8 @@ owner 可以通过 Bot 命令修改；admin 仍可用 `/setrule <ID> template <�
 
 AI 命令由 `src/services/telegram/ai-commands.ts` 处理。`/groups` 只列当前 Application
 User 拥有的微博群；`/usegroup` 将当前 Telegram 会话的默认群保存到
-`telegram_ai_scopes`。`/ask` 和 `/daily` 创建 `allow_send=0` 的 durable AI Job，并立即
+`telegram_ai_scopes`。`/prompts` 列出 owner 的提示词配置，`/useprompt` 为当前会话选择配置；
+`/daily` 也可用最后一个参数做单次覆盖。`/ask` 和 `/daily` 创建 `allow_send=0` 的 durable AI Job，并立即
 返回任务 ID；完成后 `ai_job_publications` 通过原 Bot 异步回复原消息。定时日报在提交 Job
 时为同一 owner 的每个启用、且管理员收件箱对应已登记私聊 Target 的 Bot 建立 publication。日报/答案中的
 `[msgid]` 使用配置 `publicBaseUrl` 渲染为 Viewer 链接，长内容按约 3400 字符安全分段。

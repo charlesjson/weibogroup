@@ -8,6 +8,7 @@ import {
   notificationChannels,
   pushTargets,
   telegramAiScopes,
+  aiPromptProfiles,
   telegramBots,
 } from '../schema.js';
 import type * as schema from '../schema.js';
@@ -20,6 +21,7 @@ export interface TelegramAiScope {
   telegramChatId: string;
   accountId: string;
   groupId: string;
+  promptProfileId?: string | null;
 }
 
 export type AiJobPublication = typeof aiJobPublications.$inferSelect;
@@ -44,7 +46,7 @@ export class AiPublicationsRepo {
   async setTelegramScope(input: TelegramAiScope): Promise<TelegramAiScope | undefined> {
     return this.db.transaction(async (tx): Promise<TelegramAiScope | undefined> => {
       await lockNotificationChannel(tx, 'telegram', input.channelConfigId);
-      const [ownedGroup, activeBot] = await Promise.all([
+      const [ownedGroup, activeBot, profile] = await Promise.all([
         tx.select({ accountId: groups.accountId }).from(groups)
           .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
           .where(and(
@@ -65,8 +67,11 @@ export class AiPublicationsRepo {
             eq(notificationChannels.enabled, 1),
             sql`${notificationChannels.deletedAt} IS NULL`,
           )).limit(1),
+        input.promptProfileId
+          ? tx.select({ id: aiPromptProfiles.id }).from(aiPromptProfiles).where(and(eq(aiPromptProfiles.id, input.promptProfileId), eq(aiPromptProfiles.ownerUserId, input.ownerUserId))).limit(1)
+          : Promise.resolve([{}]),
       ]);
-      if (!ownedGroup[0] || !activeBot[0]) return undefined;
+      if (!ownedGroup[0] || !activeBot[0] || (input.promptProfileId && !profile[0])) return undefined;
       const rows = await tx.insert(telegramAiScopes).values({
         ...input,
         createdAt: nowEpochSql,
@@ -77,6 +82,7 @@ export class AiPublicationsRepo {
           ownerUserId: input.ownerUserId,
           accountId: input.accountId,
           groupId: input.groupId,
+          promptProfileId: input.promptProfileId ?? null,
           updatedAt: nowEpochSql,
         },
       }).returning();

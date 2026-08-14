@@ -391,9 +391,9 @@ ID, with an optional `opencode-go/` decoration removed before sending. Fetch the
 current model list from the admin page before choosing a model. The admin page
 pre-fills all provider and protocol values when you select one.
 
-The native OpenAI provider uses `/responses` for all models. DeepSeek
-`deepseek-v4-flash` also uses `/responses`; `deepseek-v4-pro` remains on
-`/chat/completions` for its reasoning-content tool-call compatibility.
+The native OpenAI provider and DeepSeek V4 models use `/responses` by default,
+including `deepseek-v4-pro`. Existing saved profiles can still explicitly
+select another supported protocol when required by a compatible proxy.
 
 For OpenCode Go's Responses-backed reasoning models, set the optional effort
 level in `llm.effort` (or `LLM_EFFORT=low|medium|high`). The backend sends it as
@@ -422,7 +422,10 @@ in a private chat fills an empty inbox automatically; it can also be set in
 as an enabled notification target. Groups and channels are never treated as an
 Admin inbox. AI citations such as `[5255825947109934]`
 are rendered as links using `publicBaseUrl`, account ID, group ID and message ID.
-The Telegram Bot supports `/groups`, `/usegroup`, `/ask` and `/daily`; commands
+The Telegram Bot supports `/groups`, `/usegroup`, `/prompts`, `/useprompt`,
+`/ask` and `/daily`; prompt profiles are owner-scoped, `/useprompt` requires
+write permission, and `/daily [YYYY-MM-DD] [profile]` can select a one-off
+profile. Commands
 submit durable jobs and reply asynchronously through a retrying publication
 outbox rather than holding a Telegram update open during model execution. Long
 answers checkpoint each acknowledged chunk, so retries resume at the first

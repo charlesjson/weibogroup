@@ -237,6 +237,31 @@ describe('registered-user resource isolation', () => {
     const adminTarget = (await db.targets.listTargets({ ownerUserId: adminId }))[0]!;
     const channels = await app.inject({ method: 'GET', url: '/api/admin/channels', headers });
     assert.deepEqual(channels.json().channels.map((row: { label: string }) => row.label), ['admin bot']);
+    await db.heartbeats.upsertHeartbeat({
+      workerKey: `telegram-bot:${(await db.telegram.listTelegramBots(adminId))[0]!.id}`,
+      owner: adminId,
+      sessionStatus: 'active',
+      breakerState: 'closed',
+      touchLastPollOkAt: true,
+      countersJson: { state: 'active', secret: 'admin-only' },
+    });
+    await db.heartbeats.upsertHeartbeat({
+      workerKey: `telegram-bot:${(await db.telegram.listTelegramBots(memberId))[0]!.id}`,
+      owner: memberId,
+      sessionStatus: 'degraded',
+      breakerState: 'open',
+      countersJson: { state: 'degraded', secret: 'member-only' },
+    });
+    const channelsWithStatus = await app.inject({ method: 'GET', url: '/api/admin/channels', headers });
+    const listedWithStatus = channelsWithStatus.json().channels[0] as { pollingStatus?: { sessionStatus?: string; counters?: { secret?: string } } };
+    assert.equal(listedWithStatus.pollingStatus?.sessionStatus, 'active');
+    assert.equal(listedWithStatus.pollingStatus?.counters?.secret, 'admin-only');
+    assert.doesNotMatch(JSON.stringify(channelsWithStatus.json()), /member-only/u);
+    const adminBot = (await db.telegram.listTelegramBots(adminId))[0]!;
+    await db.telegram.setTelegramBotEnabled(adminBot.id, false, adminId);
+    const disabledChannels = await app.inject({ method: 'GET', url: '/api/admin/channels', headers });
+    assert.equal(disabledChannels.json().channels[0]?.pollingStatus, null);
+    await db.telegram.setTelegramBotEnabled(adminBot.id, true, adminId);
     const targets = await app.inject({ method: 'GET', url: '/api/admin/targets', headers });
     assert.deepEqual(targets.json().targets.map((row: { chatId: string }) => row.chatId), ['admin-chat']);
     const rules = await app.inject({ method: 'GET', url: '/api/admin/rules', headers });

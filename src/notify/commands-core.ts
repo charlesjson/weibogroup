@@ -137,12 +137,14 @@ export async function cmdHelpCore(scope: CommandScope): Promise<string> {
     text(scope, 'command.help.useGroup'),
     text(scope, 'command.help.ask'),
     text(scope, 'command.help.daily'),
+    text(scope, 'command.help.prompts'),
   );
   if (canWrite(scope.actorLevel)) lines.push(
     text(scope, 'command.help.addRule'),
     text(scope, 'command.help.watchUser'),
     text(scope, 'command.help.setRule'),
     text(scope, 'command.help.toggleRule'),
+    text(scope, 'command.help.usePrompt'),
   );
   if (canOwn(scope.actorLevel)) lines.push(
     text(scope, 'command.help.deleteRule'),

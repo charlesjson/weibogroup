@@ -80,7 +80,18 @@ interface MockAiSummarySchedule {
   time: string;
   timezone: string;
   prompt: string | null;
+  promptProfileId: string | null;
   nextRunDate: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+interface MockAiPromptProfile {
+  id: string;
+  name: string;
+  promptOverlay: string;
+  version: number;
+  isDefault: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -329,6 +340,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     lastError: null,
   };
   const aiSummarySchedules: MockAiSummarySchedule[] = [];
+  const aiPromptProfiles: MockAiPromptProfile[] = [];
   const aiSummaryScheduleRuns: MockAiSummaryScheduleRun[] = [];
   const marketDataSettings = {
     enabled: false,
@@ -442,6 +454,73 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       publicAccounts.splice(0, publicAccounts.length, ...[...ordered, ...missing]);
       return route.fulfill({ json: { ok: true } });
     }
+    if (path === '/api/ui/ai/prompt-profiles' && request.method() === 'GET') {
+      return route.fulfill({ json: { profiles: aiPromptProfiles } });
+    }
+    if (path === '/api/ui/ai/prompt-profiles' && request.method() === 'POST') {
+      const payload = requestJson(request);
+      const name = typeof payload.name === 'string' ? payload.name.trim() : '';
+      const promptOverlay = typeof payload.promptOverlay === 'string' ? payload.promptOverlay.trim() : '';
+      if (!name) return route.fulfill({ status: 400, json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' } });
+      if (aiPromptProfiles.some((profile) => profile.name.toLowerCase() === name.toLowerCase())) {
+        return route.fulfill({ status: 409, json: { code: 'AI_PROMPT_PROFILE_CONFLICT', error: 'A prompt profile with this name already exists' } });
+      }
+      const now = 1_700_000_000 + aiPromptProfiles.length;
+      const profile: MockAiPromptProfile = {
+        id: `profile-${aiPromptProfiles.length + 1}`,
+        name,
+        promptOverlay,
+        version: 1,
+        isDefault: payload.isDefault === true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      if (profile.isDefault) {
+        for (const existing of aiPromptProfiles) existing.isDefault = false;
+      }
+      aiPromptProfiles.push(profile);
+      return route.fulfill({ status: 201, json: profile });
+    }
+    const aiPromptProfileMatch = /^\/api\/ui\/ai\/prompt-profiles\/([^/]+)$/.exec(path);
+    if (aiPromptProfileMatch) {
+      const profile = aiPromptProfiles.find((entry) => entry.id === decodeURIComponent(aiPromptProfileMatch[1] ?? ''));
+      if (!profile) return route.fulfill({ status: 404, json: { code: 'AI_PROMPT_PROFILE_NOT_FOUND', error: 'not found' } });
+      if (request.method() === 'PATCH') {
+        const payload = requestJson(request);
+        if (typeof payload.name === 'string') {
+          const name = payload.name.trim();
+          if (!name) return route.fulfill({ status: 400, json: { code: 'INVALID_AI_PROMPT_PROFILE', error: 'name is required' } });
+          if (aiPromptProfiles.some((candidate) => candidate.id !== profile.id && candidate.name.toLowerCase() === name.toLowerCase())) {
+            return route.fulfill({ status: 409, json: { code: 'AI_PROMPT_PROFILE_CONFLICT', error: 'A prompt profile with this name already exists' } });
+          }
+          profile.name = name;
+        }
+        if (typeof payload.promptOverlay === 'string') {
+          const promptOverlay = payload.promptOverlay.trim();
+          if (promptOverlay !== profile.promptOverlay) {
+            profile.promptOverlay = promptOverlay;
+            profile.version += 1;
+          }
+        }
+        if (typeof payload.isDefault === 'boolean') {
+          profile.isDefault = payload.isDefault;
+          if (payload.isDefault) {
+            for (const existing of aiPromptProfiles) {
+              if (existing.id !== profile.id) existing.isDefault = false;
+            }
+          }
+        }
+        profile.updatedAt = 1_700_000_100;
+        return route.fulfill({ json: profile });
+      }
+      if (request.method() === 'DELETE') {
+        aiPromptProfiles.splice(aiPromptProfiles.indexOf(profile), 1);
+        for (const schedule of aiSummarySchedules) {
+          if (schedule.promptProfileId === profile.id) schedule.promptProfileId = null;
+        }
+        return route.fulfill({ status: 204, body: '' });
+      }
+    }
     if (path === '/api/ui/ai/schedules' && request.method() === 'GET') {
       const accountId = url.searchParams.get('accountId');
       const groupId = url.searchParams.get('groupId');
@@ -461,6 +540,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         time: typeof payload.time === 'string' ? payload.time : '00:10',
         timezone: typeof payload.timezone === 'string' && payload.timezone ? payload.timezone : 'Asia/Shanghai',
         prompt: typeof payload.prompt === 'string' && payload.prompt ? payload.prompt : null,
+        promptProfileId: payload.promptProfileId === null || typeof payload.promptProfileId === 'string' ? payload.promptProfileId : null,
         nextRunDate: '2026-08-03',
         createdAt: 1_700_000_000,
         updatedAt: 1_700_000_000,
@@ -505,6 +585,7 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         if (typeof payload.time === 'string') schedule.time = payload.time;
         if (typeof payload.timezone === 'string') schedule.timezone = payload.timezone;
         if (payload.prompt === null || typeof payload.prompt === 'string') schedule.prompt = payload.prompt as string | null;
+        if (payload.promptProfileId === null || typeof payload.promptProfileId === 'string') schedule.promptProfileId = payload.promptProfileId;
         schedule.updatedAt = 1_700_000_100;
         return route.fulfill({ json: schedule });
       }
@@ -695,6 +776,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
         kind: 'ask', status: 'succeeded', question: '总结昨天群内发言', messageCount: 42, sampledMessageCount: 42,
         processedChunks: 2, totalChunks: 2, usedMessageCount: 42, truncated: false, model: 'test-model',
         content: '核心讨论话题 [1001]\n测试回答', errorCode: null, error: null,
+        promptTemplateId: 'conversation.ask.v1', promptTemplateVersion: 1,
+        promptProfileId: null, promptProfileVersion: null, promptProfileName: null,
         createdAt: 1_700_000_000, startedAt: 1_700_000_001, finishedAt: 1_700_000_005,
       }], total: 1 } });
     }

@@ -211,4 +211,19 @@ describe('AiAnalysisJobsRepo admission', () => {
       await db.close();
     }
   });
+
+  test('includes prompt template and profile snapshots in active-job identity', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+      const base = input('identity prompt');
+      const one = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 1, promptProfileId: 'profile-1', promptProfileVersion: 1 }, 8);
+      const two = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 2, promptProfileId: 'profile-1', promptProfileVersion: 1 }, 8);
+      const three = await db.aiAnalysisJobs.createOrReuse({ ...base, promptTemplateVersion: 2, promptProfileId: 'profile-2', promptProfileVersion: 1 }, 8);
+      assert.ok('job' in one && 'job' in two && 'job' in three);
+      assert.notEqual(one.job.id, two.job.id);
+      assert.notEqual(two.job.id, three.job.id);
+    } finally { await db.close(); }
+  });
 });

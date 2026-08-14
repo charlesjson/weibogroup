@@ -244,6 +244,7 @@ onUnmounted(() => {
             <th>{{ $t('admin.ui.aiJobs.range') }}</th>
             <th>{{ $t('admin.ui.aiJobs.progress') }}</th>
             <th>{{ $t('admin.ui.aiJobs.model') }}</th>
+            <th>{{ $t('admin.ui.aiJobs.promptMetadata') }}</th>
             <th>{{ $t('admin.ui.aiJobs.result') }}</th>
             <th>{{ $t('admin.ui.actions') }}</th>
           </tr>
@@ -258,11 +259,12 @@ onUnmounted(() => {
               <td class="range-cell">{{ rangeLabel(job) }}</td>
               <td class="progress-cell">{{ progressLabel(job) }}</td>
               <td class="model-cell">{{ job.model ?? '—' }}</td>
+              <td class="model-cell">{{ job.promptTemplateId }}@v{{ job.promptTemplateVersion }}<span v-if="job.promptProfileName"> · {{ job.promptProfileName }}@v{{ job.promptProfileVersion }}</span></td>
               <td class="result-cell" :title="resultPreview(job)">{{ resultPreview(job) }}</td>
               <td class="actions-cell"><button type="button" class="detail-btn" @click="toggleExpanded(job.id)">{{ expandedId === job.id ? $t('admin.ui.aiJobs.collapse') : $t('admin.ui.aiJobs.details') }}</button></td>
             </tr>
             <tr v-if="expandedId === job.id" class="detail-row">
-              <td colspan="9">
+              <td colspan="10">
                 <div class="job-detail-header">
                   <div>
                     <div class="detail-kicker">{{ $t('admin.ui.aiJobs.detailKicker') }}</div>
@@ -289,6 +291,7 @@ onUnmounted(() => {
                   <div><dt>{{ $t('admin.ui.aiJobs.accountGroup') }}</dt><dd class="mono">{{ job.accountId }} / {{ job.groupId }}</dd></div>
                   <div><dt>{{ $t('admin.ui.aiJobs.messages') }}</dt><dd>{{ formatNumber(job.usedMessageCount) }} / {{ formatNumber(job.messageCount) }}</dd></div>
                   <div><dt>{{ $t('admin.ui.aiJobs.finishedTime') }}</dt><dd>{{ formatTime(job.finishedAt) }}</dd></div>
+                  <div><dt>{{ $t('admin.ui.aiJobs.promptMetadata') }}</dt><dd class="mono">{{ job.promptTemplateId }}@v{{ job.promptTemplateVersion }}<span v-if="job.promptProfileName"> · {{ job.promptProfileName }}@v{{ job.promptProfileVersion }}</span></dd></div>
                 </dl>
                 <div v-if="job.question" class="job-detail-block"><strong>{{ $t('admin.ui.aiJobs.question') }}</strong><p>{{ job.question }}</p></div>
                 <div v-if="job.content" class="job-detail-block">

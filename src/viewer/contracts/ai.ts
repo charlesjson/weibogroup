@@ -44,6 +44,11 @@ export interface AiAnalysisJobResponse {
   content: string | null;
   errorCode: string | null;
   error: string | null;
+  promptTemplateId: string;
+  promptTemplateVersion: number;
+  promptProfileId: string | null;
+  promptProfileVersion: number | null;
+  promptProfileName: string | null;
 }
 
 export interface AiAnalysisJobParams {
@@ -59,6 +64,7 @@ export interface CreateAiSummaryScheduleBody {
   timezone?: string;
   /** Optional user instruction appended to this schedule's summary prompt. */
   prompt?: string;
+  promptProfileId?: string | null;
 }
 
 export interface AiSummaryScheduleResponse {
@@ -69,6 +75,7 @@ export interface AiSummaryScheduleResponse {
   time: string;
   timezone: string;
   prompt: string | null;
+  promptProfileId: string | null;
   nextRunDate: string;
   createdAt: number;
   updatedAt: number;
@@ -85,6 +92,7 @@ export interface UpdateAiSummaryScheduleBody {
   timezone?: string;
   /** null or whitespace clears a previously configured custom focus. */
   prompt?: string | null;
+  promptProfileId?: string | null;
 }
 
 export interface AiSummaryScheduleParams {
@@ -94,6 +102,11 @@ export interface AiSummaryScheduleParams {
 export interface AiSummaryScheduleRunsQuery {
   limit?: number;
 }
+
+export interface AiPromptProfileResponse { id: string; name: string; promptOverlay: string; version: number; isDefault: boolean; createdAt: number; updatedAt: number }
+export interface AiPromptProfileParams { id: string }
+export interface CreateAiPromptProfileBody { name: string; promptOverlay: string; isDefault?: boolean }
+export interface UpdateAiPromptProfileBody { name?: string; promptOverlay?: string; isDefault?: boolean }
 
 export interface AiSummaryScheduleRunResponse {
   id: string;
@@ -143,7 +156,7 @@ const aiContextResponseSchema: Record<string, unknown> = {
 export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'errorCode', 'error'],
+  required: ['id', 'kind', 'status', 'question', 'messageCount', 'sampledMessageCount', 'processedChunks', 'totalChunks', 'usedMessageCount', 'truncated', 'model', 'content', 'errorCode', 'error', 'promptTemplateId', 'promptTemplateVersion', 'promptProfileId', 'promptProfileVersion', 'promptProfileName'],
   properties: {
     id: { type: 'string' },
     reused: { type: 'boolean' },
@@ -160,6 +173,11 @@ export const aiAnalysisJobResponseSchema: Record<string, unknown> = {
     content: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     errorCode: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     error: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    promptTemplateId: { type: 'string' },
+    promptTemplateVersion: { type: 'integer', minimum: 1 },
+    promptProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    promptProfileVersion: { anyOf: [{ type: 'integer', minimum: 1 }, { type: 'null' }] },
+    promptProfileName: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
 };
 
@@ -171,7 +189,7 @@ const aiJobIdParamsSchema: Record<string, unknown> = {
 const aiSummaryScheduleResponseSchema: Record<string, unknown> = {
   type: 'object',
   additionalProperties: false,
-  required: ['id', 'accountId', 'groupId', 'enabled', 'time', 'timezone', 'prompt', 'nextRunDate', 'createdAt', 'updatedAt'],
+  required: ['id', 'accountId', 'groupId', 'enabled', 'time', 'timezone', 'prompt', 'promptProfileId', 'nextRunDate', 'createdAt', 'updatedAt'],
   properties: {
     id: { type: 'string', pattern: '^[0-9a-fA-F-]{36}$' },
     accountId: { type: 'string' },
@@ -180,6 +198,7 @@ const aiSummaryScheduleResponseSchema: Record<string, unknown> = {
     time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
     timezone: { type: 'string' },
     prompt: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+    promptProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
     nextRunDate: { type: 'string', pattern: dayPattern },
     createdAt: { type: 'integer' },
     updatedAt: { type: 'integer' },
@@ -196,6 +215,7 @@ const createAiSummaryScheduleBodySchema: Record<string, unknown> = {
     time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
     timezone: { type: 'string', minLength: 1, maxLength: 100 },
     prompt: { type: 'string', maxLength: 2000 },
+    promptProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
 };
 
@@ -213,6 +233,7 @@ const updateAiSummaryScheduleBodySchema: Record<string, unknown> = {
     time: { type: 'string', pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$' },
     timezone: { type: 'string', minLength: 1, maxLength: 100 },
     prompt: { anyOf: [{ type: 'string', maxLength: 2000 }, { type: 'null' }] },
+    promptProfileId: { anyOf: [{ type: 'string' }, { type: 'null' }] },
   },
 };
 
@@ -288,6 +309,16 @@ export const aiAnalysisJobContract = defineRouteContract({
     response: { 200: aiAnalysisJobResponseSchema, 404: apiErrorSchema },
   },
 });
+
+const promptProfileResponseSchema: Record<string, unknown> = {
+  type: 'object', additionalProperties: false,
+  required: ['id', 'name', 'promptOverlay', 'version', 'isDefault', 'createdAt', 'updatedAt'],
+  properties: { id: { type: 'string' }, name: { type: 'string' }, promptOverlay: { type: 'string' }, version: { type: 'integer', minimum: 1 }, isDefault: { type: 'boolean' }, createdAt: { type: 'integer' }, updatedAt: { type: 'integer' } },
+};
+export const listAiPromptProfilesContract = defineRouteContract({ method: 'GET', path: '/api/ui/ai/prompt-profiles', schema: { hide: true, response: { 200: { type: 'object', additionalProperties: false, required: ['profiles'], properties: { profiles: { type: 'array', items: promptProfileResponseSchema } } } } } });
+export const createAiPromptProfileContract = defineRouteContract({ method: 'POST', path: '/api/ui/ai/prompt-profiles', schema: { hide: true, body: { type: 'object', additionalProperties: false, required: ['name', 'promptOverlay'], properties: { name: { type: 'string', minLength: 1, maxLength: 80 }, promptOverlay: { type: 'string', maxLength: 2000 }, isDefault: { type: 'boolean' } } }, response: { 201: promptProfileResponseSchema, 400: apiErrorSchema, 409: apiErrorSchema } } });
+export const updateAiPromptProfileContract = defineRouteContract({ method: 'PATCH', path: '/api/ui/ai/prompt-profiles/:id', schema: { hide: true, params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }, body: { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: { type: 'string', minLength: 1, maxLength: 80 }, promptOverlay: { type: 'string', maxLength: 2000 }, isDefault: { type: 'boolean' } } }, response: { 200: promptProfileResponseSchema, 400: apiErrorSchema, 404: apiErrorSchema, 409: apiErrorSchema } } });
+export const deleteAiPromptProfileContract = defineRouteContract({ method: 'DELETE', path: '/api/ui/ai/prompt-profiles/:id', schema: { hide: true, params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string' } } }, response: { 204: { type: 'null' }, 404: apiErrorSchema } } });
 
 export const createAiSummaryScheduleContract = defineRouteContract({
   method: 'POST',
@@ -390,4 +421,8 @@ export const aiContracts = [
   triggerAiSummaryScheduleContract,
   deleteAiSummaryScheduleContract,
   listAiSummaryScheduleRunsContract,
+  listAiPromptProfilesContract,
+  createAiPromptProfileContract,
+  updateAiPromptProfileContract,
+  deleteAiPromptProfileContract,
 ] as const;

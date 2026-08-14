@@ -30,6 +30,16 @@ export interface AiCompletionResponse {
 export type AiAnalysisJobKind = 'summary' | 'ask';
 export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
 
+export interface AiPromptProfile {
+  id: string;
+  name: string;
+  promptOverlay: string;
+  version: number;
+  isDefault: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'model'> {
   id: string;
   reused?: boolean;
@@ -42,6 +52,11 @@ export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'm
   processedChunks: number;
   totalChunks: number;
   error: string | null;
+  promptTemplateId: string;
+  promptTemplateVersion: number;
+  promptProfileId: string | null;
+  promptProfileVersion: number | null;
+  promptProfileName: string | null;
 }
 
 export interface AiAnalysisJobLogRow extends AiAnalysisJob {
@@ -62,6 +77,7 @@ export interface AiSummarySchedule {
   time: string;
   timezone: string;
   prompt: string | null;
+  promptProfileId: string | null;
   nextRunDate: string;
   createdAt: number;
   updatedAt: number;
@@ -85,6 +101,7 @@ export interface CreateAiSummaryScheduleInput {
   time?: string;
   timezone?: string;
   prompt?: string;
+  promptProfileId?: string | null;
 }
 
 export interface UpdateAiSummaryScheduleInput {
@@ -92,6 +109,7 @@ export interface UpdateAiSummaryScheduleInput {
   time?: string;
   timezone?: string;
   prompt?: string | null;
+  promptProfileId?: string | null;
 }
 
 interface AiRequestBody {
@@ -186,6 +204,19 @@ export async function listAiSummarySchedules(accountId: string, groupId: string)
   const query = new URLSearchParams({ accountId, groupId });
   const response = await fetchJson<{ schedules: AiSummarySchedule[] }>(`/api/ui/ai/schedules?${query.toString()}`);
   return response.schedules;
+}
+
+export async function listAiPromptProfiles(): Promise<AiPromptProfile[]> {
+  return (await fetchJson<{ profiles: AiPromptProfile[] }>('/api/ui/ai/prompt-profiles')).profiles;
+}
+export async function createAiPromptProfile(input: { name: string; promptOverlay: string; isDefault?: boolean }): Promise<AiPromptProfile> {
+  return fetchJson<AiPromptProfile>('/api/ui/ai/prompt-profiles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+}
+export async function updateAiPromptProfile(id: string, input: { name?: string; promptOverlay?: string; isDefault?: boolean }): Promise<AiPromptProfile> {
+  return fetchJson<AiPromptProfile>(`/api/ui/ai/prompt-profiles/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) });
+}
+export async function deleteAiPromptProfile(id: string): Promise<void> {
+  await fetchVoid(`/api/ui/ai/prompt-profiles/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function updateAiSummarySchedule(

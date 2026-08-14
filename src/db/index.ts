@@ -26,6 +26,7 @@ import { MarketDataSettingsRepo } from './repo/market-data-settings.js';
 import { AiAnalysisJobsRepo } from './repo/ai-analysis-jobs.js';
 import { AiSummarySchedulesRepo } from './repo/ai-summary-schedules.js';
 import { AiPublicationsRepo } from './repo/ai-publications.js';
+import { AiPromptProfilesRepo } from './repo/ai-prompt-profiles.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
@@ -82,6 +83,7 @@ export class ChatDatabase {
   readonly aiAnalysisJobs: AiAnalysisJobsRepo;
   readonly aiSummarySchedules: AiSummarySchedulesRepo;
   readonly aiPublications: AiPublicationsRepo;
+  readonly aiPromptProfiles: AiPromptProfilesRepo;
 
   private readonly pool: Pool;
 
@@ -113,6 +115,7 @@ export class ChatDatabase {
     this.aiAnalysisJobs = new AiAnalysisJobsRepo(db);
     this.aiSummarySchedules = new AiSummarySchedulesRepo(db);
     this.aiPublications = new AiPublicationsRepo(db);
+    this.aiPromptProfiles = new AiPromptProfilesRepo(db);
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {

@@ -77,6 +77,7 @@ export class TelegramRepo {
 
   async listTelegramBots(ownerUserId?: string): Promise<Array<{
     id: number;
+    ownerUserId: string;
     label: string;
     botToken: string;
     enabled: number;
@@ -94,6 +95,7 @@ export class TelegramRepo {
     return this.db
       .select({
         id: telegramBots.id,
+        ownerUserId: telegramBots.ownerUserId,
         label: telegramBots.label,
         botToken: telegramBots.botToken,
         enabled: telegramBots.enabled,

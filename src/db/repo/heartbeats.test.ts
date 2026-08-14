@@ -77,6 +77,25 @@ describe('crawler session status and worker heartbeats', () => {
     assert.ok(row.lastRealtimeAt <= after);
   });
 
+  test('touchLastPollOkAt writes poll health timestamp from database time', async () => {
+    const before = await db.groups.currentEpoch();
+    await db.heartbeats.upsertHeartbeat({
+      workerKey: 'cfg-poll-touch',
+      owner: 'host#1',
+      sessionStatus: 'active',
+      breakerState: 'closed',
+      lastBeatAt: 1_700_000_000,
+      lastPollOkAt: 9_999_999_999,
+      touchLastPollOkAt: true,
+    });
+    const after = await db.groups.currentEpoch();
+
+    const row = await db.heartbeats.getHeartbeat('cfg-poll-touch');
+    assert.ok(row?.lastPollOkAt);
+    assert.ok(row.lastPollOkAt >= before);
+    assert.ok(row.lastPollOkAt <= after);
+  });
+
   test('records and consumes external viewer request accounting', async () => {
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_000);
     await db.heartbeats.recordExternalRequest('cfg-heartbeat', 1_700_000_001);

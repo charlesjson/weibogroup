@@ -3,7 +3,10 @@ import { describe, test } from 'node:test';
 import type { AppConfig } from '../../config.js';
 import type { LlmSavedProfile, LlmSettingsRecord } from '../../db/repo/llm-settings.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
-import { resolveLlmConfig } from './ai-analysis-runtime.js';
+import { promptOperationForJob, resolveLlmConfig } from './ai-analysis-runtime.js';
+import { ASK_TEMPLATE_ID } from '../../llm/prompts/ask.js';
+import { SUMMARY_TEMPLATE_ID } from '../../llm/prompts/summary.js';
+import { LEGACY_ASK_ROUTING_TEMPLATE_ID, promptOperationForSnapshot } from '../../llm/prompts/metadata.js';
 
 function testContext(
   model: string,
@@ -70,5 +73,31 @@ describe('resolveLlmConfig model budgets', () => {
     }));
     assert.equal(resolved.maxInputCharacters, 1_000_000);
     assert.equal(resolved.maxOutputTokens, 100_000);
+  });
+});
+
+describe('persisted prompt template snapshots', () => {
+  test('selects the operation from the persisted template, not question text', () => {
+    assert.equal(promptOperationForJob({ promptTemplateId: SUMMARY_TEMPLATE_ID, promptTemplateVersion: 1, question: '总结昨天', toDate: '2026-08-13' }, 'Asia/Shanghai'), 'summary');
+    assert.equal(promptOperationForJob({ promptTemplateId: ASK_TEMPLATE_ID, promptTemplateVersion: 1, question: '总结昨天', toDate: '2026-08-13' }, 'Asia/Shanghai'), 'ask');
+    assert.equal(promptOperationForSnapshot(SUMMARY_TEMPLATE_ID, 1), 'summary');
+  });
+
+  test('routes legacy ask snapshots with the pre-catalog question policy', () => {
+    const job = (question: string) => ({
+      promptTemplateId: LEGACY_ASK_ROUTING_TEMPLATE_ID,
+      promptTemplateVersion: 1,
+      question,
+      toDate: '2026-08-13',
+    });
+    assert.equal(promptOperationForJob(job('总结昨天群内发言'), 'Asia/Shanghai'), 'summary');
+    assert.equal(promptOperationForJob(job('总结昨天用户甲发言'), 'Asia/Shanghai'), 'ask');
+    assert.equal(promptOperationForJob(job('谁发布了计划？'), 'Asia/Shanghai'), 'ask');
+    assert.equal(promptOperationForSnapshot(LEGACY_ASK_ROUTING_TEMPLATE_ID, 1), 'legacy-ask-routing');
+  });
+
+  test('rejects unknown template IDs and versions', () => {
+    assert.throws(() => promptOperationForSnapshot('conversation.unknown.v1', 1), /Unsupported AI prompt template/u);
+    assert.throws(() => promptOperationForSnapshot(ASK_TEMPLATE_ID, 2), /Unsupported AI prompt template version/u);
   });
 });

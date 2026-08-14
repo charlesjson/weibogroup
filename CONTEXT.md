@@ -64,6 +64,18 @@ slow or restarted Bot worker does not rerun the analysis. It shares the channel
 delivery fence with ordinary notifications and checkpoints acknowledged text
 chunks; only the chunk whose acknowledgement races a crash remains at-least-once.
 
+## AI Prompt Profile
+
+An owner-scoped, versioned untrusted focus overlay for scheduled or Telegram
+summaries. It cannot replace locked policy, grant tools, or expand evidence;
+deleting one clears live bindings while historical jobs retain its snapshot.
+
+## Prompt Template Snapshot
+
+The immutable template identifier/version and optional profile id/name/version
+persisted when an AI Analysis Job is submitted. Runtime uses this snapshot
+instead of rereading mutable profile data.
+
 ## Monitoring Rule
 
 An Application User's rule that selects messages from that user's Weibo

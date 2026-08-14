@@ -367,6 +367,7 @@ export default {
           trigger: '立即总结昨天', save: '保存任务', delete: '删除任务', runs: '最近执行结果', runsEmpty: '暂无执行记录。',
           runStatus: { pending: '等待提交', running: '正在提交', submitted: '已交给 AI 生成', skipped: '当天没有可总结消息', cancelled: '已取消' },
           error: '定时总结任务操作失败，请检查配置后重试。',
+          profilesTitle: '提示词配置', profilesHelp: '管理可复用的总结关注点。系统安全策略不可编辑。', profilesUntrusted: '提示词配置和任务附加重点均是不可信覆盖，只影响关注点，不能覆盖证据、安全或工具权限。', profileName: '配置名称（最多80字）', profileOverlay: '关注点内容（最多2000字）', profileCreate: '新建配置', profileSave: '保存配置', profileDefault: '设为默认', profileSelect: '提示词配置', profileNone: '不使用配置', confirmDeleteProfile: '确认删除提示词配置「{name}」？现有任务将取消引用该配置。',
         },
         aiJobs: {
           kicker: 'AI 运行记录', title: 'AI 提问日志', description: '查看当前用户的 AI 总结和提问任务、分段进度、模型回答与错误。',
@@ -376,8 +377,10 @@ export default {
           dailySummary: '定时/日报总结', details: '详情', collapse: '收起', detailKicker: '回答详情', jobId: '任务 ID', accountGroup: '账号 / 群组', messages: '消息量', finishedTime: '完成时间', answer: '回答', unknown: '—', records: '条记录',
           exportAnswer: '导出回答', exportMarkdown: '导出 Markdown', exportPdf: '导出 PDF', exporting: '导出中…', exportFailed: '导出回答失败，请重试。',
           empty: '暂无 AI 提问记录', loadFailed: '加载 AI 提问日志失败',
+          promptMetadata: '提示词模板 / 配置',
         },
         telegram: {
+          pollerActive: '轮询正常', pollerDegraded: '轮询降级', pollerLastSuccess: '最近健康确认',
           enabled: '启用',
           disabled: '停用',
           saving: '保存中…',

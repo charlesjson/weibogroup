@@ -34,10 +34,12 @@ export class HeartbeatsRepo {
     lastRealtimeAt?: number;
     touchLastRealtimeAt?: boolean;
     lastPollOkAt?: number;
+    touchLastPollOkAt?: boolean;
     requestsLastMin?: number;
     countersJson?: unknown;
   }): Promise<void> {
     const lastRealtimeAt = record.touchLastRealtimeAt ? nowEpochSql : (record.lastRealtimeAt ?? null);
+    const lastPollOkAt = record.touchLastPollOkAt ? nowEpochSql : (record.lastPollOkAt ?? null);
     await this.db
       .insert(workerHeartbeats)
       .values({
@@ -47,7 +49,7 @@ export class HeartbeatsRepo {
         breakerState: record.breakerState,
         lastBeatAt: record.lastBeatAt ?? nowEpochSql,
         lastRealtimeAt,
-        lastPollOkAt: record.lastPollOkAt ?? null,
+        lastPollOkAt,
         requestsLastMin: record.requestsLastMin ?? 0,
         countersJson: record.countersJson ?? null,
         updatedAt: record.lastBeatAt ?? nowEpochSql,
@@ -64,7 +66,11 @@ export class HeartbeatsRepo {
             : record.lastRealtimeAt == null
               ? sql`${workerHeartbeats.lastRealtimeAt}`
               : record.lastRealtimeAt,
-          lastPollOkAt: record.lastPollOkAt == null ? sql`${workerHeartbeats.lastPollOkAt}` : record.lastPollOkAt,
+          lastPollOkAt: record.touchLastPollOkAt
+            ? nowEpochSql
+            : record.lastPollOkAt == null
+              ? sql`${workerHeartbeats.lastPollOkAt}`
+              : record.lastPollOkAt,
           requestsLastMin: record.requestsLastMin ?? 0,
           countersJson: record.countersJson ?? null,
           updatedAt: record.lastBeatAt ?? nowEpochSql,

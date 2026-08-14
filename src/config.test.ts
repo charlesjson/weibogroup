@@ -60,7 +60,7 @@ describe('loadConfig', () => {
     assert.equal(parseLlmModelId('gpt-5.6-sol'), 'gpt-5.6-sol');
     assert.equal(parseLlmModelId('test-model'), undefined);
     assert.equal(resolveLlmModelProtocol('deepseek-v4-flash'), 'responses');
-    assert.equal(resolveLlmModelProtocol('deepseek-v4-pro'), 'chat-completions');
+    assert.equal(resolveLlmModelProtocol('deepseek-v4-pro'), 'responses');
     assert.equal(resolveLlmModelProtocol('test-model'), undefined);
 
     assert.deepEqual(resolveLlmModelBudget('gpt-5.6-terra'), {

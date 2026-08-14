@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import {
   createAiSummarySchedule,
   deleteAiSummarySchedule,
@@ -9,6 +10,11 @@ import {
   updateAiSummarySchedule,
   type AiSummarySchedule,
   type AiSummaryScheduleRun,
+  type AiPromptProfile,
+  listAiPromptProfiles,
+  createAiPromptProfile,
+  updateAiPromptProfile,
+  deleteAiPromptProfile,
 } from '../api/ai';
 import type { Account, Group } from '../types';
 import { localizedError } from '../utils/api';
@@ -19,6 +25,7 @@ interface AiSummaryScheduleDraft {
   time: string;
   timezone: string;
   prompt: string;
+  promptProfileId: string | null;
 }
 
 const props = defineProps<{
@@ -26,12 +33,21 @@ const props = defineProps<{
   groupsByAccount: Map<string, Group[]>;
 }>();
 
+const { t } = useI18n({ useScope: 'global' });
+
 const accountId: Ref<string> = ref('');
 const groupId: Ref<string> = ref('');
 const scheduleTime: Ref<string> = ref('00:10');
 const scheduleTimezone: Ref<string> = ref('');
 const schedulePrompt: Ref<string> = ref('');
+const schedulePromptProfileId: Ref<string | null> = ref(null);
 const schedules: Ref<AiSummarySchedule[]> = ref([]);
+const promptProfiles: Ref<AiPromptProfile[]> = ref([]);
+const profileName = ref('');
+const profileOverlay = ref('');
+const profileError = ref('');
+const profileSaving = ref(false);
+const profileDrafts = ref<Record<string, { name: string; promptOverlay: string }>>({});
 const scheduleRuns: Ref<Record<string, AiSummaryScheduleRun[]>> = ref({});
 const scheduleRunStates: Ref<Record<string, 'idle' | 'loading' | 'loaded'>> = ref({});
 const scheduleDrafts: Ref<Record<string, AiSummaryScheduleDraft>> = ref({});
@@ -55,10 +71,34 @@ function groupLabel(id: string): string {
   return selectedGroups.value.find((group) => group.groupId === id)?.name ?? id;
 }
 
+async function loadPromptProfiles(): Promise<void> {
+  try {
+    promptProfiles.value = await listAiPromptProfiles();
+    profileDrafts.value = Object.fromEntries(promptProfiles.value.map((profile) => [profile.id, { name: profile.name, promptOverlay: profile.promptOverlay }]));
+  } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); }
+}
+async function savePromptProfile(): Promise<void> {
+  if (!profileName.value.trim() || profileSaving.value) return;
+  profileSaving.value = true;
+  try { await createAiPromptProfile({ name: profileName.value.trim(), promptOverlay: profileOverlay.value.trim() }); profileName.value = ''; profileOverlay.value = ''; await loadPromptProfiles(); }
+  catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); }
+  finally { profileSaving.value = false; }
+}
+async function setPromptDefault(profile: AiPromptProfile): Promise<void> { try { profileSaving.value = true; await updateAiPromptProfile(profile.id, { isDefault: true }); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; } }
+async function removePromptProfile(profile: AiPromptProfile): Promise<void> {
+  if (!window.confirm(t('admin.ui.aiSchedules.confirmDeleteProfile', { name: profile.name }))) return;
+  try { profileSaving.value = true; await deleteAiPromptProfile(profile.id); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; }
+}
+async function editPromptProfile(profile: AiPromptProfile): Promise<void> {
+  const draft = profileDrafts.value[profile.id];
+  if (!draft || !draft.name.trim() || profileSaving.value) return;
+  try { profileSaving.value = true; await updateAiPromptProfile(profile.id, { name: draft.name.trim(), promptOverlay: draft.promptOverlay.trim() }); await loadPromptProfiles(); } catch (error) { profileError.value = localizedError(error, 'admin.ui.aiSchedules.error'); } finally { profileSaving.value = false; }
+}
+
 function resetScheduleDrafts(nextSchedules: readonly AiSummarySchedule[]): void {
   scheduleDrafts.value = Object.fromEntries(nextSchedules.map((schedule) => [
     schedule.id,
-    { time: schedule.time, timezone: schedule.timezone, prompt: schedule.prompt ?? '' },
+    { time: schedule.time, timezone: schedule.timezone, prompt: schedule.prompt ?? '', promptProfileId: schedule.promptProfileId },
   ]));
 }
 
@@ -159,8 +199,9 @@ async function createSchedule(): Promise<void> {
       ...(scheduleTime.value.trim() ? { time: scheduleTime.value.trim() } : {}),
       ...(scheduleTimezone.value.trim() ? { timezone: scheduleTimezone.value.trim() } : {}),
       ...(schedulePrompt.value.trim() ? { prompt: schedulePrompt.value.trim() } : {}),
+      promptProfileId: schedulePromptProfileId.value,
     }),
-    () => { schedulePrompt.value = ''; },
+    () => { schedulePrompt.value = ''; schedulePromptProfileId.value = null; },
   );
 }
 
@@ -171,6 +212,7 @@ async function saveSchedule(schedule: AiSummarySchedule): Promise<void> {
     time: draft.time.trim(),
     timezone: draft.timezone.trim(),
     prompt: draft.prompt.trim() || null,
+    promptProfileId: draft.promptProfileId,
   }));
 }
 
@@ -217,6 +259,7 @@ watch([accountId, groupId], () => {
   resetRunState();
   void loadSchedules();
 }, { immediate: true });
+onMounted(() => { void loadPromptProfiles(); });
 onUnmounted(() => {
   loadRevision += 1;
   runLoadRevision += 1;
@@ -225,6 +268,28 @@ onUnmounted(() => {
 
 <template>
   <div class="ai-schedules-admin">
+    <section class="ai-profile-manager admin-form-card">
+      <h3>{{ $t('admin.ui.aiSchedules.profilesTitle') }}</h3>
+      <p>{{ $t('admin.ui.aiSchedules.profilesHelp') }}</p>
+      <p v-if="profileError" class="admin-feedback error">{{ profileError }}</p>
+      <div class="admin-form-grid">
+        <input v-model="profileName" class="admin-control" maxlength="80" :placeholder="$t('admin.ui.aiSchedules.profileName')" :aria-label="$t('admin.ui.aiSchedules.profileName')" />
+        <textarea v-model="profileOverlay" class="admin-control" maxlength="2000" :placeholder="$t('admin.ui.aiSchedules.profileOverlay')" :aria-label="$t('admin.ui.aiSchedules.profileOverlay')" />
+        <button class="admin-btn" type="button" :disabled="profileSaving" @click="savePromptProfile">{{ $t('admin.ui.aiSchedules.profileCreate') }}</button>
+      </div>
+      <small>{{ $t('admin.ui.aiSchedules.profilesUntrusted') }}</small>
+      <ul>
+        <li v-for="profile in promptProfiles" :key="profile.id">
+          <input v-model="profileDrafts[profile.id].name" class="admin-control" maxlength="80" :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileName')}`" />
+          <textarea v-model="profileDrafts[profile.id].promptOverlay" class="admin-control" maxlength="2000" :aria-label="`${profile.name} ${$t('admin.ui.aiSchedules.profileOverlay')}`" />
+          <strong>@v{{ profile.version }}</strong>
+          <span v-if="profile.isDefault">★</span>
+          <button class="admin-btn secondary" type="button" :disabled="profileSaving" @click="editPromptProfile(profile)">{{ $t('admin.ui.aiSchedules.profileSave') }}</button>
+          <button class="admin-btn secondary" type="button" :disabled="profileSaving" @click="setPromptDefault(profile)">{{ $t('admin.ui.aiSchedules.profileDefault') }}</button>
+          <button class="admin-btn danger" type="button" :disabled="profileSaving" @click="removePromptProfile(profile)">{{ $t('admin.ui.aiSchedules.delete') }}</button>
+        </li>
+      </ul>
+    </section>
     <header class="ai-schedules-heading">
       <div>
         <div class="section-kicker">{{ $t('admin.ui.aiSchedules.kicker') }}</div>
@@ -273,6 +338,7 @@ onUnmounted(() => {
             :disabled="saving"
           />
         </label>
+        <label class="admin-field"><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span><select v-model="schedulePromptProfileId" class="admin-control"><option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option><option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">{{ profile.name }} @v{{ profile.version }}</option></select></label>
       </div>
       <div class="admin-form-actions create-actions">
         <button class="admin-btn" type="submit" :disabled="!accountId || !groupId || saving">
@@ -324,6 +390,7 @@ onUnmounted(() => {
               <span class="admin-field-label">{{ $t('admin.ui.aiSchedules.prompt') }}</span>
               <textarea v-model="scheduleDrafts[schedule.id].prompt" class="admin-control" rows="3" maxlength="2000" :disabled="saving" />
             </label>
+            <label class="admin-field"><span class="admin-field-label">{{ $t('admin.ui.aiSchedules.profileSelect') }}</span><select v-model="scheduleDrafts[schedule.id].promptProfileId" class="admin-control"><option :value="null">{{ $t('admin.ui.aiSchedules.profileNone') }}</option><option v-for="profile in promptProfiles" :key="profile.id" :value="profile.id">{{ profile.name }} @v{{ profile.version }}</option></select></label>
           </div>
           <div class="admin-form-actions schedule-actions">
             <button class="admin-btn secondary" type="button" :disabled="saving || !schedule.enabled" @click="triggerSchedule(schedule)">
@@ -352,6 +419,7 @@ onUnmounted(() => {
             </div>
             <p v-if="run.error" class="run-error">{{ run.error }}</p>
             <p v-else-if="run.job?.error" class="run-error">{{ run.job.error }}</p>
+            <small v-if="run.job" class="runs-state">{{ run.job.promptTemplateId }}@v{{ run.job.promptTemplateVersion }}<span v-if="run.job.promptProfileName"> · {{ run.job.promptProfileName }}@v{{ run.job.promptProfileVersion }}</span></small>
             <div v-if="run.job?.content" class="run-answer">
               <AiAnswer :content="run.job.content" :account-id="schedule.accountId" :group-id="schedule.groupId" />
             </div>

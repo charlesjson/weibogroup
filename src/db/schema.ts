@@ -104,6 +104,29 @@ export const marketDataSettings = pgTable(
   ],
 );
 
+export const aiPromptProfiles = pgTable(
+  'ai_prompt_profiles',
+  {
+    id: text('id').primaryKey(),
+    ownerUserId: text('owner_user_id').notNull(),
+    name: text('name').notNull(),
+    promptOverlay: text('prompt_overlay').notNull(),
+    version: integer('version').notNull().default(1),
+    isDefault: integer('is_default').notNull().default(0),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_ai_prompt_profiles_owner_name_ci').on(t.ownerUserId, sql`lower(${t.name})`),
+    uniqueIndex('uq_ai_prompt_profiles_owner_default').on(t.ownerUserId).where(sql`${t.isDefault} = 1`),
+    check('ai_prompt_profiles_name_check', sql`length(trim(${t.name})) between 1 and 80`),
+    check('ai_prompt_profiles_overlay_check', sql`length(${t.promptOverlay}) <= 2000`),
+    check('ai_prompt_profiles_version_check', sql`${t.version} >= 1`),
+    check('ai_prompt_profiles_default_check', sql`${t.isDefault} in (0, 1)`),
+    foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_prompt_profiles_owner_fk' }).onDelete('cascade'),
+  ],
+);
+
 export const aiAnalysisJobs = pgTable(
   'ai_analysis_jobs',
   {
@@ -117,6 +140,11 @@ export const aiAnalysisJobs = pgTable(
     question: text('question'),
     /** Optional user-supplied focus/format instruction for a summary job. */
     summaryPrompt: text('summary_prompt'),
+    promptTemplateId: text('prompt_template_id').notNull(),
+    promptTemplateVersion: integer('prompt_template_version').notNull(),
+    promptProfileId: text('prompt_profile_id'),
+    promptProfileVersion: integer('prompt_profile_version'),
+    promptProfileName: text('prompt_profile_name'),
     /** IANA zone used to resolve this job's persisted calendar-day range. */
     timeZone: text('time_zone'),
     /** Whether this job may expose the write-capable Weibo send tool. */
@@ -151,6 +179,8 @@ export const aiAnalysisJobs = pgTable(
     check('ai_analysis_jobs_allow_send_check', sql`${t.allowSend} in (0, 1)`),
     check('ai_analysis_jobs_run_attempts_check', sql`${t.runAttempts} >= 0`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_analysis_jobs_owner_fk' }),
+    check('ai_analysis_jobs_prompt_template_version_check', sql`${t.promptTemplateVersion} is null or ${t.promptTemplateVersion} >= 1`),
+    check('ai_analysis_jobs_prompt_profile_version_check', sql`${t.promptProfileVersion} is null or ${t.promptProfileVersion} >= 1`),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
@@ -170,6 +200,7 @@ export const aiSummarySchedules = pgTable(
     timeZone: text('time_zone').notNull(),
     scheduledTime: text('scheduled_time').notNull().default('00:10'),
     prompt: text('prompt'),
+    promptProfileId: text('prompt_profile_id'),
     /** Local calendar day on which the next daily trigger should run. */
     nextRunDate: text('next_run_date').notNull(),
     createdAt: integer('created_at').notNull(),
@@ -181,6 +212,7 @@ export const aiSummarySchedules = pgTable(
     check('ai_summary_schedules_enabled_check', sql`${t.enabled} in (0, 1)`),
     check('ai_summary_schedules_time_check', sql`${t.scheduledTime} ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'`),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'ai_summary_schedules_owner_fk' }).onDelete('cascade'),
+    foreignKey({ columns: [t.promptProfileId], foreignColumns: [aiPromptProfiles.id], name: 'ai_summary_schedules_prompt_profile_fk' }).onDelete('set null'),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],
@@ -230,6 +262,7 @@ export const telegramAiScopes = pgTable(
     telegramChatId: text('telegram_chat_id').notNull(),
     accountId: text('account_id').notNull(),
     groupId: text('group_id').notNull(),
+    promptProfileId: text('prompt_profile_id'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
   },
@@ -237,6 +270,7 @@ export const telegramAiScopes = pgTable(
     unique('uq_telegram_ai_scopes_chat').on(t.channelConfigId, t.telegramChatId),
     index('idx_telegram_ai_scopes_owner').on(t.ownerUserId, t.channelConfigId),
     foreignKey({ columns: [t.ownerUserId], foreignColumns: [appUsers.id], name: 'telegram_ai_scopes_owner_fk' }).onDelete('cascade'),
+    foreignKey({ columns: [t.promptProfileId], foreignColumns: [aiPromptProfiles.id], name: 'telegram_ai_scopes_prompt_profile_fk' }).onDelete('set null'),
     foreignKey({
       columns: [t.accountId, t.groupId],
       foreignColumns: [groups.accountId, groups.groupId],

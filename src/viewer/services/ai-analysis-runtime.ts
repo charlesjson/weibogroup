@@ -21,6 +21,7 @@ import {
   type AiConversationError,
   type LoadedAiConversation,
 } from './ai-analysis-conversation.js';
+import { promptOperationForSnapshot } from '../../llm/prompts/metadata.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import { aiAvailabilityError } from './ai-analysis-submission.js';
 import { resolveQuestionHistoryRange } from './ai-question-range.js';
@@ -51,6 +52,19 @@ const AI_JOB_STALE_AFTER_SECONDS = 300;
 const RECOVERY_INTERVAL_MS = 2_000;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const RECOVERY_BATCH_SIZE = 50;
+
+export function promptOperationForJob(
+  job: Pick<AiAnalysisJob, 'promptTemplateId' | 'promptTemplateVersion' | 'question' | 'toDate'>,
+  timezone: string,
+): AiAnalysisJobKind {
+  const snapshot = promptOperationForSnapshot(job.promptTemplateId, job.promptTemplateVersion);
+  if (snapshot !== 'legacy-ask-routing') return snapshot;
+  const question = job.question ?? '';
+  const range = resolveQuestionHistoryRange(job.question ?? undefined, job.toDate, timezone);
+  return range?.kind === 'approved' && isConversationSummaryQuestion(question) && !isConversationSenderQuestion(question)
+    ? 'summary'
+    : 'ask';
+}
 
 export async function resolveLlmConfig(context: AiAnalysisContext): Promise<ResolvedLlmConfig> {
   const stored = await context.db.llmSettings.ensure(context.config.llm);
@@ -323,13 +337,8 @@ export class ConversationAnalysisRuntime {
     };
     aiLog.info({ provider: llmConfig.provider, model: llmConfig.model }, 'ai analysis started');
     const analysisTimeZone = job.timeZone ?? this.context.config.timezone;
-    const questionRange = job.kind === 'ask'
-      ? resolveQuestionHistoryRange(job.question ?? undefined, job.toDate, analysisTimeZone)
-      : undefined;
-    const reportStyleSummary = job.kind === 'summary'
-      || (questionRange?.kind === 'approved'
-        && isConversationSummaryQuestion(job.question ?? '')
-        && !isConversationSenderQuestion(job.question ?? ''));
+    const promptOperation = promptOperationForJob(job, analysisTimeZone);
+    const reportStyleSummary = promptOperation === 'summary';
     const operation: ConversationOperation = reportStyleSummary
       ? (service, input, reportProgress) => service.summarize(
         input,

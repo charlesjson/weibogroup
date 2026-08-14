@@ -165,7 +165,7 @@ export const LLM_MODEL_BUDGET_PRESETS = {
     totalContext: 1_000_000,
     maxInputCharacters: 1_000_000,
     maxOutputTokens: 384_000,
-    protocol: 'chat-completions',
+    protocol: 'responses',
   },
   'gpt-5.6-luna': {
     totalContext: 1_050_000,

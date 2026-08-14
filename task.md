@@ -880,7 +880,7 @@ Restore the contract-owned HTTP route invariant for video sending and AI-job PDF
 ## Implementation
 
 - [x] 保留 `https://opencode.ai/zen/go/v1` 作为 provider service base URL，并从 `/models` 读取当前模型列表。
-- [x] 将 Chat Completions、Responses 和 Anthropic-compatible Messages 作为显式 profile protocol 保存；运行时配置必须提供 `llm.protocol`/`LLM_PROTOCOL`，不再按 provider/model 猜协议；数据库 bootstrap 预设保留 OpenAI/DeepSeek Flash 的 Responses 默认及其它 provider 的 Chat Completions 默认。
+- [x] 将 Chat Completions、Responses 和 Anthropic-compatible Messages 作为显式 profile protocol 保存；运行时配置必须提供 `llm.protocol`/`LLM_PROTOCOL`，不再按 provider/model 猜协议；数据库 bootstrap 预设保留 OpenAI/DeepSeek V4 的 Responses 默认及其它 provider 的 Chat Completions 默认。
 - [x] 支持可选 `llm.effort`/`LLM_EFFORT`（`low`、`medium`、`high`），仅向 Responses 模型发送 `reasoning.effort`。
 - [x] 统一转换系统消息、工具调用、工具结果和文本响应；向 API 发送模型 ID 时移除可选的 `opencode-go/` 配置前缀。
 - [x] 管理端的模型读取、连接测试和 Viewer AI 分析都传递 provider 与显式 protocol；模型名不再隐式选择请求协议。

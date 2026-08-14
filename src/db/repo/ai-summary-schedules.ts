@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { accounts, aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules, groups } from '../schema.js';
+import { accounts, aiAnalysisJobs, aiPromptProfiles, aiSummaryScheduleRuns, aiSummarySchedules, groups } from '../schema.js';
 import type * as schema from '../schema.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
 
@@ -14,6 +14,7 @@ export interface AiSummarySchedule {
   timeZone: string;
   scheduledTime: string;
   prompt: string | null;
+  promptProfileId: string | null;
   nextRunDate: string;
   createdAt: number;
   updatedAt: number;
@@ -26,6 +27,7 @@ export interface CreateAiSummaryScheduleInput {
   timeZone: string;
   scheduledTime: string;
   prompt?: string | null;
+  promptProfileId?: string | null;
   nextRunDate: string;
 }
 
@@ -58,6 +60,7 @@ export interface UpdateAiSummaryScheduleInput {
   timeZone?: string;
   scheduledTime?: string;
   prompt?: string | null;
+  promptProfileId?: string | null;
   nextRunDate?: string;
 }
 
@@ -85,6 +88,7 @@ function fromRow(row: typeof aiSummarySchedules.$inferSelect): AiSummarySchedule
     timeZone: row.timeZone,
     scheduledTime: row.scheduledTime,
     prompt: row.prompt,
+    promptProfileId: row.promptProfileId,
     nextRunDate: row.nextRunDate,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -112,28 +116,38 @@ export class AiSummarySchedulesRepo {
   constructor(private readonly db: NodePgDatabase<typeof schema>) {}
 
   async create(input: CreateAiSummaryScheduleInput): Promise<AiSummarySchedule> {
-    const ownedGroup = await this.db.select({ accountId: groups.accountId }).from(groups)
-      .innerJoin(accounts, eq(groups.accountId, accounts.accountId))
-      .where(and(
-        eq(groups.accountId, input.accountId),
-        eq(groups.groupId, input.groupId),
-        eq(accounts.ownerUserId, input.ownerUserId),
-      ))
-      .limit(1);
-    if (!ownedGroup[0]) throw new Error('AI summary schedules must reference a group owned by their owner');
-    const now: number = nowSeconds();
-    const row = {
-      id: randomUUID(),
-      ...input,
-      enabled: 1,
-      prompt: input.prompt ?? null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const inserted = await this.db.insert(aiSummarySchedules).values(row).returning();
-    const created = inserted[0];
-    if (!created) throw new Error('failed to create AI summary schedule');
-    return fromRow(created);
+    return this.db.transaction(async (tx) => {
+      const ownedGroup = await tx.select({ accountId: groups.accountId }).from(groups)
+        .innerJoin(accounts, eq(groups.accountId, accounts.accountId))
+        .where(and(
+          eq(groups.accountId, input.accountId),
+          eq(groups.groupId, input.groupId),
+          eq(accounts.ownerUserId, input.ownerUserId),
+        ))
+        .limit(1);
+      if (!ownedGroup[0]) throw new Error('AI summary schedules must reference a group owned by their owner');
+      const promptProfileId = input.promptProfileId ?? null;
+      if (promptProfileId !== null) {
+        const ownedProfile = await tx.select({ id: aiPromptProfiles.id }).from(aiPromptProfiles)
+          .where(and(eq(aiPromptProfiles.id, promptProfileId), eq(aiPromptProfiles.ownerUserId, input.ownerUserId)))
+          .limit(1);
+        if (!ownedProfile[0]) throw new Error('AI summary schedule prompt profile must be owned by its owner');
+      }
+      const now: number = nowSeconds();
+      const row = {
+        id: randomUUID(),
+        ...input,
+        enabled: 1,
+        prompt: input.prompt ?? null,
+        promptProfileId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const inserted = await tx.insert(aiSummarySchedules).values(row).returning();
+      const created = inserted[0];
+      if (!created) throw new Error('failed to create AI summary schedule');
+      return fromRow(created);
+    });
   }
 
   async getForOwner(id: string, ownerUserId: string): Promise<AiSummarySchedule | undefined> {
@@ -170,16 +184,30 @@ export class AiSummarySchedulesRepo {
     ownerUserId: string,
     input: UpdateAiSummaryScheduleInput,
   ): Promise<AiSummarySchedule | undefined> {
-    const changes: Partial<typeof aiSummarySchedules.$inferInsert> = { updatedAt: nowSeconds() };
-    if (input.enabled !== undefined) changes.enabled = input.enabled ? 1 : 0;
-    if (input.timeZone !== undefined) changes.timeZone = input.timeZone;
-    if (input.scheduledTime !== undefined) changes.scheduledTime = input.scheduledTime;
-    if (input.prompt !== undefined) changes.prompt = input.prompt;
-    if (input.nextRunDate !== undefined) changes.nextRunDate = input.nextRunDate;
-    const rows = await this.db.update(aiSummarySchedules).set(changes)
-      .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
-      .returning();
-    return rows[0] ? fromRow(rows[0]) : undefined;
+    return this.db.transaction(async (tx) => {
+      const existing = await tx.select().from(aiSummarySchedules)
+        .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
+        .limit(1)
+        .for('update');
+      if (!existing[0]) return undefined;
+      if (input.promptProfileId !== undefined && input.promptProfileId !== null) {
+        const ownedProfile = await tx.select({ id: aiPromptProfiles.id }).from(aiPromptProfiles)
+          .where(and(eq(aiPromptProfiles.id, input.promptProfileId), eq(aiPromptProfiles.ownerUserId, ownerUserId)))
+          .limit(1);
+        if (!ownedProfile[0]) throw new Error('AI summary schedule prompt profile must be owned by its owner');
+      }
+      const changes: Partial<typeof aiSummarySchedules.$inferInsert> = { updatedAt: nowSeconds() };
+      if (input.enabled !== undefined) changes.enabled = input.enabled ? 1 : 0;
+      if (input.timeZone !== undefined) changes.timeZone = input.timeZone;
+      if (input.scheduledTime !== undefined) changes.scheduledTime = input.scheduledTime;
+      if (input.prompt !== undefined) changes.prompt = input.prompt;
+      if (input.promptProfileId !== undefined) changes.promptProfileId = input.promptProfileId;
+      if (input.nextRunDate !== undefined) changes.nextRunDate = input.nextRunDate;
+      const rows = await tx.update(aiSummarySchedules).set(changes)
+        .where(and(eq(aiSummarySchedules.id, id), eq(aiSummarySchedules.ownerUserId, ownerUserId)))
+        .returning();
+      return rows[0] ? fromRow(rows[0]) : undefined;
+    });
   }
 
   async deleteForOwner(id: string, ownerUserId: string): Promise<boolean> {

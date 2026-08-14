@@ -46,6 +46,7 @@ export function checkMigrations() {
   }
 
   const latestSnapshot = JSON.parse(fs.readFileSync(path.join(metaDir, expectedSnapshot), 'utf8'));
+  const latestSql = fs.readFileSync(path.join(migrationsDir, `${latest.tag}.sql`), 'utf8');
   const previousSnapshotName = snapshots.filter((name) => name < expectedSnapshot).at(-1);
   if (previousSnapshotName) {
     const previousSnapshot = JSON.parse(fs.readFileSync(path.join(metaDir, previousSnapshotName), 'utf8'));
@@ -55,6 +56,15 @@ export function checkMigrations() {
   }
   if (Object.keys(latestSnapshot.tables ?? {}).length === 0) {
     throw new Error(`${expectedSnapshot} does not contain any tables`);
+  }
+  const promptJobColumns = latestSnapshot.tables?.['public.ai_analysis_jobs']?.columns;
+  for (const columnName of ['prompt_template_id', 'prompt_template_version']) {
+    if (promptJobColumns?.[columnName]?.notNull !== true) {
+      throw new Error(`${expectedSnapshot} must record ai_analysis_jobs.${columnName} as NOT NULL`);
+    }
+  }
+  if (latest.tag === '0057_thankful_ink' && !latestSql.includes('conversation.legacy-ask-routing.v1')) {
+    throw new Error(`${latest.tag} must preserve legacy ask-routing template snapshots during backfill`);
   }
   if (fs.existsSync(path.join(metaDir, '_journal.json.tmp'))) {
     throw new Error('stale drizzle-pg/meta/_journal.json.tmp must not be committed');

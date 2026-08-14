@@ -21,6 +21,7 @@ import { DiscordProvider } from '../../services/discord/provider.js';
 import { resolveDiscordTargets } from '../../services/discord/targets.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
+import { isWorkerHeartbeatOnline } from '../services/crawler-health.js';
 import {
   batchRulesContract,
   createAuthCodeContract,
@@ -259,9 +260,24 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
       };
     }
     if (platform !== 'telegram') return { channels: [] };
-    const bots = await context.db.telegram.listTelegramBots(ownerUserId);
-    return {
-      channels: bots.map((b) => ({
+    const [bots, now] = await Promise.all([
+      context.db.telegram.listTelegramBots(ownerUserId),
+      context.db.groups.currentEpoch(),
+    ]);
+    const channels = await Promise.all(bots.map(async (b) => {
+      const heartbeat = await context.db.heartbeats.getHeartbeat(`telegram-bot:${b.id}`);
+      const pollingStatus = b.enabled === 1
+        && heartbeat
+        && heartbeat.owner === b.ownerUserId
+        && isWorkerHeartbeatOnline(heartbeat.lastBeatAt, now)
+        ? {
+          sessionStatus: heartbeat.sessionStatus,
+          breakerState: heartbeat.breakerState,
+          lastPollOkAt: heartbeat.lastPollOkAt ?? null,
+          counters: heartbeat.countersJson ?? null,
+        }
+        : null;
+      return {
         id: b.id,
         platform: 'telegram',
         label: b.label,
@@ -277,7 +293,11 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
         locale: b.locale,
         createdAt: b.createdAt,
         updatedAt: b.updatedAt,
-      })),
+        pollingStatus,
+      };
+    }));
+    return {
+      channels,
     };
   });
 

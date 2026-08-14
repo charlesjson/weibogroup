@@ -7,17 +7,38 @@ import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/
 import type { AiAnalysisContext } from '../../viewer/services/ai-analysis-context.js';
 import { ConversationAnalysisRuntime, resolveLlmConfig } from '../../viewer/services/ai-analysis-runtime.js';
 import { submitAiAnalysisJob } from '../../viewer/services/ai-analysis-submission.js';
+import { parseDayRange } from '../../viewer/services/common.js';
+import { composePromptOverlay } from '../../viewer/services/ai-analysis-submission.js';
 
 type AiCommandScope = Required<Pick<CommandScope, 'ownerUserId' | 'channelConfigId' | 'chatId'>>
   & Pick<CommandScope, 'locale'>;
 
+export interface DailyCommandArgs { date?: string; profile?: string }
+export function parseDailyCommand(value: string): DailyCommandArgs | { error: true } {
+  const raw = value.trim();
+  if (!raw) return {};
+  const dateMatch = raw.match(/^(\d{4}-\d{2}-\d{2})(?:\s+([\s\S]+))?$/u);
+  if (dateMatch) {
+    if (!parseDayRange(dateMatch[1], dateMatch[1], 'UTC').ok) return { error: true };
+    return { date: dateMatch[1], profile: dateMatch[2]?.trim() || undefined };
+  }
+  if (/^\d{4}-/u.test(raw)) return { error: true };
+  return { profile: raw };
+}
+
 export class TelegramAiCommandService {
+  private readonly submitJob: typeof submitAiAnalysisJob;
+  private readonly resolveConfig: typeof resolveLlmConfig;
   constructor(
     private readonly db: ChatDatabase,
     private readonly config: AppConfig,
     private readonly context: AiAnalysisContext,
     private readonly runtime: ConversationAnalysisRuntime,
-  ) {}
+    dependencies: { submit?: typeof submitAiAnalysisJob; resolveConfig?: typeof resolveLlmConfig } = {},
+  ) {
+    this.submitJob = dependencies.submit ?? submitAiAnalysisJob;
+    this.resolveConfig = dependencies.resolveConfig ?? resolveLlmConfig;
+  }
 
   async groups(scope: AiCommandScope): Promise<string> {
     const groups = await this.db.groups.listOwnedGroupChoices(scope.ownerUserId);
@@ -61,6 +82,32 @@ export class TelegramAiCommandService {
       : botText(scope.locale, 'telegram.ai.groupNotFound');
   }
 
+  async profiles(scope: AiCommandScope): Promise<string> {
+    const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
+    if (!profiles.length) return botText(scope.locale, 'telegram.ai.promptsEmpty');
+    const selected = await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    const lines = [botText(scope.locale, 'telegram.ai.promptsTitle')];
+    profiles.forEach((profile, index) => lines.push(`${index + 1}. ${profile.name}${selected?.promptProfileId === profile.id ? ' ✓' : ''}`));
+    return lines.join('\n');
+  }
+
+  async usePrompt(scope: AiCommandScope, requestedValue: string): Promise<string> {
+    const requested = requestedValue.trim();
+    if (!requested) return botText(scope.locale, 'telegram.ai.usePromptUsage');
+    const selected = await this.db.aiPublications.getTelegramScope(scope.ownerUserId, scope.channelConfigId, scope.chatId);
+    if (requested.toLocaleLowerCase() === 'off') {
+      if (!selected) return botText(scope.locale, 'telegram.ai.promptCleared');
+      await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: null });
+      return botText(scope.locale, 'telegram.ai.promptCleared');
+    }
+    const profiles = await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId);
+    const index = /^\d+$/u.test(requested) ? Number(requested) - 1 : -1;
+    const profile = index >= 0 ? profiles[index] : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, requested);
+    if (!profile || !selected) return botText(scope.locale, 'telegram.ai.promptNotFound');
+    await this.db.aiPublications.setTelegramScope({ ...selected, promptProfileId: profile.id });
+    return botText(scope.locale, 'telegram.ai.promptSelected', { name: profile.name });
+  }
+
   ask(scope: AiCommandScope, question: string, replyToMessageId?: string): Promise<string> {
     return this.submit(scope, 'ask', question, replyToMessageId);
   }
@@ -83,13 +130,24 @@ export class TelegramAiCommandService {
     if (!selected) return botText(scope.locale, 'telegram.ai.noGroup');
     const raw = rawValue.trim();
     if (kind === 'ask' && !raw) return botText(scope.locale, 'telegram.ai.askUsage');
-    if (kind === 'summary' && raw && !/^\d{4}-\d{2}-\d{2}$/u.test(raw)) {
+    const dailyArgs = kind === 'summary' ? parseDailyCommand(raw) : {};
+    if (kind === 'summary' && 'error' in dailyArgs) {
       return botText(scope.locale, 'telegram.ai.dailyUsage');
     }
+    const parsedDaily = dailyArgs as DailyCommandArgs;
     const clock = localScheduleClock(await this.db.groups.currentEpoch(), this.config.timezone);
-    const date = kind === 'summary' ? raw || addCalendarDays(clock.date, -1) : clock.date;
-    const llmConfig = await resolveLlmConfig(this.context);
-    const submission = await submitAiAnalysisJob({
+    const date = kind === 'summary' ? parsedDaily.date || addCalendarDays(clock.date, -1) : clock.date;
+    const profile = kind === 'summary'
+      ? parsedDaily.profile
+        ? (/^\d+$/u.test(parsedDaily.profile)
+          ? (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId))[Number(parsedDaily.profile) - 1]
+          : await this.db.aiPromptProfiles.findByName(scope.ownerUserId, parsedDaily.profile))
+        : (selected.promptProfileId ? await this.db.aiPromptProfiles.getForOwner(selected.promptProfileId, scope.ownerUserId) : undefined)
+          ?? (await this.db.aiPromptProfiles.listForOwner(scope.ownerUserId)).find((item) => item.isDefault)
+      : undefined;
+    if (kind === 'summary' && parsedDaily.profile && !profile) return botText(scope.locale, 'telegram.ai.promptNotFound');
+    const llmConfig = await this.resolveConfig(this.context);
+    const submission = await this.submitJob({
       body: {
         accountId: selected.accountId,
         groupId: selected.groupId,
@@ -101,6 +159,10 @@ export class TelegramAiCommandService {
       kind,
       question: kind === 'ask' ? raw : undefined,
       timeZone: kind === 'summary' ? this.config.timezone : undefined,
+      summaryPrompt: composePromptOverlay([{ source: 'profile', text: profile?.promptOverlay }]),
+      promptProfileId: profile?.id,
+      promptProfileVersion: profile?.version,
+      promptProfileName: profile?.name,
       allowSend: false,
       context: this.context,
       llmConfig,

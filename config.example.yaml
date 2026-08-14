@@ -83,8 +83,8 @@ llm:
   maxInputCharacters: 1050000
   maxOutputTokens: 384000
   # Optional Responses reasoning intensity for compatible models such as
-  # OpenAI, DeepSeek V4 Flash, or OpenCode Go's gpt-5.6-luna: low, medium, or
-  # high. Omit to use the provider default.
+  # OpenAI, DeepSeek V4, or OpenCode Go's gpt-5.6-luna: low, medium, or high.
+  # Omit to use the provider default.
   # effort: medium
   requestsPerWindow: 10
   rateLimitWindowSeconds: 60

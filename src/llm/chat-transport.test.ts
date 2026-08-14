@@ -37,13 +37,13 @@ describe('LLM transport seam', () => {
 
     const deepSeekPro = createLlmTransport({
       provider: 'deepseek',
-      protocol: 'chat-completions',
+      protocol: 'responses',
       baseUrl: 'https://api.deepseek.com/',
       model: 'deepseek-v4-pro',
     });
-    assert.equal(deepSeekPro.protocol, 'chat-completions');
-    assert.equal(deepSeekPro.operation, 'chat completion');
-    assert.equal(deepSeekPro.endpoint.toString(), 'https://api.deepseek.com/chat/completions');
+    assert.equal(deepSeekPro.protocol, 'responses');
+    assert.equal(deepSeekPro.operation, 'Responses completion');
+    assert.equal(deepSeekPro.endpoint.toString(), 'https://api.deepseek.com/responses');
     assert.deepEqual(deepSeekPro.headers('deepseek-key'), {
       'content-type': 'application/json',
       authorization: 'Bearer deepseek-key',

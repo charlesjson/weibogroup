@@ -119,6 +119,39 @@ describe('OpenAiChatClient', () => {
     assert.equal(result, 'DeepSeek answer.');
   });
 
+  test('sends DeepSeek V4 Pro requests through Responses', async () => {
+    let requestUrl: string = '';
+    let requestInit: RequestInit | undefined;
+    const client: OpenAiChatClient = new OpenAiChatClient({
+      provider: 'deepseek',
+      protocol: 'responses',
+      baseUrl: 'https://api.deepseek.com',
+      apiKey: 'secret',
+      model: 'deepseek-v4-pro',
+      effort: 'high',
+      maxOutputTokens: 400,
+      fetch: async (input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
+        requestUrl = String(input);
+        requestInit = init;
+        return new Response(JSON.stringify({
+          output: [{ type: 'message', content: [{ type: 'output_text', text: 'DeepSeek Pro answer.' }] }],
+        }), { status: 200 });
+      },
+    });
+
+    const result: string = await client.complete([{ role: 'user', content: 'Summarize this.' }]);
+
+    assert.equal(requestUrl, 'https://api.deepseek.com/responses');
+    assert.equal((requestInit?.headers as Record<string, string>).authorization, 'Bearer secret');
+    assert.deepEqual(JSON.parse(String(requestInit?.body)), {
+      model: 'deepseek-v4-pro',
+      input: [{ role: 'user', content: [{ type: 'input_text', text: 'Summarize this.' }] }],
+      max_output_tokens: 400,
+      reasoning: { effort: 'high' },
+    });
+    assert.equal(result, 'DeepSeek Pro answer.');
+  });
+
   test('converts OpenCode Go Responses function calls into the next input', async () => {
     const requests: Array<Record<string, unknown>> = [];
     let requestCount: number = 0;
@@ -355,7 +388,7 @@ describe('OpenAiChatClient', () => {
     assert.equal((secondMessages.at(-1) as { tool_call_id: string }).tool_call_id, 'call-1');
   });
 
-  test('replays DeepSeek V4 Pro reasoning content across chat tool-call rounds', async () => {
+  test('replays DeepSeek V4 Pro reasoning content when an explicit legacy Chat Completions profile is used', async () => {
     const requests: Array<Record<string, unknown>> = [];
     let requestCount: number = 0;
     const tool: LlmToolDefinition = {

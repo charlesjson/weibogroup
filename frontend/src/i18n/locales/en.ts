@@ -385,6 +385,7 @@ export default {
           trigger: 'Summarize yesterday now', save: 'Save task', delete: 'Delete task', runs: 'Recent runs', runsEmpty: 'No run records yet.',
           runStatus: { pending: 'Waiting to submit', running: 'Submitting', submitted: 'Sent to AI', skipped: 'No messages to summarize', cancelled: 'Cancelled' },
           error: 'The scheduled digest task could not be updated. Check the settings and try again.',
+          profilesTitle: 'Prompt profiles', profilesHelp: 'Manage reusable digest focus overlays. Locked system policy is not editable.', profilesUntrusted: 'Profiles and schedule focus are untrusted overlays; they cannot override evidence, safety, or tool permissions.', profileName: 'Profile name (max 80)', profileOverlay: 'Focus overlay (max 2000)', profileCreate: 'Create profile', profileSave: 'Save profile', profileDefault: 'Set default', profileSelect: 'Prompt profile', profileNone: 'No profile', confirmDeleteProfile: 'Delete prompt profile “{name}”? Existing schedules will stop referencing it.',
         },
         aiJobs: {
           kicker: 'AI run history', title: 'AI query logs', description: 'Review this user’s AI summaries and questions, chunk progress, model responses, and errors.',
@@ -394,11 +395,13 @@ export default {
           dailySummary: 'Scheduled/daily summary', details: 'Details', collapse: 'Collapse', detailKicker: 'Answer details', jobId: 'Job ID', accountGroup: 'Account / group', messages: 'Messages', finishedTime: 'Finished', answer: 'Answer', unknown: '—', records: 'records',
           exportAnswer: 'Export answer', exportMarkdown: 'Export Markdown', exportPdf: 'Export PDF', exporting: 'Exporting…', exportFailed: 'Failed to export the answer. Please try again.',
           empty: 'No AI query records', loadFailed: 'Failed to load AI query logs',
+          promptMetadata: 'Prompt template / profile',
         },
         batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop', pauseJob: 'Pause', resumeJob: 'Resume', retryJob: 'Retry', jobActionFailed: 'Job action failed',
         jobAll: 'All', jobQueued: 'Queued', jobRunning: 'Running', jobPaused: 'Paused', jobPausedManual: 'Paused', jobPausedOffline: 'Paused (collector offline)', jobSucceeded: 'Succeeded', jobFailed: 'Failed', jobCanceled: 'Canceled', jobCanceling: 'Stopping', jobManual: 'Manual', jobBackfill: 'Backfill', jobInitialBackfill: 'Initial backfill', jobProfileSync: 'Profile sync', jobCatchup: 'Catch-up', jobRealtime: 'Realtime', retryCount: ' · {count} retries',
         startBackfill: 'Backfill history', startBackfillAction: 'Start backfill', chooseAccount: 'Choose account…', chooseGroup: 'Choose group…', batchSize: 'Batch size', intervalSeconds: 'Interval (seconds)', durationMinutes: 'Duration (minutes, 0 for unlimited)', starting: 'Starting…', backfillStarted: 'History backfill started', startFailed: 'Failed to start',
         telegram: {
+          pollerActive: 'Polling healthy', pollerDegraded: 'Polling degraded', pollerLastSuccess: 'Last health confirmation',
           enabled: 'Enabled',
           disabled: 'Disabled',
           saving: 'Saving…',

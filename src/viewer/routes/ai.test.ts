@@ -702,6 +702,83 @@ describe('AI conversation routes', () => {
     assert.equal(deleted.statusCode, 204, deleted.body);
   });
 
+  test('supports owner-scoped prompt profile CRUD and schedule binding', async () => {
+    const token = generateSessionToken();
+    await db.auth.createSession({ userId: BOOTSTRAP_OWNER_ID, tokenHash: hashSessionToken(token), expiresAt: Math.floor(Date.now() / 1000) + 3600 });
+    const headers = { cookie: `${USER_SESSION_COOKIE}=${token}` };
+    const created = await app.inject({ method: 'POST', url: '/api/ui/ai/prompt-profiles', headers, payload: { name: 'Route Profile', promptOverlay: '只看待办', isDefault: true } });
+    assert.equal(created.statusCode, 201, created.body);
+    const profile = created.json();
+    const duplicate = await app.inject({ method: 'POST', url: '/api/ui/ai/prompt-profiles', headers, payload: { name: 'route profile', promptOverlay: 'duplicate' } });
+    assert.equal(duplicate.statusCode, 409, duplicate.body);
+    const renamed = await app.inject({ method: 'PATCH', url: `/api/ui/ai/prompt-profiles/${profile.id}`, headers, payload: { name: 'Renamed' } });
+    assert.equal(renamed.statusCode, 200);
+    assert.equal(renamed.json().version, 1);
+    const edited = await app.inject({ method: 'PATCH', url: `/api/ui/ai/prompt-profiles/${profile.id}`, headers, payload: { promptOverlay: '新的关注点' } });
+    assert.equal(edited.json().version, 2);
+    const schedule = await app.inject({ method: 'POST', url: '/api/ui/ai/schedules', headers, payload: { accountId: 'ai-account', groupId: 'ai-group', prompt: '调度附加文本', promptProfileId: profile.id } });
+    assert.equal(schedule.statusCode, 201, schedule.body);
+    assert.equal(schedule.json().promptProfileId, profile.id);
+    const listed = await app.inject({ method: 'GET', url: '/api/ui/ai/prompt-profiles', headers });
+    assert.equal(listed.statusCode, 200);
+    assert.equal(listed.json().profiles.length, 1);
+    const triggerDate = addCalendarDays(localScheduleClock(await db.groups.currentEpoch(), 'Asia/Shanghai').date, -1);
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'profile-route-trigger-message',
+      messageTime: Math.floor(Date.parse(`${triggerDate}T12:00:00+08:00`) / 1000), senderUid: 'profile-route-user', senderName: 'Profile User', content: '调度测试消息', rawJson: {},
+    });
+    const trigger = await app.inject({ method: 'POST', url: `/api/ui/ai/schedules/${schedule.json().id}/trigger`, headers });
+    assert.equal(trigger.statusCode, 202, trigger.body);
+    let job: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 100 && !job; attempt += 1) {
+      const runs = await app.inject({ method: 'GET', url: `/api/ui/ai/schedules/${schedule.json().id}/runs`, headers });
+      job = runs.json().runs?.[0]?.job ?? null;
+      if (!job) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(job);
+    assert.equal(job.promptTemplateId, 'conversation.summary.v1');
+    assert.equal(job.promptTemplateVersion, 1);
+    assert.equal(job.promptProfileName, 'Renamed');
+    assert.equal(job.promptProfileVersion, 2);
+    const storedJob = await db.aiAnalysisJobs.getForOwner(String(job.id), BOOTSTRAP_OWNER_ID);
+    assert.match(storedJob?.summaryPrompt ?? '', /不可信用户关注点/u);
+    assert.match(storedJob?.summaryPrompt ?? '', /"source":"profile"/u);
+    assert.match(storedJob?.summaryPrompt ?? '', /新的关注点/u);
+    assert.match(storedJob?.summaryPrompt ?? '', /"source":"schedule"/u);
+    assert.match(storedJob?.summaryPrompt ?? '', /调度附加文本/u);
+    const other = await db.auth.register({ username: 'profile-route-other', passwordHash: 'test-only-password-hash', registrationEnabled: true });
+    const otherProfile = await db.aiPromptProfiles.create({ ownerUserId: other.id, name: 'Other Profile', promptOverlay: 'other' });
+    const crossOwner = await app.inject({ method: 'POST', url: '/api/ui/ai/schedules', headers, payload: { accountId: 'ai-account', groupId: 'ai-group', promptProfileId: otherProfile.id } });
+    assert.equal(crossOwner.statusCode, 404);
+    const deleted = await app.inject({ method: 'DELETE', url: `/api/ui/ai/prompt-profiles/${profile.id}`, headers });
+    assert.equal(deleted.statusCode, 204);
+    assert.equal((await db.aiSummarySchedules.getForOwner(schedule.json().id, BOOTSTRAP_OWNER_ID))?.promptProfileId, null);
+    assert.equal((await db.aiAnalysisJobs.getForOwner(String(job.id), BOOTSTRAP_OWNER_ID))?.promptProfileId, profile.id);
+
+    const legacySchedule = await app.inject({
+      method: 'POST',
+      url: '/api/ui/ai/schedules',
+      headers,
+      payload: { accountId: 'ai-account', groupId: 'ai-group', prompt: '旧版任务关注点' },
+    });
+    assert.equal(legacySchedule.statusCode, 201, legacySchedule.body);
+    await db.messages.upsertMessage({
+      accountId: 'ai-account', groupId: 'ai-group', messageId: 'legacy-route-trigger-message',
+      messageTime: Math.floor(Date.parse(`${triggerDate}T13:00:00+08:00`) / 1000), senderUid: 'legacy-route-user', senderName: 'Legacy User', content: '无配置调度测试消息', rawJson: {},
+    });
+    const legacyTrigger = await app.inject({ method: 'POST', url: `/api/ui/ai/schedules/${legacySchedule.json().id}/trigger`, headers });
+    assert.equal(legacyTrigger.statusCode, 202, legacyTrigger.body);
+    let legacyJob: Record<string, unknown> | null = null;
+    for (let attempt = 0; attempt < 100 && !legacyJob; attempt += 1) {
+      const runs = await app.inject({ method: 'GET', url: `/api/ui/ai/schedules/${legacySchedule.json().id}/runs`, headers });
+      legacyJob = runs.json().runs?.[0]?.job ?? null;
+      if (!legacyJob) await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(legacyJob);
+    const legacyStoredJob = await db.aiAnalysisJobs.getForOwner(String(legacyJob.id), BOOTSTRAP_OWNER_ID);
+    assert.equal(legacyStoredJob?.summaryPrompt, '旧版任务关注点');
+  });
+
   test('keeps scheduled digest runs owner-scoped', async () => {
     const schedule = await db.aiSummarySchedules.create({
       ownerUserId: BOOTSTRAP_OWNER_ID,

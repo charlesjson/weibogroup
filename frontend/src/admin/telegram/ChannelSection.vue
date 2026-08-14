@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { formatNumber } from '../../utils/format';
+import { formatNumber, formatTime } from '../../utils/format';
 import AdminIcon from '../AdminIcon.vue';
 import type { ChannelRow, Platform } from './model';
 
@@ -46,12 +46,14 @@ const actionAria = (action: string, name: string): string => t('admin.ui.telegra
             <p>{{ platformLabel(channel.platform) }} · #{{ formatNumber(channel.id) }}</p>
           </div>
           <span class="state-pill" :class="channel.enabled ? 'on' : 'off'"><i></i>{{ channel.enabled ? $t('admin.ui.telegram.phase1.enabled') : $t('admin.ui.telegram.phase1.disabled') }}</span>
+          <span v-if="channel.platform === 'telegram' && channel.pollingStatus" class="state-pill" :class="channel.pollingStatus.sessionStatus === 'active' && channel.pollingStatus.breakerState === 'closed' ? 'on' : 'off'"><i></i>{{ channel.pollingStatus.sessionStatus === 'active' ? $t('admin.ui.telegram.pollerActive') : $t('admin.ui.telegram.pollerDegraded') }}</span>
         </header>
         <dl class="entity-meta-grid">
           <div><dt>{{ $t('admin.ui.telegram.phase1.channelToken') }}</dt><dd class="mono-value">{{ channel.botToken }}</dd></div>
           <div v-if="channel.defaultTarget"><dt>{{ $t('admin.ui.telegram.phase1.defaultTarget') }}</dt><dd>{{ channel.defaultTarget }}</dd></div>
           <div v-if="channel.remarks" class="meta-wide"><dt>{{ $t('admin.ui.telegram.phase1.channelRemarks') }}</dt><dd>{{ channel.remarks }}</dd></div>
         </dl>
+        <small v-if="channel.platform === 'telegram' && channel.pollingStatus?.lastPollOkAt" class="mono-value">{{ $t('admin.ui.telegram.pollerLastSuccess') }}: {{ formatTime(channel.pollingStatus.lastPollOkAt) }}</small>
         <div v-if="testState[channel.platform + ':' + channel.id]" class="entity-notice" :class="testState[channel.platform + ':' + channel.id].tone" role="status" aria-live="polite">
           <i></i>{{ testState[channel.platform + ':' + channel.id].message }}
         </div>

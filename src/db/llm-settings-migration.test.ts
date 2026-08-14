@@ -58,3 +58,49 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
     await db.close();
   }
 });
+
+test('DeepSeek V4-Pro profile migration upgrades legacy Chat Completions to Responses', async () => {
+  const db = await createTestDatabase();
+  try {
+    const pool: QueryPool = rawPool(db);
+    await pool.query(
+      `INSERT INTO llm_settings (id, enabled, provider, profiles_json, updated_at)
+       VALUES (1, 1, 'deepseek', $1::jsonb, 123)`,
+      [JSON.stringify({
+        deepseek: {
+          baseUrl: 'https://api.deepseek.com',
+          model: 'DeepSeek-V4-Pro',
+          protocol: 'chat-completions',
+          apiKey: 'deepseek-secret',
+        },
+        custom: {
+          baseUrl: 'https://operator.example/v1',
+          model: 'operator-model',
+          protocol: 'chat-completions',
+        },
+      })],
+    );
+
+    const migrationPath: string = path.resolve('drizzle-pg/0058_deepseek_pro_responses.sql');
+    await pool.query(await fs.readFile(migrationPath, 'utf8'));
+
+    const raw = await pool.query('SELECT profiles_json FROM llm_settings WHERE id = 1');
+    const profiles = raw.rows[0]?.profiles_json as {
+      deepseek?: { model?: string; protocol?: string; apiKey?: string };
+      custom?: { model?: string; protocol?: string };
+    } | undefined;
+    assert.deepEqual(profiles?.deepseek, {
+      baseUrl: 'https://api.deepseek.com',
+      model: 'DeepSeek-V4-Pro',
+      protocol: 'responses',
+      apiKey: 'deepseek-secret',
+    });
+    assert.deepEqual(profiles?.custom, {
+      baseUrl: 'https://operator.example/v1',
+      model: 'operator-model',
+      protocol: 'chat-completions',
+    });
+  } finally {
+    await db.close();
+  }
+});

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiAnalysisJobs } from '../schema.js';
 import type * as schema from '../schema.js';
+import { promptTemplateForOperation } from '../../llm/prompts/metadata.js';
 
 export type AiAnalysisKind = 'summary' | 'ask';
 export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
@@ -17,6 +18,11 @@ export interface AiAnalysisJob {
   kind: AiAnalysisKind;
   question: string | null;
   summaryPrompt: string | null;
+  promptTemplateId: string;
+  promptTemplateVersion: number;
+  promptProfileId: string | null;
+  promptProfileVersion: number | null;
+  promptProfileName: string | null;
   timeZone: string | null;
   allowSend: boolean;
   status: AiAnalysisJobStatus;
@@ -47,6 +53,11 @@ export interface CreateAiAnalysisJobInput {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  promptTemplateId?: string;
+  promptTemplateVersion?: number;
+  promptProfileId?: string | null;
+  promptProfileVersion?: number | null;
+  promptProfileName?: string | null;
   timeZone?: string | null;
   allowSend?: boolean;
   messageCount: number;
@@ -63,6 +74,10 @@ export interface AiAnalysisJobIdentity {
   kind: AiAnalysisKind;
   question?: string | null;
   summaryPrompt?: string | null;
+  promptTemplateId?: string;
+  promptTemplateVersion?: number;
+  promptProfileId?: string | null;
+  promptProfileVersion?: number | null;
   timeZone?: string | null;
   allowSend?: boolean;
 }
@@ -70,6 +85,8 @@ export interface AiAnalysisJobIdentity {
 export type CreateAiAnalysisJobResult =
   | { job: AiAnalysisJob; reused: boolean }
   | { limited: true };
+
+const defaultTemplate = (kind: AiAnalysisKind) => promptTemplateForOperation(kind);
 
 function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -86,6 +103,11 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     kind: row.kind as AiAnalysisKind,
     question: row.question,
     summaryPrompt: row.summaryPrompt,
+    promptTemplateId: row.promptTemplateId,
+    promptTemplateVersion: row.promptTemplateVersion,
+    promptProfileId: row.promptProfileId,
+    promptProfileVersion: row.promptProfileVersion,
+    promptProfileName: row.promptProfileName,
     timeZone: row.timeZone,
     allowSend: row.allowSend === 1,
     status: row.status as AiAnalysisJobStatus,
@@ -118,6 +140,11 @@ export class AiAnalysisJobsRepo {
       ...input,
       question: input.question ?? null,
       summaryPrompt: input.summaryPrompt ?? null,
+      promptTemplateId: input.promptTemplateId ?? defaultTemplate(input.kind).id,
+      promptTemplateVersion: input.promptTemplateVersion ?? defaultTemplate(input.kind).version,
+      promptProfileId: input.promptProfileId ?? null,
+      promptProfileVersion: input.promptProfileVersion ?? null,
+      promptProfileName: input.promptProfileName ?? null,
       timeZone: input.timeZone ?? null,
       allowSend: input.allowSend === false ? 0 : 1,
       status: 'queued' as const,
@@ -145,6 +172,10 @@ export class AiAnalysisJobsRepo {
       eq(aiAnalysisJobs.kind, input.kind),
       input.question == null ? isNull(aiAnalysisJobs.question) : eq(aiAnalysisJobs.question, input.question),
       input.summaryPrompt == null ? isNull(aiAnalysisJobs.summaryPrompt) : eq(aiAnalysisJobs.summaryPrompt, input.summaryPrompt),
+      eq(aiAnalysisJobs.promptTemplateId, input.promptTemplateId ?? defaultTemplate(input.kind).id),
+      eq(aiAnalysisJobs.promptTemplateVersion, input.promptTemplateVersion ?? defaultTemplate(input.kind).version),
+      input.promptProfileId == null ? isNull(aiAnalysisJobs.promptProfileId) : eq(aiAnalysisJobs.promptProfileId, input.promptProfileId),
+      input.promptProfileVersion == null ? isNull(aiAnalysisJobs.promptProfileVersion) : eq(aiAnalysisJobs.promptProfileVersion, input.promptProfileVersion),
       input.timeZone == null ? isNull(aiAnalysisJobs.timeZone) : eq(aiAnalysisJobs.timeZone, input.timeZone),
       eq(aiAnalysisJobs.allowSend, input.allowSend === false ? 0 : 1),
       inArray(aiAnalysisJobs.status, ['queued', 'running']),
@@ -183,7 +214,11 @@ export class AiAnalysisJobsRepo {
     if (!Number.isSafeInteger(maxActiveJobs) || maxActiveJobs < 1) {
       throw new Error('maxActiveJobs must be a positive safe integer');
     }
-    const identity: AiAnalysisJobIdentity = input;
+    const identity: AiAnalysisJobIdentity = {
+      ...input,
+      promptTemplateId: input.promptTemplateId ?? defaultTemplate(input.kind).id,
+      promptTemplateVersion: input.promptTemplateVersion ?? defaultTemplate(input.kind).version,
+    };
     return this.db.transaction(async (tx): Promise<CreateAiAnalysisJobResult> => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:ai-analysis:${input.ownerUserId}`}))`);
       const existingRows = await tx.select().from(aiAnalysisJobs)
@@ -207,6 +242,11 @@ export class AiAnalysisJobsRepo {
         ...input,
         question: input.question ?? null,
         summaryPrompt: input.summaryPrompt ?? null,
+        promptTemplateId: input.promptTemplateId ?? defaultTemplate(input.kind).id,
+        promptTemplateVersion: input.promptTemplateVersion ?? defaultTemplate(input.kind).version,
+        promptProfileId: input.promptProfileId ?? null,
+        promptProfileVersion: input.promptProfileVersion ?? null,
+        promptProfileName: input.promptProfileName ?? null,
         timeZone: input.timeZone ?? null,
         allowSend: input.allowSend === false ? 0 : 1,
         status: 'queued' as const,

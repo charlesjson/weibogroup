@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-14]
+
+### Changed
+
+- **DeepSeek V4 Pro uses the Responses API by default.** The model preset and
+  transport-facing documentation now route `deepseek-v4-pro` through
+  `/responses`, matching the current official DeepSeek API. Explicit protocol
+  selections on saved profiles remain supported for compatibility.
+
 ## [2026-08-10]
 
 ### Changed
@@ -56,8 +65,9 @@ All notable changes to this project are documented here.
   tokens. DeepSeek V4 resolves to 1,000,000/384,000 and GPT-5.6 Luna/Terra/Sol
   resolves to 922,000/128,000; custom or unknown models retain the configured
   values. Preset matching is case-insensitive and accepts the `opencode-go/`
-  prefix. Native OpenAI and DeepSeek V4 Flash use the Responses transport;
-  DeepSeek V4 Pro retains Chat Completions for reasoning-content tool rounds.
+  prefix. Native OpenAI and DeepSeek V4 models use the Responses transport by
+  default, including DeepSeek V4 Pro. Explicit saved-profile protocol choices
+  remain available for compatibility.
   Volcano Engine Ark now defaults to `ark-code-latest`, and the OpenCode Go
   provider accepts both `opencodego` and `opencode-go` names.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run

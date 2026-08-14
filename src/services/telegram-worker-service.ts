@@ -2,7 +2,7 @@ import { Context, Telegraf } from 'telegraf';
 import { loadConfig } from '../config.js';
 import { ChatDatabase } from '../db/index.js';
 import { rootLogger } from '../logger.js';
-import { canRead, getPermission, normalizeAuthCode } from '../notify/auth.js';
+import { canRead, canWrite, getPermission, normalizeAuthCode } from '../notify/auth.js';
 import { botLocale, botText, type BotLocale, type BotTextKey } from '../notify/bot-i18n.js';
 import { createPushJobPump, type AlertDeliveryAdapter } from '../notify/delivery.js';
 import {
@@ -33,9 +33,11 @@ import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 import { ConversationAnalysisRuntime } from '../viewer/services/ai-analysis-runtime.js';
 import { createAiPublicationPump } from './ai-publication-service.js';
 import { TelegramAiCommandService } from './telegram/ai-commands.js';
+import { createCommandRegistrar, createPollerSupervisor, type PollerConfig, type PollerState } from './telegram/poller-supervisor.js';
 
 interface BotCacheEntry {
   id: number;
+  ownerUserId: string;
   label: string;
   botToken: string;
   fingerprint: string;
@@ -102,6 +104,8 @@ function commandDefinitions(locale: BotLocale) {
     { command: 'usegroup', description: botText(locale, 'bot.command.useGroup') },
     { command: 'ask', description: botText(locale, 'bot.command.ask') },
     { command: 'daily', description: botText(locale, 'bot.command.daily') },
+    { command: 'prompts', description: botText(locale, 'bot.command.prompts') },
+    { command: 'useprompt', description: botText(locale, 'bot.command.usePrompt') },
     { command: 'grant', description: botText(locale, 'bot.command.grant') },
     { command: 'revoke', description: botText(locale, 'bot.command.revoke') },
     { command: 'help', description: botText(locale, 'bot.command.help') },
@@ -128,8 +132,43 @@ export async function startTelegramWorker(): Promise<void> {
   const startingPollers = new Map<number, StartingPoller>();
   const startingTokenOwners = new Map<string, number>();
   const tokenOwners = new Map<string, number>();
+  const commandRegistrar = createCommandRegistrar();
+  const pollerStableTimers = new Map<number, NodeJS.Timeout>();
+  let enabledBotRows = new Map<number, EnabledTelegramBotRow>();
+  const pollerSupervisor = createPollerSupervisor({
+    start: async (config: PollerConfig): Promise<void> => {
+      const botRow = enabledBotRows.get(config.id);
+      if (!botRow) throw new Error('telegram bot is disabled');
+      await startPolling(botRow);
+    },
+    stop: stopPolling,
+  });
   let botCache = new Map<number, BotCacheEntry>();
   let shuttingDown = false;
+
+  async function writePollerHeartbeat(botId: number, state?: PollerState): Promise<void> {
+    const bot = botCache.get(botId);
+    if (!bot) return;
+    const current = state ?? pollerSupervisor.getState(botId);
+    if (!current) return;
+    await db.heartbeats.upsertHeartbeat({
+      workerKey: `telegram-bot:${botId}`,
+      owner: bot.ownerUserId,
+      sessionStatus: current.state === 'degraded' ? 'degraded' : current.state === 'active' ? 'active' : 'unknown',
+      breakerState: current.state === 'degraded' ? 'open' : 'closed',
+      touchLastPollOkAt: current.state === 'active',
+      countersJson: {
+        state: current.state,
+        consecutiveFailures: current.consecutiveFailures,
+        nextRetryAt: current.nextRetryAt,
+        lastError: current.lastError,
+        commands: ['default', 'en', 'zh'].map((locale) => {
+          const localeCommands = locale === 'default' ? commandDefinitions(bot.locale) : commandDefinitions(locale === 'zh' ? 'zh-CN' : 'en');
+          return { locale, ...commandRegistrar.state({ botToken: bot.botToken, locale, commands: localeCommands }) };
+        }),
+      },
+    });
+  }
 
   function botFingerprint(bot: EnabledTelegramBotRow): string {
     return JSON.stringify({
@@ -150,6 +189,7 @@ export async function startTelegramWorker(): Promise<void> {
     for (const bot of bots) {
       next.set(bot.id, {
         id: bot.id,
+        ownerUserId: bot.ownerUserId,
         label: bot.label,
         botToken: bot.botToken,
         fingerprint: botFingerprint(bot),
@@ -159,6 +199,7 @@ export async function startTelegramWorker(): Promise<void> {
       });
     }
     botCache = next;
+    enabledBotRows = new Map(bots.map((bot) => [bot.id, bot]));
     return bots;
   }
 
@@ -167,9 +208,9 @@ export async function startTelegramWorker(): Promise<void> {
     const tokenOwner = tokenOwners.get(botRow.botToken) ?? startingTokenOwners.get(botRow.botToken);
     if (tokenOwner != null) {
       log.warn({ botId: botRow.id, ownerBotId: tokenOwner, label: botRow.label }, 'duplicate bot token detected; command polling only started once for this token');
-      return;
+      throw new Error(`duplicate bot token owned by bot ${tokenOwner}`);
     }
-    if (startingPollers.has(botRow.id)) return;
+    if (startingPollers.has(botRow.id)) throw new Error('telegram poller is already starting');
 
     const proxy = toProxyConfig(botRow.proxyType, botRow.proxyHost, botRow.proxyPort, botRow.proxyUsername, botRow.proxyPassword);
     const telegrafOpts: Partial<Telegraf.Options<Context>> = {};
@@ -184,14 +225,10 @@ export async function startTelegramWorker(): Promise<void> {
     startingPollers.set(botRow.id, { botToken: botRow.botToken, fingerprint });
     startingTokenOwners.set(botRow.botToken, botRow.id);
 
-    bot.telegram.setMyCommands(commandDefinitions(botRow.locale)).catch((error: unknown) => {
-      log.warn({ err: error, botId: botRow.id }, 'failed to register bot commands');
-    });
-    bot.telegram.setMyCommands(commandDefinitions('en'), { language_code: 'en' }).catch((error: unknown) => {
-      log.warn({ err: error, botId: botRow.id }, 'failed to register English bot commands');
-    });
-    bot.telegram.setMyCommands(commandDefinitions('zh-CN'), { language_code: 'zh' }).catch((error: unknown) => {
-      log.warn({ err: error, botId: botRow.id }, 'failed to register Chinese bot commands');
+    // Command metadata is best-effort control-plane work. A stalled
+    // setMyCommands request must never prevent getMe/launch or poller health.
+    void ensureCommands(botRow, bot.telegram).catch((error: unknown) => {
+      log.warn({ err: error, botId: botRow.id }, 'failed to register telegram bot commands');
     });
 
     const arg = (text: string | undefined): string => (text ?? '').replace(/^\/\w+(@\w+)?\s*/, '');
@@ -420,6 +457,21 @@ export async function startTelegramWorker(): Promise<void> {
 
     bot.command('ask', (ctx) => submitAiCommand(ctx, 'ask'));
     bot.command('daily', (ctx) => submitAiCommand(ctx, 'summary'));
+    bot.command('prompts', async (ctx) => {
+      const scope = await scopeFor(ctx);
+      if (!scope || !canRead(scope.actorLevel)) return;
+      await ctx.reply(await aiCommands.profiles(scope));
+      await audit(scope, 'cmd./prompts');
+    });
+    bot.command('useprompt', async (ctx) => {
+      const scope = await scopeFor(ctx, true);
+      if (!scope || !canWrite(scope.actorLevel)) {
+        if (scope) await ctx.reply(text(ctx, 'command.requireWrite'));
+        return;
+      }
+      await ctx.reply(await aiCommands.usePrompt(scope, arg((ctx.message as { text?: string }).text)));
+      await audit(scope, 'cmd./useprompt');
+    });
     bot.command('grant', async (ctx) => {
       const scope = await scopeFor(ctx, true);
       if (!scope) return;
@@ -480,7 +532,7 @@ export async function startTelegramWorker(): Promise<void> {
       const probe = await settleWithin(bot.telegram.getMe(), POLLER_START_TIMEOUT_MS);
       if (probe.status === 'timeout') {
         log.error({ botId: botRow.id, label: botRow.label, timeoutMs: POLLER_START_TIMEOUT_MS }, 'telegram worker poller startup probe timed out');
-        return;
+        throw new Error('telegram poller startup probe timed out');
       }
       if (probe.status === 'rejected') throw probe.reason;
       bot.botInfo = probe.value;
@@ -489,29 +541,58 @@ export async function startTelegramWorker(): Promise<void> {
       if (shuttingDown || !current || current.fingerprint !== fingerprint || (owner != null && owner !== botRow.id)) {
         bot.stop('config-changed');
         log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller start discarded after config changed');
-        return;
+        throw new Error('telegram poller configuration changed while starting');
       }
       const launchPromise = bot.launch({ dropPendingUpdates: true });
       pollers.set(botRow.id, { bot, botToken: botRow.botToken, fingerprint });
       tokenOwners.set(botRow.botToken, botRow.id);
+      const stableTimer = setTimeout(() => {
+        pollerStableTimers.delete(botRow.id);
+        pollerSupervisor.markStable(botRow.id);
+        void writePollerHeartbeat(botRow.id).catch(() => undefined);
+      }, 30_000);
+      pollerStableTimers.set(botRow.id, stableTimer);
       launchPromise.catch((error: unknown) => {
+        const stableTimer = pollerStableTimers.get(botRow.id);
+        if (stableTimer) clearTimeout(stableTimer);
+        pollerStableTimers.delete(botRow.id);
         const running = pollers.get(botRow.id);
         if (running?.bot === bot) {
           pollers.delete(botRow.id);
           if (tokenOwners.get(botRow.botToken) === botRow.id) tokenOwners.delete(botRow.botToken);
         }
+        pollerSupervisor.stopped(botRow.id, error, fingerprint);
+        void writePollerHeartbeat(botRow.id).catch((heartbeatError: unknown) => {
+          log.warn({ err: heartbeatError, botId: botRow.id }, 'failed to write telegram poller crash heartbeat');
+        });
         if (!shuttingDown) log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller stopped unexpectedly');
       });
       log.info({ botId: botRow.id, label: botRow.label }, 'telegram worker poller started');
     } catch (error) {
       log.error({ err: error, botId: botRow.id, label: botRow.label }, 'telegram worker poller failed to start');
+      throw error;
     } finally {
       startingPollers.delete(botRow.id);
       if (startingTokenOwners.get(botRow.botToken) === botRow.id) startingTokenOwners.delete(botRow.botToken);
     }
   }
 
+  async function ensureCommands(botRow: EnabledTelegramBotRow, telegram: Telegraf<Context>['telegram']): Promise<Awaited<ReturnType<typeof commandRegistrar.register>>[]> {
+    const results = await Promise.all([
+      commandRegistrar.register({ botId: botRow.id, botToken: botRow.botToken, locale: 'default', commands: commandDefinitions(botRow.locale), register: async (signal) => { await telegram.callApi('setMyCommands', { commands: commandDefinitions(botRow.locale) }, { signal }); } }),
+      commandRegistrar.register({ botId: botRow.id, botToken: botRow.botToken, locale: 'en', commands: commandDefinitions('en'), register: async (signal) => { await telegram.callApi('setMyCommands', { commands: commandDefinitions('en'), language_code: 'en' }, { signal }); } }),
+      commandRegistrar.register({ botId: botRow.id, botToken: botRow.botToken, locale: 'zh', commands: commandDefinitions('zh-CN'), register: async (signal) => { await telegram.callApi('setMyCommands', { commands: commandDefinitions('zh-CN'), language_code: 'zh' }, { signal }); } }),
+    ]);
+    results.forEach((result, index) => {
+      if (result.error) log.warn({ botId: botRow.id, locale: ['default', 'en', 'zh'][index], err: result.error, retryAt: result.retryAt }, 'telegram bot command registration deferred');
+    });
+    return results;
+  }
+
   async function stopPolling(botId: number): Promise<void> {
+    const stableTimer = pollerStableTimers.get(botId);
+    if (stableTimer) clearTimeout(stableTimer);
+    pollerStableTimers.delete(botId);
     const entry = pollers.get(botId);
     if (!entry) return;
     if (tokenOwners.get(entry.botToken) === botId) tokenOwners.delete(entry.botToken);
@@ -525,14 +606,22 @@ export async function startTelegramWorker(): Promise<void> {
 
   async function refreshPollers(): Promise<void> {
     const bots = await refreshBotCache();
-    const desired = new Map(bots.map((bot) => [bot.id, botFingerprint(bot)]));
-    for (const [botId, entry] of pollers) {
-      if (desired.get(botId) !== entry.fingerprint) await stopPolling(botId);
-    }
-    for (const bot of bots) {
-      if (pollers.has(bot.id) || startingPollers.has(bot.id)) continue;
-      await startPolling(bot);
-    }
+    bots.forEach((botRow) => {
+      const running = pollers.get(botRow.id);
+      if (!running) return;
+      void ensureCommands(botRow, running.bot.telegram).catch((error: unknown) => {
+        log.warn({ err: error, botId: botRow.id }, 'failed to refresh telegram bot commands');
+      });
+    });
+    const configs: PollerConfig[] = bots.map((bot) => ({ id: bot.id, fingerprint: botFingerprint(bot) }));
+    await pollerSupervisor.refresh(configs);
+    await Promise.all(pollerSupervisor.states().map(async (state) => {
+      try {
+        await writePollerHeartbeat(state.id, state);
+      } catch (error) {
+        log.warn({ err: error, botId: state.id }, 'failed to write telegram poller heartbeat');
+      }
+    }));
   }
 
   const deliveryAdapter: AlertDeliveryAdapter = {
