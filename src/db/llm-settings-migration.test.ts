@@ -59,13 +59,18 @@ test('LLM profile upgrade repairs rows missing a catalog provider without overwr
   }
 });
 
-test('DeepSeek V4-Pro profile migration upgrades legacy Chat Completions to Responses', async () => {
+test('DeepSeek V4-Pro default profile migration upgrades legacy Chat Completions to Responses', async () => {
   const db = await createTestDatabase();
   try {
     const pool: QueryPool = rawPool(db);
     await pool.query(
-      `INSERT INTO llm_settings (id, enabled, provider, profiles_json, updated_at)
-       VALUES (1, 1, 'deepseek', $1::jsonb, 123)`,
+      `INSERT INTO llm_saved_profiles
+       (id, name, provider, protocol, base_url, model, api_key, created_at, updated_at)
+       VALUES ('saved-pro', 'Legacy Pro', 'deepseek', 'chat-completions', 'https://api.deepseek.com', 'deepseek-v4-pro', 'saved-secret', 1, 1)`,
+    );
+    await pool.query(
+      `INSERT INTO llm_settings (id, enabled, provider, profiles_json, active_profile_id, updated_at)
+       VALUES (1, 1, 'deepseek', $1::jsonb, 'saved-pro', 123)`,
       [JSON.stringify({
         deepseek: {
           baseUrl: 'https://api.deepseek.com',
@@ -100,6 +105,8 @@ test('DeepSeek V4-Pro profile migration upgrades legacy Chat Completions to Resp
       model: 'operator-model',
       protocol: 'chat-completions',
     });
+    const saved = await pool.query("SELECT protocol FROM llm_saved_profiles WHERE id = 'saved-pro'");
+    assert.equal(saved.rows[0]?.protocol, 'chat-completions');
   } finally {
     await db.close();
   }

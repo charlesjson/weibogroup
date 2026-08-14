@@ -160,6 +160,13 @@ function anthropicToolDefinitions(tools: readonly LlmToolDefinition[]): Array<Re
   }));
 }
 
+function sanitizeDeepSeekReasoningItem(item: Record<string, unknown>): Record<string, unknown> | undefined {
+  const sanitized: Record<string, unknown> = Object.fromEntries(
+    Object.entries(item).filter(([key]: [string, unknown]): boolean => key !== 'summary' && key !== 'encrypted_content'),
+  );
+  return sanitized.content === undefined ? undefined : sanitized;
+}
+
 function responsesInput(
   messages: readonly LlmCompletionMessage[],
   omitUnsupportedReasoningItems: boolean = false,
@@ -172,13 +179,14 @@ function responsesInput(
     }
     if (message.role === 'assistant') {
       if (message.responsesOutput) {
-        input.push(...message.responsesOutput.filter((item: Record<string, unknown>): boolean => {
+        input.push(...message.responsesOutput.flatMap((item: Record<string, unknown>): Array<Record<string, unknown>> => {
           // DeepSeek's Responses compatibility accepts plain reasoning input,
-          // but rejects OpenAI's summary/encrypted reasoning fields. Omitting
-          // those output items leaves the function call/output pair intact and
-          // keeps the existing raw replay behavior for OpenCode Go.
-          if (!omitUnsupportedReasoningItems || item.type !== 'reasoning') return true;
-          return !('summary' in item || 'encrypted_content' in item);
+          // but rejects OpenAI's summary/encrypted reasoning fields. Strip only
+          // those fields while retaining a supported plain-text content item;
+          // reasoning items that contain no supported content can be omitted.
+          if (!omitUnsupportedReasoningItems || item.type !== 'reasoning') return [item];
+          const sanitized: Record<string, unknown> | undefined = sanitizeDeepSeekReasoningItem(item);
+          return sanitized ? [sanitized] : [];
         }));
         continue;
       }

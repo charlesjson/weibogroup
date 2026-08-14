@@ -213,7 +213,7 @@ describe('OpenAiChatClient', () => {
       provider: 'deepseek',
       protocol: 'responses',
       baseUrl: 'https://api.deepseek.com',
-      model: 'deepseek-v4-flash',
+      model: 'deepseek-v4-pro',
       maxOutputTokens: 400,
       fetch: async (_input: URL | RequestInfo, init?: RequestInit): Promise<Response> => {
         requestCount += 1;
@@ -225,6 +225,13 @@ describe('OpenAiChatClient', () => {
                 type: 'reasoning',
                 id: 'reasoning-1',
                 summary: [{ type: 'summary_text', text: 'internal summary' }],
+                encrypted_content: 'unsupported',
+              },
+              {
+                type: 'reasoning',
+                id: 'reasoning-2',
+                content: [{ type: 'reasoning_text', text: 'supported reasoning' }],
+                summary: [],
                 encrypted_content: 'unsupported',
               },
               { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{}' },
@@ -242,7 +249,12 @@ describe('OpenAiChatClient', () => {
     );
 
     assert.equal(result, 'DeepSeek tool answer.');
-    assert.deepEqual((requests[1]?.input as unknown[]).slice(-2), [
+    assert.deepEqual((requests[1]?.input as unknown[]).slice(-3), [
+      {
+        type: 'reasoning',
+        id: 'reasoning-2',
+        content: [{ type: 'reasoning_text', text: 'supported reasoning' }],
+      },
       { type: 'function_call', call_id: 'call-1', name: 'search_chat_messages', arguments: '{}' },
       { type: 'function_call_output', call_id: 'call-1', output: 'tool-result' },
     ]);

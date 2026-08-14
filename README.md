@@ -294,7 +294,7 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.protocol` | required | Explicit wire protocol (`chat-completions`, `responses`, or `anthropic-messages`). `LLM_PROTOCOL` overrides YAML; startup rejects a missing or invalid protocol and never guesses from provider/model. |
 | `llm.baseUrl` | `https://api.openai.com/v1` | Legacy/bootstrap default only; live Base URLs are edited without restarting the container. |
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
-| `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenAI, DeepSeek V4 Flash, and OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
+| `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenAI, DeepSeek V4 Flash/Pro, and OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
 | `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 1,000,000 and GPT-5.6 Luna/Terra/Sol use 922,000; recognized presets are authoritative. Unknown models use this configured value. |
 | `llm.maxOutputTokens` | `384000` | Generation fallback ceiling. DeepSeek V4 presets allow 384,000 tokens and GPT-5.6 Luna/Terra/Sol allow 128,000; recognized presets are authoritative. Unknown models use this configured value. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
@@ -391,9 +391,9 @@ ID, with an optional `opencode-go/` decoration removed before sending. Fetch the
 current model list from the admin page before choosing a model. The admin page
 pre-fills all provider and protocol values when you select one.
 
-The native OpenAI provider and DeepSeek V4 models use `/responses` by default,
-including `deepseek-v4-pro`. Existing saved profiles can still explicitly
-select another supported protocol when required by a compatible proxy.
+The native OpenAI provider and DeepSeek V4 Flash/Pro models use `/responses` by
+default. Existing saved profiles can still explicitly select another supported
+protocol when required by a compatible proxy.
 
 For OpenCode Go's Responses-backed reasoning models, set the optional effort
 level in `llm.effort` (or `LLM_EFFORT=low|medium|high`). The backend sends it as

@@ -65,9 +65,9 @@ All notable changes to this project are documented here.
   tokens. DeepSeek V4 resolves to 1,000,000/384,000 and GPT-5.6 Luna/Terra/Sol
   resolves to 922,000/128,000; custom or unknown models retain the configured
   values. Preset matching is case-insensitive and accepts the `opencode-go/`
-  prefix. Native OpenAI and DeepSeek V4 models use the Responses transport by
-  default, including DeepSeek V4 Pro. Explicit saved-profile protocol choices
-  remain available for compatibility.
+  prefix. Native OpenAI and DeepSeek V4 Flash/Pro models use the Responses
+  transport by default. Explicit saved-profile protocol choices remain
+  available for compatibility.
   Volcano Engine Ark now defaults to `ark-code-latest`, and the OpenCode Go
   provider accepts both `opencodego` and `opencode-go` names.
 - **Scheduled AI digests are managed in Admin.** Their create/edit/toggle/run
