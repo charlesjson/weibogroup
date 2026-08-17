@@ -750,6 +750,58 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('repairs a persisted quote id when the saved source no longer matches sender', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply';
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('100', 1000, 'alice', 'Alice', '好的'),
+      rawMsg('110', 1100, 'bob', 'Bob', '好的'),
+      rawMsg('200', 2000, 'reply', 'Reply', quoted),
+    ]);
+
+    // Simulate a historical crawl that persisted the wrong duplicate source.
+    // The quote text and explicit sender still identify message 100.
+    await rawPool(db).query(
+      `UPDATE messages SET quote = jsonb_set(quote, '{messageId}', to_jsonb('110'::text))
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '200'`,
+    );
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'reply', 'Reply', quoted)]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    await db.close();
+  });
+
+  test('re-canonicalizes a linked quote to the nearest duplicate source', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「@Alice:好的」\n- - - - - - - - - - - - - - -\nreply';
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('100', 1000, 'alice', 'Alice', '好的'),
+      rawMsg('110', 1100, 'alice', 'Alice', '好的'),
+      rawMsg('200', 2000, 'reply', 'Reply', quoted),
+    ]);
+
+    // Keep the same sender on both duplicates so content/sender validation
+    // alone cannot distinguish the stale link.
+    await rawPool(db).query(
+      `UPDATE messages SET quote = jsonb_set(quote, '{messageId}', to_jsonb('100'::text))
+       WHERE account_id = 'acc1' AND group_id = 'g1' AND message_id = '200'`,
+    );
+
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'reply', 'Reply', quoted)]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string } | undefined;
+    assert.equal(quote?.messageId, '110');
+    await db.close();
+  });
+
   test('does not force media placeholders to match media or literal-text messages', async () => {
     const db = await makeDb();
     await seedAccount(db);

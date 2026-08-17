@@ -11,6 +11,10 @@ export interface QuoteSource {
   messageId: string;
   messageTime: number | null;
   senderName: string | null;
+  /** The source's full message content, used to validate persisted links. */
+  content: string | null;
+  /** The visible reply text when the source itself is a quote envelope. */
+  visibleText: string | null;
 }
 
 export interface QuoteResolver {
@@ -72,6 +76,36 @@ function sourcePrecedes(source: QuoteSource, boundary: QuoteBoundary): boolean {
       && compareMessageId(source.messageId, boundary.messageId) < 0);
 }
 
+function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): boolean {
+  const values = [...candidates];
+  if (quotedContent.endsWith('…')) {
+    const prefix = quotedContent.slice(0, -1);
+    return values.some((candidate) => candidate.startsWith(prefix));
+  }
+  return values.includes(quotedContent);
+}
+
+function sourceMatchesQuotedContent(source: QuoteSource, quotedContent: string): boolean {
+  const candidates = [source.content, source.visibleText]
+    .filter((value): value is string => Boolean(value));
+  return quoteTextMatches(quotedContent, candidates);
+}
+
+/**
+ * Persisted quote IDs are a cache, not an authoritative relationship. Verify
+ * the source still contains the quoted text (and, when known, sender) before
+ * trusting it; historical crawls can otherwise keep an ID that was selected
+ * from a duplicate message forever.
+ */
+function sourceMatchesNode(source: QuoteSource, node: ApiQuote): boolean {
+  // Older rows may have a linked ID but no quotedContent field. There is no
+  // deterministic text available to validate in that shape, so preserve the
+  // live, chronologically valid link rather than deleting it on recrawl.
+  if (!node.quotedContent) return true;
+  if (!sourceMatchesQuotedContent(source, node.quotedContent)) return false;
+  return !node.sender || !source.senderName || node.sender === source.senderName;
+}
+
 /** True when a quote tree contains a content match for a newly inserted source. */
 export function quoteTreeMatchesTexts(
   quote: ApiQuote | null | undefined,
@@ -79,9 +113,7 @@ export function quoteTreeMatchesTexts(
 ): boolean {
   if (!quote) return false;
   if (quote.quotedContent && !isMediaQuotePlaceholder(quote.quotedContent)) {
-    const prefix = quote.quotedContent.endsWith('…') ? quote.quotedContent.slice(0, -1) : null;
-    if (sourceTexts.has(quote.quotedContent)) return true;
-    if (prefix !== null && [...sourceTexts].some((text) => text.startsWith(prefix))) return true;
+    if (quoteTextMatches(quote.quotedContent, sourceTexts)) return true;
   }
   return quoteTreeMatchesTexts(quote.nested, sourceTexts);
 }
@@ -112,18 +144,37 @@ export async function resolveQuoteTree(
       }
     } else if (node.messageId) {
       source = await resolver.findById(node.messageId);
-      if (source && !sourcePrecedes(source, before)) source = undefined;
+      if (source && sourcePrecedes(source, before) && sourceMatchesNode(source, node)) {
+        // Re-run the canonical content/sender matcher for linked rows too.
+        // This repairs an ID that points at an older duplicate even when both
+        // duplicate messages have the same sender name.
+        if (node.quotedContent && !isMediaQuotePlaceholder(node.quotedContent)) {
+          const preferred = await resolver.findByContent(node.quotedContent, node.sender ?? null, before);
+          if (preferred && preferred.messageId !== source.messageId) {
+            source = preferred;
+            const { messageId: _staleMessageId, ...withoutMessageId } = resolvedNode;
+            resolvedNode = withoutMessageId;
+            changed = true;
+          }
+        }
+      } else {
+        source = undefined;
+      }
       if (!source) {
         const { messageId: _staleMessageId, ...withoutMessageId } = resolvedNode;
         resolvedNode = withoutMessageId;
         changed = true;
       }
-    } else if (node.quotedContent) {
+    }
+    // If a stored ID was stale or pointed at a duplicate, retry using the
+    // same bounded content/sender resolver used for an initially unlinked
+    // quote. This lets a recrawl repair the arrow target in place.
+    if (!source && node.quotedContent && !isMediaQuotePlaceholder(node.quotedContent)) {
       source = await resolver.findByContent(node.quotedContent, node.sender ?? null, before);
     }
 
     if (source) {
-      const next: ApiQuote = { ...node };
+      const next: ApiQuote = { ...resolvedNode };
       if (!next.messageId) {
         next.messageId = source.messageId;
         linkedCount += 1;

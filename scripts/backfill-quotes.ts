@@ -46,9 +46,13 @@ async function findMessageSource(
     message_id: string;
     message_time: number | null;
     sender_name: string | null;
+    content: string | null;
+    visible_text: string | null;
   }>(`
     SELECT source.message_id, source.message_time,
-           coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
+           coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
+           source.content,
+           source.quote->>'text' AS visible_text
     FROM messages AS source
     LEFT JOIN users AS source_user
       ON source_user.account_id = source.account_id
@@ -64,6 +68,8 @@ async function findMessageSource(
     messageId: row.message_id,
     messageTime: row.message_time,
     senderName: row.sender_name,
+    content: row.content,
+    visibleText: row.visible_text,
   } : undefined;
 }
 
@@ -94,7 +100,9 @@ async function findQuotedMessage(
       )`;
   let query = `
     SELECT source.message_id, source.message_time,
-           coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name
+           coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
+           source.content,
+           source.quote->>'text' AS visible_text
     FROM messages AS source
     LEFT JOIN users AS source_user
       ON source_user.account_id = source.account_id
@@ -120,12 +128,16 @@ async function findQuotedMessage(
     message_id: string;
     message_time: number | null;
     sender_name: string | null;
+    content: string | null;
+    visible_text: string | null;
   }>(query, params);
   const row = result.rows[0];
   return row ? {
     messageId: row.message_id,
     messageTime: row.message_time,
     senderName: row.sender_name,
+    content: row.content,
+    visibleText: row.visible_text,
   } : undefined;
 }
 

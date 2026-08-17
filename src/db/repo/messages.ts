@@ -613,6 +613,8 @@ export class MessagesRepo {
       messageId: messages.messageId,
       messageTime: messages.messageTime,
       senderName: sourceSenderName,
+      content: messages.content,
+      visibleText: sql<string | null>`${messages.quote}->>'text'`,
     }).from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(
@@ -658,6 +660,8 @@ export class MessagesRepo {
       messageId: messages.messageId,
       messageTime: messages.messageTime,
       senderName: sourceSenderName,
+      content: messages.content,
+      visibleText: sql<string | null>`${messages.quote}->>'text'`,
     })
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
