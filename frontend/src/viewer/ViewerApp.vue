@@ -14,7 +14,7 @@ import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
-import { jumpToMessage, messageContext } from '../api/messages';
+import { jumpToMessage, messageContext, recallMessage } from '../api/messages';
 import { localizedError } from '../utils/api';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
@@ -392,6 +392,23 @@ function onMessageContextMenu(event: MouseEvent, message: Message): void {
         if (sameScope()) composerRef.value?.focus();
       },
     },
+    );
+  if (activeAccount.value?.uid && message.senderUid === activeAccount.value.uid && !message.isRecalled) {
+    items.push({
+      id: 'recall-message',
+      label: t('viewer.recallMessage'),
+      action: async () => {
+        try {
+          await recallMessage(message.accountId, message.groupId, String(message.messageId));
+          setHint(t('viewer.recallSuccess'));
+          await onLoadNewer(false);
+        } catch (error) {
+          setHint(t('viewer.recallFailed', { error: localizedError(error) }));
+        }
+      },
+    });
+  }
+  items.push(
     {
       id: 'copy-message-text',
       label: t('viewer.copyMessageText'),

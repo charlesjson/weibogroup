@@ -85,6 +85,10 @@ export function sendMessageUrl(): URL {
   return new URL('https://api.weibo.com/webim/groupchat/send_message.json');
 }
 
+export function recallMessageUrl(): URL {
+  return new URL('https://api.weibo.com/webim/groupchat/recall.json');
+}
+
 /** Preflight for uploading a group-chat attachment; returns the file token. */
 export function uploadInitUrl(): URL {
   return new URL('https://api.weibo.com/webim/fileplatform/init.json');

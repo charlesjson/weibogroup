@@ -62,6 +62,12 @@ export async function sendGroupMessage(accountId: string, groupId: string, conte
   });
 }
 
+export async function recallMessage(accountId: string, groupId: string, messageId: string): Promise<void> {
+  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/${encodeURIComponent(messageId)}/recall`, {
+    method: 'POST',
+  });
+}
+
 export async function sendGroupImage(accountId: string, groupId: string, image: Blob, fileName: string): Promise<void> {
   const base64 = await blobToBase64(image);
   await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`, {

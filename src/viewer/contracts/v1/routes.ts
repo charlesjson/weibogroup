@@ -60,6 +60,7 @@ export interface AccountGroupParams { accountId: string; groupId: string }
 export interface UserParams { uid: string }
 export interface SendGroupMessageBody { content: string }
 export interface SendGroupImageBody { image: string; fileName: string }
+export interface RecallGroupMessageParams extends AccountGroupParams { messageId: string }
 export interface PaginationQuery { limit?: number; offset?: number }
 export interface CursorPaginationQuery { limit?: number; cursor?: string }
 export interface GroupListRequestQuery extends CursorPaginationQuery { accountId?: string }
@@ -720,6 +721,30 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   },
 });
 
+export const recallGroupMessageContract = defineAiRouteContract('recallGroupMessage', {
+  method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/:messageId/recall',
+  schema: {
+    tags: ['messages'], summary: 'Recall a message sent by the current account',
+    description: 'Recalls (withdraws) a previously sent group-chat message through the archived account session. '
+      + 'Only the message sender can recall their own message. '
+      + 'A successful response means Weibo accepted the recall; archive reconciliation completes asynchronously. '
+      + 'Only works for accounts owned by the authenticated user.',
+    params: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'messageId'],
+      properties: {
+        accountId: { ...nonBlankIdentifierSchema, description: 'The account that sent the message (owned by the API token user).' },
+        groupId: { ...nonBlankIdentifierSchema, description: 'The group the message was sent to.' },
+        messageId: { ...messageIdSchema, description: 'The message ID to recall.' },
+      },
+    },
+    response: { 200: { type: 'object', properties: { ok: { type: 'boolean' }, event: openObjectSchema } }, 404: apiErrorSchema },
+  },
+  examples: {
+    parameters: { accountId: 'account-id', groupId: 'group-id', messageId: '5000123456789012' },
+    success: { ok: true, event: { type: 'group-updated', accountId: 'account-id', groupId: 'group-id', source: 'viewer-recall' } },
+  },
+});
+
 export const getPlatformStatsContract = defineAiRouteContract('getPlatformStats', {
   method: 'GET', path: '/analytics/stats',
   schema: {
@@ -865,6 +890,7 @@ export const aiV1Contracts = [
   sendGroupMessageContract,
   sendGroupImageContract,
   sendGroupVideoContract,
+  recallGroupMessageContract,
 ] as const;
 
 export const v1Contracts = [...aiV1Contracts] as const;

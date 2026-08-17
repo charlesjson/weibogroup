@@ -9,6 +9,7 @@ import { createFile, type MP4BoxBuffer } from 'mp4box';
 import type { GroupUpdateEvent } from '../../../types.js';
 import type { ViewerContext } from '../../context.js';
 import {
+  recallMessageUrl,
   sendMessageUrl,
   uploadFileUrl,
   uploadInitUrl,
@@ -295,6 +296,40 @@ export async function sendGroupTextMessage(
     groupId,
     newestMessageId,
     source: 'viewer-send',
+  };
+}
+
+export async function recallGroupMessage(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  messageId: string,
+  transport: WeiboTransport = DEFAULT_WEIBO_TRANSPORT,
+  onSynced?: SendSyncCallback,
+): Promise<GroupUpdateEvent> {
+  const url = recallMessageUrl();
+  const body = encodeWebForm([
+    ['gid', groupId],
+    ['mid', messageId],
+    ['source', WEIBO_SOURCE],
+  ]);
+
+  const responseBody: unknown = await fetchWeiboJson(context, accountId, url, {
+    method: 'POST',
+    body,
+    contentType: 'application/x-www-form-urlencoded',
+    headers: WEBCHAT_REQUEST_HEADERS,
+  }, transport);
+  const result: Record<string, unknown> = isRecord(responseBody) ? responseBody : {};
+
+  if (result?.error) throw new Error(String(result.error));
+  syncSentMessageInBackground(context, accountId, groupId, undefined, onSynced);
+
+  return {
+    type: 'group-updated',
+    accountId,
+    groupId,
+    source: 'viewer-recall',
   };
 }
 

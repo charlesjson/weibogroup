@@ -20,7 +20,7 @@ import {
   createMessageCursorScope,
   type MessageCursorScope,
 } from '../services/cursors.js';
-import { sendGroupImageMessage, sendGroupTextMessage, sendGroupVideoMessage, uploadGroupImage, uploadGroupVideo } from '../services/weibo/client.js';
+import { sendGroupImageMessage, sendGroupTextMessage, sendGroupVideoMessage, recallGroupMessage, uploadGroupImage, uploadGroupVideo } from '../services/weibo/client.js';
 import { presentSearchRows } from '../services/search-presentation.js';
 
 /** Max image payload for viewer image sends (base64-decoded bytes). */
@@ -54,6 +54,7 @@ import {
   sendGroupImageContract,
   sendGroupMessageContract,
   sendGroupVideoContract,
+  recallGroupMessageContract,
   resolveQueryRouteContract,
   type AccountGroupParams,
   type AssetBatchBody,
@@ -500,6 +501,16 @@ export function registerQueryRoutes(
     } finally {
       await uploaded.cleanup();
     }
+  });
+
+  registerContractRoute<{ Params: AccountGroupParams & { messageId: string } }>(app, resolveQueryRouteContract(boundary, recallGroupMessageContract), {}, async (request, reply) => {
+    const { accountId, groupId, messageId } = request.params;
+    if (!await db.accounts.getAccount(accountId, requirePrincipal(request).userId)) {
+      return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+    }
+    rootLogger.info({ accountId, groupId, messageId }, 'UI message recall');
+    const event = await recallGroupMessage(context, accountId, groupId, messageId, undefined, broadcast);
+    return { ok: true, event };
   });
 
   // ── Analytics ──────────────────────────────────────────────────────────────
