@@ -873,6 +873,29 @@ export const proxyCache = pgTable(
   (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],
 );
 
+/**
+ * Emoji images discovered in legacy Weibo message content.
+ *
+ * These are durable assets rather than entries in the short-lived media proxy
+ * cache: old message history can refer to an emoji long after the upstream
+ * CDN URL has changed or the frontend bundle has been rebuilt.
+ */
+export const weiboEmojiAssets = pgTable(
+  'weibo_emoji_assets',
+  {
+    filename: text('filename').primaryKey(),
+    sourceUrl: text('source_url').notNull(),
+    contentType: text('content_type').notNull(),
+    data: pgBytea('data').notNull(),
+    fetchedAt: integer('fetched_at').notNull(),
+  },
+  (t) => [
+    index('idx_weibo_emoji_assets_fetched').on(t.fetchedAt),
+    check('weibo_emoji_assets_filename_check', sql`${t.filename} ~* '^[A-Za-z0-9][A-Za-z0-9._-]{0,158}\\.(png|gif)$'`),
+    check('weibo_emoji_assets_content_type_check', sql`${t.contentType} in ('image/png', 'image/gif')`),
+  ],
+);
+
 export const notificationChannels = pgTable(
   'notification_channels',
   {

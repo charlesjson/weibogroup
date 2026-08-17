@@ -22,6 +22,8 @@ import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { stageAccountProfileDirectory } from '../../services/account-profile.js';
 import { loadMarketDataConfig } from '../../market-data/config.js';
 
+const originalFetch = globalThis.fetch;
+
 // Minimal config for a headless API test (no browser / redis).
 const config = {
   chatUrl: 'https://api.weibo.com/chat#/chat', profileDir: '.p',
@@ -991,6 +993,28 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(assetBatch.statusCode, 200);
     assert.deepEqual(assetBatch.json().assets.map((asset: Record<string, unknown>) => asset.assetKey), ['asset-1']);
     assert.deepEqual(assetBatch.json().missing.map((key: Record<string, unknown>) => key.assetKey), ['missing-asset']);
+  });
+
+  test('captures a legacy filename emoji and serves the durable DB copy', async () => {
+    let fetchCount = 0;
+    globalThis.fetch = async (input) => {
+      fetchCount += 1;
+      assert.equal(String(input), 'https://img.t.sinajs.cn/t3/style/images/common/face/emimage/ee9092.png');
+      return new Response('png-bytes', { status: 200, headers: { 'content-type': 'image/png' } });
+    };
+    try {
+      const first = await app.inject({ method: 'GET', url: '/api/ui/emojis/ee9092.png' });
+      assert.equal(first.statusCode, 200, first.body);
+      assert.equal(first.headers['content-type'], 'image/png');
+      assert.equal(first.body, 'png-bytes');
+
+      const second = await app.inject({ method: 'GET', url: '/api/ui/emojis/ee9092.png' });
+      assert.equal(second.statusCode, 200, second.body);
+      assert.equal(fetchCount, 1);
+      assert.equal((await db.emojis.get('ee9092.png'))?.data.toString(), 'png-bytes');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 
   test('message cursor includes the full unique ordering key across accounts and groups', async () => {

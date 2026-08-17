@@ -5,6 +5,7 @@ import type { ViewerContext } from '../context.js';
 import { registerAccountRoutes } from './accounts.js';
 import { registerAdminRoutes } from './admin.js';
 import { registerAssetRoutes } from './assets.js';
+import { registerEmojiRoutes } from './emojis.js';
 import { registerCrawlerStatusRoutes } from './crawler-status.js';
 import { registerHistoryRoutes } from './history.js';
 import { registerOnboardingRoutes } from './onboarding.js';
@@ -68,6 +69,7 @@ export async function registerApiRoutes(
   registerOnboardingRoutes(app, context);
   registerHistoryRoutes(app, context, broadcast);
   registerAssetRoutes(app, context);
+  registerEmojiRoutes(app, context);
   registerAdminRoutes(app, context);
   registerNotifyRoutes(app, context);
   registerQueryRoutes(app, context, broadcast, 'external');

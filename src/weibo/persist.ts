@@ -16,6 +16,7 @@ import { compareMessageId } from '../utils/message-id.js';
 import { rootLogger } from '../logger.js';
 import type { WeiboMessage } from './api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
+import { extractWeiboEmojiFilenames } from './emoji.js';
 
 const log = rootLogger.child({ module: 'persist' });
 
@@ -33,6 +34,8 @@ export interface PersistBatchResult {
   /** Map from fid → set of message IDs that reference it. Caller may fetch
    *  fid metadata (requires Playwright page) and upsertAsset afterwards. */
   fidOwners: Map<string, Set<string>>;
+  /** Legacy file-name emojis discovered in this batch. */
+  emojiFilenames: Set<string>;
 }
 
 /** Declares which pipeline produced a batch and whether its rows may raise alerts. */
@@ -70,6 +73,7 @@ export async function persistBatch(
   let saved = 0;
   const savedMessageIds = new Set<string>();
   const fidOwners = new Map<string, Set<string>>();
+  const emojiFilenames = new Set<string>();
   let newestMid: string | undefined;
   let oldestMid: string | undefined;
   let lastMessageTime: number | undefined;
@@ -150,6 +154,10 @@ export async function persistBatch(
       if (!fidOwners.has(fid)) fidOwners.set(fid, new Set());
       fidOwners.get(fid)!.add(mid);
     }
+
+    for (const filename of extractWeiboEmojiFilenames(normalized.message.content)) {
+      emojiFilenames.add(filename);
+    }
   }
 
   // After persisting, resolve quote links bidirectionally (forward + reverse).
@@ -166,5 +174,5 @@ export async function persistBatch(
     }
   }
 
-  return { saved, savedMessageIds, oldestMid, newestMid, lastMessageTime, fidOwners };
+  return { saved, savedMessageIds, oldestMid, newestMid, lastMessageTime, fidOwners, emojiFilenames };
 }

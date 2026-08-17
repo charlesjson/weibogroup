@@ -80,7 +80,17 @@ test('renders legacy Weibo filename emoji tokens from local assets', () => {
   expect(parseWeiboEmojiSegments('[/jxz_org.gif]')).toEqual([
     { text: '[/jxz_org.gif]', img: '/emoji/jxz_org.gif', alt: '[/jxz_org.gif]' },
   ]);
-  expect(parseWeiboEmojiSegments('[/not-downloaded.png]')).toEqual([{ text: '[/not-downloaded.png]' }]);
+  expect(parseWeiboEmojiSegments('[/not-downloaded.png]')).toEqual([
+    { text: '[/not-downloaded.png]', img: '/api/ui/emojis/not-downloaded.png', alt: '[/not-downloaded.png]' },
+  ]);
+});
+
+test('renders an unknown legacy filename through the durable emoji endpoint', () => {
+  expect(parseWeiboEmojiSegments('之前 [/ee9092.png] 之后')).toEqual([
+    { text: '之前 ' },
+    { text: '[/ee9092.png]', img: '/api/ui/emojis/ee9092.png', alt: '[/ee9092.png]' },
+    { text: ' 之后' },
+  ]);
 });
 
 test('message reply formatting matches Weibo and stays within the send limit', () => {

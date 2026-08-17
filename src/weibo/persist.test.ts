@@ -954,6 +954,20 @@ describe('persistBatch ID aggregation', () => {
 // ── fidOwners ────────────────────────────────────────────────────────────────
 
 describe('persistBatch fidOwners', () => {
+  test('collects unique legacy filename emojis for durable capture', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+
+    const result = await persistBatch(db, 'acc1', 'g1', [
+      rawMsg('emoji-1', 1000, 'u1', 'Alice', 'before [/ee9092.png] after [/ee9092.png]'),
+      rawMsg('emoji-2', 2000, 'u2', 'Bob', '[/custom_org.gif]'),
+    ]);
+
+    assert.deepEqual([...result.emojiFilenames], ['ee9092.png', 'custom_org.gif']);
+    await db.close();
+  });
+
   test('collects fids with message IDs', async () => {
     const db = await makeDb();
     await seedAccount(db);

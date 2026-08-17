@@ -5,8 +5,9 @@ const weiboEmojiImages: Record<string, string> = weiboEmojiImagesJson;
 // Older Weibo API responses can encode an image by its CDN filename rather
 // than by the human-readable phrase (for example `[/ee8c92.png]`).  Keep the
 // filename grammar deliberately narrow so arbitrary bracketed text is still
-// rendered as text and paths cannot escape the local emoji directory.
-const LEGACY_FILENAME_PATTERN = /^\/([^/\\\0]{1,160}\.(?:png|gif))$/iu;
+// rendered as text and the dynamic fallback can only address a single safe
+// file name on the authenticated emoji endpoint.
+const LEGACY_FILENAME_PATTERN = /^\/([A-Za-z0-9][A-Za-z0-9._-]{0,158}\.(?:png|gif))$/iu;
 const localEmojiImagesByFilename = new Map<string, string>();
 for (const image of Object.values(weiboEmojiImages)) {
   const filename = image.slice(image.lastIndexOf('/') + 1);
@@ -20,9 +21,9 @@ function resolveWeiboEmojiImage(code: string): string | undefined {
   const legacyFilename = LEGACY_FILENAME_PATTERN.exec(code)?.[1];
   if (!legacyFilename) return undefined;
 
-  // Only resolve filenames for assets that are actually part of the local
-  // downloaded pack. Unknown filenames stay as text instead of creating a
-  // broken image request (or allowing an arbitrary path to be rendered).
+  // Prefer the bundled pack, then fall back to the authenticated endpoint. The
+  // endpoint validates the same filename grammar and stores the fetched bytes
+  // in PostgreSQL, so newly encountered legacy codes survive rebuilds.
   const decodedFilename = (() => {
     try {
       return decodeURIComponent(legacyFilename);
@@ -31,7 +32,8 @@ function resolveWeiboEmojiImage(code: string): string | undefined {
     }
   })();
   return localEmojiImagesByFilename.get(legacyFilename)
-    ?? localEmojiImagesByFilename.get(decodedFilename);
+    ?? localEmojiImagesByFilename.get(decodedFilename)
+    ?? `/api/ui/emojis/${encodeURIComponent(decodedFilename)}`;
 }
 
 const WEIBO_EMOJI_MAP: Record<string, string> = {
@@ -68,8 +70,6 @@ const WEIBO_EMOJI_MAP: Record<string, string> = {
   '雪花人': '⛄', '雪人': '☃️', '南瓜灯': '🎃', '鬼': '👻', '圣诞树': '🎄',
   '圣诞老人': '🎅', '礼物盒': '🎁', '铃铛球': '🔔', '丝带': '🎀', '气球飞': '🎈',
 };
-
-const EMOJI_PATTERN: RegExp = /\[([^\[\]]{1,160})\]/gu;
 
 export interface WeiboEmojiSegment {
   text: string;

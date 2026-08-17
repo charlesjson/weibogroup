@@ -10,10 +10,11 @@ import type { ResolvedGroup } from './types.js';
 import type { AccountSessionGovernor } from './governor.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
 import { buildAlertEventPayload } from '../../notify/alert-payload.js';
+import { prefetchWeiboEmojiAssets } from '../../viewer/services/weibo/emoji-assets.js';
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
-type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>;
+type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'> & Partial<Pick<ChatDatabase, 'emojis'>>;
 type TransactionalIngestDb = IngestDb & Pick<ChatDatabase, 'withTransaction'>;
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
@@ -54,6 +55,10 @@ export async function persistMessages(
     source,
     alertEligible: !silent,
   });
+
+  if (db.emojis && result.emojiFilenames.size > 0) {
+    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
+  }
 
   if (fidQueue && result.fidOwners.size > 0) {
     for (const [fid, messageIds] of result.fidOwners) {
@@ -125,6 +130,13 @@ export async function persistMessagesAtomically(
     await afterPersist?.(tx, persisted);
     return persisted;
   });
+
+  // The transaction-scoped repositories are closed by the time this function
+  // returns. Capture bytes through the parent database instead of issuing
+  // asynchronous work against a released transaction client.
+  if (db.emojis && result.emojiFilenames.size > 0) {
+    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
+  }
 
   if (fidQueue && result.fidOwners.size > 0) {
     for (const [fid, messageIds] of result.fidOwners) {

@@ -120,6 +120,14 @@ export interface CachedAsset {
   expiresAt: number;
 }
 
+export interface StoredWeiboEmojiAsset {
+  filename: string;
+  sourceUrl: string;
+  contentType: 'image/png' | 'image/gif';
+  data: Buffer;
+  fetchedAt?: number;
+}
+
 export interface StoredAsset {
   accountId: string;
   groupId: string;

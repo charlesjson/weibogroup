@@ -4,6 +4,7 @@ import { apiTokenContracts } from './api-tokens.js';
 import { applicationUserContracts } from './application-users.js';
 import { aiContracts } from './ai.js';
 import { assetContracts } from './assets.js';
+import { emojiContracts } from './emojis.js';
 import { authContracts } from './auth.js';
 import { crawlerStatusContracts } from './crawler-status.js';
 import { historyContracts } from './history.js';
@@ -30,6 +31,7 @@ export const absoluteViewerContracts = [
   ...onboardingContracts,
   ...historyContracts,
   ...assetContracts,
+  ...emojiContracts,
   ...adminContracts,
   ...notifyContracts,
 ] as const;
