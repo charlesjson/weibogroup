@@ -171,7 +171,8 @@ describe('ConversationAiService', () => {
       },
     ];
 
-    await service.summarize(input(messages, messages.length));
+    const result = await service.summarize(input(messages, messages.length));
+    assert.equal(result.truncated, false);
 
     const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
     assert.match(prompt, /"quotedSender":"懒大王0916"/u);
@@ -234,7 +235,7 @@ describe('ConversationAiService', () => {
       nested,
     };
 
-    await service.summarize(input([{
+    const result = await service.summarize(input([{
       messageId: 'budget-quote-1',
       messageTime: 1_751_846_400,
       senderUid: 'u1',
@@ -244,6 +245,7 @@ describe('ConversationAiService', () => {
       quote,
     }], 1));
 
+    assert.equal(result.truncated, true);
     const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
     const evidenceMatch: RegExpMatchArray | null = prompt.match(
       /<chat_records_ndjson>\n([\s\S]*?)\n<\/chat_records_ndjson>/u,
@@ -383,8 +385,9 @@ describe('ConversationAiService', () => {
       },
     ];
 
-    await service.summarize(input(messages, 2));
+    const result = await service.summarize(input(messages, 2));
 
+    assert.equal(result.truncated, false);
     const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
     assert.match(finalPrompt, /程序从原始记录保留的 quoteEvidence/u);
     assert.match(finalPrompt, /quotedSender、quotedMessageId、quotedContent/u);
@@ -404,6 +407,104 @@ describe('ConversationAiService', () => {
         ['quote-map-2', '引用人二', 'source-quote-2', '引用内容二'],
       ],
     );
+  });
+
+  test('marks quote metadata reduction as truncated in the final result status', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 800,
+      maxChunkCharacters: 700,
+    });
+    const messages: ExportMessageRow[] = Array.from({ length: 4 }, (_value, index) => ({
+      messageId: `quote-budget-${index}`,
+      messageTime: 1_751_846_400 + index * 60,
+      senderUid: `u${index}`,
+      senderName: `n${index}`,
+      content: `消息${index}`,
+      messageKind: 'user',
+      quote: {
+        sender: `s${index}`,
+        messageId: `q${index}`,
+        quotedContent: 'x'.repeat(60),
+        text: `回复${index}`,
+        nested: null,
+      },
+    }));
+
+    const result = await service.summarize(input(messages, messages.length));
+
+    assert.equal(result.truncated, true);
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(finalPrompt, /不能视为完整聊天记录/u);
+    assert.doesNotMatch(finalPrompt, /本次证据处理覆盖数据库当前存有的 4 条所选范围消息/u);
+    const evidenceMatch: RegExpMatchArray | null = finalPrompt.match(
+      /<derived_evidence_json>\n([\s\S]*?)\n<\/derived_evidence_json>/u,
+    );
+    assert.ok(evidenceMatch);
+    const evidence = JSON.parse(evidenceMatch[1]!) as {
+      chunks: Array<{ quoteEvidence?: Array<{ quotedContent: string | null; quoteMetadataTruncated?: boolean }> }>;
+    };
+    const quoteEvidence = evidence.chunks.flatMap((chunk) => chunk.quoteEvidence ?? []);
+    assert.equal(quoteEvidence.length, 4);
+    assert.ok(quoteEvidence.every((quote) => quote.quotedContent === null));
+    assert.ok(quoteEvidence.every((quote) => quote.quoteMetadataTruncated === true));
+  });
+
+  test('marks a single long quote content as truncated in the public result', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 1_200,
+      maxChunkCharacters: 1_000,
+    });
+    const result = await service.summarize(input([{
+      messageId: 'long-quote-single',
+      messageTime: 1_751_846_400,
+      senderUid: 'u1', senderName: '甲', content: '单段消息', messageKind: 'user',
+      quote: {
+        sender: '长引用人', messageId: 'long-source-single',
+        quotedContent: 'z'.repeat(600), text: '回复', nested: null,
+      },
+    }], 1));
+
+    assert.equal(result.truncated, true);
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(finalPrompt, /不能视为完整聊天记录/u);
+    assert.doesNotMatch(finalPrompt, /本次证据处理覆盖数据库当前存有的 1 条所选范围消息/u);
+  });
+
+  test('keeps long quote truncation markers through multi-chunk derived evidence', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 3_000,
+      maxChunkCharacters: 900,
+    });
+    const messages: ExportMessageRow[] = Array.from({ length: 2 }, (_value, index) => ({
+      messageId: `long-quote-map-${index}`,
+      messageTime: 1_751_846_400 + index * 60,
+      senderUid: `u${index}`, senderName: `n${index}`, content: `消息${index}`, messageKind: 'user',
+      quote: {
+        sender: `s${index}`, messageId: `long-source-${index}`,
+        quotedContent: 'q'.repeat(600), text: `回复${index}`, nested: null,
+      },
+    }));
+
+    const result = await service.summarize(input(messages, messages.length));
+
+    assert.equal(result.truncated, true);
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    const evidenceMatch: RegExpMatchArray | null = finalPrompt.match(
+      /<derived_evidence_json>\n([\s\S]*?)\n<\/derived_evidence_json>/u,
+    );
+    assert.ok(evidenceMatch);
+    const evidence = JSON.parse(evidenceMatch[1]!) as {
+      chunks: Array<{ quoteEvidence?: Array<{ quotedContentTruncated?: boolean }> }>;
+    };
+    const quoteEvidence = evidence.chunks.flatMap((chunk) => chunk.quoteEvidence ?? []);
+    assert.equal(quoteEvidence.length, 2);
+    assert.ok(quoteEvidence.every((quote) => quote.quotedContentTruncated === true));
   });
 
   test('does not impose a per-chunk digest character cap below the input budget', async () => {

@@ -241,12 +241,20 @@ function formatQuoteEvidence(
   };
 }
 
+/** True when any quote metadata node was clipped, reduced, or marked upstream. */
+function quoteEvidenceIsTruncated(value: unknown, depth = 0): boolean {
+  if (depth > MAX_QUOTE_TREE_DEPTH || !isRecord(value)) return false;
+  if (value.quoteMetadataTruncated === true || value.quotedContentTruncated === true) return true;
+  return quoteEvidenceIsTruncated(value.nestedQuote, depth + 1);
+}
+
 interface DerivedQuoteEvidence {
   messageId: string;
   quotedSender: string | null;
   quotedMessageId: string | null;
   quotedContent: string | null;
   quoteMetadataTruncated?: boolean;
+  quotedContentTruncated?: boolean;
   nestedQuote?: Record<string, unknown>;
 }
 
@@ -334,7 +342,7 @@ function formatMessageRecord(
     if (fullText.length <= maximumCharacters) {
       return {
         text: fullText,
-        truncated: variantIndex > 0 || quote?.quoteMetadataTruncated === true,
+        truncated: variantIndex > 0 || quoteEvidenceIsTruncated(quote),
       };
     }
 
@@ -537,6 +545,7 @@ function sanitizeNestedQuoteEvidence(value: unknown, depth = 0): Record<string, 
     quotedContent: typeof value.quotedContent === 'string' ? value.quotedContent : null,
   };
   if (value.quoteMetadataTruncated === true) result.quoteMetadataTruncated = true;
+  if (value.quotedContentTruncated === true) result.quotedContentTruncated = true;
   const nested = sanitizeNestedQuoteEvidence(value.nestedQuote, depth + 1);
   if (nested) result.nestedQuote = nested;
   return result;
@@ -561,6 +570,7 @@ function quoteEvidenceFromChunk(chunk: TranscriptResult): DerivedQuoteEvidence[]
         quotedContent: typeof parsed.quotedContent === 'string' ? parsed.quotedContent : null,
       };
       if (parsed.quoteMetadataTruncated === true) quote.quoteMetadataTruncated = true;
+      if (parsed.quotedContentTruncated === true) quote.quotedContentTruncated = true;
       const nested = sanitizeNestedQuoteEvidence(parsed.nestedQuote);
       if (nested) quote.nestedQuote = nested;
       evidence.push(quote);
@@ -578,15 +588,21 @@ function quoteEvidenceForMode(
   mode: DerivedQuoteMode,
 ): DerivedQuoteEvidence[] {
   if (mode === 'full') return [...evidence];
-  return evidence.map((quote: DerivedQuoteEvidence): DerivedQuoteEvidence => ({
-    messageId: quote.messageId,
-    quotedSender: quote.quotedSender,
-    quotedMessageId: quote.quotedMessageId,
-    quotedContent: mode === 'trimmed'
-      ? (quote.quotedContent ? `${quote.quotedContent.slice(0, 120)}${quote.quotedContent.length > 120 ? '…' : ''}` : null)
-      : null,
-    quoteMetadataTruncated: true,
-  }));
+  return evidence.map((quote: DerivedQuoteEvidence): DerivedQuoteEvidence => {
+    const contentTruncated = quote.quotedContentTruncated === true
+      || (mode === 'trimmed' && (quote.quotedContent?.length ?? 0) > 120);
+    const reduced: DerivedQuoteEvidence = {
+      messageId: quote.messageId,
+      quotedSender: quote.quotedSender,
+      quotedMessageId: quote.quotedMessageId,
+      quotedContent: mode === 'trimmed'
+        ? (quote.quotedContent ? `${quote.quotedContent.slice(0, 120)}${quote.quotedContent.length > 120 ? '…' : ''}` : null)
+        : null,
+      quoteMetadataTruncated: true,
+    };
+    if (contentTruncated) reduced.quotedContentTruncated = true;
+    return reduced;
+  });
 }
 
 function boundedDerivedEvidence(
@@ -603,7 +619,11 @@ function boundedDerivedEvidence(
     }));
     return {
       text: promptSafeJson({ evidenceType: 'derived_chunk_digests', chunks }),
-      truncated: chunks.some((chunk): boolean => chunk.digestTruncated),
+      truncated: chunks.some((chunk): boolean => chunk.digestTruncated)
+        || quoteMode !== 'full'
+        || sourceDigests.some((source): boolean => source.quoteEvidence.some(
+          (quote): boolean => quoteEvidenceIsTruncated(quote),
+        )),
     };
   };
 
