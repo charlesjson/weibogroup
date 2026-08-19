@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { ExportMessageRow } from '../db/repo/messages.js';
+import type { ApiQuote } from '../types.js';
 import {
   ConversationAiService,
   isConversationSenderQuestion,
@@ -11,6 +12,7 @@ import {
   type LlmCompleter,
 } from './conversation.js';
 import type { LlmToolCall, LlmToolDefinition, LlmToolExecutor } from './chat-client.js';
+import { composeChunkDigestInstruction } from './prompts/chunk-digest.js';
 
 class RecordingCompleter implements LlmCompleter {
   public readonly calls: Array<readonly { role: 'system' | 'user' | 'assistant'; content: string }[]> = [];
@@ -94,6 +96,13 @@ function input(messages: ExportMessageRow[], totalMessageCount: number): Convers
 }
 
 describe('ConversationAiService', () => {
+  test('chunk digest instructions preserve structured quote evidence fields', () => {
+    const instruction = composeChunkDigestInstruction(0, 2, '总结本段');
+    assert.match(instruction, /quotedSender、quotedMessageId、quotedContent/u);
+    assert.match(instruction, /quoteMetadataTruncated/u);
+    assert.match(instruction, /原样保留/u);
+  });
+
   test('sends a daily report transcript in one completion without tool calls', async () => {
     const completer: ToolAwareCompleter = new ToolAwareCompleter();
     const service: ConversationAiService = new ConversationAiService(completer, {
@@ -121,6 +130,131 @@ describe('ConversationAiService', () => {
     assert.match(prompt, /daily-2/u);
     assert.match(prompt, /服务器一次性提供/u);
     assert.doesNotMatch(prompt, /完整时段检索若返回 nextCursor/u);
+  });
+
+  test('includes resolved quote sender and source ID in AI evidence', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 4_000,
+    });
+    const messages: ExportMessageRow[] = [
+      {
+        messageId: '5333638821448914',
+        messageTime: 1_751_846_400,
+        senderUid: 'outer-1',
+        senderName: '某翀要修生养息',
+        content: '「无 @ 的引用正文」\n- - - - - - - - - - - - - - -\n回复',
+        messageKind: 'user',
+        quote: {
+          sender: '懒大王0916',
+          messageId: '5333636049014319',
+          quotedContent: '无 @ 的引用正文',
+          text: '回复',
+          nested: null,
+        },
+      },
+      {
+        messageId: '5333618395449930',
+        messageTime: 1_751_846_460,
+        senderUid: 'outer-2',
+        senderName: '某翀要修生养息',
+        content: '「另一段无 @ 引用」\n- - - - - - - - - - - - - - -\n继续',
+        messageKind: 'user',
+        quote: {
+          sender: '_86cc',
+          messageId: '5333617553181844',
+          quotedContent: '另一段无 @ 引用',
+          text: '继续',
+          nested: null,
+        },
+      },
+    ];
+
+    await service.summarize(input(messages, messages.length));
+
+    const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(prompt, /"quotedSender":"懒大王0916"/u);
+    assert.match(prompt, /"quotedMessageId":"5333636049014319"/u);
+    assert.match(prompt, /"quotedContent":"无 @ 的引用正文"/u);
+    assert.match(prompt, /"quotedSender":"_86cc"/u);
+    assert.match(prompt, /"quotedMessageId":"5333617553181844"/u);
+  });
+
+  test('ignores malformed quote JSON without leaking arbitrary fields into evidence', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 2_000,
+    });
+    const malformedQuote = {
+      sender: 'safe-looking',
+      text: { shouldNotLeak: 'QUOTE_JSON_INJECTION' },
+      nested: { quotedContent: { alsoBad: true } },
+      quotedContent: 'valid-looking-but-invalid-node',
+    } as unknown as ApiQuote;
+
+    await service.summarize(input([{
+      messageId: 'malformed-quote-1',
+      messageTime: 1_751_846_400,
+      senderUid: 'u1',
+      senderName: '甲',
+      content: '普通消息正文',
+      messageKind: 'user',
+      quote: malformedQuote,
+    }], 1));
+
+    const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(prompt, /malformed-quote-1/u);
+    assert.doesNotMatch(prompt, /QUOTE_JSON_INJECTION|alsoBad/u);
+  });
+
+  test('keeps the outer quote message ID when nested quote metadata exceeds a small chunk budget', async () => {
+    const completer: RecordingCompleter = new RecordingCompleter();
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 900,
+      maxChunkCharacters: 500,
+    });
+    let nested: ApiQuote | null = null;
+    for (let index = 0; index < 8; index += 1) {
+      nested = {
+        sender: `nested-${index}`,
+        messageId: `nested-message-${index}`,
+        quotedContent: 'nested content '.repeat(80),
+        text: 'nested reply',
+        nested,
+      };
+    }
+    const quote: ApiQuote = {
+      sender: 'outer-sender',
+      messageId: 'outer-message-id',
+      quotedContent: 'outer quoted text',
+      text: 'outer reply',
+      nested,
+    };
+
+    await service.summarize(input([{
+      messageId: 'budget-quote-1',
+      messageTime: 1_751_846_400,
+      senderUid: 'u1',
+      senderName: '甲',
+      content: '正文',
+      messageKind: 'user',
+      quote,
+    }], 1));
+
+    const prompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    const evidenceMatch: RegExpMatchArray | null = prompt.match(
+      /<chat_records_ndjson>\n([\s\S]*?)\n<\/chat_records_ndjson>/u,
+    );
+    assert.ok(evidenceMatch, 'the final prompt contains a bounded evidence record');
+    const record = JSON.parse(evidenceMatch[1]!) as Record<string, unknown>;
+    assert.equal(record.messageId, 'budget-quote-1');
+    assert.equal(record.quotedMessageId, 'outer-message-id');
+    assert.equal(record.quotedSender, 'outer-sender');
+    assert.match(String(record.quotedContent), /outer quoted/u);
+    assert.equal(record.quoteMetadataTruncated, true);
   });
 
   test('recognizes bare sender names in relative summary questions', () => {

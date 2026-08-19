@@ -1,4 +1,5 @@
 import type { ExportMessageRow } from '../db/repo/messages.js';
+import type { ApiQuote } from '../types.js';
 import {
   MAX_LLM_TOOL_CALLS,
   type LlmChatMessage,
@@ -174,6 +175,87 @@ interface FormattedMessageRecord {
   truncated: boolean;
 }
 
+const MAX_PROMPT_QUOTE_SENDER_CHARACTERS = 200;
+const MAX_PROMPT_QUOTE_ID_CHARACTERS = 200;
+const MAX_PROMPT_QUOTE_CONTENT_CHARACTERS = 500;
+const MAX_PROMPT_QUOTE_ROOT_CONTENT_CHARACTERS = 120;
+const MAX_PROMPT_QUOTE_DEPTH = 10;
+const MAX_PROMPT_QUOTE_METADATA_CHARACTERS = 1_500;
+
+interface QuoteEvidenceOptions {
+  maxDepth?: number;
+  contentCharacters?: number;
+}
+
+function isSafeQuoteNode(value: unknown, depth = 0): value is ApiQuote {
+  if (depth > MAX_PROMPT_QUOTE_DEPTH || !value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  const nested = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
+  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
+    || typeof candidate.text !== 'string'
+    || (nested !== null && !isSafeQuoteNode(nested, depth + 1))) {
+    return false;
+  }
+  if (Object.hasOwn(candidate, 'quotedContent') && typeof candidate.quotedContent !== 'string') return false;
+  if (Object.hasOwn(candidate, 'messageId')
+    && candidate.messageId !== null
+    && typeof candidate.messageId !== 'string') return false;
+  return true;
+}
+
+/**
+ * Keep quote relationships as explicit evidence fields. The message envelope
+ * remains in `content`, but models must not have to infer who/which message was
+ * quoted from that free-form text. Nested nodes retain the same shape so a
+ * multi-level reply can be followed without relying on punctuation parsing.
+ */
+function formatQuoteEvidence(
+  quote: unknown,
+  options: QuoteEvidenceOptions = {},
+): Record<string, unknown> | undefined {
+  if (!isSafeQuoteNode(quote)) return undefined;
+  const maxDepth = options.maxDepth ?? MAX_PROMPT_QUOTE_DEPTH;
+  const contentCharacters = options.contentCharacters ?? MAX_PROMPT_QUOTE_CONTENT_CHARACTERS;
+  const rootOnly = maxDepth === 0 && contentCharacters === 0;
+
+  const formatNode = (
+    node: ApiQuote,
+    depth: number,
+    depthLimit: number = maxDepth,
+    contentLimit: number = contentCharacters,
+  ): Record<string, unknown> => {
+    const quotedContent = node.quotedContent?.replace(/\s+/g, ' ').trim();
+    const quotedContentTruncated = Boolean(
+      quotedContent && contentLimit > 0 && quotedContent.length > contentLimit,
+    );
+    const nested = depth < depthLimit && node.nested
+      ? formatNode(node.nested, depth + 1, depthLimit, contentLimit)
+      : undefined;
+    return {
+      quotedSender: typeof node.sender === 'string'
+        ? node.sender.trim().slice(0, MAX_PROMPT_QUOTE_SENDER_CHARACTERS)
+        : null,
+      quotedMessageId: typeof node.messageId === 'string'
+        ? node.messageId.trim().slice(0, MAX_PROMPT_QUOTE_ID_CHARACTERS)
+        : null,
+      quotedContent: quotedContent && contentLimit > 0
+        ? `${quotedContent.slice(0, contentLimit)}${quotedContentTruncated ? '…' : ''}`
+        : null,
+      ...(quotedContentTruncated ? { quotedContentTruncated: true } : {}),
+      ...(nested ? { nestedQuote: nested } : {}),
+    };
+  };
+
+  const formatted = formatNode(quote, 0);
+  if (!rootOnly && promptSafeJson(formatted).length <= MAX_PROMPT_QUOTE_METADATA_CHARACTERS) return formatted;
+  // Keep the outer relationship useful when a deep tree exceeds the quote
+  // metadata budget; formatMessageRecord can still drop it as a last resort.
+  return {
+    ...formatNode(quote, 0, 0, MAX_PROMPT_QUOTE_ROOT_CONTENT_CHARACTERS),
+    quoteMetadataTruncated: true,
+  };
+}
+
 interface DerivedDigestRecord {
   chunkNumber: number;
   totalChunks: number;
@@ -234,7 +316,7 @@ function formatMessageRecord(
   const sender: string = (message.senderName?.trim() || message.senderUid?.trim() || '未知发送人').slice(0, 200);
   const senderUid: string = (message.senderUid?.trim() ?? '').slice(0, 200);
   const content: string = message.content?.replace(/\s+/g, ' ').trim() || '[无文本内容]';
-  const baseRecord = {
+  const messageRecord = {
     messageId: message.messageId,
     messageTime: formatMessageTime(message.messageTime, timezone),
     sender,
@@ -243,22 +325,39 @@ function formatMessageRecord(
       : {}),
     messageKind: message.messageKind.slice(0, 80),
   };
-  const fullText: string = promptSafeJson({ ...baseRecord, content });
-  if (fullText.length <= maximumCharacters) return { text: fullText, truncated: false };
+  // Try the complete quote tree first, then retain only the outer sender/ID,
+  // and finally fall back to the message itself if even that cannot fit.
+  const quoteVariants: Array<Record<string, unknown> | undefined> = [
+    formatQuoteEvidence(message.quote),
+    formatQuoteEvidence(message.quote, { maxDepth: 0, contentCharacters: 0 }),
+    undefined,
+  ];
+  for (let variantIndex = 0; variantIndex < quoteVariants.length; variantIndex += 1) {
+    const quote = quoteVariants[variantIndex];
+    const baseRecord = { ...messageRecord, ...(quote ?? {}) };
+    const fullText: string = promptSafeJson({ ...baseRecord, content });
+    if (fullText.length <= maximumCharacters) {
+      return {
+        text: fullText,
+        truncated: variantIndex > 0 || quote?.quoteMetadataTruncated === true,
+      };
+    }
 
-  const serializeClipped = (contentCharacters: number): string => promptSafeJson({
-    ...baseRecord,
-    content: contentCharacters > 0 ? `${content.slice(0, contentCharacters)}…` : '…',
-    contentTruncated: true,
-    originalContentCharacters: content.length,
-  });
-  const best: string | undefined = largestCandidateWithinCharacterLimit(
-    content.length,
-    maximumCharacters,
-    serializeClipped,
-    (candidate: string): number => candidate.length,
-  );
-  return best ? { text: best, truncated: true } : undefined;
+    const serializeClipped = (contentCharacters: number): string => promptSafeJson({
+      ...baseRecord,
+      content: contentCharacters > 0 ? `${content.slice(0, contentCharacters)}…` : '…',
+      contentTruncated: true,
+      originalContentCharacters: content.length,
+    });
+    const best: string | undefined = largestCandidateWithinCharacterLimit(
+      content.length,
+      maximumCharacters,
+      serializeClipped,
+      (candidate: string): number => candidate.length,
+    );
+    if (best) return { text: best, truncated: true };
+  }
+  return undefined;
 }
 
 function buildTranscriptChunks(

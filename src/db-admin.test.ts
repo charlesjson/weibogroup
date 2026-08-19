@@ -144,6 +144,46 @@ describe('exportMessages', () => {
     await db.close();
   });
 
+  test('exports persisted quote data and parses historical quote envelopes when quote is null', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    const legacyContent = '「无 @ 的引用正文」\n- - - - - - - - - - - - - - -\n回复';
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '5333638821448914', messageTime: DAY1,
+      senderUid: 'outer-1', senderName: '某翀要修生养息', content: legacyContent, quote: null, rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '5333618395449930', messageTime: DAY1 + 1,
+      senderUid: 'outer-2', senderName: '某翀要修生养息', content: '「另一段无 @ 引用」\n- - - - - - - - - - - - - - -\n继续',
+      quote: {
+        sender: '_86cc', messageId: '5333617553181844', quotedContent: '另一段无 @ 引用',
+        text: '继续', nested: null,
+      },
+      rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: '5333618395449931', messageTime: DAY1 + 2,
+      senderUid: 'outer-3', senderName: '某翀要修生养息',
+      content: '「坏结构引用」\n- - - - - - - - - - - - - - -\n回退解析',
+      quote: {
+        sender: 42,
+        text: { shouldNotLeak: 'arbitrary JSON' },
+        nested: { quotedContent: { alsoBad: true } },
+      },
+      rawJson: {},
+    });
+
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1' });
+    assert.equal(rows[0]?.quote?.quotedContent, '无 @ 的引用正文');
+    assert.equal(rows[0]?.quote?.sender, null);
+    assert.equal(rows[1]?.quote?.sender, '_86cc');
+    assert.equal(rows[1]?.quote?.messageId, '5333617553181844');
+    assert.equal(rows[2]?.quote?.quotedContent, '坏结构引用');
+    assert.equal(rows[2]?.quote?.sender, null);
+    assert.equal(rows[2]?.quote?.text, '回退解析');
+    await db.close();
+  });
+
   test('returns empty array when group has no messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

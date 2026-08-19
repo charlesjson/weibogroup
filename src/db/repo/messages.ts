@@ -38,6 +38,7 @@ import {
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
 import { WEIBO_MESSAGE_TYPES, WEIBO_MEDIA_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
+import { parseQuoteContent } from '../../weibo/quote-parser.js';
 import {
   quoteNeedsResolution,
   quoteSourceTexts,
@@ -115,6 +116,52 @@ export interface ExportMessageRow {
   senderName: string | null;
   content: string | null;
   messageKind: string;
+  /** Structured quote evidence. Older rows are parsed from their envelope text when needed. */
+  quote?: ApiQuote | null;
+}
+
+/**
+ * Export callers need quote evidence even while a historical backfill is still
+ * pending. New rows already have a structured JSON value; old rows can still
+ * expose the parser's sender/text/nesting from the persisted envelope. Keep
+ * malformed values out of the public row shape rather than leaking arbitrary
+ * JSON into prompts and exports.
+ */
+function exportQuote(value: unknown, content: string | null): ApiQuote | null {
+  const normalized = normalizeQuoteNode(value);
+  if (normalized) return normalized;
+  if (!content) return null;
+  return parseQuoteContent(content);
+}
+
+/**
+ * JSONB is untrusted historical input. Keep only the fields understood by the
+ * quote model and reject malformed/nest-too-deep values before they reach
+ * exports or prompt construction.
+ */
+function normalizeQuoteNode(value: unknown, depth = 0): ApiQuote | null {
+  if (depth > 10 || !value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
+  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
+    || typeof candidate.text !== 'string'
+    || (nestedValue !== null && normalizeQuoteNode(nestedValue, depth + 1) === null)) {
+    return null;
+  }
+  const normalized: ApiQuote = {
+    sender: candidate.sender,
+    text: candidate.text,
+    nested: nestedValue === null ? null : normalizeQuoteNode(nestedValue, depth + 1)!,
+  };
+  if (Object.hasOwn(candidate, 'quotedContent')) {
+    if (typeof candidate.quotedContent !== 'string') return null;
+    normalized.quotedContent = candidate.quotedContent;
+  }
+  if (Object.hasOwn(candidate, 'messageId')) {
+    if (candidate.messageId !== null && typeof candidate.messageId !== 'string') return null;
+    normalized.messageId = candidate.messageId;
+  }
+  return normalized;
 }
 
 export interface MessageResourceKey {
@@ -1223,6 +1270,7 @@ export class MessagesRepo {
         senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
         content: messages.content,
         messageKind: messages.messageKind,
+        quote: messages.quote,
       })
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
@@ -1243,6 +1291,7 @@ export class MessagesRepo {
       senderName: row.senderName != null ? String(row.senderName) : null,
       content: row.content != null ? String(row.content) : null,
       messageKind: String(row.messageKind),
+      quote: exportQuote(row.quote, row.content != null ? String(row.content) : null),
     }));
   }
 

@@ -6,7 +6,12 @@
  * quote: Weibo may quote that source's visible reply text rather than its
  * serialized envelope, and every nested source needs its own sender/messageId.
  *
- * Usage: npx tsx scripts/backfill-quotes.ts
+ * Usage: npm run db:backfill-quotes -- [--account-id ID] [--group-id ID]
+ *        [--message-id ID]...
+ *
+ * The job is safe to repeat. Each batch claims rows with `FOR UPDATE`, and
+ * each write also compares the quote value observed before
+ * resolution, so a concurrent collector/history crawl cannot be overwritten.
  */
 import pg from 'pg';
 import { parseQuoteContent } from '../src/weibo/quote-parser.js';
@@ -19,6 +24,78 @@ import {
 
 const BATCH_SIZE = 500;
 const MEDIA_QUOTE_PLACEHOLDERS_SQL = "'图片', '文件', '视频', '链接', '微博', '表情', '动画表情'";
+const USAGE = `Usage: npm run db:backfill-quotes -- [--account-id ID] [--group-id ID] [--message-id ID]...
+
+Without scope flags every eligible message is scanned. Scope flags may be
+combined; repeat --message-id (or use --message-id=ID) to target several rows.
+`;
+
+interface BackfillScope {
+  accountId?: string;
+  groupId?: string;
+  messageIds: string[];
+}
+
+interface CliOptions {
+  help: boolean;
+  scope: BackfillScope;
+}
+
+interface BackfillCursor {
+  accountId: string;
+  groupId: string;
+  messageTime: number;
+  messageId: string;
+}
+
+/** Parse only the explicit, parameterized scope flags accepted by this job. */
+export function parseArgs(argv: readonly string[]): CliOptions {
+  let accountId: string | undefined;
+  let groupId: string | undefined;
+  const messageIds: string[] = [];
+  let help = false;
+
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument === '--help' || argument === '-h') {
+      help = true;
+      continue;
+    }
+
+    const match = /^(--account-id|--group-id|--message-id)(?:=(.*))?$/u.exec(argument);
+    if (!match) throw new Error(`Unknown argument: ${argument}\n${USAGE}`);
+
+    let value = match[2];
+    if (value === undefined) {
+      value = argv[++index];
+    }
+    if (value == null || value.trim() === '' || value.startsWith('--')) {
+      throw new Error(`Missing value for ${match[1]}\n${USAGE}`);
+    }
+    value = value.trim();
+
+    if (match[1] === '--account-id') {
+      if (accountId !== undefined) throw new Error('--account-id may only be provided once');
+      accountId = value;
+    } else if (match[1] === '--group-id') {
+      if (groupId !== undefined) throw new Error('--group-id may only be provided once');
+      groupId = value;
+    } else if (!messageIds.includes(value)) {
+      messageIds.push(value);
+    }
+  }
+
+  return { help, scope: { accountId, groupId, messageIds } };
+}
+
+function describeScope(scope: BackfillScope): string {
+  const parts = [
+    scope.accountId ? `account=${scope.accountId}` : undefined,
+    scope.groupId ? `group=${scope.groupId}` : undefined,
+    scope.messageIds.length > 0 ? `messageIds=${scope.messageIds.join(',')}` : undefined,
+  ].filter((part): part is string => part !== undefined);
+  return parts.length > 0 ? parts.join(' ') : 'all eligible messages';
+}
 
 function escapeLike(value: string): string {
   return value.replace(/[%_\\]/g, '\\$&');
@@ -143,25 +220,156 @@ async function findQuotedMessage(
 
 async function updateQuote(
   client: pg.Client,
-  row: { account_id: string; group_id: string; message_id: string; quote: unknown },
+  row: {
+    account_id: string;
+    group_id: string;
+    message_id: string;
+    quote: unknown;
+    quote_is_sql_null?: boolean;
+  },
   nextQuote: unknown,
 ): Promise<boolean> {
   const result = await client.query(
     `UPDATE messages
      SET quote = $1, updated_at = EXTRACT(EPOCH FROM now())::int
-     WHERE account_id = $2
+    WHERE account_id = $2
        AND group_id = $3
        AND message_id = $4
        AND quote IS NOT DISTINCT FROM $5::jsonb`,
-    [JSON.stringify(nextQuote), row.account_id, row.group_id, row.message_id, JSON.stringify(row.quote ?? null)],
+    [
+      JSON.stringify(nextQuote),
+      row.account_id,
+      row.group_id,
+      row.message_id,
+      quoteCasValue(row.quote, row.quote_is_sql_null),
+    ],
   );
   return (result.rowCount ?? 0) > 0;
 }
 
+interface BackfillRow {
+  account_id: string;
+  group_id: string;
+  message_id: string;
+  message_time: number | null;
+  content: string | null;
+  quote: unknown;
+  /** pg decodes SQL NULL and JSONB `null` alike; retain the distinction. */
+  quote_is_sql_null: boolean;
+}
+
+type BackfillQuote = NonNullable<ReturnType<typeof parseQuoteContent>>;
+
+/** Keep malformed historical JSONB from reaching the recursive resolver. */
+function normalizeBackfillQuote(value: unknown, depth = 0): BackfillQuote | null {
+  if (depth > 10 || !value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
+  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
+    || typeof candidate.text !== 'string'
+    || (nestedValue !== null && normalizeBackfillQuote(nestedValue, depth + 1) === null)) {
+    return null;
+  }
+  const normalized: BackfillQuote = {
+    sender: candidate.sender,
+    text: candidate.text,
+    nested: nestedValue === null ? null : normalizeBackfillQuote(nestedValue, depth + 1)!,
+  };
+  if (Object.hasOwn(candidate, 'quotedContent')) {
+    if (typeof candidate.quotedContent !== 'string') return null;
+    normalized.quotedContent = candidate.quotedContent;
+  }
+  if (Object.hasOwn(candidate, 'messageId')) {
+    if (candidate.messageId !== null && typeof candidate.messageId !== 'string') return null;
+    normalized.messageId = candidate.messageId;
+  }
+  return normalized;
+}
+
+/** Preserve SQL NULL when binding the observed quote for the CAS predicate. */
+function quoteCasValue(quote: unknown, quoteIsSqlNull = quote === null): string | null {
+  if (quoteIsSqlNull) return null;
+  const serialized = JSON.stringify(quote);
+  return serialized === undefined ? null : serialized;
+}
+
+/**
+ * Build the claim query with values kept entirely in the pg parameter list.
+ * Keeping scope predicates separate from the full-scan eligibility predicate
+ * lets an explicit message-id target return only requested rows (and use the
+ * composite primary-key lookup when account/group are supplied) instead of
+ * materializing every eligible message in its group.
+ */
+function buildBatchQuery(
+  scope: BackfillScope,
+  cursor: BackfillCursor | undefined,
+): { text: string; values: unknown[] } {
+  const values: unknown[] = [BATCH_SIZE];
+  const where: string[] = [];
+  const bind = (value: unknown): string => {
+    values.push(value);
+    return `$${values.length}`;
+  };
+
+  if (scope.accountId !== undefined) where.push(`account_id = ${bind(scope.accountId)}`);
+  if (scope.groupId !== undefined) where.push(`group_id = ${bind(scope.groupId)}`);
+  if (scope.messageIds.length > 0) {
+    where.push(`message_id = ANY(${bind(scope.messageIds)}::text[])`);
+  } else {
+    where.push(`(
+      quote IS NULL
+      OR quote = 'null'::jsonb
+      OR quote->'nested' IS NOT NULL
+      OR (
+        quote->>'messageId' IS NULL
+        AND quote->>'quotedContent' NOT IN (${MEDIA_QUOTE_PLACEHOLDERS_SQL})
+      )
+      OR (
+        quote->>'messageId' IS NOT NULL
+      )
+    )`);
+    where.push(`content LIKE '「%'
+      AND content LIKE '%' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10) || '%'`);
+  }
+  where.push('is_deleted = 0');
+
+  if (cursor) {
+    const cursorAccount = bind(cursor.accountId);
+    const cursorGroup = bind(cursor.groupId);
+    const cursorTime = bind(cursor.messageTime);
+    const cursorMessageId = bind(cursor.messageId);
+    where.push(`(
+      (account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id)
+      > (${cursorAccount}, ${cursorGroup}, ${cursorTime}, ${messageIdOrderSql(cursorMessageId)}, ${cursorMessageId})
+    )`);
+  }
+
+  return {
+    text: `
+      SELECT account_id, group_id, message_id, message_time, content, quote,
+             quote IS NULL AS quote_is_sql_null
+      FROM messages
+      WHERE ${where.join('\n        AND ')}
+      ORDER BY account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id
+      LIMIT $1
+      FOR UPDATE
+    `,
+    values,
+  };
+}
+
 async function main(): Promise<void> {
-  const connectionString = process.env.DATABASE_URL
-    ?? 'postgres://postgres:5432/weibogroup';
+  const { help, scope } = parseArgs(process.argv.slice(2));
+  if (help) {
+    console.log(USAGE);
+    return;
+  }
+
+  const connectionString = process.env.WEIBO_CHAT_DB_URL
+    ?? process.env.DATABASE_URL
+    ?? 'postgres://postgres:postgres@localhost:5432/weibogroup';
   const client = new pg.Client({ connectionString });
+  console.log('backfill scope:', describeScope(scope));
   await client.connect();
   console.log('connected to', connectionString);
 
@@ -175,75 +383,70 @@ async function main(): Promise<void> {
     let totalUpdated = 0;
     let totalProcessed = 0;
     let totalLinked = 0;
-    let cursor: { accountId: string; groupId: string; messageTime: number; messageId: string } | undefined;
+    let cursor: BackfillCursor | undefined;
 
     for (;;) {
-      const { rows } = await client.query<{
-        account_id: string; group_id: string; message_id: string;
-        message_time: number | null; content: string; quote: unknown;
-      }>(`
-        SELECT account_id, group_id, message_id, message_time, content, quote
-        FROM messages
-        WHERE (
-            quote IS NULL
-            OR quote = 'null'::jsonb
-            OR quote->'nested' IS NOT NULL
-            OR (
-              quote->>'messageId' IS NULL
-              AND quote->>'quotedContent' NOT IN (${MEDIA_QUOTE_PLACEHOLDERS_SQL})
-            )
-            OR (
-              quote->>'messageId' IS NOT NULL
-            )
-          )
-          AND content LIKE '「%'
-          AND content LIKE '%' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10) || '%'
-          AND is_deleted = 0
-          AND ($2::text IS NULL OR (
-            account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id
-          ) > ($2, $3, $4, ${messageIdOrderSql('$5')}, $5))
-        ORDER BY account_id, group_id, coalesce(message_time, 0), ${messageIdOrderSql('message_id')}, message_id
-        LIMIT $1
-      `, [BATCH_SIZE, cursor?.accountId ?? null, cursor?.groupId ?? '', cursor?.messageTime ?? 0, cursor?.messageId ?? '']);
+      // Claim one batch in a short transaction. Waiting for row locks keeps
+      // the monotonic cursor from skipping a row another writer is touching;
+      // the compare-and-swap in updateQuote remains the final guard if that
+      // writer re-crawls a row before this transaction updates it.
+      await client.query('BEGIN');
+      let rows: BackfillRow[];
+      try {
+        const claim = buildBatchQuery(scope, cursor);
+        ({ rows } = await client.query<BackfillRow>(claim.text, claim.values));
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
+      }
 
-      if (rows.length === 0) break;
+      if (rows.length === 0) {
+        await client.query('COMMIT');
+        break;
+      }
 
-      for (const row of rows) {
-        totalProcessed++;
-        const reparsed = parseQuoteContent(row.content);
-        const stored = row.quote && typeof row.quote === 'object'
-          ? row.quote as ReturnType<typeof parseQuoteContent>
-          : undefined;
-        const parsed = stored ?? reparsed;
-        if (!parsed) {
-          if (row.quote !== null) {
-            if (await updateQuote(client, row, null)) totalUpdated++;
+      try {
+        for (const row of rows) {
+          totalProcessed++;
+          const reparsed = row.content == null ? null : parseQuoteContent(row.content);
+          const stored = normalizeBackfillQuote(row.quote);
+          const parsed = stored ?? reparsed;
+          if (!parsed) {
+            if (row.quote !== null) {
+              if (await updateQuote(client, row, null)) totalUpdated++;
+            }
+            continue;
           }
-          continue;
-        }
 
-        if (quoteNeedsResolution(parsed)) {
-          const resolved = await resolveQuoteTree(parsed, {
-            messageId: row.message_id,
-            messageTime: row.message_time,
-          }, {
-            findById: (messageId) => findMessageSource(client, row.account_id, row.group_id, messageId),
-            findByContent: (quotedContent, quotedSender, before) => findQuotedMessage(
-              client,
-              row.account_id,
-              row.group_id,
-              quotedContent,
-              quotedSender,
-              before,
-            ),
-          });
-          totalLinked += resolved.linkedCount;
-          if (resolved.changed || !stored) {
-            if (await updateQuote(client, row, resolved.quote)) totalUpdated++;
+          if (quoteNeedsResolution(parsed)) {
+            const resolved = await resolveQuoteTree(parsed, {
+              messageId: row.message_id,
+              messageTime: row.message_time,
+            }, {
+              findById: (messageId) => findMessageSource(client, row.account_id, row.group_id, messageId),
+              findByContent: (quotedContent, quotedSender, before) => findQuotedMessage(
+                client,
+                row.account_id,
+                row.group_id,
+                quotedContent,
+                quotedSender,
+                before,
+              ),
+            });
+            if (resolved.changed || !stored) {
+              if (await updateQuote(client, row, resolved.quote)) {
+                totalUpdated++;
+                totalLinked += resolved.linkedCount;
+              }
+            }
+          } else if (!stored) {
+            if (await updateQuote(client, row, parsed)) totalUpdated++;
           }
-        } else if (!stored) {
-          if (await updateQuote(client, row, parsed)) totalUpdated++;
         }
+        await client.query('COMMIT');
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined);
+        throw error;
       }
 
       const last = rows.at(-1)!;
@@ -263,4 +466,7 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+// Keep the parser importable for static/unit tests without opening a database.
+if (process.argv.some((argument) => /backfill-quotes\.[cm]?[tj]s$/u.test(argument))) {
+  main().catch((err) => { console.error(err); process.exit(1); });
+}
