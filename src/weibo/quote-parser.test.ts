@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseQuoteContent } from './quote-parser.js';
+import { normalizeApiQuote } from './quote-tree.js';
 
 test('returns null for non-quote content', () => {
   assert.equal(parseQuoteContent('普通消息'), null);
@@ -71,4 +72,16 @@ test('handles quote content that itself contains the separator in plain text', (
   const result = parseQuoteContent(content);
   assert.ok(result);
   assert.equal(result!.text, 'reply');
+});
+
+test('normalizes persisted quote JSON and rejects malformed nested fields', () => {
+  const normalized = normalizeApiQuote({
+    sender: 'alice', text: 'reply', quotedContent: 'source', messageId: 'm-1',
+    extra: 'discard me',
+  });
+  assert.deepEqual(normalized, {
+    sender: 'alice', text: 'reply', nested: null, quotedContent: 'source', messageId: 'm-1',
+  });
+  assert.equal(normalizeApiQuote({ sender: 'alice', text: 'reply', nested: { quotedContent: 42 } }), null);
+  assert.equal(normalizeApiQuote({ sender: 'alice', text: { bad: true }, nested: null }), null);
 });

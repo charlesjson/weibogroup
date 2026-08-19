@@ -17,6 +17,7 @@ import pg from 'pg';
 import { parseQuoteContent } from '../src/weibo/quote-parser.js';
 import {
   quoteNeedsResolution,
+  normalizeApiQuote,
   resolveQuoteTree,
   type QuoteBoundary,
   type QuoteSource,
@@ -258,34 +259,6 @@ interface BackfillRow {
   quote_is_sql_null: boolean;
 }
 
-type BackfillQuote = NonNullable<ReturnType<typeof parseQuoteContent>>;
-
-/** Keep malformed historical JSONB from reaching the recursive resolver. */
-function normalizeBackfillQuote(value: unknown, depth = 0): BackfillQuote | null {
-  if (depth > 10 || !value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as Record<string, unknown>;
-  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
-  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
-    || typeof candidate.text !== 'string'
-    || (nestedValue !== null && normalizeBackfillQuote(nestedValue, depth + 1) === null)) {
-    return null;
-  }
-  const normalized: BackfillQuote = {
-    sender: candidate.sender,
-    text: candidate.text,
-    nested: nestedValue === null ? null : normalizeBackfillQuote(nestedValue, depth + 1)!,
-  };
-  if (Object.hasOwn(candidate, 'quotedContent')) {
-    if (typeof candidate.quotedContent !== 'string') return null;
-    normalized.quotedContent = candidate.quotedContent;
-  }
-  if (Object.hasOwn(candidate, 'messageId')) {
-    if (candidate.messageId !== null && typeof candidate.messageId !== 'string') return null;
-    normalized.messageId = candidate.messageId;
-  }
-  return normalized;
-}
-
 /** Preserve SQL NULL when binding the observed quote for the CAS predicate. */
 function quoteCasValue(quote: unknown, quoteIsSqlNull = quote === null): string | null {
   if (quoteIsSqlNull) return null;
@@ -409,7 +382,7 @@ async function main(): Promise<void> {
         for (const row of rows) {
           totalProcessed++;
           const reparsed = row.content == null ? null : parseQuoteContent(row.content);
-          const stored = normalizeBackfillQuote(row.quote);
+          const stored = normalizeApiQuote(row.quote);
           const parsed = stored ?? reparsed;
           if (!parsed) {
             if (row.quote !== null) {

@@ -41,6 +41,7 @@ import { WEIBO_MESSAGE_TYPES, WEIBO_MEDIA_TYPES, WEIBO_SUB_TYPES } from '../../w
 import { parseQuoteContent } from '../../weibo/quote-parser.js';
 import {
   quoteNeedsResolution,
+  normalizeApiQuote,
   quoteSourceTexts,
   quoteTreeMatchesTexts,
   resolveQuoteTree,
@@ -128,40 +129,10 @@ export interface ExportMessageRow {
  * JSON into prompts and exports.
  */
 function exportQuote(value: unknown, content: string | null): ApiQuote | null {
-  const normalized = normalizeQuoteNode(value);
+  const normalized = normalizeApiQuote(value);
   if (normalized) return normalized;
   if (!content) return null;
   return parseQuoteContent(content);
-}
-
-/**
- * JSONB is untrusted historical input. Keep only the fields understood by the
- * quote model and reject malformed/nest-too-deep values before they reach
- * exports or prompt construction.
- */
-function normalizeQuoteNode(value: unknown, depth = 0): ApiQuote | null {
-  if (depth > 10 || !value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const candidate = value as Record<string, unknown>;
-  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
-  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
-    || typeof candidate.text !== 'string'
-    || (nestedValue !== null && normalizeQuoteNode(nestedValue, depth + 1) === null)) {
-    return null;
-  }
-  const normalized: ApiQuote = {
-    sender: candidate.sender,
-    text: candidate.text,
-    nested: nestedValue === null ? null : normalizeQuoteNode(nestedValue, depth + 1)!,
-  };
-  if (Object.hasOwn(candidate, 'quotedContent')) {
-    if (typeof candidate.quotedContent !== 'string') return null;
-    normalized.quotedContent = candidate.quotedContent;
-  }
-  if (Object.hasOwn(candidate, 'messageId')) {
-    if (candidate.messageId !== null && typeof candidate.messageId !== 'string') return null;
-    normalized.messageId = candidate.messageId;
-  }
-  return normalized;
 }
 
 export interface MessageResourceKey {
@@ -550,8 +521,8 @@ export class MessagesRepo {
         inArray(messages.messageId, candidateIds),
       )).execute();
       for (const row of rows) {
-        if (!row.quote || typeof row.quote !== 'object') continue;
-        const quote = row.quote as ApiQuote;
+        const quote = normalizeApiQuote(row.quote);
+        if (!quote) continue;
         if (quoteNeedsResolution(quote)) {
           addCandidate({
             messageId: row.messageId,
@@ -588,8 +559,8 @@ export class MessagesRepo {
       )).execute();
       const insertedTextSet = new Set(insertedMatchTexts);
       for (const row of rows) {
-        if (!row.quote || typeof row.quote !== 'object') continue;
-        const quote = row.quote as ApiQuote;
+        const quote = normalizeApiQuote(row.quote);
+        if (!quote) continue;
         if (!quoteNeedsResolution(quote) || !quoteTreeMatchesTexts(quote, insertedTextSet)) continue;
         addCandidate({
           messageId: row.messageId,

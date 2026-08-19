@@ -355,6 +355,57 @@ describe('ConversationAiService', () => {
     assert.equal(evidence.chunks[0]?.digest, maliciousDigest);
   });
 
+  test('programmatically carries original quote evidence through map-reduce output', async () => {
+    const completer: SequenceCompleter = new SequenceCompleter([
+      '模型摘要一',
+      '模型摘要二',
+      '最终摘要',
+    ]);
+    const service: ConversationAiService = new ConversationAiService(completer, {
+      model: 'summary-model',
+      maxInputCharacters: 3_000,
+      maxChunkCharacters: 300,
+    });
+    const messages: ExportMessageRow[] = [
+      {
+        messageId: 'quote-map-1', messageTime: 1_751_846_400,
+        senderUid: 'u1', senderName: '甲', content: '第一段内容', messageKind: 'user',
+        quote: {
+          sender: '引用人一', messageId: 'source-quote-1', quotedContent: '引用内容一', text: '回复一', nested: null,
+        },
+      },
+      {
+        messageId: 'quote-map-2', messageTime: 1_751_846_460,
+        senderUid: 'u2', senderName: '乙', content: '第二段内容', messageKind: 'user',
+        quote: {
+          sender: '引用人二', messageId: 'source-quote-2', quotedContent: '引用内容二', text: '回复二', nested: null,
+        },
+      },
+    ];
+
+    await service.summarize(input(messages, 2));
+
+    const finalPrompt: string = completer.calls.at(-1)?.[1]?.content ?? '';
+    assert.match(finalPrompt, /程序从原始记录保留的 quoteEvidence/u);
+    assert.match(finalPrompt, /quotedSender、quotedMessageId、quotedContent/u);
+    const evidenceMatch: RegExpMatchArray | null = finalPrompt.match(
+      /<derived_evidence_json>\n([\s\S]*?)\n<\/derived_evidence_json>/u,
+    );
+    assert.ok(evidenceMatch);
+    const evidence = JSON.parse(evidenceMatch[1]!) as {
+      chunks: Array<{ quoteEvidence?: Array<Record<string, unknown>> }>;
+    };
+    const quoteEvidence = evidence.chunks.flatMap((chunk) => chunk.quoteEvidence ?? []);
+    assert.equal(quoteEvidence.length, 2);
+    assert.deepEqual(
+      quoteEvidence.map((quote) => [quote.messageId, quote.quotedSender, quote.quotedMessageId, quote.quotedContent]),
+      [
+        ['quote-map-1', '引用人一', 'source-quote-1', '引用内容一'],
+        ['quote-map-2', '引用人二', 'source-quote-2', '引用内容二'],
+      ],
+    );
+  });
+
   test('does not impose a per-chunk digest character cap below the input budget', async () => {
     const longDigest: string = `${'详细证据'.repeat(3_000)}[long-digest]`;
     const completer: SequenceCompleter = new SequenceCompleter([

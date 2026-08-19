@@ -32,6 +32,39 @@ export interface QuoteTreeResolution {
   linkedCount: number;
 }
 
+export const MAX_QUOTE_TREE_DEPTH = 10;
+
+/**
+ * Normalize untrusted persisted quote JSON before recursive consumers inspect
+ * it. Unknown fields are discarded; malformed nodes or trees deeper than the
+ * parser's safety bound return null. Historical rows predating `nested` treat
+ * that missing field as an explicit null.
+ */
+export function normalizeApiQuote(value: unknown, depth = 0): ApiQuote | null {
+  if (depth > MAX_QUOTE_TREE_DEPTH || !value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  const nestedValue = Object.hasOwn(candidate, 'nested') ? candidate.nested : null;
+  if ((typeof candidate.sender !== 'string' && candidate.sender !== null)
+    || typeof candidate.text !== 'string'
+    || (nestedValue !== null && normalizeApiQuote(nestedValue, depth + 1) === null)) {
+    return null;
+  }
+  const normalized: ApiQuote = {
+    sender: candidate.sender,
+    text: candidate.text,
+    nested: nestedValue === null ? null : normalizeApiQuote(nestedValue, depth + 1)!,
+  };
+  if (Object.hasOwn(candidate, 'quotedContent')) {
+    if (typeof candidate.quotedContent !== 'string') return null;
+    normalized.quotedContent = candidate.quotedContent;
+  }
+  if (Object.hasOwn(candidate, 'messageId')) {
+    if (candidate.messageId !== null && typeof candidate.messageId !== 'string') return null;
+    normalized.messageId = candidate.messageId;
+  }
+  return normalized;
+}
+
 /** Return the visible reply text of a structured quote source. */
 export function quoteVisibleText(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;
