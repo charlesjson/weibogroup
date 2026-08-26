@@ -233,11 +233,27 @@ function markdownEscape(text: string): string {
   return text.replace(/\u00a0/gu, ' ');
 }
 
-function quoteToMarkdown(quote: UserExportMessage['quote'], locale: SupportedLocale, depth = 0): string {
+function quoteToMarkdown(
+  quote: UserExportMessage['quote'],
+  locale: SupportedLocale,
+  depth = 0,
+  fallbackSender?: string | null,
+): string {
   if (!quote || depth > 3) return '';
-  const nested = quoteToMarkdown(normalizeQuote(quote.nested), locale, depth + 1);
-  const head = `${quote.sender ?? serverText(locale, 'userExport.unknownSender')}：${markdownEscape(quote.text)}`;
+  const nested = quoteToMarkdown(normalizeQuote(quote.nested), locale, depth + 1, fallbackSender);
+  const sender = quote.sender ?? (depth === 0 ? fallbackSender : null) ?? serverText(locale, 'userExport.unknownSender');
+  const head = `${sender}：${markdownEscape(quote.text)}`;
   return nested ? `${head} > ${nested}` : head;
+}
+
+/**
+ * The persisted quote node contains the visible reply text in `quote.text`.
+ * Viewer renders that text as the current message body and only renders
+ * `quote.nested` as the quoted source. Keep export output aligned with that
+ * behavior instead of duplicating the reply text as a quote.
+ */
+function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLocale): string {
+  return quoteToMarkdown(normalizeQuote(message.quote?.nested), locale, 0, message.senderName);
 }
 
 function renderMessageMarkdown(
@@ -250,14 +266,13 @@ function renderMessageMarkdown(
   const time = message.messageTime != null ? formatZonedDateTime(message.messageTime, timeZone) : serverText(locale, 'userExport.unknownTime');
   const parts: string[] = [];
 
-  if (message.quote) {
-    parts.push(`> ${quoteToMarkdown(message.quote, locale)}`);
-  }
+  const quotedSource = quoteSourceToMarkdown(message, locale);
+  if (quotedSource) parts.push(`> ${quotedSource}`);
 
-  const content = (message.content ?? '').trim();
-  if (content && !message.quote?.text.includes(content)) {
-    parts.push(markdownEscape(content));
-  }
+  // For a quote envelope the viewer displays quote.text as the current
+  // message body, not the serialized envelope in messages.content.
+  const content = (message.quote?.text ?? message.content ?? '').trim();
+  if (content) parts.push(markdownEscape(content));
 
   let assetIndex = 0;
   for (const classified of message.assets.map(classifyAsset)) {
@@ -595,8 +610,8 @@ async function buildUserMessagesPdf(
     for (const message of day.messages) {
       const time = message.messageTime != null ? formatZonedDateTime(message.messageTime, timeZone) : serverText(locale, 'userExport.unknownTime');
 
-      if (message.quote) {
-        const quoteLine = quoteToMarkdown(message.quote, locale);
+      const quoteLine = quoteSourceToMarkdown(message, locale);
+      if (quoteLine) {
         const height = doc.font('NotoSansSC').fontSize(9).heightOfString(quoteLine, { width: PDF_CONTENT_WIDTH - 10 });
         ensureSpace(height + 2);
         doc.font('NotoSansSC').fontSize(9).fillColor('#787878')
@@ -604,7 +619,7 @@ async function buildUserMessagesPdf(
         cursorY = doc.y + 2;
       }
 
-      const content = (message.content ?? '').trim();
+      const content = (message.quote?.text ?? message.content ?? '').trim();
       if (content) {
         drawText(content, { size: 10, gapAfter: 2 });
       }

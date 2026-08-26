@@ -323,4 +323,47 @@ describe('GET /api/admin/export/user', () => {
     });
     assert.equal(response.statusCode, 400);
   });
+
+  test('renders quote envelopes like the viewer: reply text first, source quote second', async () => {
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'm-quote',
+      messageTime: T2 + 240,
+      senderUid: SENDER_UID,
+      senderName: '羽化的布偶',
+      content: '「我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。」',
+      quote: {
+        sender: null,
+        text: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
+        nested: {
+          sender: '羽化的布偶',
+          text: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
+          nested: null,
+        },
+      },
+      rawJson: {},
+    });
+
+    globalThis.fetch = (async () => new Response('gone', { status: 404 })) as typeof fetch;
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+
+    assert.ok(result);
+    // The reply text is not prefixed with "未知用户" and is not duplicated
+    // as the quoted source line.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const zip = await JSZip.loadAsync(result.body);
+    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown = await zip.file(mdName)!.async('string');
+    assert.match(markdown, /羽化的布偶：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
+    assert.match(markdown, /我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
+    assert.doesNotMatch(markdown, /未知用户：我新冠后/);
+  });
 });
