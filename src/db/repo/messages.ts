@@ -462,8 +462,10 @@ export class MessagesRepo {
    *
    * 1. Forward: for each changed message that contains a quote, try to find
    *    every referenced message in its quote tree.
-   * 2. Reverse: for each new message that was inserted, find existing messages
-   *    whose quote tree matches this message's content or visible reply text.
+   * 2. Reverse: for each newly inserted or changed source message, find
+   *    existing messages whose quote tree matches this message's content or
+   *    visible reply text. A changed source matters when an earlier crawl
+   *    stored only a placeholder body or missing sender profile.
    *
    * Each child quote is bounded by its parent's resolved source, so repeated
    * message text cannot jump across a quote chain. Updates compare the JSON
@@ -534,17 +536,22 @@ export class MessagesRepo {
       }
     }
 
-    const insertedMatchTexts = [...new Set(batch
-      .filter((item) => item.inserted)
+    // A source can arrive in more than one usable state: the first crawl may
+    // have only a placeholder/empty body or no profile nickname, and a later
+    // crawl can update that same row without inserting it again. Treat every
+    // changed source as a reverse-link trigger so an unresolved quote is
+    // repaired when its deterministic text or sender becomes available.
+    const reverseMatchTexts = [...new Set(batch
+      .filter((item) => item.inserted || item.changed)
       .flatMap((item) => quoteSourceTexts(item.content, item.quote)))];
-    if (insertedMatchTexts.length > 0) {
+    if (reverseMatchTexts.length > 0) {
       // PostgreSQL does not offer a useful simple index for a recursive JSONB
       // walk. Quote depth is bounded by the parser, so enumerate the paths and
-      // keep the expensive part bounded to rows whose tree mentions a new
+      // keep the expensive part bounded to rows whose tree mentions a changed
       // source text (or an explicit trailing-ellipsis prefix).
       const quoteTextPaths = Array.from({ length: 11 }, (_, depth) => this.quoteTextPath(depth));
       const reverseMatch = or(...quoteTextPaths.flatMap((path) => [
-        inArray(path, insertedMatchTexts),
+        inArray(path, reverseMatchTexts),
         sql`${path} LIKE '%…'`,
       ]));
       const rows = await this.db.select({
@@ -557,11 +564,11 @@ export class MessagesRepo {
         sql`${messages.quote} IS NOT NULL AND ${messages.quote} != 'null'::jsonb`,
         reverseMatch,
       )).execute();
-      const insertedTextSet = new Set(insertedMatchTexts);
+      const reverseTextSet = new Set(reverseMatchTexts);
       for (const row of rows) {
         const quote = normalizeApiQuote(row.quote);
         if (!quote) continue;
-        if (!quoteNeedsResolution(quote) || !quoteTreeMatchesTexts(quote, insertedTextSet)) continue;
+        if (!quoteNeedsResolution(quote) || !quoteTreeMatchesTexts(quote, reverseTextSet)) continue;
         addCandidate({
           messageId: row.messageId,
           messageTime: row.messageTime,
@@ -1360,6 +1367,7 @@ export class MessagesRepo {
       eq(messages.accountId, opts.accountId),
       eq(messages.groupId, opts.groupId),
       eq(messages.senderUid, opts.senderUid),
+      eq(messages.isSystem, 0),
       opts.from != null ? gte(messages.messageTime, opts.from) : undefined,
       opts.to != null ? lte(messages.messageTime, opts.to) : undefined,
     )!;

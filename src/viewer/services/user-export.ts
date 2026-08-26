@@ -11,6 +11,14 @@ import { proxyAsset } from './weibo/asset-proxy.js';
 
 export type UserExportFormat = 'pdf' | 'zip';
 
+interface UserExportQuote {
+  sender: string | null;
+  text: string;
+  nested: UserExportQuote | null;
+  quotedContent?: string;
+  messageId?: string | null;
+}
+
 export interface UserExportMessageAsset {
   assetType: string;
   assetKey: string;
@@ -26,11 +34,7 @@ export interface UserExportMessage {
   messageKind: string;
   isSystem: boolean;
   isRecalled: boolean;
-  quote: {
-    sender: string | null;
-    text: string;
-    nested: unknown;
-  } | null;
+  quote: UserExportQuote | null;
   assets: UserExportMessageAsset[];
 }
 
@@ -150,13 +154,52 @@ interface LoadedExport {
 
 function normalizeQuote(value: unknown): UserExportMessage['quote'] {
   if (!value || typeof value !== 'object') return null;
-  const quote = value as { sender?: unknown; text?: unknown; nested?: unknown };
+  const quote = value as {
+    sender?: unknown;
+    text?: unknown;
+    nested?: unknown;
+    quotedContent?: unknown;
+    messageId?: unknown;
+  };
   if (typeof quote.text !== 'string') return null;
   return {
     sender: typeof quote.sender === 'string' ? quote.sender : null,
     text: quote.text,
-    nested: quote.nested ?? null,
+    nested: normalizeQuote(quote.nested),
+    quotedContent: typeof quote.quotedContent === 'string' ? quote.quotedContent : undefined,
+    messageId: typeof quote.messageId === 'string' ? quote.messageId : null,
   };
+}
+
+function quoteNodes(quote: UserExportQuote | null): UserExportQuote[] {
+  if (!quote) return [];
+  return [quote, ...quoteNodes(quote.nested)];
+}
+
+async function resolveQuoteSenders(
+  context: ViewerContext,
+  accountId: string,
+  groupId: string,
+  messages: UserExportMessage[],
+  ownerUserId: string,
+): Promise<void> {
+  const keys = [...new Set(messages
+    .flatMap((message) => quoteNodes(message.quote))
+    .map((quote) => quote.messageId)
+    .filter((messageId): messageId is string => Boolean(messageId)))]
+    .map((messageId) => ({ accountId, groupId, messageId }));
+  if (keys.length === 0) return;
+
+  const sourceRows = await context.db.messages.getMessagesByKeys(keys, ownerUserId);
+  const senderById = new Map(sourceRows.map((row) => [
+    String(row.messageId),
+    typeof row.senderName === 'string' && row.senderName.trim()
+      ? row.senderName
+      : typeof row.senderUid === 'string' ? row.senderUid : null,
+  ]));
+  for (const quote of messages.flatMap((message) => quoteNodes(message.quote))) {
+    if (!quote.sender && quote.messageId) quote.sender = senderById.get(quote.messageId) ?? null;
+  }
 }
 
 async function loadUserExport(
@@ -189,8 +232,7 @@ async function loadUserExport(
     const profile = await db.users.getUserProfile(input.senderUid, ownerUserId);
     senderName = typeof profile?.screenName === 'string' && profile.screenName.trim() ? profile.screenName : null;
   }
-  return {
-    messages: hydrated.map((row) => ({
+  const messages = hydrated.map((row) => ({
       messageId: String(row.messageId),
       messageTime: row.messageTime != null ? Number(row.messageTime) : null,
       senderName: row.senderName != null ? String(row.senderName) : null,
@@ -205,7 +247,10 @@ async function loadUserExport(
         url: asset.url != null ? String(asset.url) : null,
         title: asset.title != null ? String(asset.title) : null,
       })),
-    })),
+    }));
+  await resolveQuoteSenders(context, input.accountId, input.groupId, messages, ownerUserId);
+  return {
+    messages,
     truncated: result.truncated,
     accountLabel: typeof account.screenName === 'string' && account.screenName
       ? account.screenName
@@ -242,8 +287,8 @@ function quoteToMarkdown(
   if (!quote || depth > 3) return '';
   const nested = quoteToMarkdown(normalizeQuote(quote.nested), locale, depth + 1, fallbackSender);
   const sender = quote.sender ?? (depth === 0 ? fallbackSender : null) ?? serverText(locale, 'userExport.unknownSender');
-  const head = `${sender}：${markdownEscape(quote.text)}`;
-  return nested ? `${head} > ${nested}` : head;
+  const head = `${'>'.repeat(depth + 1)} ${sender}：${markdownEscape(quote.text)}`;
+  return nested ? `${head}\n${nested}` : head;
 }
 
 /**
@@ -253,7 +298,18 @@ function quoteToMarkdown(
  * behavior instead of duplicating the reply text as a quote.
  */
 function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLocale): string {
-  return quoteToMarkdown(normalizeQuote(message.quote?.nested), locale, 0, message.senderName);
+  const quote = message.quote;
+  const nested = normalizeQuote(quote?.nested);
+  if (nested) return quoteToMarkdown(nested, locale, 0, message.senderName);
+  if (quote?.messageId && quote.quotedContent) {
+    return quoteToMarkdown({
+      sender: quote.sender,
+      text: quote.quotedContent,
+      nested: null,
+      messageId: quote.messageId,
+    }, locale, 0, message.senderName);
+  }
+  return '';
 }
 
 function renderMessageMarkdown(
@@ -267,7 +323,7 @@ function renderMessageMarkdown(
   const parts: string[] = [];
 
   const quotedSource = quoteSourceToMarkdown(message, locale);
-  if (quotedSource) parts.push(`> ${quotedSource}`);
+  if (quotedSource) parts.push(quotedSource);
 
   // For a quote envelope the viewer displays quote.text as the current
   // message body, not the serialized envelope in messages.content.

@@ -236,6 +236,11 @@ describe('listUserMessagesForExport', () => {
     await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, senderUid: 'u1', senderName: 'Alice' });
     await seedMessage(db, { messageId: '1', messageTime: DAY1, senderUid: 'u1', senderName: 'Alice' });
     await seedMessage(db, { messageId: '3', messageTime: DAY1 + 200, senderUid: 'u2', senderName: 'Bob' });
+    await db.messages.upsertMessage({
+      accountId: 'acc1', groupId: 'g1', messageId: 'system-1', messageTime: DAY1 + 150,
+      senderUid: 'u1', senderName: 'Alice', content: 'Alice 加入了群',
+      isSystem: true, messageKind: 'system_notice', rawJson: {},
+    });
     await db.messages.upsertAsset({
       accountId: 'acc1', groupId: 'g1', messageId: '1',
       assetType: 'image', assetKey: 'pid-1', url: 'https://wx1.sinaimg.cn/large/a.jpg', rawJson: {},

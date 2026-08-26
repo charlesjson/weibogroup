@@ -328,6 +328,16 @@ describe('GET /api/admin/export/user', () => {
     await db.messages.upsertMessage({
       accountId: ACCOUNT_ID,
       groupId: GROUP_ID,
+      messageId: 'source-quote',
+      messageTime: T2 + 180,
+      senderUid: 'source-user',
+      senderName: '真正的被引用人',
+      content: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
+      rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
       messageId: 'm-quote',
       messageTime: T2 + 240,
       senderUid: SENDER_UID,
@@ -337,9 +347,10 @@ describe('GET /api/admin/export/user', () => {
         sender: null,
         text: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
         nested: {
-          sender: '羽化的布偶',
+          sender: null,
           text: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
           nested: null,
+          messageId: 'source-quote',
         },
       },
       rawJson: {},
@@ -362,7 +373,7 @@ describe('GET /api/admin/export/user', () => {
     const zip = await JSZip.loadAsync(result.body);
     const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
     const markdown = await zip.file(mdName)!.async('string');
-    assert.match(markdown, /羽化的布偶：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
+    assert.match(markdown, /> 真正的被引用人：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.match(markdown, /我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.doesNotMatch(markdown, /未知用户：我新冠后/);
   });
