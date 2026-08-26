@@ -226,6 +226,61 @@ describe('exportMessages', () => {
 });
 
 // ---------------------------------------------------------------------------
+// listUserMessagesForExport
+// ---------------------------------------------------------------------------
+
+describe('listUserMessagesForExport', () => {
+  test('returns only the sender’s messages, chronological, with hydrated assets', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await seedMessage(db, { messageId: '2', messageTime: DAY1 + 100, senderUid: 'u1', senderName: 'Alice' });
+    await seedMessage(db, { messageId: '1', messageTime: DAY1, senderUid: 'u1', senderName: 'Alice' });
+    await seedMessage(db, { messageId: '3', messageTime: DAY1 + 200, senderUid: 'u2', senderName: 'Bob' });
+    await db.messages.upsertAsset({
+      accountId: 'acc1', groupId: 'g1', messageId: '1',
+      assetType: 'image', assetKey: 'pid-1', url: 'https://wx1.sinaimg.cn/large/a.jpg', rawJson: {},
+    });
+
+    const result = await db.messages.listUserMessagesForExport({
+      accountId: 'acc1', groupId: 'g1', senderUid: 'u1',
+    });
+    assert.equal(result.truncated, false);
+    assert.deepEqual(
+      result.rows.map((row) => String(row.messageId)),
+      ['1', '2'],
+    );
+    const first = result.rows[0]!;
+    const assets = first.assets as Array<Record<string, unknown>>;
+    assert.equal(assets.length, 1);
+    assert.equal(assets[0]!.assetType, 'image');
+    await db.close();
+  });
+
+  test('respects the time range and reports truncation past the limit', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await seedMessage(db, { messageId: '1', messageTime: DAY1, senderUid: 'u1' });
+    await seedMessage(db, { messageId: '2', messageTime: DAY2, senderUid: 'u1' });
+    await seedMessage(db, { messageId: '3', messageTime: DAY8, senderUid: 'u1' });
+
+    const ranged = await db.messages.listUserMessagesForExport({
+      accountId: 'acc1', groupId: 'g1', senderUid: 'u1', from: DAY1, to: DAY2,
+    });
+    assert.deepEqual(
+      ranged.rows.map((row) => String(row.messageId)),
+      ['1', '2'],
+    );
+
+    const truncated = await db.messages.listUserMessagesForExport({
+      accountId: 'acc1', groupId: 'g1', senderUid: 'u1', limit: 2,
+    });
+    assert.equal(truncated.rows.length, 2);
+    assert.equal(truncated.truncated, true);
+    await db.close();
+  });
+});
+
+// ---------------------------------------------------------------------------
 // getKeywordTimeSeries
 // ---------------------------------------------------------------------------
 

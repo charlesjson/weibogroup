@@ -17,6 +17,15 @@ export interface AdminWordCloudQuery extends AdminStatsScopeQuery {
 export interface AdminExportQuery {
   accountId: string; groupId: string; from?: string; to?: string; format?: ExportFormat; limit?: number; locale?: SupportedLocale;
 }
+export interface AdminUserExportQuery {
+  accountId: string;
+  groupId: string;
+  senderUid: string;
+  from?: string;
+  to?: string;
+  format?: 'pdf' | 'zip';
+  locale?: SupportedLocale;
+}
 export interface AdminHistoryJobsQuery { accountId?: string; status?: string; limit?: number; offset?: number }
 export interface AdminAiAnalysisJobsQuery {
   kind?: AiAnalysisJobKind;
@@ -130,6 +139,27 @@ export const exportMessagesContract = defineRouteContract({
         limit: { type: 'integer', minimum: 1, maximum: 100000 },
         locale: { type: 'string', enum: ['zh-CN', 'en'], default: 'zh-CN' },
       },
+    },
+  },
+});
+
+export const exportUserMessagesContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/export/user',
+  schema: {
+    hide: true,
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'groupId', 'senderUid'],
+      properties: {
+        accountId: accountIdSchema, groupId: groupIdSchema,
+        senderUid: { type: 'string', minLength: 1 },
+        from: daySchema, to: daySchema,
+        format: { type: 'string', enum: ['pdf', 'zip'], default: 'zip' },
+        locale: { type: 'string', enum: ['zh-CN', 'en'], default: 'zh-CN' },
+      },
+    },
+    response: {
+      400: apiErrorSchema,
+      404: apiErrorSchema,
     },
   },
 });
@@ -291,6 +321,7 @@ export const adminContracts = [
   getAdminKeywordStatsContract,
   getAdminWordCloudContract,
   exportMessagesContract,
+  exportUserMessagesContract,
   listAdminHistoryJobsContract,
   listAdminAiAnalysisJobsContract,
   exportAdminAiAnalysisJobPdfContract,

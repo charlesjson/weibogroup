@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import { after, before, describe, test } from 'node:test';
+import { join } from 'node:path';
+import type { FastifyInstance } from 'fastify';
+import FastifyConstructor from 'fastify';
+import type { ChatDatabase } from '../../db/index.js';
+import { createTestDatabase } from '../../db/testing.js';
+import { createAssetCache } from './asset-cache.js';
+import { buildUserMessagesExport } from './user-export.js';
+import type { ViewerContext } from '../context.js';
+import type { AppConfig } from '../../config.js';
+import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
+import { registerApiRoutes } from '../routes/api.js';
+import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
+
+const ACCOUNT_ID = 'acc-user-export';
+const GROUP_ID = 'grp-user-export';
+const SENDER_UID = '10001';
+const OTHER_UID = '10002';
+/** 2026-07-10 03:30:42 UTC = 2026-07-10 11:30:42 Asia/Shanghai */
+const T1 = 1_783_654_242;
+const T2 = T1 + 60;
+
+const TINY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55'
+    + '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
+  'hex',
+);
+
+const originalFetch = globalThis.fetch;
+
+const config = {
+  timezone: 'Asia/Shanghai',
+  webPort: 8787,
+} as unknown as AppConfig;
+
+let db: ChatDatabase;
+let app: FastifyInstance;
+let context: ViewerContext;
+
+function fakeImageResponse(body: Buffer, contentType = 'image/png'): Response {
+  return new Response(new Uint8Array(body), {
+    status: 200,
+    headers: { 'content-type': contentType },
+  });
+}
+
+async function seed(): Promise<void> {
+  await db.accounts.upsertAccount({
+    ownerUserId: BOOTSTRAP_OWNER_ID,
+    accountId: ACCOUNT_ID,
+    profileDir: `/tmp/${ACCOUNT_ID}`,
+    screenName: '测试账号',
+  });
+  await db.groups.upsertGroup(ACCOUNT_ID, GROUP_ID, '测试群组');
+
+  await db.messages.upsertMessage({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-1',
+    messageTime: T1,
+    senderUid: SENDER_UID,
+    senderName: '小明',
+    content: '大家好',
+    rawJson: {},
+  });
+
+  await db.messages.upsertMessage({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-2',
+    messageTime: T2,
+    senderUid: SENDER_UID,
+    senderName: '小明',
+    content: '看这张图',
+    mediaType: 1,
+    rawJson: {},
+  });
+  await db.messages.upsertAsset({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-2',
+    assetType: 'image',
+    assetKey: 'pid-1',
+    url: 'https://wx1.sinaimg.cn/large/abc123.jpg',
+    rawJson: {},
+  });
+
+  await db.messages.upsertMessage({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-3',
+    messageTime: T2 + 60,
+    senderUid: OTHER_UID,
+    senderName: '别人',
+    content: '不该出现在导出里',
+    rawJson: {},
+  });
+
+  // A second image on the same sender, cached under a distinct URL, used by
+  // the failed-download test so the shared DB asset cache cannot mask it.
+  await db.messages.upsertMessage({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-4',
+    messageTime: T2 + 120,
+    senderUid: SENDER_UID,
+    senderName: '小明',
+    content: '再来一张',
+    mediaType: 1,
+    rawJson: {},
+  });
+  await db.messages.upsertAsset({
+    accountId: ACCOUNT_ID,
+    groupId: GROUP_ID,
+    messageId: 'm-4',
+    assetType: 'image',
+    assetKey: 'pid-2',
+    url: 'https://wx2.sinaimg.cn/large/missing.jpg',
+    rawJson: {},
+  });
+}
+
+before(async () => {
+  db = await createTestDatabase();
+  await seed();
+  app = FastifyConstructor({ ajv: { customOptions: { removeAdditional: false } } });
+  const sessionToken = generateSessionToken();
+  await db.auth.register({
+    username: 'user-export-test', passwordHash: 'test-only', registrationEnabled: false,
+  });
+  await db.auth.createSession({
+    userId: BOOTSTRAP_OWNER_ID,
+    tokenHash: hashSessionToken(sessionToken),
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  app.addHook('onRequest', async (request) => {
+    if (request.url.startsWith('/api/admin/') && request.headers.cookie === undefined) {
+      request.headers.cookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
+    }
+  });
+  context = {
+    app, config, db,
+    assetCache: await createAssetCache(db, undefined),
+    publicDir: join(process.cwd(), 'public'),
+    websocketClients: new Set(),
+  } as unknown as ViewerContext;
+  await registerApiRoutes(app, context, () => {});
+  await app.ready();
+});
+
+after(async () => {
+  globalThis.fetch = originalFetch;
+  await app.close();
+  await db.close();
+});
+
+describe('buildUserMessagesExport (zip)', () => {
+  test('packages markdown plus downloaded images and skips other senders', async () => {
+    const fetchedUrls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      fetchedUrls.push(url);
+      if (url.includes('abc123.jpg') || url.includes('missing.jpg')) return fakeImageResponse(TINY_PNG);
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+
+    assert.ok(result, 'export produced a result');
+    assert.equal(result.contentType, 'application/zip');
+    assert.match(result.filename, /^user_.+\.zip$/);
+    assert.equal(result.messageCount, 3);
+    assert.equal(result.assetCount, 2);
+    assert.equal(result.failedAssetCount, 0);
+
+    const zip = await JSZip.loadAsync(result.body);
+    const names = Object.keys(zip.files).filter((name) => !zip.files[name]!.dir);
+    const mdName = names.find((name) => name.endsWith('.md'));
+    assert.ok(mdName, 'zip contains the markdown document');
+    assert.equal(names.filter((name) => name.startsWith('assets/')).length, 2, 'zip contains both downloaded images');
+
+    const markdown = await zip.file(mdName!)!.async('string');
+    assert.match(markdown, /# 小明 的发言记录/);
+    assert.match(markdown, /大家好/);
+    assert.match(markdown, /看这张图/);
+    assert.ok(!markdown.includes('不该出现在导出里'), 'other senders excluded');
+    assert.match(markdown, /2026-07-10 11:30:42/);
+    assert.match(markdown, /\!\[图片 m-2-1\]\(assets\/m-2-1\.png\)/);
+
+    const assetName = names.find((name) => name.startsWith('assets/m-2-'))!;
+    const assetBody = await zip.file(assetName)!.async('nodebuffer');
+    assert.equal(Buffer.compare(Buffer.from(assetBody), TINY_PNG), 0);
+  });
+
+  test('degrades failed image downloads to links and keeps the archive', async () => {
+    // Fresh message + URL added after the first test so the shared DB asset
+    // cache cannot serve it; only this test's upstream fetch sees it.
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'm-5',
+      messageTime: T2 + 180,
+      senderUid: SENDER_UID,
+      senderName: '小明',
+      content: '坏图',
+      mediaType: 1,
+      rawJson: {},
+    });
+    await db.messages.upsertAsset({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'm-5',
+      assetType: 'image',
+      assetKey: 'pid-broken',
+      url: 'https://wx3.sinaimg.cn/large/broken-unique.jpg',
+      rawJson: {},
+    });
+
+    globalThis.fetch = (async () => new Response('gone', { status: 404 })) as typeof fetch;
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+
+    assert.ok(result);
+    // Previously cached images succeed; the fresh URL fails upstream.
+    assert.equal(result.assetCount, 2);
+    assert.equal(result.failedAssetCount, 1);
+    const zip = await JSZip.loadAsync(result.body);
+    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown = await zip.file(mdName)!.async('string');
+    assert.match(markdown, /\[图片下载失败\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/);
+    assert.ok(!Object.keys(zip.files).some((name) => name.startsWith('assets/m-5-')));
+  });
+  test('returns null when the sender has no messages', async () => {
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: '404-uid',
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+    assert.equal(result, null);
+  });
+});
+
+describe('buildUserMessagesExport (pdf)', () => {
+  test('renders a PDF document with embedded images', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('abc123.jpg')) return fakeImageResponse(TINY_PNG);
+      throw new Error(`unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'pdf',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+
+    assert.ok(result);
+    assert.equal(result.contentType, 'application/pdf');
+    assert.match(result.filename, /\.pdf$/);
+    assert.ok(result.body.subarray(0, 5).equals(Buffer.from('%PDF-', 'ascii')), 'PDF magic header');
+    assert.ok(result.body.byteLength > 1000);
+    assert.equal(result.messageCount, 4);
+  });
+});
+
+describe('GET /api/admin/export/user', () => {
+  test('streams the zip attachment with metadata headers', async () => {
+    globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=${SENDER_UID}&format=zip`,
+    });
+    assert.equal(response.statusCode, 200);
+    assert.match(response.headers['content-type'] ?? '', /application\/zip/);
+    assert.match(response.headers['content-disposition'] ?? '', /attachment/);
+    assert.equal(response.headers['x-result-count'], '4');
+    assert.ok(response.rawPayload.length > 0);
+  });
+
+  test('rejects invalid date ranges', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=${SENDER_UID}&from=2026-07-20&to=2026-07-10`,
+    });
+    assert.equal(response.statusCode, 400);
+    assert.equal(JSON.parse(response.body).code, 'INVALID_RANGE');
+  });
+
+  test('404 when there are no messages for the sender', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}&senderUid=no-such-sender`,
+    });
+    assert.equal(response.statusCode, 404);
+    assert.equal(JSON.parse(response.body).code, 'NO_MESSAGES');
+  });
+
+  test('requires senderUid', async () => {
+    const response = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export/user?accountId=${ACCOUNT_ID}&groupId=${GROUP_ID}`,
+    });
+    assert.equal(response.statusCode, 400);
+  });
+});

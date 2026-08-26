@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
-import { exportMessages } from '../api/admin';
+import { exportMessages, exportUserMessages, statsUsers } from '../api/admin';
 import { localizedError } from '../utils/api';
 import { downloadBlob } from '../utils/download';
 
@@ -31,6 +31,14 @@ const dateRangeInvalid = computed(() => Boolean(
   fromDate.value && toDate.value && toDate.value < fromDate.value,
 ));
 
+function filenameFromDisposition(result: { contentDisposition: string | null }, fallbackExt: string): string {
+  const disp = result.contentDisposition ?? '';
+  const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
+  return match
+    ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, ''))
+    : `export.${fallbackExt}`;
+}
+
 async function onDownload() {
   if (!accountId.value || !groupId.value) {
     feedback.value = t('admin.ui.exportRequired');
@@ -54,12 +62,7 @@ async function onDownload() {
       from: fromDate.value || undefined,
       to: toDate.value || undefined,
     });
-    const disp = result.contentDisposition ?? '';
-    const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
-    const filename: string = match
-      ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, ''))
-      : `export.${format.value}`;
-    downloadBlob(result.blob, filename);
+    downloadBlob(result.blob, filenameFromDisposition(result, format.value));
     feedback.value = t('admin.ui.exportSuccess');
   } catch (error) {
     feedback.value = localizedError(error, 'admin.ui.downloadFailed');
@@ -68,71 +71,310 @@ async function onDownload() {
     downloading.value = false;
   }
 }
+
+// ── Per-user export ──────────────────────────────────────────────────────────
+
+interface SenderOption {
+  uid: string;
+  screenName: string | null;
+  msgCount: number;
+}
+
+const userAccountId = ref('');
+const userGroupId = ref('');
+const senderUid = ref('');
+const senderQuery = ref('');
+const senderOptions = ref<SenderOption[]>([]);
+const sendersLoading = ref(false);
+const sendersError = ref('');
+const manualUidMode = ref(false);
+const manualUid = ref('');
+const userFromDate = ref('');
+const userToDate = ref('');
+const userFormat = ref<'pdf' | 'zip'>('zip');
+const userDownloading = ref(false);
+const userFeedback = ref('');
+const userFeedbackIsError = ref(false);
+
+let senderLoadGeneration = 0;
+
+const userDateRangeInvalid = computed(() => Boolean(
+  userFromDate.value && userToDate.value && userToDate.value < userFromDate.value,
+));
+
+const selectedSender = computed<SenderOption | null>(() => (
+  senderOptions.value.find((option) => option.uid === senderUid.value) ?? null
+));
+
+const effectiveSenderUid = computed<string>(() => {
+  if (manualUidMode.value) return manualUid.value.trim();
+  return senderUid.value;
+});
+
+const filteredSenders = computed<SenderOption[]>(() => {
+  const query = senderQuery.value.trim().toLowerCase();
+  if (!query) return senderOptions.value;
+  return senderOptions.value.filter((option) => (
+    option.uid.toLowerCase().includes(query)
+      || (option.screenName ?? '').toLowerCase().includes(query)
+  ));
+});
+
+watch([userAccountId, userGroupId], () => {
+  senderUid.value = '';
+  senderOptions.value = [];
+  sendersError.value = '';
+  userFeedback.value = '';
+  userFeedbackIsError.value = false;
+  void loadSenders();
+});
+
+watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate, userFormat], () => {
+  userFeedback.value = '';
+  userFeedbackIsError.value = false;
+});
+
+async function loadSenders(): Promise<void> {
+  const accountId = userAccountId.value;
+  const groupId = userGroupId.value;
+  const generation = ++senderLoadGeneration;
+  if (!accountId || !groupId) {
+    senderOptions.value = [];
+    sendersLoading.value = false;
+    return;
+  }
+  sendersLoading.value = true;
+  sendersError.value = '';
+  try {
+    const params = new URLSearchParams({ accountId });
+    if (groupId) params.set('groupId', groupId);
+    const users = await statsUsers<SenderOption>(params);
+    if (generation !== senderLoadGeneration) return;
+    senderOptions.value = users.filter((user) => user.uid);
+  } catch (error) {
+    if (generation !== senderLoadGeneration) return;
+    senderOptions.value = [];
+    sendersError.value = localizedError(error, 'admin.ui.userStatsLoadFailed');
+  } finally {
+    if (generation === senderLoadGeneration) sendersLoading.value = false;
+  }
+}
+
+function senderLabel(option: SenderOption): string {
+  const name = option.screenName ?? '';
+  return name ? `${name} (${option.uid}) · ${option.msgCount}` : `${option.uid} · ${option.msgCount}`;
+}
+
+async function onUserDownload() {
+  if (!userAccountId.value || !userGroupId.value) {
+    userFeedback.value = t('admin.ui.exportRequired');
+    userFeedbackIsError.value = true;
+    return;
+  }
+  if (!effectiveSenderUid.value) {
+    userFeedback.value = t('admin.ui.userExportSenderRequired');
+    userFeedbackIsError.value = true;
+    return;
+  }
+  if (userDateRangeInvalid.value) {
+    userFeedback.value = t('admin.ui.dateRangeInvalid');
+    userFeedbackIsError.value = true;
+    return;
+  }
+  userFeedback.value = '';
+  userFeedbackIsError.value = false;
+  userDownloading.value = true;
+  try {
+    const result = await exportUserMessages({
+      accountId: userAccountId.value,
+      groupId: userGroupId.value,
+      senderUid: effectiveSenderUid.value,
+      format: userFormat.value,
+      locale: String(locale.value),
+      from: userFromDate.value || undefined,
+      to: userToDate.value || undefined,
+    });
+    downloadBlob(result.blob, filenameFromDisposition(result, userFormat.value));
+    userFeedback.value = t('admin.ui.exportSuccess');
+  } catch (error) {
+    userFeedback.value = localizedError(error, 'admin.ui.downloadFailed');
+    userFeedbackIsError.value = true;
+  } finally {
+    userDownloading.value = false;
+  }
+}
 </script>
 
 <template>
-  <form class="export-panel admin-form admin-form-card" @submit.prevent="onDownload">
-    <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
+  <div class="export-panels">
+    <form class="export-panel admin-form admin-form-card" @submit.prevent="onDownload">
+      <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
 
-    <div class="form-grid admin-form-grid">
-      <AccountGroupFilter
-        v-model:account-id="accountId"
-        v-model:group-id="groupId"
-        :accounts="accounts"
-        :groups-by-account="groupsByAccount"
-        account-option-label="selectAccount"
-        group-option-label="selectGroup"
-        :account-required="true"
-        :group-required="true"
-        field-class="admin-field"
-        label-class="admin-field-label"
-        control-class="form-select admin-control"
-      />
+      <div class="form-grid admin-form-grid">
+        <AccountGroupFilter
+          v-model:account-id="accountId"
+          v-model:group-id="groupId"
+          :accounts="accounts"
+          :groups-by-account="groupsByAccount"
+          account-option-label="selectAccount"
+          group-option-label="selectGroup"
+          :account-required="true"
+          :group-required="true"
+          field-class="admin-field"
+          label-class="admin-field-label"
+          control-class="form-select admin-control"
+        />
 
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
-        <input v-model="fromDate" type="date" class="form-input admin-control" :max="toDate || undefined" :aria-invalid="dateRangeInvalid" />
-      </label>
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
+          <input v-model="fromDate" type="date" class="form-input admin-control" :max="toDate || undefined" :aria-invalid="dateRangeInvalid" />
+        </label>
 
-      <label class="admin-field">
-        <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
-        <input v-model="toDate" type="date" class="form-input admin-control" :min="fromDate || undefined" :aria-invalid="dateRangeInvalid" />
-      </label>
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
+          <input v-model="toDate" type="date" class="form-input admin-control" :min="fromDate || undefined" :aria-invalid="dateRangeInvalid" />
+        </label>
 
-      <fieldset class="admin-fieldset format-field">
-        <legend>{{ $t('admin.ui.format') }}</legend>
-        <div class="format-switch admin-segmented">
-          <button type="button" :class="{ active: format === 'xlsx' }" :aria-pressed="format === 'xlsx'" @click="format = 'xlsx'">Excel (.xlsx)</button>
-          <button type="button" :class="{ active: format === 'csv' }" :aria-pressed="format === 'csv'" @click="format = 'csv'">CSV (.csv)</button>
-          <button type="button" :class="{ active: format === 'json' }" :aria-pressed="format === 'json'" @click="format = 'json'">JSON (.json)</button>
-        </div>
-      </fieldset>
-    </div>
+        <fieldset class="admin-fieldset format-field">
+          <legend>{{ $t('admin.ui.format') }}</legend>
+          <div class="format-switch admin-segmented">
+            <button type="button" :class="{ active: format === 'xlsx' }" :aria-pressed="format === 'xlsx'" @click="format = 'xlsx'">Excel (.xlsx)</button>
+            <button type="button" :class="{ active: format === 'csv' }" :aria-pressed="format === 'csv'" @click="format = 'csv'">CSV (.csv)</button>
+            <button type="button" :class="{ active: format === 'json' }" :aria-pressed="format === 'json'" @click="format = 'json'">JSON (.json)</button>
+          </div>
+        </fieldset>
+      </div>
 
-    <p v-if="dateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>
+      <p v-if="dateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>
 
-    <div class="form-footer admin-form-actions">
-      <button
-        class="download-btn admin-btn"
-        type="submit"
-        :disabled="!accountId || !groupId || dateRangeInvalid || downloading"
-      >
-        {{ downloading ? $t('admin.ui.exporting') : $t('admin.ui.downloadFormat', { format: format.toUpperCase() }) }}
-      </button>
-      <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
-        {{ feedback }}
-      </span>
-    </div>
+      <div class="form-footer admin-form-actions">
+        <button
+          class="download-btn admin-btn"
+          type="submit"
+          :disabled="!accountId || !groupId || dateRangeInvalid || downloading"
+        >
+          {{ downloading ? $t('admin.ui.exporting') : $t('admin.ui.downloadFormat', { format: format.toUpperCase() }) }}
+        </button>
+        <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
+          {{ feedback }}
+        </span>
+      </div>
 
-    <div class="export-hint">
-      {{ $t('admin.ui.exportHint') }}
-    </div>
-  </form>
+      <div class="export-hint">
+        {{ $t('admin.ui.exportHint') }}
+      </div>
+    </form>
+
+    <form class="export-panel admin-form admin-form-card" @submit.prevent="onUserDownload">
+      <div class="panel-title">{{ $t('admin.ui.userExportTitle') }}</div>
+
+      <div class="form-grid admin-form-grid">
+        <AccountGroupFilter
+          v-model:account-id="userAccountId"
+          v-model:group-id="userGroupId"
+          :accounts="accounts"
+          :groups-by-account="groupsByAccount"
+          account-option-label="selectAccount"
+          group-option-label="selectGroup"
+          :account-required="true"
+          :group-required="true"
+          field-class="admin-field"
+          label-class="admin-field-label"
+          control-class="form-select admin-control"
+        />
+
+        <label v-if="!manualUidMode" class="admin-field sender-field">
+          <span class="admin-field-label">{{ $t('admin.ui.userExportSender') }}</span>
+          <input
+            v-model="senderQuery"
+            type="text"
+            class="form-input admin-control"
+            :placeholder="$t('admin.ui.userExportSenderSearch')"
+          />
+          <select
+            v-model="senderUid"
+            class="form-select admin-control sender-select"
+            :disabled="!userAccountId || !userGroupId || sendersLoading"
+            required
+            size="8"
+          >
+            <option v-if="sendersLoading" value="" disabled>{{ $t('common.loading') }}</option>
+            <option v-else-if="!filteredSenders.length" value="" disabled>{{ $t('admin.ui.userExportNoSenders') }}</option>
+            <option v-for="option in filteredSenders" :key="option.uid" :value="option.uid">
+              {{ senderLabel(option) }}
+            </option>
+          </select>
+          <span v-if="sendersError" class="sender-error" role="alert">{{ sendersError }}</span>
+        </label>
+
+        <label v-else class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.userExportSenderUid') }}</span>
+          <input
+            v-model="manualUid"
+            type="text"
+            class="form-input admin-control"
+            :placeholder="$t('admin.ui.userExportSenderUidPlaceholder')"
+            required
+          />
+        </label>
+
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
+          <input v-model="userFromDate" type="date" class="form-input admin-control" :max="userToDate || undefined" :aria-invalid="userDateRangeInvalid" />
+        </label>
+
+        <label class="admin-field">
+          <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
+          <input v-model="userToDate" type="date" class="form-input admin-control" :min="userFromDate || undefined" :aria-invalid="userDateRangeInvalid" />
+        </label>
+
+        <fieldset class="admin-fieldset format-field">
+          <legend>{{ $t('admin.ui.format') }}</legend>
+          <div class="format-switch admin-segmented">
+            <button type="button" :class="{ active: userFormat === 'zip' }" :aria-pressed="userFormat === 'zip'" @click="userFormat = 'zip'">{{ $t('admin.ui.userExportFormatZip') }}</button>
+            <button type="button" :class="{ active: userFormat === 'pdf' }" :aria-pressed="userFormat === 'pdf'" @click="userFormat = 'pdf'">{{ $t('admin.ui.userExportFormatPdf') }}</button>
+          </div>
+        </fieldset>
+      </div>
+
+      <p v-if="userDateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>
+
+      <div class="form-footer admin-form-actions">
+        <button
+          class="download-btn admin-btn"
+          type="submit"
+          :disabled="!userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userDownloading"
+        >
+          {{ userDownloading ? $t('admin.ui.exporting') : $t('admin.ui.userExportDownload') }}
+        </button>
+        <button
+          type="button"
+          class="admin-btn secondary-btn"
+          @click="manualUidMode = !manualUidMode"
+        >
+          {{ manualUidMode ? $t('admin.ui.userExportPickFromList') : $t('admin.ui.userExportEnterUid') }}
+        </button>
+        <span v-if="userFeedback" class="feedback admin-feedback" :class="{ error: userFeedbackIsError }" role="status" aria-live="polite">
+          {{ userFeedback }}
+        </span>
+      </div>
+
+      <div class="export-hint">
+        {{ $t('admin.ui.userExportHint') }}
+      </div>
+    </form>
+  </div>
 </template>
 
 <style scoped>
-.export-panel {
+.export-panels {
+  display: grid;
+  gap: 18px;
   max-width: 760px;
+}
+
+.export-panel {
+  max-width: none;
 }
 
 .panel-title {
@@ -170,6 +412,26 @@ async function onDownload() {
   font-size: 12px;
   color: var(--color-muted);
   line-height: 1.5;
+}
+
+.sender-field {
+  display: grid;
+  gap: 6px;
+}
+
+.sender-select {
+  height: auto;
+  padding: 4px;
+}
+
+.sender-error {
+  color: var(--color-warn);
+  font-size: 12px;
+}
+
+.secondary-btn {
+  background: var(--color-wash);
+  color: var(--color-ink);
 }
 
 @media (max-width: 720px) {

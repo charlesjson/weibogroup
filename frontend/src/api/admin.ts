@@ -41,6 +41,32 @@ export async function exportMessages(input: ExportMessagesInput): Promise<BlobRe
   return fetchBlob(`/api/admin/export?${params}`);
 }
 
+export interface ExportUserMessagesInput {
+  accountId: string;
+  groupId: string;
+  senderUid: string;
+  format: 'pdf' | 'zip';
+  locale: string;
+  from?: string;
+  to?: string;
+}
+
+/** Image collection for a full sender export can take minutes. */
+const USER_EXPORT_TIMEOUT_MS = 10 * 60 * 1000;
+
+export async function exportUserMessages(input: ExportUserMessagesInput): Promise<BlobResponse> {
+  const params = new URLSearchParams({
+    accountId: input.accountId,
+    groupId: input.groupId,
+    senderUid: input.senderUid,
+    format: input.format,
+    locale: input.locale,
+  });
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  return fetchBlob(`/api/admin/export/user?${params}`, { timeoutMs: USER_EXPORT_TIMEOUT_MS });
+}
+
 // ── Keyword alerts ───────────────────────────────────────────────────────────
 
 export interface KeywordAlert {

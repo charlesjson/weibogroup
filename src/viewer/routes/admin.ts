@@ -4,6 +4,7 @@ import { rootLogger } from '../../logger.js';
 import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { exportFilenameBase, sendMessageExport } from '../services/export.js';
+import { buildUserMessagesExport, sendUserMessagesExport } from '../services/user-export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { createAiSummaryPdfStream } from '../services/pdf-export.js';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ import {
   deleteMessagesContract,
   exportAdminAiAnalysisJobPdfContract,
   exportMessagesContract,
+  exportUserMessagesContract,
   getAdminKeywordStatsContract,
   getAdminStatsContract,
   getAdminTimeSeriesContract,
@@ -28,6 +30,7 @@ import {
   restoreTrashMessagesContract,
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
+  type AdminUserExportQuery,
   type AdminAiAnalysisJobParams,
   type AdminAiAnalysisJobPdfQuery,
   type AdminAiAnalysisJobsQuery,
@@ -168,6 +171,26 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     return sendMessageExport(
       reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone, locale,
     );
+  });
+
+  // Per-user export: all messages of one sender as PDF or a Markdown+images zip.
+  registerContractRoute<{ Querystring: AdminUserExportQuery }>(app, exportUserMessagesContract, {}, async (request, reply) => {
+    const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.query;
+    const range = parseDayRange(from, to, context.config.timezone);
+    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    const result = await buildUserMessagesExport(context, {
+      accountId, groupId, senderUid, from, to, format, locale,
+      fromTs: range.fromTs, toTs: range.toTs,
+    }, requirePrincipal(request).userId);
+    if (!result) {
+      return reply.code(404).send({ code: 'NO_MESSAGES', error: 'No messages found for this sender in the selected scope' });
+    }
+    rootLogger.info({
+      accountId, groupId, senderUid, from, to, format,
+      messages: result.messageCount, assets: result.assetCount,
+      failedAssets: result.failedAssetCount, truncated: result.truncated,
+    }, 'user export');
+    return sendUserMessagesExport(reply, result);
   });
 
   registerContractRoute<{ Querystring: AdminHistoryJobsQuery }>(app, listAdminHistoryJobsContract, {}, async (request) => {

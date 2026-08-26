@@ -1338,6 +1338,40 @@ export class MessagesRepo {
     };
   }
 
+  /**
+   * Load one sender's messages (chronological, asset-hydrated) for the
+   * per-user export. Uses the full message selection so the export service can
+   * render media attachments, quotes and system notices, and keeps the same
+   * ownership + row-limit guarantees as the tabular export.
+   */
+  async listUserMessagesForExport(opts: {
+    ownerUserId?: string;
+    accountId: string;
+    groupId: string;
+    senderUid: string;
+    from?: number;
+    to?: number;
+    limit?: number;
+  }): Promise<{ rows: Array<Record<string, unknown>>; rowLimit: number; truncated: boolean }> {
+    const rowLimit = normalizeExportRowLimit(opts.limit);
+    const base = and(
+      eq(messages.isDeleted, 0),
+      this.ownedAccountCondition(messages.accountId, opts.ownerUserId),
+      eq(messages.accountId, opts.accountId),
+      eq(messages.groupId, opts.groupId),
+      eq(messages.senderUid, opts.senderUid),
+      opts.from != null ? gte(messages.messageTime, opts.from) : undefined,
+      opts.to != null ? lte(messages.messageTime, opts.to) : undefined,
+    )!;
+    const rows = await queryMessages(this.db, base, false, rowLimit + 1);
+    const pageRows = rows.slice(0, rowLimit);
+    return {
+      rows: await hydrateMessageRows(this.db, pageRows),
+      rowLimit,
+      truncated: rows.length > rowLimit,
+    };
+  }
+
   async deleteMessages(accountId: string, groupId?: string, ownerUserId?: string): Promise<number> {
     const messageWhere = groupId
       ? and(
