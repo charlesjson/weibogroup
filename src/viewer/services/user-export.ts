@@ -6,18 +6,16 @@ import { serverText } from '../../i18n/server.js';
 import { formatZonedDateTime } from '../../time.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../../types.js';
 import { proxyAsset } from './weibo/asset-proxy.js';
+import { compactMessages } from '../../utils/helpers.js';
+import { normalizeApiQuote } from '../../weibo/quote-tree.js';
+import type { ApiQuote } from '../../types.js';
+import { rootLogger } from '../../logger.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
 export type UserExportFormat = 'pdf' | 'zip';
 
-interface UserExportQuote {
-  sender: string | null;
-  text: string;
-  nested: UserExportQuote | null;
-  quotedContent?: string;
-  messageId?: string | null;
-}
+type UserExportQuote = ApiQuote;
 
 export interface UserExportMessageAsset {
   assetType: string;
@@ -62,6 +60,7 @@ export interface UserExportResult {
   messageCount: number;
   assetCount: number;
   failedAssetCount: number;
+  failedAssetReasons: Record<string, number>;
   truncated: boolean;
 }
 
@@ -69,13 +68,13 @@ export interface UserExportResult {
 
 /** Concurrent image fetches during one zip export. */
 const IMAGE_FETCH_CONCURRENCY = 4;
-/** Total downloaded image bytes cap for one zip export. */
-const ZIP_IMAGE_BYTES_BUDGET = 200 * 1024 * 1024;
 /** Skip embedding an image into the PDF above this buffer size. */
 const PDF_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 /** Bounded pause between image fetch batches to stay polite to the CDN. */
 const IMAGE_FETCH_BATCH_DELAY_MS = 150;
 const IMAGE_FETCH_BATCH_SIZE = 8;
+const IMAGE_FETCH_MAX_ATTEMPTS = 3;
+const IMAGE_FETCH_RETRY_DELAY_MS = 200;
 
 // ── Filename helpers ─────────────────────────────────────────────────────────
 
@@ -152,25 +151,6 @@ interface LoadedExport {
   senderName: string | null;
 }
 
-function normalizeQuote(value: unknown): UserExportMessage['quote'] {
-  if (!value || typeof value !== 'object') return null;
-  const quote = value as {
-    sender?: unknown;
-    text?: unknown;
-    nested?: unknown;
-    quotedContent?: unknown;
-    messageId?: unknown;
-  };
-  if (typeof quote.text !== 'string') return null;
-  return {
-    sender: typeof quote.sender === 'string' ? quote.sender : null,
-    text: quote.text,
-    nested: normalizeQuote(quote.nested),
-    quotedContent: typeof quote.quotedContent === 'string' ? quote.quotedContent : undefined,
-    messageId: typeof quote.messageId === 'string' ? quote.messageId : null,
-  };
-}
-
 function quoteNodes(quote: UserExportQuote | null): UserExportQuote[] {
   if (!quote) return [];
   return [quote, ...quoteNodes(quote.nested)];
@@ -232,7 +212,11 @@ async function loadUserExport(
     const profile = await db.users.getUserProfile(input.senderUid, ownerUserId);
     senderName = typeof profile?.screenName === 'string' && profile.screenName.trim() ? profile.screenName : null;
   }
-  const messages = hydrated.map((row) => ({
+  // Keep quote preparation identical to the browser API: compactMessages uses
+  // the persisted normalized tree and only parses legacy envelope text when
+  // the quote column is absent.
+  const compacted = compactMessages(hydrated);
+  const messages = compacted.map((row) => ({
       messageId: String(row.messageId),
       messageTime: row.messageTime != null ? Number(row.messageTime) : null,
       senderName: row.senderName != null ? String(row.senderName) : null,
@@ -240,7 +224,7 @@ async function loadUserExport(
       messageKind: String(row.messageKind ?? 'user_message'),
       isSystem: Boolean(row.isSystem),
       isRecalled: Boolean(row.isRecalled),
-      quote: normalizeQuote(row.quote),
+      quote: normalizeApiQuote(row.quote),
       assets: (Array.isArray(row.assets) ? row.assets : []).map((asset) => ({
         assetType: String(asset.assetType ?? ''),
         assetKey: String(asset.assetKey ?? ''),
@@ -278,17 +262,8 @@ function markdownEscape(text: string): string {
   return text.replace(/\u00a0/gu, ' ');
 }
 
-function quoteToMarkdown(
-  quote: UserExportMessage['quote'],
-  locale: SupportedLocale,
-  depth = 0,
-  fallbackSender?: string | null,
-): string {
-  if (!quote || depth > 3) return '';
-  const nested = quoteToMarkdown(normalizeQuote(quote.nested), locale, depth + 1, fallbackSender);
-  const sender = quote.sender ?? (depth === 0 ? fallbackSender : null) ?? serverText(locale, 'userExport.unknownSender');
-  const head = `${'>'.repeat(depth + 1)} ${sender}：${markdownEscape(quote.text)}`;
-  return nested ? `${head}\n${nested}` : head;
+function quoteSenderLabel(sender: string): string {
+  return sender.startsWith('@') ? sender : `@${sender}`;
 }
 
 /**
@@ -298,24 +273,29 @@ function quoteToMarkdown(
  * behavior instead of duplicating the reply text as a quote.
  */
 function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLocale): string {
-  const quote = message.quote;
-  const nested = normalizeQuote(quote?.nested);
-  if (nested) return quoteToMarkdown(nested, locale, 0, message.senderName);
-  if (quote?.messageId && quote.quotedContent) {
-    return quoteToMarkdown({
-      sender: quote.sender,
-      text: quote.quotedContent,
-      nested: null,
-      messageId: quote.messageId,
-    }, locale, 0, message.senderName);
+  const lines: string[] = [];
+  let node = normalizeApiQuote(message.quote);
+  let depth = 0;
+  while (node && depth <= 3) {
+    // In the wire tree, node.sender names the author of node.nested.text.
+    // node.text is the reply text shown as the current message body.
+    const sourceText = node.nested?.text ?? node.quotedContent;
+    if (sourceText) {
+      const sender = node.sender
+        ?? node.nested?.sender
+        ?? serverText(locale, 'userExport.unknownSender');
+      lines.push(`${'>'.repeat(depth + 1)} ${quoteSenderLabel(sender)}：${markdownEscape(sourceText)}`);
+    }
+    node = node.nested;
+    depth += 1;
   }
-  return '';
+  return lines.join('\n');
 }
 
 function renderMessageMarkdown(
   message: UserExportMessage,
   imagePaths: Map<string, string>,
-  failedKeys: Set<string>,
+  failedKeys: Map<string, string>,
   timeZone: string,
   locale: SupportedLocale,
 ): string {
@@ -342,7 +322,12 @@ function renderMessageMarkdown(
     if (classified.kind === 'image') {
       const url = classified.asset.url ?? classified.fetchUrl;
       if (failedKeys.has(key) || !url) {
-        parts.push(`[${serverText(locale, 'userExport.imageFailed')}](${url ?? classified.asset.assetKey})`);
+        const reason = failedKeys.get(key);
+        const skipped = reason?.startsWith('SKIPPED:') === true;
+        const label = reason
+          ? `${serverText(locale, skipped ? 'userExport.imageSkipped' : 'userExport.imageFailed')}: ${reason.replace(/^SKIPPED:\s*/u, '')}`
+          : serverText(locale, 'userExport.imageFailed');
+        parts.push(`[${label}](${url ?? classified.asset.assetKey})`);
       } else {
         parts.push(`[${serverText(locale, 'userExport.imageAlt')} ${message.messageId}-${assetIndex}](${url})`);
       }
@@ -395,7 +380,7 @@ function buildMarkdownDocument(
   input: UserExportInput,
   loaded: LoadedExport,
   imagePaths: Map<string, string>,
-  failedKeys: Set<string>,
+  failedKeys: Map<string, string>,
   timeZone: string,
   locale: SupportedLocale,
   stats: { assetCount: number; failedAssetCount: number },
@@ -458,47 +443,64 @@ function planImageFetches(messages: UserExportMessage[]): PlannedImage[] {
   return planned;
 }
 
+function retryableAssetStatus(status: number): boolean {
+  return status === 408 || status === 425 || status === 429 || status >= 500;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : String(error);
+}
+
+async function fetchOneExportImage(
+  context: ViewerContext,
+  input: UserExportInput,
+  item: PlannedImage,
+  ownerUserId: string,
+): Promise<
+  | { item: PlannedImage; ok: true; buffer: Buffer; contentType: string }
+  | { item: PlannedImage; ok: false; reason: string }
+> {
+  let lastReason = 'unknown error';
+  for (let attempt = 1; attempt <= IMAGE_FETCH_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await proxyAsset(context, input.accountId, item.fetchUrl, ownerUserId);
+      const contentType = response.headers['content-type'] ?? '';
+      if ((response.status === 200 || response.status === 206) && contentType.startsWith('image/')) {
+        return { item, ok: true, buffer: response.body, contentType };
+      }
+      lastReason = `HTTP ${response.status}${contentType ? ` (${contentType})` : ''}`;
+      if (!retryableAssetStatus(response.status)) break;
+    } catch (error) {
+      lastReason = errorMessage(error);
+    }
+    if (attempt < IMAGE_FETCH_MAX_ATTEMPTS) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => setTimeout(resolve, IMAGE_FETCH_RETRY_DELAY_MS * attempt));
+    }
+  }
+  return { item, ok: false, reason: lastReason };
+}
+
 async function fetchExportImages(
   context: ViewerContext,
   input: UserExportInput,
   planned: PlannedImage[],
   ownerUserId: string,
-): Promise<{ fetched: Map<string, MarkdownAssetPlan>; failed: Set<string> }> {
+): Promise<{ fetched: Map<string, MarkdownAssetPlan>; failed: Map<string, string> }> {
   const fetched = new Map<string, MarkdownAssetPlan>();
-  const failed = new Set<string>();
-  let bytesBudget = ZIP_IMAGE_BYTES_BUDGET;
+  const failed = new Map<string, string>();
   let processed = 0;
 
   for (let start = 0; start < planned.length; start += IMAGE_FETCH_CONCURRENCY) {
     const batch = planned.slice(start, start + IMAGE_FETCH_CONCURRENCY);
     // eslint-disable-next-line no-await-in-loop
-    const results = await Promise.all(batch.map(async (item) => {
-      try {
-        const response = await proxyAsset(context, input.accountId, item.fetchUrl, ownerUserId);
-        if (response.status !== 200 && response.status !== 206) {
-          return { item, ok: false as const };
-        }
-        const contentType = response.headers['content-type'] ?? 'image/jpeg';
-        if (!contentType.startsWith('image/')) {
-          return { item, ok: false as const };
-        }
-        return { item, ok: true as const, buffer: response.body, contentType };
-      } catch {
-        return { item, ok: false as const };
-      }
-    }));
+    const results = await Promise.all(batch.map((item) => fetchOneExportImage(context, input, item, ownerUserId)));
 
     for (const result of results) {
       if (!result.ok) {
-        failed.add(result.item.key);
+        failed.set(result.item.key, result.reason);
         continue;
       }
-      if (result.buffer.byteLength > bytesBudget) {
-        failed.add(result.item.key);
-        bytesBudget = 0;
-        continue;
-      }
-      bytesBudget -= result.buffer.byteLength;
       const filename = `${result.item.message.messageId}-${result.item.index}.${safeAssetExtension(result.contentType, result.item.fetchUrl)}`;
       fetched.set(result.item.key, {
         path: `assets/${filename}`,
@@ -533,14 +535,29 @@ export async function buildUserMessagesExport(
 
   const planned = planImageFetches(loaded.messages);
   const imagePaths = new Map<string, string>();
-  const failedKeys = new Set<string>();
+  const failedKeys = new Map<string, string>();
   let assetCount = 0;
 
   if (input.format === 'zip') {
     const { fetched, failed } = await fetchExportImages(context, input, planned, ownerUserId);
     for (const [key, plan] of fetched) imagePaths.set(key, plan.path);
-    for (const key of failed) failedKeys.add(key);
+    for (const [key, reason] of failed) failedKeys.set(key, reason);
     assetCount = fetched.size;
+    const failedAssetReasons: Record<string, number> = {};
+    for (const reason of failed.values()) {
+      const category = reason.startsWith('SKIPPED:') ? 'budget' : reason.split(' ', 1)[0] ?? 'unknown';
+      failedAssetReasons[category] = (failedAssetReasons[category] ?? 0) + 1;
+    }
+    if (failed.size > 0) {
+      rootLogger.warn({
+        accountId: input.accountId,
+        groupId: input.groupId,
+        senderUid: input.senderUid,
+        failedAssets: failed.size,
+        failedAssetReasons,
+        sample: [...failed.entries()].slice(0, 10),
+      }, 'user export image failures');
+    }
 
     const markdown = buildMarkdownDocument(input, loaded, imagePaths, failedKeys, timeZone, input.locale, {
       assetCount,
@@ -562,6 +579,7 @@ export async function buildUserMessagesExport(
       messageCount: loaded.messages.length,
       assetCount,
       failedAssetCount: failed.size,
+      failedAssetReasons,
       truncated: loaded.truncated,
     };
   }
@@ -575,6 +593,7 @@ export async function buildUserMessagesExport(
     messageCount: loaded.messages.length,
     assetCount: pdf.embeddedImages,
     failedAssetCount: pdf.skippedImages,
+    failedAssetReasons: pdf.skippedImages > 0 ? { pdf: pdf.skippedImages } : {},
     truncated: loaded.truncated,
   };
 }
@@ -666,7 +685,7 @@ async function buildUserMessagesPdf(
     for (const message of day.messages) {
       const time = message.messageTime != null ? formatZonedDateTime(message.messageTime, timeZone) : serverText(locale, 'userExport.unknownTime');
 
-      const quoteLine = quoteSourceToMarkdown(message, locale);
+        const quoteLine = quoteSourceToMarkdown(message, locale);
       if (quoteLine) {
         const height = doc.font('NotoSansSC').fontSize(9).heightOfString(quoteLine, { width: PDF_CONTENT_WIDTH - 10 });
         ensureSpace(height + 2);

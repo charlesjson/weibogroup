@@ -244,8 +244,30 @@ describe('buildUserMessagesExport (zip)', () => {
     const zip = await JSZip.loadAsync(result.body);
     const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
     const markdown = await zip.file(mdName)!.async('string');
-    assert.match(markdown, /\[图片下载失败\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/);
+    assert.match(markdown, /\[图片下载失败: HTTP 404 \(text\/plain;charset=UTF-8\)\]\(https:\/\/wx3\.sinaimg\.cn\/large\/broken-unique\.jpg\)/);
     assert.ok(!Object.keys(zip.files).some((name) => name.startsWith('assets/m-5-')));
+  });
+
+  test('retries a transient image failure before adding it to the archive', async () => {
+    let attempts = 0;
+    globalThis.fetch = (async () => {
+      attempts += 1;
+      if (attempts === 1) return new Response('temporary failure', { status: 503 });
+      return fakeImageResponse(TINY_PNG);
+    }) as typeof fetch;
+
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+
+    assert.ok(result);
+    assert.equal(result.failedAssetCount, 0);
+    assert.ok(result.assetCount > 0);
+    assert.ok(attempts > 1, 'the transient failure was retried');
   });
   test('returns null when the sender has no messages', async () => {
     const result = await buildUserMessagesExport(context, {
@@ -344,7 +366,7 @@ describe('GET /api/admin/export/user', () => {
       senderName: '羽化的布偶',
       content: '「我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。」',
       quote: {
-        sender: null,
+        sender: '真正的被引用人',
         text: '我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。',
         nested: {
           sender: null,
@@ -373,8 +395,59 @@ describe('GET /api/admin/export/user', () => {
     const zip = await JSZip.loadAsync(result.body);
     const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
     const markdown = await zip.file(mdName)!.async('string');
-    assert.match(markdown, /> 真正的被引用人：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
+    assert.match(markdown, /> @真正的被引用人：我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.match(markdown, /我新冠后，嗓子长期不舒服，痰多。已经放弃治疗了。/);
     assert.doesNotMatch(markdown, /未知用户：我新冠后/);
+  });
+
+  test('uses the outer quote sender for the nested quoted message', async () => {
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'nested-source',
+      messageTime: T2 + 300,
+      senderUid: 'nested-source-user',
+      senderName: '原始发言人',
+      content: '原始被引用内容',
+      rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'nested-reply',
+      messageTime: T2 + 301,
+      senderUid: SENDER_UID,
+      senderName: 'tombkeeper',
+      content: '「原始被引用内容」\n- - - - - - - - - - - - - - -\n@引用人 回复内容',
+      quote: {
+        sender: '引用人',
+        text: '@引用人 回复内容',
+        nested: {
+          sender: null,
+          text: '原始被引用内容',
+          nested: null,
+          messageId: 'nested-source',
+        },
+        messageId: 'nested-source',
+        quotedContent: '原始被引用内容',
+      },
+      rawJson: {},
+    });
+
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+    assert.ok(result);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const zip = await JSZip.loadAsync(result.body);
+    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown = await zip.file(mdName)!.async('string');
+    assert.match(markdown, /> @引用人：原始被引用内容/);
+    assert.doesNotMatch(markdown, /> @tombkeeper：原始被引用内容/);
   });
 });

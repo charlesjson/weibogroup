@@ -188,7 +188,8 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     rootLogger.info({
       accountId, groupId, senderUid, from, to, format,
       messages: result.messageCount, assets: result.assetCount,
-      failedAssets: result.failedAssetCount, truncated: result.truncated,
+      failedAssets: result.failedAssetCount, failedAssetReasons: result.failedAssetReasons,
+      truncated: result.truncated,
     }, 'user export');
     return sendUserMessagesExport(reply, result);
   });
