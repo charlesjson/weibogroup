@@ -28,6 +28,23 @@ watch([accountId, groupId, keyword, fromDate, toDate, format], () => {
   feedbackIsError.value = false;
 });
 
+const exportKeywordTerms = computed<string[]>(() => (
+  keyword.value
+    .split(/[,\n，、;；]/u)
+    .map((term) => term.trim())
+    .filter(Boolean)
+));
+const exportHasFilters = computed(() => Boolean(
+  keyword.value.trim() || fromDate.value || toDate.value,
+));
+
+function resetExportFilters(): void {
+  keyword.value = '';
+  fromDate.value = '';
+  toDate.value = '';
+  format.value = 'xlsx';
+}
+
 const dateRangeInvalid = computed(() => Boolean(
   fromDate.value && toDate.value && toDate.value < fromDate.value,
 ));
@@ -210,7 +227,25 @@ async function onUserDownload() {
 <template>
   <div class="export-panels">
     <form class="export-panel admin-form admin-form-card" @submit.prevent="onDownload">
-      <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
+      <header class="panel-heading">
+        <div class="panel-heading-copy">
+          <div class="panel-kicker">{{ $t('admin.ui.exportDataKicker') }}</div>
+          <div class="panel-title">{{ $t('admin.ui.exportMessages') }}</div>
+          <p class="panel-description">{{ $t('admin.ui.exportDataDescription') }}</p>
+        </div>
+        <div class="panel-heading-actions">
+          <span class="panel-status" :class="{ filtered: exportHasFilters }">
+            <span class="status-dot" aria-hidden="true"></span>
+            {{ exportHasFilters ? $t('admin.ui.exportFilteredMessages') : $t('admin.ui.exportAllMessages') }}
+          </span>
+          <button
+            type="button"
+            class="admin-btn secondary reset-btn"
+            :disabled="!exportHasFilters && format === 'xlsx'"
+            @click="resetExportFilters"
+          >{{ $t('admin.ui.resetExportFilters') }}</button>
+        </div>
+      </header>
 
       <div class="form-grid admin-form-grid">
         <AccountGroupFilter
@@ -234,9 +269,14 @@ async function onUserDownload() {
             class="form-input admin-control keyword-input"
             rows="2"
             maxlength="1000"
+            aria-describedby="export-keyword-hint"
             :placeholder="$t('admin.ui.exportKeywordPlaceholder')"
           />
-          <span class="admin-field-hint">{{ $t('admin.ui.exportKeywordHint') }}</span>
+          <span id="export-keyword-hint" class="admin-field-hint">{{ $t('admin.ui.exportKeywordHint') }}</span>
+          <div v-if="exportKeywordTerms.length" class="keyword-preview" aria-live="polite">
+            <span class="keyword-preview-label">{{ $t('admin.ui.exportKeywordPreview') }}</span>
+            <span v-for="term in exportKeywordTerms" :key="term" class="keyword-chip">{{ term }}</span>
+          </div>
         </label>
 
         <label class="admin-field">
@@ -266,7 +306,9 @@ async function onUserDownload() {
           class="download-btn admin-btn"
           type="submit"
           :disabled="!accountId || !groupId || dateRangeInvalid || downloading"
+          :aria-busy="downloading"
         >
+          <span v-if="downloading" class="button-spinner" aria-hidden="true"></span>
           {{ downloading ? $t('admin.ui.exporting') : $t('admin.ui.downloadFormat', { format: format.toUpperCase() }) }}
         </button>
         <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
@@ -280,7 +322,13 @@ async function onUserDownload() {
     </form>
 
     <form class="export-panel admin-form admin-form-card" @submit.prevent="onUserDownload">
-      <div class="panel-title">{{ $t('admin.ui.userExportTitle') }}</div>
+      <header class="panel-heading">
+        <div class="panel-heading-copy">
+          <div class="panel-kicker">{{ $t('admin.ui.userExportKicker') }}</div>
+          <div class="panel-title">{{ $t('admin.ui.userExportTitle') }}</div>
+          <p class="panel-description">{{ $t('admin.ui.userExportDescription') }}</p>
+        </div>
+      </header>
 
       <div class="form-grid admin-form-grid">
         <AccountGroupFilter
@@ -358,7 +406,9 @@ async function onUserDownload() {
           class="download-btn admin-btn"
           type="submit"
           :disabled="!userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userDownloading"
+          :aria-busy="userDownloading"
         >
+          <span v-if="userDownloading" class="button-spinner" aria-hidden="true"></span>
           {{ userDownloading ? $t('admin.ui.exporting') : $t('admin.ui.userExportDownload') }}
         </button>
         <button
@@ -384,16 +434,89 @@ async function onUserDownload() {
 .export-panels {
   display: grid;
   gap: 18px;
-  max-width: 760px;
+  width: 100%;
+  max-width: 880px;
 }
 
 .export-panel {
   max-width: none;
 }
 
+.panel-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.panel-heading-copy {
+  min-width: 0;
+}
+
+.panel-kicker {
+  margin-bottom: 4px;
+  color: var(--color-accent);
+  font-family: var(--font-family-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
 .panel-title {
   font-weight: 700;
   font-size: 15px;
+}
+
+.panel-description {
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.panel-heading-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.panel-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 9px;
+  border-radius: 999px;
+  background: var(--color-wash);
+  color: var(--color-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.panel-status.filtered {
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.reset-btn {
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
 }
 
 .form-grid {
@@ -407,6 +530,49 @@ async function onUserDownload() {
 .keyword-input {
   min-height: 72px;
   resize: vertical;
+}
+
+.keyword-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: -1px;
+}
+
+.keyword-preview-label {
+  color: var(--color-muted);
+  font-size: 11px;
+}
+
+.keyword-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 3px 8px;
+  border: 1px solid var(--color-accent-soft);
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-size: 11px;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.button-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 7px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  vertical-align: -2px;
+  animation: export-spin 700ms linear infinite;
+}
+
+@keyframes export-spin {
+  to { transform: rotate(360deg); }
 }
 
 .format-switch {
@@ -456,9 +622,29 @@ async function onUserDownload() {
 }
 
 @media (max-width: 720px) {
+  .panel-heading {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .panel-heading-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
   .form-grid { grid-template-columns: 1fr; }
   .format-field { grid-column: auto; }
   .format-switch { width: 100%; }
   .format-switch button { min-width: 0; }
+}
+
+@media (max-width: 420px) {
+  .panel-heading-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .panel-status,
+  .reset-btn { justify-content: center; width: 100%; }
 }
 </style>

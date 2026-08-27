@@ -133,6 +133,13 @@ test('exports a selected group as CSV', async ({ page }) => {
   const selects = page.locator('.export-panel select');
   await selects.nth(0).selectOption('acc-1');
   await selects.nth(1).selectOption('group-1');
+  await expect(page.getByText('全部消息', { exact: true })).toBeVisible();
+  await page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔').fill('故障');
+  await expect(page.getByText('已启用筛选', { exact: true })).toBeVisible();
+  await expect(page.locator('.keyword-chip')).toHaveText(['故障']);
+  await page.getByRole('button', { name: '重置筛选' }).click();
+  await expect(page.getByText('全部消息', { exact: true })).toBeVisible();
+  await expect(page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔')).toHaveValue('');
   await page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔').fill('故障');
   await page.getByRole('button', { name: 'CSV (.csv)' }).click();
   const download = page.waitForEvent('download');
@@ -142,6 +149,22 @@ test('exports a selected group as CSV', async ({ page }) => {
   expect(exportRequest).toBeDefined();
   expect(new URL(exportRequest!.url()).searchParams.get('keyword')).toBe('故障');
   await expect(page.getByText('导出成功')).toBeVisible();
+});
+
+test('keeps the export controls usable on a narrow viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMockApi(page);
+  await assertMountedWithoutErrors(page, '/admin.html');
+  await page.getByRole('button', { name: '打开导航' }).click();
+  const exportTab = page.getByRole('tab', { name: '导出数据' });
+  await exportTab.scrollIntoViewIfNeeded();
+  await exportTab.click();
+  const panel = page.locator('.export-panel').first();
+  await expect(panel.locator('.panel-heading')).toBeVisible();
+  await expect(panel.getByRole('button', { name: '重置筛选' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /下载 XLSX/ })).toBeVisible();
+  const overflow = await panel.evaluate((element) => element.scrollWidth > element.clientWidth);
+  expect(overflow).toBe(false);
 });
 
 test('switches admin navigation and title to English', async ({ page }) => {
