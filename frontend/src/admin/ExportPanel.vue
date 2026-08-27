@@ -15,6 +15,7 @@ const { t, locale } = useI18n({ useScope: 'global' });
 
 const accountId = ref('');
 const groupId = ref('');
+const keyword = ref('');
 const fromDate = ref('');
 const toDate = ref('');
 const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
@@ -22,7 +23,7 @@ const downloading = ref(false);
 const feedback = ref('');
 const feedbackIsError = ref(false);
 
-watch([accountId, groupId, fromDate, toDate, format], () => {
+watch([accountId, groupId, keyword, fromDate, toDate, format], () => {
   feedback.value = '';
   feedbackIsError.value = false;
 });
@@ -59,6 +60,7 @@ async function onDownload() {
       groupId: groupId.value,
       format: format.value,
       locale: String(locale.value),
+      keyword: keyword.value.trim() || undefined,
       from: fromDate.value || undefined,
       to: toDate.value || undefined,
     });
@@ -225,6 +227,18 @@ async function onUserDownload() {
           control-class="form-select admin-control"
         />
 
+        <label class="admin-field keyword-field">
+          <span class="admin-field-label">{{ $t('admin.ui.exportKeyword') }}</span>
+          <textarea
+            v-model="keyword"
+            class="form-input admin-control keyword-input"
+            rows="2"
+            maxlength="1000"
+            :placeholder="$t('admin.ui.exportKeywordPlaceholder')"
+          />
+          <span class="admin-field-hint">{{ $t('admin.ui.exportKeywordHint') }}</span>
+        </label>
+
         <label class="admin-field">
           <span class="admin-field-label">{{ $t('admin.ui.fromDate') }}</span>
           <input v-model="fromDate" type="date" class="form-input admin-control" :max="toDate || undefined" :aria-invalid="dateRangeInvalid" />
@@ -387,6 +401,13 @@ async function onUserDownload() {
 }
 
 .format-field { grid-column: 1 / -1; }
+
+.keyword-field { grid-column: 1 / -1; }
+
+.keyword-input {
+  min-height: 72px;
+  resize: vertical;
+}
 
 .format-switch {
   width: fit-content;

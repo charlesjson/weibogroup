@@ -129,14 +129,18 @@ test('generates word cloud with account and date filters', async ({ page }) => {
 });
 
 test('exports a selected group as CSV', async ({ page }) => {
-  await openAdminTab(page, '导出数据');
+  const api = await openAdminTab(page, '导出数据');
   const selects = page.locator('.export-panel select');
   await selects.nth(0).selectOption('acc-1');
   await selects.nth(1).selectOption('group-1');
+  await page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔').fill('故障');
   await page.getByRole('button', { name: 'CSV (.csv)' }).click();
   const download = page.waitForEvent('download');
   await page.locator('.export-panel input[type="date"]').first().press('Enter');
   expect((await download).suggestedFilename()).toBe('messages.csv');
+  const exportRequest = api.requestsFor('GET', '/api/admin/export').at(-1);
+  expect(exportRequest).toBeDefined();
+  expect(new URL(exportRequest!.url()).searchParams.get('keyword')).toBe('故障');
   await expect(page.getByText('导出成功')).toBeVisible();
 });
 

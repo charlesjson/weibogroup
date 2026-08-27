@@ -63,4 +63,9 @@ describe('buildMessageExport', () => {
     assert.ok(base.startsWith('messages_'));
     assert.ok(base.endsWith('_2026-01-01_2026-01-31'));
   });
+
+  test('exportFilenameBase identifies a keyword-filtered export', () => {
+    const base = exportFilenameBase('g1', undefined, undefined, 'alpha beta');
+    assert.equal(base, 'messages_g1_keyword_alpha_beta_all_now');
+  });
 });

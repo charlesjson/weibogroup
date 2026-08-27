@@ -27,6 +27,7 @@ export interface ExportMessagesInput {
   locale: string;
   from?: string;
   to?: string;
+  keyword?: string;
 }
 
 export async function exportMessages(input: ExportMessagesInput): Promise<BlobResponse> {
@@ -38,6 +39,7 @@ export async function exportMessages(input: ExportMessagesInput): Promise<BlobRe
   });
   if (input.from) params.set('from', input.from);
   if (input.to) params.set('to', input.to);
+  if (input.keyword?.trim()) params.set('keyword', input.keyword.trim());
   return fetchBlob(`/api/admin/export?${params}`);
 }
 

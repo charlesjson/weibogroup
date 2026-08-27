@@ -9,7 +9,7 @@ import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { createAiSummaryPdfStream } from '../services/pdf-export.js';
 import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
-import type { MessageTrashTarget } from '../../db/repo/messages.js';
+import { parseExportKeywords, type MessageTrashTarget } from '../../db/repo/messages.js';
 import { compactMessages } from '../../utils/helpers.js';
 import { requirePrincipal } from '../user-auth.js';
 import {
@@ -159,17 +159,24 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   // Export
   registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => {
-    const { accountId, groupId, from, to, format = 'csv', limit, locale = 'zh-CN' } = request.query;
+    const { accountId, groupId, from, to, keyword, format = 'csv', limit, locale = 'zh-CN' } = request.query;
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    const keywordTerms = parseExportKeywords(keyword);
+    if (keyword !== undefined && /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(keyword)) {
+      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword contains unsupported control characters' });
+    }
+    if (keyword !== undefined && keywordTerms.length === 0) {
+      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword must not be blank' });
+    }
     const exported = await context.db.messages.exportMessagesResult({
       ownerUserId: requirePrincipal(request).userId,
-      accountId, groupId, from: range.fromTs, to: range.toTs, limit,
+      accountId, groupId, from: range.fromTs, to: range.toTs, keyword: keyword?.trim(), limit,
     });
-    rootLogger.info({ accountId, groupId, from, to, format, rows: exported.rows.length }, 'export');
+    rootLogger.info({ accountId, groupId, from, to, keyword, format, rows: exported.rows.length }, 'export');
 
     return sendMessageExport(
-      reply, exported, format, exportFilenameBase(groupId, from, to), context.config.timezone, locale,
+      reply, exported, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale,
     );
   });
 

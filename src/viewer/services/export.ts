@@ -54,8 +54,11 @@ function csvEscape(v: string | null | undefined): string {
 }
 
 /** Sanitize an arbitrary base name into a safe download filename stem. */
-export function exportFilenameBase(groupId: string, from?: string, to?: string): string {
-  return `messages_${groupId}_${from ?? 'all'}_${to ?? 'now'}`.replace(/[^\w\-_.]/g, '_');
+export function exportFilenameBase(groupId: string, from?: string, to?: string, keyword?: string): string {
+  const keywordPart = keyword?.trim()
+    ? `_keyword_${keyword.trim().replace(/\s+/gu, '_').slice(0, 80)}`
+    : '';
+  return `messages_${groupId}${keywordPart}_${from ?? 'all'}_${to ?? 'now'}`.replace(/[^\w\-_.]/g, '_');
 }
 
 /**

@@ -116,6 +116,30 @@ describe('exportMessages', () => {
     await db.close();
   });
 
+  test('filters by a literal keyword in message content', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await seedMessage(db, { messageId: '1', messageTime: DAY1, content: '50% off today' });
+    await seedMessage(db, { messageId: '2', messageTime: DAY1 + 1, content: '50x off today' });
+    await seedMessage(db, { messageId: '3', messageTime: DAY1 + 2, content: 'unrelated', senderName: '50% sender' });
+
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', keyword: '50%' });
+    assert.deepEqual(rows.map((row) => row.messageId), ['1']);
+    await db.close();
+  });
+
+  test('matches any keyword when the export filter contains comma/newline-separated terms', async () => {
+    const db = await makeDb();
+    await seedAccount(db); await seedGroup(db);
+    await seedMessage(db, { messageId: '1', messageTime: DAY1, content: 'alpha only' });
+    await seedMessage(db, { messageId: '2', messageTime: DAY1 + 1, content: 'beta only' });
+    await seedMessage(db, { messageId: '3', messageTime: DAY1 + 2, content: 'gamma only' });
+
+    const rows = await db.messages.exportMessages({ accountId: 'acc1', groupId: 'g1', keyword: ' alpha, beta\n' });
+    assert.deepEqual(rows.map((row) => row.messageId), ['1', '2']);
+    await db.close();
+  });
+
   test('does not include deleted messages', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

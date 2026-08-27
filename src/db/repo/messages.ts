@@ -91,6 +91,10 @@ function normalizeExportRowLimit(limit: number | undefined): number {
   return Math.min(Math.max(1, Math.floor(limit)), EXPORT_MAX_ROWS);
 }
 
+export function parseExportKeywords(raw: string | undefined): string[] {
+  return raw?.split(/[,\n，、;；]/u).map((keyword) => keyword.trim()).filter(Boolean) ?? [];
+}
+
 export interface ExportMessagesOptions {
   ownerUserId?: string;
   accountId: string;
@@ -99,6 +103,8 @@ export interface ExportMessagesOptions {
   to?: number;
   /** Restrict to a single sender (word cloud / export "by user"). */
   senderUid?: string;
+  /** Restrict to messages whose content contains any supplied keyword. */
+  keyword?: string;
   /** Cap the number of rows loaded into memory. */
   limit?: number;
   /** 'asc' (chronological, default) for exports; 'desc' to sample recent rows. */
@@ -1231,6 +1237,16 @@ export class MessagesRepo {
     if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
     if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
     if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
+    const keywords = parseExportKeywords(opts.keyword);
+    if (keywords.length === 1) {
+      const pattern = `%${escapeLikePattern(keywords[0]!)}%`;
+      conditions.push(sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`);
+    } else if (keywords.length > 1) {
+      conditions.push(or(...keywords.map((keyword) => {
+        const pattern = `%${escapeLikePattern(keyword)}%`;
+        return sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`;
+      }))!);
+    }
     return conditions;
   }
 

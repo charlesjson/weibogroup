@@ -15,7 +15,14 @@ export interface AdminWordCloudQuery extends AdminStatsScopeQuery {
   senderUid?: string; from?: string; to?: string; limit?: number;
 }
 export interface AdminExportQuery {
-  accountId: string; groupId: string; from?: string; to?: string; format?: ExportFormat; limit?: number; locale?: SupportedLocale;
+  accountId: string;
+  groupId: string;
+  from?: string;
+  to?: string;
+  keyword?: string;
+  format?: ExportFormat;
+  limit?: number;
+  locale?: SupportedLocale;
 }
 export interface AdminUserExportQuery {
   accountId: string;
@@ -135,6 +142,7 @@ export const exportMessagesContract = defineRouteContract({
       properties: {
         accountId: accountIdSchema, groupId: groupIdSchema,
         from: daySchema, to: daySchema,
+        keyword: { type: 'string', minLength: 1, maxLength: 1000 },
         format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },
         limit: { type: 'integer', minimum: 1, maximum: 100000 },
         locale: { type: 'string', enum: ['zh-CN', 'en'], default: 'zh-CN' },

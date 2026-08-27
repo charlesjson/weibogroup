@@ -1579,6 +1579,38 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(Array.isArray(JSON.parse(res.body)));
   });
 
+  test('GET /api/admin/export filters message content by keyword', async () => {
+    const accountId = 'api-export-keyword-account';
+    const groupId = 'api-export-keyword-group';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Keyword export group');
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId: '1', messageTime: 100,
+      senderUid: 'sender-1', content: 'contains needle', rawJson: {},
+    });
+    await db.messages.upsertMessage({
+      accountId, groupId, messageId: '2', messageTime: 101,
+      senderUid: 'sender-2', content: 'does not match', rawJson: {},
+    });
+
+    const filtered = await app.inject({
+      method: 'GET',
+      url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&keyword=needle&format=json`,
+    });
+    assert.equal(filtered.statusCode, 200);
+    assert.deepEqual(JSON.parse(filtered.body).map((row: { messageId: string }) => row.messageId), ['1']);
+    assert.match(filtered.headers['content-disposition'] as string, /keyword_needle/);
+
+    for (const blankKeyword of ['%20', '%2C', '%00']) {
+      const blank = await app.inject({
+        method: 'GET',
+        url: `/api/admin/export?accountId=${accountId}&groupId=${groupId}&keyword=${blankKeyword}&format=json`,
+      });
+      assert.equal(blank.statusCode, 400);
+      assert.equal(blank.json().code, 'INVALID_KEYWORD');
+    }
+  });
+
   test('v1 date-filtered routes reject invalid calendar dates and reversed ranges', async () => {
     const invalidRequests = [
       '/api/v1/messages?from=2026-02-31',
