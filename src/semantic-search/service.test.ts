@@ -181,4 +181,45 @@ describe('SemanticSearchService', () => {
       await db.close();
     }
   });
+
+  test('keeps Boolean AND terms as an exact candidate predicate in semantic mode', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({
+        ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'boolean-account',
+        profileDir: '/tmp/boolean-account',
+      });
+      await db.groups.upsertGroup('boolean-account', 'boolean-group', 'Boolean Group');
+      await db.messages.upsertMessage({
+        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '1', messageTime: 100,
+        content: 'foo only', rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '2', messageTime: 200,
+        content: 'foo and bar', rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'boolean-account', groupId: 'boolean-group', messageId: '3', messageTime: 300,
+        content: 'bar only', rawJson: {},
+      });
+
+      const service = new SemanticSearchService(db, { ...config, candidateLimit: 20 }, new DeterministicProvider());
+      assert.equal(await service.runIndexBatch(), 3);
+      const result = await service.searchMessages({
+        accountId: 'boolean-account',
+        groupId: 'boolean-group',
+        search: 'foo AND bar',
+        sort: 'relevance',
+        searchMode: 'semantic',
+        order: 'desc',
+        limit: 10,
+      }, 'semantic');
+
+      assert.equal(result.execution?.semanticApplied, true);
+      assert.deepEqual(result.page.messages.map((message) => message.messageId), ['2']);
+    } finally {
+      await db.close();
+    }
+  });
 });

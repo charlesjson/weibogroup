@@ -6,8 +6,17 @@ import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
 import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import type { HighlightedWeiboSegment, HighlightTextPart } from '../utils/search-highlights';
-import { highlightTextParts, highlightWeiboSegments } from '../utils/search-highlights';
+import type {
+  HighlightedWeiboSegment,
+  HighlightTextPart,
+  SearchHighlightSource,
+} from '../utils/search-highlights';
+import {
+  highlightSenderParts,
+  highlightWeiboSegments,
+  projectContentHighlights,
+  quoteChildSource,
+} from '../utils/search-highlights';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{
@@ -17,6 +26,13 @@ const emit = defineEmits<{
 
 const showRecalled = computed(() => Boolean(props.message.isRecalled));
 const parsedQuote = computed<Quote | null>(() => props.message.quote ?? null);
+const rootQuoteSource = computed<SearchHighlightSource | undefined>(() => {
+  const rawText = props.message.content;
+  return parsedQuote.value && rawText ? { rawText, start: 0 } : undefined;
+});
+const quoteNestedSource = computed<SearchHighlightSource | undefined>(() => (
+  parsedQuote.value?.nested ? quoteChildSource(rootQuoteSource.value) : undefined
+));
 
 function onAnchorClick(event: MouseEvent): void {
   event.preventDefault();
@@ -28,23 +44,23 @@ function onQuoteSourceClick(messageId: string): void {
 }
 
 const contentSegments = computed<HighlightedWeiboSegment[]>(() => {
-  const highlights = parsedQuote.value ? undefined : props.message.search?.highlights;
   if (parsedQuote.value) {
+    const highlights = projectContentHighlights(
+      parsedQuote.value.text,
+      props.message.search?.highlights,
+      rootQuoteSource.value,
+    );
     return highlightWeiboSegments(parsedQuote.value.text, highlights);
   }
   const raw = props.message.content;
   if (!raw) return [];
-  return highlightWeiboSegments(raw, highlights);
+  return highlightWeiboSegments(raw, props.message.search?.highlights);
 });
 
-const senderLabel = computed<string>(() => props.message.senderName || props.message.senderUid || '');
-const senderField = computed<'senderName' | 'senderUid'>(() => (
-  props.message.senderName ? 'senderName' : 'senderUid'
-));
-const senderParts = computed<HighlightTextPart[]>(() => highlightTextParts(
-  senderLabel.value,
+const senderParts = computed<HighlightTextPart[]>(() => highlightSenderParts(
+  props.message.senderName,
+  props.message.senderUid,
   props.message.search?.highlights,
-  senderField.value,
 ));
 
 const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? null);
@@ -135,6 +151,9 @@ onBeforeUnmount(clearLongPress);
           :quoted-by="quoteSender"
           :quote="quoteNested"
           :source-message-id="parsedQuote.messageId"
+          :highlights="message.search?.highlights"
+          :source="quoteNestedSource"
+          :sender-source="rootQuoteSource"
           @source-click="onQuoteSourceClick"
         />
         <template v-if="contentSegments.length">

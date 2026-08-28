@@ -29,7 +29,7 @@ const contentParts = computed<HighlightTextPart[]>(() => highlightTextParts(
         <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span class="system-content">
-          <template v-if="contentParts.length">
+          <template v-if="message.content != null">
             <template v-for="(part, i) in contentParts" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
               <template v-else>{{ part.text }}</template>

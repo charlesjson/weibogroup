@@ -8,6 +8,7 @@ import {
   type MessagePageCursor,
   type MessagePageQuery,
   type MessageSearchMode,
+  type ParsedSearchQuery,
   type SearchExpression,
 } from '../db/types.js';
 import { parseSearchQuery } from '../db/utils.js';
@@ -66,26 +67,32 @@ interface RankedCandidate extends MessageResourceKey {
 }
 
 /**
- * Semantic ranking can broaden plain text terms, but Boolean OR/NOT changes
- * lexical truth conditions in a way an embedding cannot represent safely.
- * Keep only positive sender/media filters for compatible AND expressions and
- * pin all other shapes to the authoritative lexical evaluator.
+ * Semantic ranking can broaden a lone plain-text atom, but Boolean OR/NOT
+ * changes lexical truth conditions in a way an embedding cannot represent
+ * safely. Keep the complete predicate for explicit AND expressions so ranking
+ * never returns a row that fails one of its required terms. Legacy whitespace
+ * separated text terms remain semantic-broadening input for compatibility.
  */
 function semanticFilterExpression(
   expression: SearchExpression,
+  allowImplicitTextAnd: boolean,
 ): { expression?: SearchExpression; unsupported: boolean } {
   if (expression.type === 'atom') {
     return expression.atom.kind === 'text'
-      ? { unsupported: false }
+      ? { expression: allowImplicitTextAnd ? undefined : expression, unsupported: false }
       : { expression, unsupported: false };
   }
   if (expression.type === 'not' || expression.type === 'or') return { unsupported: true };
-  const left = semanticFilterExpression(expression.left);
-  const right = semanticFilterExpression(expression.right);
+  const left = semanticFilterExpression(expression.left, allowImplicitTextAnd);
+  const right = semanticFilterExpression(expression.right, allowImplicitTextAnd);
   if (left.unsupported || right.unsupported) return { unsupported: true };
-  if (!left.expression) return right;
-  if (!right.expression) return left;
-  return { expression: { type: 'and', left: left.expression, right: right.expression }, unsupported: false };
+  if (allowImplicitTextAnd) return { unsupported: false };
+  // A compound AND still has an exact lexical truth condition. Semantic
+  // similarity may rank the eligible rows, but it must never broaden an AND
+  // expression (for example `from:user && "keyword"` or `foo AND bar`). Keep
+  // the complete tree as the candidate predicate; only a lone text atom is
+  // allowed to use semantic similarity as a broadening signal.
+  return { expression, unsupported: false };
 }
 
 const RRF_K = 60;
@@ -414,13 +421,16 @@ export class SemanticSearchService {
       return this.fallbackLexical(query, requestedMode, 'not_configured');
     }
 
-    const parsed = parseSearchQuery(query.search);
+    const parsed: ParsedSearchQuery = parseSearchQuery(query.search);
     const semanticText = parsed.positiveTextTerms.join(' ').trim();
     if (!semanticText) {
       if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor has no semantic query terms');
       return this.fallbackLexical(query, requestedMode, 'no_semantic_terms');
     }
-    const semanticFilters = semanticFilterExpression(parsed.expression);
+    const allowImplicitTextAnd: boolean = !parsed.hasExplicitOperators
+      && parsed.senderTerms.length === 0
+      && parsed.mediaTypeFilters.length === 0;
+    const semanticFilters = semanticFilterExpression(parsed.expression, allowImplicitTextAnd);
     if (semanticFilters.unsupported) {
       if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor cannot continue a complex Boolean expression');
       return this.fallbackLexical(query, requestedMode, 'complex_expression');

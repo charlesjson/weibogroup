@@ -4,7 +4,11 @@ import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import { highlightTextParts } from '../utils/search-highlights';
+import {
+  highlightSenderParts,
+  highlightTextParts,
+  type HighlightTextPart,
+} from '../utils/search-highlights';
 
 const props = defineProps<{
   accountId: string | null;
@@ -12,7 +16,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult, sourceQuery: string): void;
+  (e: 'navigate', result: SearchResult): void;
   (e: 'query-change', query: string): void;
 }>();
 
@@ -40,21 +44,19 @@ function onKeydown(event: KeyboardEvent): void {
 
 function onResultClick(result: SearchResult): void {
   hideDropdown();
-  const sourceQuery = query.value;
-  const isFromSearch = sourceQuery.trim().toLowerCase().startsWith('from:');
-  if (!isFromSearch) {
-    query.value = '';
-    emit('query-change', '');
-  }
-  emit('navigate', result, sourceQuery);
+  // Switch back to the context-window view for the selected result. Keeping
+  // a `from:` query active would request the first search page again and could
+  // leave an older result outside the loaded window, so it would never focus.
+  query.value = '';
+  emit('query-change', '');
+  emit('navigate', result);
 }
 
-function resultSenderParts(result: SearchResult) {
-  const field = result.senderName ? 'senderName' : 'senderUid';
-  return highlightTextParts(result.senderName || result.senderUid, result.search?.highlights, field);
+function resultSenderParts(result: SearchResult): HighlightTextPart[] {
+  return highlightSenderParts(result.senderName, result.senderUid, result.search?.highlights);
 }
 
-function resultContentParts(result: SearchResult) {
+function resultContentParts(result: SearchResult): HighlightTextPart[] {
   return highlightTextParts(result.content, result.search?.highlights, 'content');
 }
 
@@ -97,7 +99,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
         @click="onResultClick(result)"
       >
         <div class="search-result-meta">
-          <template v-if="resultSenderParts(result).length">
+          <template v-if="result.senderName || result.senderUid">
             <template v-for="(part, i) in resultSenderParts(result)" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
               <template v-else>{{ part.text }}</template>
@@ -107,7 +109,7 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
           · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
         </div>
         <div class="search-result-content">
-          <template v-if="result.content && resultContentParts(result).length">
+          <template v-if="result.content">
             <template v-for="(part, i) in resultContentParts(result)" :key="i">
               <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
               <template v-else>{{ part.text }}</template>

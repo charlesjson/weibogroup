@@ -23,6 +23,24 @@ type SearchToken =
   | { kind: 'atom'; value: string; quoted: boolean }
   | { kind: 'and' | 'or' | 'not' | 'leftParen' | 'rightParen' };
 
+const MSGTYPE_ALIASES: Record<string, string> = {
+  img: 'image', image: 'image',
+  video: 'video',
+  file: 'file',
+  audio: 'audio', voice: 'audio',
+  link: 'link', url: 'link',
+  emoticon: 'emoticon', emoji: 'emoticon',
+  red_envelope: 'red_envelope', redenvelope: 'red_envelope', hongbao: 'red_envelope',
+  system: 'system', system_notice: 'system',
+  text: 'text',
+  recall: 'recall',
+};
+
+function isTokenDelimiter(character: string | undefined): boolean {
+  return character === undefined || /\s/u.test(character)
+    || character === '(' || character === ')' || character === '&' || character === '|' || character === '!';
+}
+
 function tokenizeSearchQuery(raw: string): SearchToken[] {
   const tokens: SearchToken[] = [];
   let index = 0;
@@ -62,47 +80,53 @@ function tokenizeSearchQuery(raw: string): SearchToken[] {
     let consumedQuoted = false;
     while (index < raw.length) {
       const character = raw[index]!;
-      if (/\s/u.test(character) || character === '(' || character === ')' || character === '&' || character === '|'
-        || character === '!') {
+      if (isTokenDelimiter(character)) {
         break;
       }
+      if (character === '"') {
+        // A quote may begin a phrase, or complete a quoted from:/msgtype:
+        // filter. Other bare/quoted adjacency is ambiguous and rejected.
+        const lowerValue = value.toLowerCase();
+        if (consumedQuoted || (value && lowerValue !== 'from:' && lowerValue !== 'msgtype:')) {
+          throw new SearchQuerySyntaxError('quoted phrases must be separated from adjacent terms');
+        }
+        consumedQuoted = true;
+        index += 1;
+        let closed = false;
+        while (index < raw.length) {
+          const quoted = raw[index]!;
+          if (quoted === '"') {
+            index += 1;
+            closed = true;
+            break;
+          }
+          if (quoted === '\\' && raw[index + 1] === '"') {
+            value += '"';
+            index += 2;
+            continue;
+          }
+          if (quoted === '\\') {
+            throw new SearchQuerySyntaxError('only \\\" is a supported quoted escape');
+          }
+          value += quoted;
+          index += 1;
+        }
+        if (!closed) throw new SearchQuerySyntaxError('unterminated quoted phrase');
+        if (!isTokenDelimiter(raw[index])) {
+          throw new SearchQuerySyntaxError('quoted phrases must be separated from adjacent terms');
+        }
+        continue;
+      }
       if (character === '\\' && raw[index + 1] === '"') {
-        // Also accept an escaped quote in a bare atom. This makes a literal
-        // quote convenient even when the surrounding phrase is omitted.
+        if (!consumedQuoted) {
+          throw new SearchQuerySyntaxError('escaped quotes must be inside a quoted phrase');
+        }
         value += '"';
         index += 2;
         continue;
       }
-      if (character !== '"') {
-        value += character;
-        index += 1;
-        continue;
-      }
-
-      consumedQuoted = true;
+      value += character;
       index += 1;
-      let closed = false;
-      while (index < raw.length) {
-        const quoted = raw[index]!;
-        if (quoted === '"') {
-          index += 1;
-          closed = true;
-          break;
-        }
-        if (quoted === '\\' && raw[index + 1] === '"') {
-          value += '"';
-          index += 2;
-          continue;
-        }
-        if (quoted === '\\' && raw[index + 1] === '\\') {
-          value += '\\';
-          index += 2;
-          continue;
-        }
-        value += quoted;
-        index += 1;
-      }
-      if (!closed) throw new SearchQuerySyntaxError('unterminated quoted phrase');
     }
     if (!value && !consumedQuoted) throw new SearchQuerySyntaxError('empty search term');
     if (!value.trim()) throw new SearchQuerySyntaxError('empty search term');
@@ -131,6 +155,9 @@ function parseSearchAtom(value: string, quoted: boolean): SearchAtom {
   if (lower.startsWith('msgtype:')) {
     const filter = value.slice(8).trim().toLowerCase();
     if (!filter) throw new SearchQuerySyntaxError('msgtype: requires a media type');
+    if (!Object.hasOwn(MSGTYPE_ALIASES, filter)) {
+      throw new SearchQuerySyntaxError(`unknown msgtype filter: ${filter}`);
+    }
     return { kind: 'mediaType', filter };
   }
   return { kind: 'text', term: value };
@@ -221,7 +248,8 @@ function collectSearchAtoms(
 }
 
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
-  const expression = parseExpressionTokens(tokenizeSearchQuery(raw));
+  const tokens: SearchToken[] = tokenizeSearchQuery(raw);
+  const expression: SearchExpression = parseExpressionTokens(tokens);
   const all: SearchAtom[] = [];
   const positive: SearchAtom[] = [];
   collectSearchAtoms(expression, false, all, positive);
@@ -230,6 +258,10 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     .map((atom) => atom.kind === 'mediaType' ? atom.filter : atom.term);
   return {
     expression,
+    hasExplicitOperators: tokens.some((token: SearchToken): boolean => (
+      token.kind === 'and' || token.kind === 'or' || token.kind === 'not'
+      || token.kind === 'leftParen' || token.kind === 'rightParen'
+    )),
     senderTerms: terms(all, 'sender'),
     textTerms: terms(all, 'text'),
     mediaTypeFilters: terms(all, 'mediaType'),
@@ -238,19 +270,6 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
     positiveMediaTypeFilters: terms(positive, 'mediaType'),
   };
 }
-
-const MSGTYPE_ALIASES: Record<string, string> = {
-  img: 'image', image: 'image',
-  video: 'video',
-  file: 'file',
-  audio: 'audio', voice: 'audio',
-  link: 'link', url: 'link',
-  emoticon: 'emoticon', emoji: 'emoticon',
-  red_envelope: 'red_envelope', redenvelope: 'red_envelope', hongbao: 'red_envelope',
-  system: 'system', system_notice: 'system',
-  text: 'text',
-  recall: 'recall',
-};
 
 function mediaTypeCondition(filter: string): SQL<unknown> {
   const category = MSGTYPE_ALIASES[filter];
@@ -275,17 +294,18 @@ function searchAtomCondition(
 ): SQL<unknown> {
   if (atom.kind === 'mediaType') return mediaTypeCondition(atom.filter);
   const pattern = `%${escapeLikePattern(atom.term)}%`;
+  const senderSubquery = db
+    .select({ uid: users.uid })
+    .from(users)
+    .where(sql`${users.accountId} = ${messages.accountId} AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'`);
   if (atom.kind === 'text') {
     return sql`(
       COALESCE(${messages.content}, '') LIKE ${pattern} ESCAPE '\\'
       OR COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
       OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'
+      OR COALESCE(${messages.senderUid}, '') IN (${senderSubquery})
     )`;
   }
-  const senderSubquery = db
-    .select({ uid: users.uid })
-    .from(users)
-    .where(sql`${users.accountId} = ${messages.accountId} AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'`);
   return sql`(
     COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
     OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'

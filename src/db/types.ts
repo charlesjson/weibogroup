@@ -318,6 +318,8 @@ export interface GapRecord {
 export interface ParsedSearchQuery {
   /** Parsed expression tree. The tree is evaluated against one message row. */
   expression: SearchExpression;
+  /** True when the query included an explicit operator or parenthesized group. */
+  hasExplicitOperators: boolean;
   /** All atoms grouped by field, retained for ranking/embedding callers. */
   senderTerms: string[];
   textTerms: string[];

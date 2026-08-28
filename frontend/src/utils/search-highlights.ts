@@ -19,6 +19,135 @@ interface NormalizedRange {
   end: number;
 }
 
+export interface SearchHighlightSource {
+  /** The raw message/quote envelope containing the rendered text. */
+  rawText: string;
+  /** UTF-16 offset of rawText in the original message content. */
+  start: number;
+}
+
+// Keep this wire-format delimiter in one place for exact quote offset
+// projection. The fallback path below still handles old/malformed envelopes.
+const QUOTE_SEPARATOR = '」\n- - - - - - - - - - - - - - -\n';
+const QUOTE_SENDER_PREFIX_RE = /^@([^:：]{1,80})[:：]/u;
+const QUOTE_VISIBLE_SENDER_PREFIX_RE = /^「(@[^:：]{1,80})[:：]/u;
+
+/** Return the nested quote's raw source region, when the envelope is intact. */
+export function quoteChildSource(source: SearchHighlightSource | undefined): SearchHighlightSource | undefined {
+  if (!source?.rawText) return undefined;
+  const separatorIndex = source.rawText.lastIndexOf(QUOTE_SEPARATOR);
+  if (separatorIndex <= 0) return undefined;
+  const quotedSection = source.rawText.slice(1, separatorIndex);
+  const senderPrefixLength = QUOTE_SENDER_PREFIX_RE.exec(quotedSection)?.[0].length ?? 0;
+  const childStart = 1 + senderPrefixLength;
+  if (childStart > separatorIndex) return undefined;
+  return {
+    rawText: source.rawText.slice(childStart, separatorIndex),
+    start: source.start + childStart,
+  };
+}
+
+/** Project raw content matches onto a visible @sender quote label. */
+export function projectQuoteSenderHighlights(
+  value: string | null | undefined,
+  highlights: readonly SearchHighlight[] | undefined,
+  source?: SearchHighlightSource,
+): SearchHighlight[] {
+  if (!value || !source?.rawText || !highlights?.length) return [];
+  const senderMatch: RegExpExecArray | null = QUOTE_VISIBLE_SENDER_PREFIX_RE.exec(source.rawText);
+  if (!senderMatch || senderMatch[1] !== value) return [];
+  const localStart: number = senderMatch.index + senderMatch[0].indexOf(value);
+  const sourceStart: number = source.start + localStart;
+  const sourceEnd: number = sourceStart + value.length;
+  return highlights
+    .filter((highlight: SearchHighlight): boolean => (
+      highlight.field === 'content'
+      && highlight.start >= sourceStart
+      && highlight.end <= sourceEnd
+      && source.rawText.slice(
+        highlight.start - source.start,
+        highlight.end - source.start,
+      ) === highlight.matchedText
+    ))
+    .map((highlight: SearchHighlight): SearchHighlight => ({
+      ...highlight,
+      start: highlight.start - sourceStart,
+      end: highlight.end - sourceStart,
+    }));
+}
+
+/**
+ * Project content matches onto a separately rendered text value (for example
+ * a quote's visible reply text). Search API offsets intentionally refer to
+ * the message's raw content, so the projection first translates exact source
+ * offsets; legacy normalized rows fall back to the API's exact `matchedText`.
+ * Sender/media highlights are not applicable to rendered content.
+ */
+export function projectContentHighlights(
+  value: string | null | undefined,
+  highlights: readonly SearchHighlight[] | undefined,
+  source?: SearchHighlightSource,
+): SearchHighlight[] {
+  if (!value || !highlights?.length) return [];
+
+  // A quote node's visible text is a suffix of its raw envelope (or the full
+  // source for a plain nested quote). When that relationship is available,
+  // translate the API offsets exactly and never fall back to matching terms in
+  // unrelated quote levels.
+  let sourceRange: { start: number; end: number } | undefined;
+  if (source?.rawText) {
+    const localStart = source.rawText === value
+      ? 0
+      : source.rawText.endsWith(value)
+        ? source.rawText.length - value.length
+        : undefined;
+    if (localStart !== undefined) {
+      sourceRange = {
+        start: source.start + localStart,
+        end: source.start + localStart + value.length,
+      };
+    }
+  }
+  if (sourceRange) {
+    return highlights
+      .filter((highlight) => (
+        highlight.field === 'content'
+        && highlight.start >= sourceRange!.start
+        && highlight.end <= sourceRange!.end
+        && source!.rawText.slice(
+          highlight.start - source!.start,
+          highlight.end - source!.start,
+        ) === highlight.matchedText
+      ))
+      .map((highlight) => ({
+        ...highlight,
+        start: highlight.start - sourceRange!.start,
+        end: highlight.end - sourceRange!.start,
+      }));
+  }
+
+  // Legacy rows can contain a normalized quote tree whose text no longer
+  // exactly matches the raw envelope. In that case matchedText is the only
+  // safe mapping available; this deliberately highlights only that visible
+  // node's occurrences, never sender/media atoms.
+  const projected: SearchHighlight[] = [];
+  for (const highlight of highlights) {
+    if (highlight.field !== 'content' || !highlight.matchedText) continue;
+    let cursor = 0;
+    while (cursor <= value.length - highlight.matchedText.length) {
+      const start = value.indexOf(highlight.matchedText, cursor);
+      if (start < 0) break;
+      projected.push({
+        ...highlight,
+        start,
+        end: start + highlight.matchedText.length,
+      });
+      cursor = start + Math.max(1, highlight.matchedText.length);
+    }
+  }
+  return projected;
+}
+
 function normalizedRanges(
   value: string,
   highlights: readonly SearchHighlight[] | undefined,
@@ -60,6 +189,32 @@ export function highlightTextParts(
   }
   if (cursor < value.length) parts.push({ text: value.slice(cursor), highlighted: false });
   return parts.filter((part) => part.text.length > 0);
+}
+
+/**
+ * Render the sender label while keeping a UID match visible. Most messages
+ * show the friendly name, but a `from:<uid>` query can only match the UID;
+ * append that identity in the search result so its highlight is not hidden by
+ * the name-preferred label.
+ */
+export function highlightSenderParts(
+  senderName: string | null | undefined,
+  senderUid: string | null | undefined,
+  highlights: readonly SearchHighlight[] | undefined,
+): HighlightTextPart[] {
+  const name = senderName || '';
+  const uid = senderUid || '';
+  const nameParts = highlightTextParts(name, highlights, 'senderName');
+  const uidParts = highlightTextParts(uid, highlights, 'senderUid');
+  const uidHighlighted = uidParts.some((part) => part.highlighted);
+  if (!name) return uidParts;
+  if (!uid || !uidHighlighted) return nameParts;
+  return [
+    ...nameParts,
+    { text: ' (', highlighted: false },
+    ...uidParts,
+    { text: ')', highlighted: false },
+  ];
 }
 
 function overlaps(segment: RangedWeiboEmojiSegment, range: NormalizedRange): boolean {

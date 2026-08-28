@@ -13,7 +13,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'navigate', result: SearchResult, sourceQuery: string): void;
+  (e: 'navigate', result: SearchResult): void;
   (e: 'query-change', q: string): void;
   (e: 'jump-to-date', date: string): void;
   (e: 'jump-to-message-id', messageId: string): void;
@@ -116,7 +116,7 @@ defineExpose({ focusSearch });
         ref="searchBoxRef"
         :account-id="accountId"
         :group-id="groupId"
-        @navigate="(r, sq) => emit('navigate', r, sq)"
+        @navigate="(r) => emit('navigate', r)"
         @query-change="emit('query-change', $event)"
       />
       <LocaleSwitcher />

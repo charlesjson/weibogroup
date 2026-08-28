@@ -301,6 +301,11 @@ export class MessagesRepo {
           THEN jsonb_build_object('sender', ${messages.quote}->'sender')
           ELSE '{}'::jsonb
         END
+        || CASE
+          WHEN excluded.quote->>'senderUid' IS NULL AND ${messages.quote}->>'senderUid' IS NOT NULL
+          THEN jsonb_build_object('senderUid', ${messages.quote}->'senderUid')
+          ELSE '{}'::jsonb
+        END
       ELSE excluded.quote
     END`;
     const result = await this.db
@@ -614,6 +619,7 @@ export class MessagesRepo {
       messageId: messages.messageId,
       messageTime: messages.messageTime,
       senderName: sourceSenderName,
+      senderUid: messages.senderUid,
       content: messages.content,
       visibleText: sql<string | null>`${messages.quote}->>'text'`,
     }).from(messages)
@@ -661,6 +667,7 @@ export class MessagesRepo {
       messageId: messages.messageId,
       messageTime: messages.messageTime,
       senderName: sourceSenderName,
+      senderUid: messages.senderUid,
       content: messages.content,
       visibleText: sql<string | null>`${messages.quote}->>'text'`,
     })
@@ -815,16 +822,30 @@ export class MessagesRepo {
   private messageSearchScore(rawSearch: string): SQL<number> {
     const parsed = parseSearchQuery(rawSearch);
     const parts: SQL[] = [];
+    const userScreenName = sql<string>`coalesce((
+      SELECT ${users.screenName}
+      FROM ${users}
+      WHERE ${users.accountId} = ${messages.accountId}
+        AND ${users.uid} = ${messages.senderUid}
+      LIMIT 1
+    ), '')`;
     for (const term of parsed.positiveTextTerms) {
       const pattern = `%${escapeLikePattern(term)}%`;
       parts.push(sql`(
         CASE WHEN coalesce(${messages.content}, '') LIKE ${pattern} ESCAPE '\\' THEN 3.0 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.0 ELSE 0.0 END
+        + CASE WHEN EXISTS (
+            SELECT 1 FROM ${users}
+            WHERE ${users.accountId} = ${messages.accountId}
+              AND ${users.uid} = ${messages.senderUid}
+              AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'
+          ) THEN 1.5 ELSE 0.0 END
         + greatest(
             similarity(coalesce(${messages.content}, ''), ${term}),
             similarity(coalesce(${messages.senderName}, ''), ${term}),
-            similarity(coalesce(${messages.senderUid}, ''), ${term})
+            similarity(coalesce(${messages.senderUid}, ''), ${term}),
+            similarity(${userScreenName}, ${term})
           )
       )`);
     }
@@ -833,9 +854,16 @@ export class MessagesRepo {
       parts.push(sql`(
         CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 2.0 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
+        + CASE WHEN EXISTS (
+            SELECT 1 FROM ${users}
+            WHERE ${users.accountId} = ${messages.accountId}
+              AND ${users.uid} = ${messages.senderUid}
+              AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'
+          ) THEN 2.0 ELSE 0.0 END
         + greatest(
             similarity(coalesce(${messages.senderName}, ''), ${term}),
-            similarity(coalesce(${messages.senderUid}, ''), ${term})
+            similarity(coalesce(${messages.senderUid}, ''), ${term}),
+            similarity(${userScreenName}, ${term})
           )
       )`);
     }

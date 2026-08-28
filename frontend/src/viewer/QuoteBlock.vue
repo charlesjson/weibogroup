@@ -1,12 +1,30 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { parseWeiboEmojiSegments, type WeiboEmojiSegment } from '../utils/weibo-emoji';
 import type { Quote } from '../types';
+import type { SearchHighlight } from '../types';
+import type {
+  HighlightedWeiboSegment,
+  HighlightTextPart,
+  SearchHighlightSource,
+} from '../utils/search-highlights';
+import {
+  highlightWeiboSegments,
+  highlightTextParts,
+  projectContentHighlights,
+  projectQuoteSenderHighlights,
+  quoteChildSource,
+} from '../utils/search-highlights';
 
 const props = defineProps<{
   quotedBy: string | null;
   quote: Quote;
   sourceMessageId?: string | null;
+  /** Offsets into the parent message's raw content; projected per quote node. */
+  highlights?: readonly SearchHighlight[];
+  /** Exact raw envelope for this quote node, when available. */
+  source?: SearchHighlightSource;
+  /** Exact raw envelope containing this node's visible sender prefix. */
+  senderSource?: SearchHighlightSource;
 }>();
 const emit = defineEmits<{
   (e: 'source-click', messageId: string): void;
@@ -18,18 +36,40 @@ function onSourceClick(event: MouseEvent): void {
   emit('source-click', props.sourceMessageId);
 }
 
-const bodySegments = computed<WeiboEmojiSegment[]>(() => parseWeiboEmojiSegments(props.quote.text));
+const bodySegments = computed<HighlightedWeiboSegment[]>(() => highlightWeiboSegments(
+  props.quote.text,
+  projectContentHighlights(props.quote.text, props.highlights, props.source),
+));
+const senderLabel = computed<string>(() => props.quotedBy ? `@${props.quotedBy}` : '');
+const senderParts = computed<HighlightTextPart[]>(() => highlightTextParts(
+  senderLabel.value,
+  projectQuoteSenderHighlights(
+    senderLabel.value,
+    props.highlights,
+    props.senderSource,
+  ),
+  'content',
+));
+const nestedSource = computed<SearchHighlightSource | undefined>(() => (
+  props.quote.nested ? quoteChildSource(props.source) : undefined
+));
 </script>
 
 <template>
   <div class="quote-block">
     <div class="quote-line">
-      <span v-if="quotedBy" class="quote-sender">@{{ quotedBy }}</span>
+      <span v-if="quotedBy" class="quote-sender">
+        <template v-for="(part, i) in senderParts" :key="i">
+          <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+          <template v-else>{{ part.text }}</template>
+        </template>
+      </span>
       <span v-if="quotedBy" class="quote-separator">：</span>
       <span class="quote-body">
         <template v-for="(seg, i) in bodySegments" :key="i">
-          <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
-          <img v-else-if="seg.img" class="weibo-emoji" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
+          <a v-if="seg.href" :class="{ 'search-term-highlight': seg.highlighted }" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+          <img v-else-if="seg.img" class="weibo-emoji" :class="{ 'search-term-highlight': seg.highlighted }" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
+          <mark v-else-if="seg.highlighted" class="search-term-highlight">{{ seg.text }}</mark>
           <template v-else>{{ seg.text }}</template>
         </template>
       </span>
@@ -44,9 +84,12 @@ const bodySegments = computed<WeiboEmojiSegment[]>(() => parseWeiboEmojiSegments
     </div>
     <div v-if="quote.nested" class="quote-nested">
       <QuoteBlock
-        :quoted-by="quote.sender"
+        :quoted-by="quote.sender || quote.senderUid || null"
         :quote="quote.nested"
         :source-message-id="quote.messageId"
+        :highlights="highlights"
+        :source="nestedSource"
+        :sender-source="source"
         @source-click="emit('source-click', $event)"
       />
     </div>
@@ -118,5 +161,17 @@ const bodySegments = computed<WeiboEmojiSegment[]>(() => parseWeiboEmojiSegments
 .quote-nested .quote-block {
   font-size: 11.5px;
   opacity: 0.92;
+}
+
+.search-term-highlight {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  color: inherit;
+  padding: 0 1px;
+}
+
+img.search-term-highlight {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 48%, transparent);
+  outline-offset: 1px;
 }
 </style>

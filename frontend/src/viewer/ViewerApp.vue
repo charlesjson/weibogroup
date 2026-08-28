@@ -63,11 +63,15 @@ function syncToUrl(): void {
   syncUrlToState(activeAccountId.value, activeGroupId.value, focusMessageId.value);
 }
 
-async function loadMessages(): Promise<void> {
+async function loadMessages(options: { focusSearch?: SearchResult['search'] } = {}): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
   if (!accountId || !groupId) return;
-  await fetchWindow(accountId, groupId, { focusMessageId: focusMessageId.value, searchQuery: searchQuery.value });
+  await fetchWindow(accountId, groupId, {
+    focusMessageId: focusMessageId.value,
+    searchQuery: searchQuery.value,
+    ...options,
+  });
 }
 
 async function refreshAccounts(): Promise<void> {
@@ -189,10 +193,12 @@ async function onAnchorClick(message: Message): Promise<void> {
   await loadMessages();
 }
 
-async function onNavigateSearch(result: SearchResult, sourceQuery = ''): Promise<void> {
+async function onNavigateSearch(result: SearchResult): Promise<void> {
   if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
-  const isFromSearch = sourceQuery.trim().toLowerCase().startsWith('from:');
-  if (!isFromSearch) searchQuery.value = '';
+  // Search-box navigation should load the selected message's context window;
+  // retaining a `from:`/Boolean query would issue a fresh search page instead
+  // and could leave an older result outside the loaded window.
+  searchQuery.value = '';
   activeAccountId.value = result.accountId;
   activeGroupId.value = result.groupId;
   focusMessageId.value = String(result.messageId);
@@ -202,8 +208,7 @@ async function onNavigateSearch(result: SearchResult, sourceQuery = ''): Promise
   // Restore the intended group: refreshAccounts may have overwritten it if the group
   // wasn't found in the freshly-loaded list (e.g. cross-account search result)
   activeGroupId.value = result.groupId;
-  if (isFromSearch) searchQuery.value = sourceQuery;
-  await loadMessages();
+  await loadMessages({ focusSearch: result.search });
 }
 
 function onSearchQueryChange(q: string): void {

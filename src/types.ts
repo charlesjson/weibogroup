@@ -150,8 +150,13 @@ export interface ApiSearchHighlight {
   matchedText: string;
 }
 
+export type ApiSearchMode = 'lexical' | 'semantic' | 'hybrid';
+
 export interface ApiSearchMatch {
   score: number;
+  mode: ApiSearchMode;
+  lexicalScore: number | null;
+  semanticScore: number | null;
   snippet: string | null;
   highlights: ApiSearchHighlight[];
 }
@@ -164,6 +169,8 @@ export interface ApiSearchMatch {
  */
 export interface ApiQuote {
   sender: string | null;
+  /** Stable source UID used when Weibo omitted a display nickname. */
+  senderUid?: string | null;
   text: string;
   nested: ApiQuote | null;
   quotedContent?: string;

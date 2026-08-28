@@ -4,7 +4,12 @@
 // backend shapes through here. Frontend-only types (ScrollSnapshot,
 // SearchResult) stay in this file.
 
-import type { ApiMessage } from '@backend/types';
+import type {
+  ApiMessage,
+  ApiSearchHighlight,
+  ApiSearchMatch,
+  ApiSearchMode,
+} from '@backend/types';
 
 export { MAX_MESSAGE_CONTENT_LENGTH } from '@backend/types';
 export {
@@ -38,23 +43,11 @@ export type {
 
 export type Message = ApiMessage;
 
-export type SearchMode = 'lexical' | 'semantic' | 'hybrid';
+export type SearchMode = ApiSearchMode;
 
-export interface SearchHighlight {
-  field: 'content' | 'senderName' | 'senderUid';
-  start: number;
-  end: number;
-  matchedText: string;
-}
+export type SearchHighlight = ApiSearchHighlight;
 
-export interface SearchMatch {
-  score: number;
-  mode: SearchMode;
-  lexicalScore: number | null;
-  semanticScore: number | null;
-  snippet: string | null;
-  highlights: SearchHighlight[];
-}
+export type SearchMatch = ApiSearchMatch;
 
 export interface SearchResult extends Message {
   search?: SearchMatch;

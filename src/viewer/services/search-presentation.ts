@@ -1,5 +1,6 @@
 import { parseSearchQuery } from '../../db/utils.js';
-import type { MessageSearchMode } from '../../db/types.js';
+import type { MessageSearchMode, SearchAtom, SearchExpression } from '../../db/types.js';
+import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
 
 export type SearchHighlightField = 'content' | 'senderName' | 'senderUid';
 
@@ -40,12 +41,132 @@ function allOccurrences(value: string, term: string): Array<{ start: number; end
   return matches;
 }
 
+interface SearchEvaluation {
+  matched: boolean;
+  /** Positive text/sender atoms from branches that actually satisfy the row. */
+  highlightAtoms: SearchAtom[];
+}
+
+function numericField(row: Record<string, unknown>, field: string): number | undefined {
+  const value = row[field];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function truthyFlag(value: unknown): boolean {
+  return value === true || value === 1 || value === '1';
+}
+
+/** Keep media filters in presentation in lockstep with their SQL predicate. */
+function matchesMediaType(row: Record<string, unknown>, filter: string): boolean {
+  const mediaType = numericField(row, 'mediaType');
+  const messageType = numericField(row, 'messageType');
+  const assets = Array.isArray(row.assets)
+    ? row.assets.filter((asset): asset is Record<string, unknown> => (
+      typeof asset === 'object' && asset !== null && !Array.isArray(asset)
+    ))
+    : [];
+  switch (filter.toLowerCase()) {
+    case 'img':
+    case 'image':
+      return mediaType === WEIBO_MEDIA_TYPES.IMAGE;
+    case 'video':
+      return mediaType === WEIBO_MEDIA_TYPES.VIDEO;
+    case 'file':
+      return mediaType === WEIBO_MEDIA_TYPES.FILE;
+    case 'link':
+    case 'url':
+      return mediaType === WEIBO_MEDIA_TYPES.LINK;
+    case 'emoticon':
+    case 'emoji':
+      return mediaType === WEIBO_MEDIA_TYPES.EMOTICON_CARD
+        || mediaType === WEIBO_MEDIA_TYPES.ANIMATED_EMOJI;
+    case 'red_envelope':
+    case 'redenvelope':
+    case 'hongbao':
+      return mediaType === WEIBO_MEDIA_TYPES.RED_ENVELOPE;
+    case 'system':
+    case 'system_notice':
+      return truthyFlag(row.isSystem);
+    case 'recall':
+      return messageType === WEIBO_MESSAGE_TYPES.RECALL;
+    case 'text':
+      return (mediaType ?? WEIBO_MEDIA_TYPES.TEXT) === WEIBO_MEDIA_TYPES.TEXT;
+    case 'audio':
+    case 'voice':
+      return assets.some((asset) => asset.assetType === 'audio');
+    default:
+      return false;
+  }
+}
+
+function atomMatches(row: Record<string, unknown>, atom: SearchAtom): boolean {
+  if (atom.kind === 'mediaType') return matchesMediaType(row, atom.filter);
+  if (atom.kind === 'sender') {
+    return [stringField(row, 'senderName'), stringField(row, 'senderUid')]
+      .some((value) => value.includes(atom.term));
+  }
+  return [stringField(row, 'content'), stringField(row, 'senderName'), stringField(row, 'senderUid')]
+    .some((value) => value.includes(atom.term));
+}
+
+/**
+ * Evaluate the parsed expression against one result row. `positive` describes
+ * whether this subtree contributes a normal (rather than negated) truth
+ * value. Applying De Morgan's law while evaluating a negated AND/OR is
+ * important: `NOT (NOT foo OR bar)` is `foo AND NOT bar`, so a matching `foo`
+ * must still be eligible for highlighting.
+ */
+function evaluateSearchExpression(
+  row: Record<string, unknown>,
+  expression: SearchExpression,
+  positive = true,
+): SearchEvaluation {
+  if (expression.type === 'atom') {
+    const atomMatched = atomMatches(row, expression.atom);
+    return {
+      matched: positive ? atomMatched : !atomMatched,
+      highlightAtoms: positive && atomMatched && expression.atom.kind !== 'mediaType'
+        ? [expression.atom]
+        : [],
+    };
+  }
+  if (expression.type === 'not') {
+    return evaluateSearchExpression(row, expression.expression, !positive);
+  }
+
+  const left = evaluateSearchExpression(row, expression.left, positive);
+  const right = evaluateSearchExpression(row, expression.right, positive);
+  const useAnd = positive === (expression.type === 'and');
+  if (useAnd) {
+    return {
+      matched: left.matched && right.matched,
+      highlightAtoms: left.matched && right.matched
+        ? [...left.highlightAtoms, ...right.highlightAtoms]
+        : [],
+    };
+  }
+  const matched = left.matched || right.matched;
+  return {
+    matched,
+    highlightAtoms: matched
+      ? [...(left.matched ? left.highlightAtoms : []), ...(right.matched ? right.highlightAtoms : [])]
+      : [],
+  };
+}
+
 function collectHighlights(row: Record<string, unknown>, rawSearch: string): SearchHighlight[] {
   const parsed = parseSearchQuery(rawSearch);
-  const candidates: Array<{ term: string; fields: SearchHighlightField[] }> = [
-    ...parsed.positiveTextTerms.map((term) => ({ term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] })),
-    ...parsed.positiveSenderTerms.map((term) => ({ term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] })),
-  ];
+  const evaluation = evaluateSearchExpression(row, parsed.expression);
+  const candidates: Array<{ term: string; fields: SearchHighlightField[] }> = evaluation.highlightAtoms
+    .filter((atom): atom is Extract<SearchAtom, { kind: 'text' | 'sender' }> => atom.kind !== 'mediaType')
+    .map((atom) => atom.kind === 'sender'
+      ? { term: atom.term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] }
+      : { term: atom.term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] });
   const highlights: SearchHighlight[] = [];
   const seen = new Set<string>();
   for (const candidate of candidates) {

@@ -208,6 +208,29 @@ describe('listMessages', () => {
     await db.close();
   });
 
+  test('text search matches the canonical user name when the message name is missing', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      await db.messages.upsertUser({ accountId: 'acc1', uid: 'canonical-user', screenName: 'Canonical Alice', rawJson: {} });
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'g1', messageId: '600', messageTime: 6000,
+        senderUid: 'canonical-user', content: 'hello', rawJson: {},
+      });
+      const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'Canonical Alice', limit: 10 });
+      assert.deepEqual(msgs.map((message) => message.messageId), ['600']);
+      assert.equal(msgs[0]?.senderName, 'Canonical Alice');
+      const ranked = await db.messages.listMessagesPage({
+        accountId: 'acc1', groupId: 'g1', search: 'Canonical Alice',
+        sort: 'relevance', order: 'desc', limit: 10,
+      });
+      assert.equal(ranked.messages[0]?.messageId, '600');
+      assert.ok(Number(ranked.messages[0]?._searchScore) > 0);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('from: prefix filters by sender name', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);

@@ -53,7 +53,43 @@ describe('search presentation', () => {
   });
 
   test('highlights only positive branches of a boolean expression', () => {
-    const match = presentSearchMatch({ content: '辅酶和牌，排除养生' }, '辅酶 AND 牌 NOT 养生');
+    const match = presentSearchMatch({ content: '辅酶和牌，排除其他' }, '辅酶 AND 牌 NOT 养生');
     assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['辅酶', '牌']);
+  });
+
+  test('highlights only the matched OR branch when another AND branch is incomplete', () => {
+    const match = presentSearchMatch({ content: 'foo bar' }, 'foo OR (bar AND baz)');
+    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['foo']);
+  });
+
+  test('does not highlight an incomplete AND expression or a negated branch', () => {
+    assert.deepEqual(
+      presentSearchMatch({ content: 'foo' }, 'foo AND bar').highlights,
+      [],
+    );
+    assert.deepEqual(
+      presentSearchMatch({ content: 'foo bar' }, 'foo AND NOT bar').highlights,
+      [],
+    );
+  });
+
+  test('applies De Morgan semantics when selecting highlights through nested NOT', () => {
+    assert.deepEqual(
+      presentSearchMatch({ content: 'foo' }, 'NOT (NOT foo OR bar)').highlights.map((highlight) => highlight.matchedText),
+      ['foo'],
+    );
+    assert.deepEqual(
+      presentSearchMatch({ content: 'bar' }, 'NOT (foo OR NOT bar)').highlights.map((highlight) => highlight.matchedText),
+      ['bar'],
+    );
+    assert.deepEqual(
+      presentSearchMatch({ content: 'foo bar' }, 'NOT (NOT foo OR bar)').highlights,
+      [],
+    );
+  });
+
+  test('evaluates media filters without treating their names as text', () => {
+    const match = presentSearchMatch({ content: 'image attachment', mediaType: 1 }, 'msgtype:image OR attachment');
+    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['attachment']);
   });
 });

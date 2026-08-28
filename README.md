@@ -90,7 +90,9 @@ Viewer renders Weibo reply quotes with the quoted sender and text on one line.
 When ingestion has deterministically resolved the referenced text message, a
 small arrow beside the quote opens that message through the existing context
 window, scroll, and highlight flow. The arrow is intentionally absent for
-unresolved quotes. Generic media placeholders such as `图片`, `视频`, `微博`,
+unresolved quotes. If Weibo supplies only the exact source UID, the viewer
+shows `@UID` until a later source/profile refresh provides a display nickname.
+Generic media placeholders such as `图片`, `视频`, `微博`,
 `表情`, and `动画表情` are not guessed from nearby media messages or same-named
 text messages, because Weibo does not provide enough identity information to
 make that link reliable.
@@ -740,6 +742,17 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
   disclose the partial result. Direct REST callers still paginate manually.
   `raw=1` can make responses substantially larger; batch-message `raw` is a
   JSON boolean instead of the search query's `"0"|"1"` string.
+- `q` accepts literal terms and quoted phrases (`"辅酶"`). Boolean operators are
+  case-insensitive: `AND`/`&&`, `OR`/`||`, and unary `NOT`/`!`; precedence is
+  `NOT` > `AND` > `OR`, with parentheses and implicit AND between adjacent
+  terms. Escape a quote inside a phrase as `\"` (for example,
+  `"他说\"你好\""`). Keep phrases separated from other terms with whitespace
+  or an operator (symbol operators may be written without spaces); compact
+  `from:"Alice Smith"` and `msgtype:"img"` filters are also accepted. Existing
+  `from:<sender>` (for example `from:user && "keyword"`) and `msgtype:<type>`
+  atoms can be combined with the same expression syntax. Unknown `msgtype`
+  values and malformed expressions return `INVALID_SEARCH` instead of being
+  treated as a broader query.
 - Relevance modes require non-blank `q` and `sort=relevance`. `lexical` uses
   full-text ranking and relevance ordering requires `order=desc`; `semantic` uses cosine similarity; `hybrid` fuses lexical
   and vector ranks. Inspect response-level `search.requestedMode`,

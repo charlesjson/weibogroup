@@ -1,7 +1,7 @@
 import { ref, onUnmounted } from 'vue';
 import { listMessages, messageContext, messageWindow } from '../api/messages';
 import { requestHistoryPage } from '../api/jobs';
-import type { HistoryJobUpdateEvent, Message } from '../types';
+import type { HistoryJobUpdateEvent, Message, SearchMatch } from '../types';
 import { translate } from '../i18n';
 
 const INITIAL_LIMIT = 120;
@@ -84,7 +84,11 @@ export function useMessages() {
   async function fetchWindow(
     accountId: string,
     groupId: string,
-    opts: { focusMessageId?: string | null; searchQuery?: string } = {},
+    opts: {
+      focusMessageId?: string | null;
+      searchQuery?: string;
+      focusSearch?: SearchMatch;
+    } = {},
   ): Promise<void> {
     const gen = generation;
     initialLoading.value = true;
@@ -104,7 +108,12 @@ export function useMessages() {
         const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
         const data = await messageContext(params);
         if (gen !== generation) return;
-        setMessages(data, 'replace');
+        const contextMessages: Message[] = data.map((message: Message): Message => (
+          String(message.messageId) === opts.focusMessageId && opts.focusSearch
+            ? { ...message, search: opts.focusSearch }
+            : message
+        ));
+        setMessages(contextMessages, 'replace');
         return;
       }
       const params = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
