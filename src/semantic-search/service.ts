@@ -66,6 +66,16 @@ interface RankedCandidate extends MessageResourceKey {
   semanticScore?: number;
 }
 
+interface SearchEmbeddingCacheEntry {
+  embedding: number[];
+  expiresAt: number;
+}
+
+/** Keep logs useful without copying provider payloads or search input. */
+function errorType(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
 /**
  * Semantic ranking can broaden a lone plain-text atom, but Boolean OR/NOT
  * changes lexical truth conditions in a way an embedding cannot represent
@@ -173,7 +183,7 @@ function combineCandidates(
 export class SemanticSearchService {
   private readonly owner = `semantic-indexer-${randomUUID()}`;
   private readonly provider?: EmbeddingProvider;
-  private readonly queryCache = new Map<string, { embedding: number[]; expiresAt: number }>();
+  private readonly queryCache: Map<string, SearchEmbeddingCacheEntry> = new Map();
   private timer?: NodeJS.Timeout;
   private indexRun?: Promise<number>;
   private closed = false;
@@ -217,7 +227,7 @@ export class SemanticSearchService {
   async runIndexBatch(): Promise<number> {
     if (this.closed) return 0;
     if (this.indexRun) return this.indexRun;
-    const run = this.performIndexBatch();
+    const run: Promise<number> = this.performIndexBatch();
     this.indexRun = run;
     try {
       return await run;
@@ -245,7 +255,7 @@ export class SemanticSearchService {
     let chunkCharacters = 0;
     const flush = async (): Promise<void> => {
       if (chunk.length === 0) return;
-      const embeddings = await this.provider!.embed(chunk);
+      const embeddings: number[][] = await this.provider!.embed(chunk);
       if (embeddings.length !== chunk.length) throw new EmbeddingProviderError('embedding batch length mismatch');
       result.push(...embeddings.map((embedding) => this.validateEmbedding(embedding)));
       chunk = [];
@@ -292,14 +302,14 @@ export class SemanticSearchService {
         await this.db.messageEmbeddings.failBatch(this.owner, work, message);
         this.lastIndexedCount = 0;
         this.lastError = message.slice(0, 500);
-        rootLogger.warn({ err: message, count: work.length }, 'semantic embedding batch failed');
+        rootLogger.warn({ errorType: errorType(error), count: work.length }, 'semantic embedding batch failed');
         return 0;
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.lastIndexedCount = 0;
       this.lastError = message.slice(0, 500);
-      rootLogger.warn({ err: message }, 'semantic indexer tick failed');
+      rootLogger.warn({ errorType: errorType(error) }, 'semantic indexer tick failed');
       return 0;
     }
   }
@@ -394,7 +404,22 @@ export class SemanticSearchService {
     query: MessagePageQuery,
     requestedMode: MessageSearchMode,
     reason: SearchFallbackReason,
+    cause?: unknown,
   ): Promise<SearchMessagesResult> {
+    const fields: {
+      requestedMode: MessageSearchMode;
+      fallbackReason: SearchFallbackReason;
+      errorType?: string;
+    } = {
+      requestedMode,
+      fallbackReason: reason,
+      ...(cause !== undefined ? { errorType: errorType(cause) } : {}),
+    };
+    if (reason === 'provider_error' || reason === 'index_error') {
+      rootLogger.warn(fields, 'semantic search falling back to lexical');
+    } else {
+      rootLogger.info(fields, 'semantic search falling back to lexical');
+    }
     return this.lexicalResult(await this.db.messages.listMessagesPage(query), requestedMode, reason);
   }
 
@@ -443,7 +468,7 @@ export class SemanticSearchService {
       if (cursorMode) {
         throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
       }
-      return this.fallbackLexical(query, requestedMode, 'provider_error');
+      return this.fallbackLexical(query, requestedMode, 'provider_error', error);
     }
 
     const candidateLimit = Math.max(this.config.candidateLimit, Math.min(query.limit + 1, 1000));
@@ -476,8 +501,11 @@ export class SemanticSearchService {
       if (cursorMode) {
         throw new SemanticSearchUnavailableError(error instanceof Error ? error.message : String(error));
       }
-      rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'semantic candidate query failed');
-      return this.fallbackLexical(query, requestedMode, 'index_error');
+      rootLogger.warn({
+        requestedMode,
+        errorType: errorType(error),
+      }, 'semantic candidate query failed');
+      return this.fallbackLexical(query, requestedMode, 'index_error', error);
     }
     if (semanticCandidates.length === 0 && !cursorMode) {
       return this.fallbackLexical(query, requestedMode, 'index_empty');

@@ -1,11 +1,20 @@
-import { ref, onUnmounted } from 'vue';
+import { ref, onUnmounted, type Ref } from 'vue';
 import { searchMessages } from '../api/messages';
 import type { SearchResult } from '../types';
 
-export function useSearch() {
-  const query = ref('');
-  const results = ref<SearchResult[]>([]);
-  const dropdownVisible = ref(false);
+export interface SearchComposable {
+  query: Ref<string>;
+  results: Ref<SearchResult[]>;
+  dropdownVisible: Ref<boolean>;
+  hideDropdown: () => void;
+  scheduleSearch: (accountId: string, groupId: string | null) => void;
+  search: (accountId: string, groupId: string | null) => Promise<void>;
+}
+
+export function useSearch(): SearchComposable {
+  const query: Ref<string> = ref<string>('');
+  const results: Ref<SearchResult[]> = ref<SearchResult[]>([]);
+  const dropdownVisible: Ref<boolean> = ref<boolean>(false);
   let timer: ReturnType<typeof setTimeout> | null = null;
   let requestToken = 0;
   let lastSearchKey = '';
@@ -21,19 +30,19 @@ export function useSearch() {
   }
 
   async function search(accountId: string, groupId: string | null): Promise<void> {
-    const keyword = query.value.trim();
+    const keyword: string = query.value.trim();
     if (!keyword || !accountId) {
       hideDropdown();
       return;
     }
-    const searchKey = `${accountId}|${groupId ?? ''}|${keyword}`;
+    const searchKey: string = `${accountId}|${groupId ?? ''}|${keyword}`;
     if (searchKey === lastSearchKey) return;
     lastSearchKey = searchKey;
-    const token = ++requestToken;
-    const params = new URLSearchParams({ accountId, q: keyword, limit: '100', order: 'desc' });
+    const token: number = ++requestToken;
+    const params: URLSearchParams = new URLSearchParams({ accountId, q: keyword, limit: '100', order: 'desc' });
     if (groupId) params.set('groupId', groupId);
     try {
-      const messages = await searchMessages(params);
+      const messages: SearchResult[] = await searchMessages(params);
       if (token !== requestToken) return;
       results.value = messages;
       dropdownVisible.value = results.value.length > 0;

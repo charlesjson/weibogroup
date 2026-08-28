@@ -65,6 +65,11 @@ interface InlineKeyboardExtra {
 
 type EnabledTelegramBotRow = Awaited<ReturnType<ChatDatabase['telegram']['listEnabledTelegramBots']>>[number];
 
+interface TelegramCommandDefinition {
+  command: string;
+  description: string;
+}
+
 const POLLER_START_TIMEOUT_MS = 15_000;
 
 type SettledWithin<T> =
@@ -86,7 +91,7 @@ export async function settleWithin<T>(promise: Promise<T>, timeoutMs: number): P
   return result;
 }
 
-function commandDefinitions(locale: BotLocale) {
+function commandDefinitions(locale: BotLocale): TelegramCommandDefinition[] {
   return [
     { command: 'start', description: botText(locale, 'bot.command.start') },
     { command: 'bind', description: botText(locale, 'bot.command.bind') },

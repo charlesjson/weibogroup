@@ -80,7 +80,29 @@ import {
   type WordCloudRequestQuery,
 } from '../contracts/v1/routes.js';
 
-const apiError = (code: string, error: string) => ({ code, error });
+interface ApiErrorResponse {
+  code: string;
+  error: string;
+}
+
+const apiError = (code: string, error: string): ApiErrorResponse => ({ code, error });
+
+/**
+ * Record validation failures without persisting the query itself. Search
+ * terms can contain personal or otherwise sensitive text, so diagnostics only
+ * retain the endpoint, query length, and stable failure category.
+ */
+function logSearchValidationFailure(
+  endpoint: 'messages' | 'timeline',
+  rawQuery: string | undefined,
+  reason: 'blank' | 'syntax',
+): void {
+  rootLogger.warn({
+    endpoint,
+    queryLength: rawQuery?.length ?? 0,
+    reason,
+  }, 'search query rejected');
+}
 
 function parsePeriod(value: string | undefined): Period {
   return value === 'weekly' || value === 'monthly' ? value : 'daily';
@@ -258,6 +280,7 @@ export function registerQueryRoutes(
   registerContractRoute<{ Querystring: MessageListQuery }>(app, resolveQueryRouteContract(boundary, searchMessagesContract), {}, async (request, reply) => {
     const query = request.query;
     if (query.q !== undefined && !query.q.trim()) {
+      logSearchValidationFailure('messages', query.q, 'blank');
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
     }
@@ -266,6 +289,7 @@ export function registerQueryRoutes(
         parseSearchQuery(query.q);
       } catch (error) {
         if (error instanceof SearchQuerySyntaxError) {
+          logSearchValidationFailure('messages', query.q, 'syntax');
           reply.code(400);
           return apiError('INVALID_SEARCH', error.message);
         }
@@ -302,6 +326,7 @@ export function registerQueryRoutes(
     try {
       parsed = parseMessagePageQuery(query, range);
     } catch {
+      rootLogger.warn({ endpoint: 'messages', reason: 'invalid_cursor' }, 'message search cursor rejected');
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid message-page cursor');
     }
@@ -314,10 +339,20 @@ export function registerQueryRoutes(
       );
     } catch (error) {
       if (error instanceof InvalidSemanticCursorError) {
+        rootLogger.warn({
+          endpoint: 'messages',
+          requestedMode: parsed.pageQuery.searchMode ?? 'lexical',
+          reason: 'invalid_cursor',
+        }, 'semantic search cursor rejected');
         reply.code(400);
         return apiError('INVALID_CURSOR', error.message);
       }
       if (error instanceof SemanticSearchUnavailableError) {
+        rootLogger.warn({
+          endpoint: 'messages',
+          requestedMode: parsed.pageQuery.searchMode ?? 'lexical',
+          reason: 'unavailable',
+        }, 'semantic search unavailable');
         reply.code(503);
         return apiError(
           'SEMANTIC_SEARCH_UNAVAILABLE',
@@ -423,6 +458,7 @@ export function registerQueryRoutes(
   registerContractRoute<{ Querystring: MessageTimelineQuery }>(app, resolveQueryRouteContract(boundary, getMessageTimelineContract), {}, async (request, reply) => {
     const { period, accountId, groupId, senderUid, q, from, to } = request.query;
     if (q !== undefined && !q.trim()) {
+      logSearchValidationFailure('timeline', q, 'blank');
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
     }
@@ -431,6 +467,7 @@ export function registerQueryRoutes(
         parseSearchQuery(q);
       } catch (error) {
         if (error instanceof SearchQuerySyntaxError) {
+          logSearchValidationFailure('timeline', q, 'syntax');
           reply.code(400);
           return apiError('INVALID_SEARCH', error.message);
         }

@@ -105,18 +105,18 @@ async function fetchPage(page: Page, groupId: string, maxMid: string, count: num
 
 // ── Main ───────────────────────────────────────────────────────────────────────
 
-async function main() {
-  const fromDate = getArg('from');
-  const toDate = getArg('to');
-  const cliGroup = getArg('group');
+async function main(): Promise<void> {
+  const fromDate: string | undefined = getArg('from');
+  const toDate: string | undefined = getArg('to');
+  const cliGroup: string | undefined = getArg('group');
 
   if (!fromDate || !toDate) {
     console.error('Usage: tsx src/tools/verify-range.ts --from YYYY-MM-DD --to YYYY-MM-DD [--group <name>]');
     process.exit(1);
   }
 
-  const fromTs = Math.floor(new Date(fromDate + 'T00:00:00Z').getTime() / 1000);
-  const toTs = Math.floor(new Date(toDate + 'T23:59:59Z').getTime() / 1000);
+  const fromTs: number = Math.floor(new Date(fromDate + 'T00:00:00Z').getTime() / 1000);
+  const toTs: number = Math.floor(new Date(toDate + 'T23:59:59Z').getTime() / 1000);
 
   if (!Number.isFinite(fromTs) || !Number.isFinite(toTs) || fromTs > toTs) {
     console.error('Invalid date range. Use YYYY-MM-DD format.');
@@ -124,14 +124,14 @@ async function main() {
   }
 
   // ── Connect ─────────────────────────────────────────────────────────────────
-  const config = loadConfig();
-  let databaseUrl = process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || config.databaseUrl;
+  const config: ReturnType<typeof loadConfig> = loadConfig();
+  let databaseUrl: string = process.env.WEIBO_CHAT_DB_URL || process.env.DATABASE_URL || config.databaseUrl;
   try {
-    const u = new URL(databaseUrl);
+    const u: URL = new URL(databaseUrl);
     if (u.hostname === 'postgres') { u.hostname = '127.0.0.1'; databaseUrl = u.toString(); }
   } catch { /* ignore */ }
 
-  const pool = new Pool({ connectionString: databaseUrl });
+  const pool: Pool = new Pool({ connectionString: databaseUrl });
   pool.on('error', (err) => {
     console.warn('pg-pool idle-client error:', err instanceof Error ? err.message : String(err));
   });
@@ -139,7 +139,7 @@ async function main() {
   // ── Resolve account ─────────────────────────────────────────────────────────
   const accRows = await pool.query<AccountRow>('SELECT account_id FROM accounts ORDER BY updated_at DESC LIMIT 1');
   if (accRows.rows.length === 0) { console.error('No accounts in database.'); process.exit(1); }
-  const accountId = String(accRows.rows[0].account_id);
+  const accountId: string = String(accRows.rows[0].account_id);
 
   // ── Resolve group ───────────────────────────────────────────────────────────
   const grpRows = await pool.query<GroupRow>(
@@ -148,7 +148,7 @@ async function main() {
   );
   let groupId: string; let groupName: string;
   if (cliGroup) {
-    const match = grpRows.rows.find((r) =>
+    const match: GroupRow | undefined = grpRows.rows.find((r) =>
       r.group_id === cliGroup || r.name === cliGroup || r.name.includes(cliGroup));
     if (!match) { console.error(`Group "${cliGroup}" not found.`); process.exit(1); }
     groupId = match.group_id; groupName = match.name;
@@ -169,9 +169,9 @@ async function main() {
        AND message_time >= $3 AND message_time <= $4`,
     [accountId, groupId, fromTs, toTs],
   );
-  const dbCount = Number(dbResult.rows[0]?.cnt ?? 0);
-  const dbFirst = dbResult.rows[0]?.first != null ? Number(dbResult.rows[0].first) : null;
-  const dbLast = dbResult.rows[0]?.last != null ? Number(dbResult.rows[0].last) : null;
+  const dbCount: number = Number(dbResult.rows[0]?.cnt ?? 0);
+  const dbFirst: number | null = dbResult.rows[0]?.first != null ? Number(dbResult.rows[0].first) : null;
+  const dbLast: number | null = dbResult.rows[0]?.last != null ? Number(dbResult.rows[0].last) : null;
   console.log(`DB in range : ${dbCount} messages  (${dbFirst ? fmt(dbFirst) : '?'} → ${dbLast ? fmt(dbLast) : '?'})`);
 
   // Build Set of known IDs for O(1) lookup
@@ -187,7 +187,7 @@ async function main() {
 
   // ── 2. Resumability ─────────────────────────────────────────────────────────
   // Load missing IDs from a previous partial run so we don't lose them.
-  const missingFile = `missing_${groupId}_${fromDate}_${toDate}.json`;
+  const missingFile: string = `missing_${groupId}_${fromDate}_${toDate}.json`;
   let saved: ApiMessage[] = [];
   try {
     const raw = readFileSync(missingFile, 'utf8');
@@ -212,7 +212,7 @@ async function main() {
   for (const m of saved) savedIds.add(String(m.id));
 
   // ── 3. Launch browser ──────────────────────────────────────────────────────
-  const noHeadless = process.argv.includes('--headed');
+  const noHeadless: boolean = process.argv.includes('--headed');
   let context: BrowserContext | undefined;
   let page: Page | undefined;
 
@@ -225,7 +225,7 @@ async function main() {
     page.setDefaultTimeout(0);
     await page.goto('https://api.weibo.com/chat#/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForTimeout(2000);
-    const body = await page.locator('body').innerText().catch(() => '');
+    const body: string = await page.locator('body').innerText().catch(() => '');
     if (!/聊天|消息/.test(body)) {
       console.log('Not logged in. Run: npm run collector:headed -- --once');
       process.exit(1);
@@ -241,24 +241,24 @@ async function main() {
        ORDER BY message_time DESC, message_id DESC LIMIT 1`,
       [accountId, groupId, fromTs, toTs],
     );
-    const startMid = resumeCursor || String(startCursorRow.rows[0]?.message_id ?? '0');
+    const startMid: string = resumeCursor || String(startCursorRow.rows[0]?.message_id ?? '0');
 
     console.log(`Cursor  : ${startMid}`);
     console.log(`Walking API pages (${PAGE_SIZE} msgs/req) ...\n`);
 
-    const startTime = Date.now();
+    const startTime: number = Date.now();
     let cursor: string = startMid;
-    let pageNo = 0;
-    let apiInRange = 0;
+    let pageNo: number = 0;
+    let apiInRange: number = 0;
 
     while (true) {
-      const batch = await fetchPage(page, groupId, cursor, PAGE_SIZE);
+      const batch: ApiMessage[] = await fetchPage(page, groupId, cursor, PAGE_SIZE);
       if (!batch.length) {
         console.log(`Empty page at cursor ${cursor} — history limit reached.`);
         break;
       }
       pageNo++;
-      const oldestTime = Math.min(...batch.map((m) => m.time));
+      const oldestTime: number = Math.min(...batch.map((message) => message.time));
 
       for (const msg of batch) {
         if (seenApiIds.has(String(msg.id))) continue;
@@ -272,8 +272,8 @@ async function main() {
       }
 
       if (pageNo % 50 === 1 || saved.length > 0) {
-        const elapsed = Math.round((Date.now() - startTime) / 1000);
-        const pct = oldestTime > fromTs
+        const elapsed: number = Math.round((Date.now() - startTime) / 1000);
+        const pct: string = oldestTime > fromTs
           ? ((1 - (oldestTime - fromTs) / (toTs - fromTs)) * 100).toFixed(0)
           : '100';
         console.log(
@@ -299,7 +299,7 @@ async function main() {
       if (pageNo % 10 === 0) await new Promise((r) => setTimeout(r, 200));
     }
 
-    const elapsed = Math.round((Date.now() - startTime) / 1000);
+    const elapsed: number = Math.round((Date.now() - startTime) / 1000);
     console.log(`\nDone — ${pageNo} pages, ${elapsed}s`);
 
   } finally {

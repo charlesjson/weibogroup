@@ -1,4 +1,4 @@
-import { apiErrorSchema, defineRouteContract } from './common.js';
+import { apiErrorSchema, defineRouteContract, type RouteContract } from './common.js';
 import { managedAccountSchema } from './v1/resources.js';
 
 export interface AccountParams { accountId: string }
@@ -76,7 +76,7 @@ export const updateManagedAccountContract = defineRouteContract({
   },
 });
 
-function accountLifecycleContract(path: string) {
+function accountLifecycleContract(path: string): RouteContract {
   return defineRouteContract({
     method: 'POST',
     path,

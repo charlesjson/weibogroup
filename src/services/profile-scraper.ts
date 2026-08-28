@@ -139,9 +139,13 @@ async function fetchProfileFromWeibo(
         return /not.?found|deleted|banned|不存在|已注销|用户不存在|该用户/.test(text);
       }
 
-      async function fetchJson(path: string) {
+      type AjaxFetchResult =
+        | { ok: false; status: number; body?: unknown; rawText?: string }
+        | { ok: true; status: number; body: Record<string, unknown>; notFound: boolean };
+
+      async function fetchJson(path: string): Promise<AjaxFetchResult> {
         const response = await fetch(path, { headers, signal: controller.signal });
-        const rawText = await response.text();
+        const rawText: string = await response.text();
         let body: unknown;
         try {
           body = rawText ? JSON.parse(rawText) : {};
@@ -405,7 +409,11 @@ export async function scrapeUserProfiles(
       // this third-party UID, however: aborting the whole batch here leaves
       // every later member without a profile.
       if (governor && err instanceof WeiboApiError && err.code !== 'malformed') throw err;
-      log.warn({ uid, err: err instanceof Error ? err.message : String(err) }, 'profile scrape failed');
+      log.warn({
+        uid,
+        errorType: err instanceof Error ? err.name : typeof err,
+        ...(err instanceof WeiboApiError ? { failureCode: err.code } : {}),
+      }, 'profile scrape failed');
       failed++;
     }
 

@@ -1,5 +1,10 @@
 import { parseSearchQuery } from '../../db/utils.js';
-import type { MessageSearchMode, SearchAtom, SearchExpression } from '../../db/types.js';
+import type {
+  MessageSearchMode,
+  ParsedSearchQuery,
+  SearchAtom,
+  SearchExpression,
+} from '../../db/types.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
 
 export type SearchHighlightField = 'content' | 'senderName' | 'senderUid';
@@ -20,6 +25,17 @@ export interface SearchMatchPresentation {
   highlights: SearchHighlight[];
 }
 
+interface SearchOccurrence {
+  start: number;
+  end: number;
+  matchedText: string;
+}
+
+interface SearchHighlightCandidate {
+  term: string;
+  fields: SearchHighlightField[];
+}
+
 const SNIPPET_MAX_LENGTH = 240;
 const SNIPPET_LEADING_CONTEXT = 80;
 
@@ -28,9 +44,9 @@ function stringField(row: Record<string, unknown>, field: SearchHighlightField):
   return typeof value === 'string' ? value : '';
 }
 
-function allOccurrences(value: string, term: string): Array<{ start: number; end: number; matchedText: string }> {
+function allOccurrences(value: string, term: string): SearchOccurrence[] {
   if (!value || !term) return [];
-  const matches: Array<{ start: number; end: number; matchedText: string }> = [];
+  const matches: SearchOccurrence[] = [];
   let cursor = 0;
   while (cursor <= value.length - term.length) {
     const start = value.indexOf(term, cursor);
@@ -65,7 +81,7 @@ function truthyFlag(value: unknown): boolean {
 function matchesMediaType(row: Record<string, unknown>, filter: string): boolean {
   const mediaType = numericField(row, 'mediaType');
   const messageType = numericField(row, 'messageType');
-  const assets = Array.isArray(row.assets)
+  const assets: Array<Record<string, unknown>> = Array.isArray(row.assets)
     ? row.assets.filter((asset): asset is Record<string, unknown> => (
       typeof asset === 'object' && asset !== null && !Array.isArray(asset)
     ))
@@ -160,15 +176,15 @@ function evaluateSearchExpression(
 }
 
 function collectHighlights(row: Record<string, unknown>, rawSearch: string): SearchHighlight[] {
-  const parsed = parseSearchQuery(rawSearch);
-  const evaluation = evaluateSearchExpression(row, parsed.expression);
-  const candidates: Array<{ term: string; fields: SearchHighlightField[] }> = evaluation.highlightAtoms
+  const parsed: ParsedSearchQuery = parseSearchQuery(rawSearch);
+  const evaluation: SearchEvaluation = evaluateSearchExpression(row, parsed.expression);
+  const candidates: SearchHighlightCandidate[] = evaluation.highlightAtoms
     .filter((atom): atom is Extract<SearchAtom, { kind: 'text' | 'sender' }> => atom.kind !== 'mediaType')
     .map((atom) => atom.kind === 'sender'
       ? { term: atom.term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] }
       : { term: atom.term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] });
   const highlights: SearchHighlight[] = [];
-  const seen = new Set<string>();
+  const seen: Set<string> = new Set<string>();
   for (const candidate of candidates) {
     for (const field of candidate.fields) {
       for (const match of allOccurrences(stringField(row, field), candidate.term)) {
@@ -206,19 +222,19 @@ function buildSnippet(content: string, highlights: SearchHighlight[]): string | 
  * HTML is injected into API responses.
  */
 export function presentSearchMatch(row: Record<string, unknown>, rawSearch: string): SearchMatchPresentation {
-  const highlights = collectHighlights(row, rawSearch);
-  const rawScore = row._searchScore;
-  const score = typeof rawScore === 'number' && Number.isFinite(rawScore)
+  const highlights: SearchHighlight[] = collectHighlights(row, rawSearch);
+  const rawScore: unknown = row._searchScore;
+  const score: number = typeof rawScore === 'number' && Number.isFinite(rawScore)
     ? Math.round(rawScore * 1_000_000) / 1_000_000
     : 0;
-  const rawMode = row._searchMode;
+  const rawMode: unknown = row._searchMode;
   const mode: MessageSearchMode = rawMode === 'semantic' || rawMode === 'hybrid' ? rawMode : 'lexical';
-  const rawLexicalScore = row._lexicalScore ?? (mode === 'lexical' ? rawScore : undefined);
-  const lexicalScore = typeof rawLexicalScore === 'number' && Number.isFinite(rawLexicalScore)
+  const rawLexicalScore: unknown = row._lexicalScore ?? (mode === 'lexical' ? rawScore : undefined);
+  const lexicalScore: number | null = typeof rawLexicalScore === 'number' && Number.isFinite(rawLexicalScore)
     ? Math.round(rawLexicalScore * 1_000_000) / 1_000_000
     : null;
-  const rawSemanticScore = row._semanticScore;
-  const semanticScore = typeof rawSemanticScore === 'number' && Number.isFinite(rawSemanticScore)
+  const rawSemanticScore: unknown = row._semanticScore;
+  const semanticScore: number | null = typeof rawSemanticScore === 'number' && Number.isFinite(rawSemanticScore)
     ? Math.round(rawSemanticScore * 1_000_000) / 1_000_000
     : null;
   return {
@@ -236,14 +252,15 @@ export function presentSearchRows(
   rows: Array<Record<string, unknown>>,
   rawSearch: string | undefined,
 ): Array<Record<string, unknown>> {
-  return rows.map((row) => {
+  return rows.map((row: Record<string, unknown>): Record<string, unknown> => {
     const {
       _searchScore: _discardedScore,
       _searchMode: _discardedMode,
       _lexicalScore: _discardedLexical,
       _semanticScore: _discardedSemantic,
-      ...publicRow
+      ...publicFields
     } = row;
+    const publicRow: Record<string, unknown> = publicFields;
     return rawSearch?.trim()
       ? { ...publicRow, search: presentSearchMatch(row, rawSearch) }
       : publicRow;

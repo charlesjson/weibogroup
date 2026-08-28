@@ -1,6 +1,6 @@
 import { PERMISSION_LEVELS } from '../../db/repo/whitelist.js';
 import type { SupportedLocale } from '../../i18n/locale.js';
-import { defineRouteContract, PG_INTEGER_MAX } from './common.js';
+import { defineRouteContract, PG_INTEGER_MAX, type RouteContract } from './common.js';
 
 export const NOTIFY_PLATFORMS = ['telegram', 'discord'] as const;
 export type NotifyPlatform = (typeof NOTIFY_PLATFORMS)[number];
@@ -409,7 +409,7 @@ export const listRuleHitsContract = defineRouteContract({
   },
 });
 
-function notifyStatsContract(path: string) {
+function notifyStatsContract(path: string): RouteContract {
   return defineRouteContract({ method: 'GET', path, schema: { querystring: notifyStatsQuerySchema } });
 }
 export const getNotifyOverviewContract = notifyStatsContract('/api/admin/stats/overview');

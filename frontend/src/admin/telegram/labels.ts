@@ -11,8 +11,20 @@ function translatedLabel(
   return keys[value] ? t(keys[value]) : fallback ?? t('common.unknown');
 }
 
+export interface NotificationLabels {
+  accessLevel: (value: string) => string;
+  activityAction: (value: string) => string;
+  activityKind: (value: string) => string;
+  chatType: (value: string) => string;
+  entitySource: (value: string) => string;
+  ingestSource: (value: string) => string;
+  matchType: (value: string) => string;
+  platform: (value: string) => string;
+  pushStatus: (value: string) => string;
+}
+
 /** Localized labels shared by the independently rendered notification sections. */
-export function createNotificationLabels(t: ComposerTranslation) {
+export function createNotificationLabels(t: ComposerTranslation): NotificationLabels {
   return {
     accessLevel: (value: string): string => translatedLabel(t, value, {
       viewer: 'admin.ui.telegram.phase1.levelViewer',
