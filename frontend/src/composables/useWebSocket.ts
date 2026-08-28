@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from 'vue';
 import type { RealtimeEvent } from '../types';
 
-export function useWebSocket(onEvent: (event: RealtimeEvent) => void) {
+export function useWebSocket(onEvent: (event: RealtimeEvent) => void): void {
   let socket: WebSocket | null = null;
   let destroyed = false;
 
@@ -12,7 +12,7 @@ export function useWebSocket(onEvent: (event: RealtimeEvent) => void) {
 
     socket.addEventListener('message', (event: MessageEvent<unknown>) => {
       try {
-        const payload = JSON.parse(event.data as string) as RealtimeEvent;
+        const payload: RealtimeEvent = JSON.parse(String(event.data)) as RealtimeEvent;
         if (
           payload.type === 'group-updated' ||
           payload.type === 'history-job-updated' ||

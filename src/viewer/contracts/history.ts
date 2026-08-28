@@ -1,5 +1,5 @@
 import { QUERY_MESSAGES_MAX_COUNT } from '../../weibo/urls.js';
-import { apiErrorSchema, defineRouteContract, openObjectSchema } from './common.js';
+import { apiErrorSchema, defineRouteContract, openObjectSchema, type RouteContract } from './common.js';
 
 export interface HistoryJobBody {
   accountId: string;
@@ -99,7 +99,7 @@ export const cancelHistoryJobContract = defineRouteContract({
   method: 'POST', path: '/api/admin/history/jobs/:id/cancel', schema: { params: jobIdParamsSchema },
 });
 
-function historyJobStateContract(path: string) {
+function historyJobStateContract(path: string): RouteContract {
   return defineRouteContract({
     method: 'POST',
     path,

@@ -341,11 +341,26 @@ export const wordEntrySchema = {
   },
 } as const;
 
-export function arrayEnvelopeSchema(key: string, itemSchema: Record<string, unknown>) {
+interface ArrayItemSchema {
+  readonly type: 'array';
+  readonly items: Record<string, unknown>;
+}
+
+interface ArrayEnvelopeSchema<K extends string> {
+  readonly type: 'object';
+  readonly additionalProperties: false;
+  readonly required: readonly [K];
+  readonly properties: Record<K, ArrayItemSchema>;
+}
+
+export function arrayEnvelopeSchema<K extends string>(
+  key: K,
+  itemSchema: Record<string, unknown>,
+): ArrayEnvelopeSchema<K> {
   return {
     type: 'object' as const,
     additionalProperties: false,
-    required: [key],
-    properties: { [key]: { type: 'array' as const, items: itemSchema } },
+    required: [key] as const,
+    properties: { [key]: { type: 'array' as const, items: itemSchema } } as Record<K, ArrayItemSchema>,
   };
 }

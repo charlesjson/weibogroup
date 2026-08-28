@@ -1,11 +1,43 @@
-import { ref, onUnmounted } from 'vue';
+import { ref, onUnmounted, type Ref } from 'vue';
 import { listMessages, messageContext, messageWindow } from '../api/messages';
 import { requestHistoryPage } from '../api/jobs';
-import type { HistoryJobUpdateEvent, Message, SearchMatch } from '../types';
+import type { HistoryJobUpdateEvent, Message, SearchMatch, ScrollSnapshot } from '../types';
 import { translate } from '../i18n';
 
 const INITIAL_LIMIT = 120;
 const PAGE_SIZE = 80;
+
+export interface LoadOlderResult {
+  snapshot: ScrollSnapshot | null;
+}
+
+export interface MessagesComposable {
+  messages: Ref<Message[]>;
+  oldestId: Ref<string | null>;
+  newestId: Ref<string | null>;
+  loadingOlder: Ref<boolean>;
+  loadingNewer: Ref<boolean>;
+  initialLoading: Ref<boolean>;
+  hasMoreHistory: Ref<boolean>;
+  historyHint: Ref<string>;
+  pendingHistoryJobId: Ref<number | null>;
+  activeSearchQuery: Ref<string>;
+  reset: () => void;
+  setMessages: (incoming: Message[], mode: 'replace' | 'merge') => void;
+  setHint: (msg: string, ttlMs?: number) => void;
+  fetchWindow: (
+    accountId: string,
+    groupId: string,
+    opts?: {
+      focusMessageId?: string | null;
+      searchQuery?: string;
+      focusSearch?: SearchMatch;
+    },
+  ) => Promise<void>;
+  loadOlder: (accountId: string, groupId: string) => Promise<LoadOlderResult>;
+  handleHistoryJobUpdate: (event: HistoryJobUpdateEvent, accountId: string, groupId: string) => { shouldRefresh: boolean };
+  loadNewer: (accountId: string, groupId: string) => Promise<boolean>;
+}
 
 function compareMessages(a: Message, b: Message): number {
   const timeA = Number(a.messageTime ?? 0);
@@ -16,18 +48,18 @@ function compareMessages(a: Message, b: Message): number {
   return idA < idB ? -1 : idA > idB ? 1 : 0;
 }
 
-export function useMessages() {
-  const messages = ref<Message[]>([]);
-  const oldestId = ref<string | null>(null);
-  const newestId = ref<string | null>(null);
-  const loadingOlder = ref(false);
-  const loadingNewer = ref(false);
-  const initialLoading = ref(false);
-  const hasMoreHistory = ref(true);
-  const historyHint = ref('');
-  const pendingHistoryJobId = ref<number | null>(null);
-  const activeSearchQuery = ref<string>('');
-  const searchNextCursor = ref<string | null>(null);
+export function useMessages(): MessagesComposable {
+  const messages: Ref<Message[]> = ref<Message[]>([]);
+  const oldestId: Ref<string | null> = ref<string | null>(null);
+  const newestId: Ref<string | null> = ref<string | null>(null);
+  const loadingOlder: Ref<boolean> = ref<boolean>(false);
+  const loadingNewer: Ref<boolean> = ref<boolean>(false);
+  const initialLoading: Ref<boolean> = ref<boolean>(false);
+  const hasMoreHistory: Ref<boolean> = ref<boolean>(true);
+  const historyHint: Ref<string> = ref<string>('');
+  const pendingHistoryJobId: Ref<number | null> = ref<number | null>(null);
+  const activeSearchQuery: Ref<string> = ref<string>('');
+  const searchNextCursor: Ref<string | null> = ref<string | null>(null);
 
   // Bumped on every reset (i.e. account/group switch). Each async load captures
   // the generation at its start and discards its result if a switch happened
@@ -73,7 +105,7 @@ export function useMessages() {
     if (mode === 'replace') {
       messages.value = [...incoming].sort(compareMessages);
     } else {
-      const merged = new Map(messages.value.map((m) => [String(m.messageId), m]));
+      const merged: Map<string, Message> = new Map<string, Message>(messages.value.map((message) => [String(message.messageId), message]));
       for (const m of incoming) merged.set(String(m.messageId), m);
       messages.value = [...merged.values()].sort(compareMessages);
     }
@@ -90,13 +122,13 @@ export function useMessages() {
       focusSearch?: SearchMatch;
     } = {},
   ): Promise<void> {
-    const gen = generation;
+    const gen: number = generation;
     initialLoading.value = true;
     try {
       if (opts.searchQuery) {
         activeSearchQuery.value = opts.searchQuery;
-        const params = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
-        const data = await listMessages(params);
+        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, q: opts.searchQuery, limit: String(INITIAL_LIMIT) });
+        const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
         if (gen !== generation) return;
         searchNextCursor.value = data.nextCursor;
         setMessages(data.messages, 'replace');
@@ -105,8 +137,8 @@ export function useMessages() {
       activeSearchQuery.value = '';
       searchNextCursor.value = null;
       if (opts.focusMessageId) {
-        const params = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
-        const data = await messageContext(params);
+        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, messageId: opts.focusMessageId });
+        const data: Message[] = await messageContext(params);
         if (gen !== generation) return;
         const contextMessages: Message[] = data.map((message: Message): Message => (
           String(message.messageId) === opts.focusMessageId && opts.focusSearch
@@ -116,8 +148,8 @@ export function useMessages() {
         setMessages(contextMessages, 'replace');
         return;
       }
-      const params = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
-      const data = await messageWindow(params);
+      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, limit: String(INITIAL_LIMIT) });
+      const data: Message[] = await messageWindow(params);
       if (gen !== generation) return;
       setMessages(data, 'replace');
     } finally {
@@ -126,10 +158,10 @@ export function useMessages() {
     }
   }
 
-  async function loadOlder(accountId: string, groupId: string): Promise<{ snapshot: { previousHeight: number; previousTop: number } | null }> {
+  async function loadOlder(accountId: string, groupId: string): Promise<LoadOlderResult> {
     if (loadingOlder.value || !hasMoreHistory.value || !oldestId.value) return { snapshot: null };
 
-    const gen = generation;
+    const gen: number = generation;
     loadingOlder.value = true;
     try {
       if (activeSearchQuery.value) {
@@ -137,8 +169,8 @@ export function useMessages() {
           hasMoreHistory.value = false;
           return { snapshot: null };
         }
-        const params = new URLSearchParams({ accountId, groupId, q: activeSearchQuery.value, limit: String(PAGE_SIZE), cursor: searchNextCursor.value });
-        const data = await listMessages(params);
+        const params: URLSearchParams = new URLSearchParams({ accountId, groupId, q: activeSearchQuery.value, limit: String(PAGE_SIZE), cursor: searchNextCursor.value });
+        const data: Awaited<ReturnType<typeof listMessages>> = await listMessages(params);
         if (gen !== generation) return { snapshot: null };
         searchNextCursor.value = data.nextCursor;
         if (data.messages.length) {
@@ -149,14 +181,14 @@ export function useMessages() {
         return { snapshot: null };
       }
 
-      const params = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
-      const data = await messageWindow(params);
+      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, beforeMessageId: oldestId.value, limit: String(PAGE_SIZE) });
+      const data: Message[] = await messageWindow(params);
       if (gen !== generation) return { snapshot: null }; // group switched mid-fetch
-      let older = data;
+      let older: Message[] = data;
 
       if (!older.length) {
         if (pendingHistoryJobId.value !== null) return { snapshot: null }; // already waiting
-        const result = await requestHistoryPage(accountId, groupId, PAGE_SIZE, 1);
+        const result: Awaited<ReturnType<typeof requestHistoryPage>> = await requestHistoryPage(accountId, groupId, PAGE_SIZE, 1);
         if (!result.ok || !result.job) {
           historyHint.value = translate('viewer.historySubmitFailed');
           return { snapshot: null };
@@ -213,11 +245,11 @@ export function useMessages() {
 
   async function loadNewer(accountId: string, groupId: string): Promise<boolean> {
     if (loadingNewer.value || !newestId.value) return false;
-    const gen = generation;
+    const gen: number = generation;
     loadingNewer.value = true;
     try {
-      const params = new URLSearchParams({ accountId, groupId, afterMessageId: newestId.value, limit: String(PAGE_SIZE) });
-      const data = await messageWindow(params);
+      const params: URLSearchParams = new URLSearchParams({ accountId, groupId, afterMessageId: newestId.value, limit: String(PAGE_SIZE) });
+      const data: Message[] = await messageWindow(params);
       if (gen !== generation) return false; // group switched mid-fetch
       const newer = data;
       if (newer.length) {
