@@ -3,7 +3,7 @@
 > 审查日期：2026-07-31；2026-08-01、2026-08-04、2026-08-05 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 21 个操作（18 个查询 + 3 个发送）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息发送（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`）是仅有的三个写操作，要求 `api:write` scope 且只能作用于 Token owner 名下的群。发送响应表示微博已接受，归档同步随后由 collector 后台完成。剩余问题主要是分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 22 个操作（18 个查询 + 4 个写操作）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息写操作包括发送文本/图片/视频以及撤回（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage`），均要求 `api:write` scope 且只能作用于 Token owner 名下的群。发送或撤回响应表示微博已接受，归档同步随后由 collector 后台完成。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 2026-08-01 / 2026-08-04 follow-up
 
@@ -46,7 +46,7 @@
 
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
-| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 20 个未 `hide` 的操作进入：18 个查询（`api:read`）+ 2 个发送（`api:write`） |
+| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 22 个未 `hide` 的操作进入：18 个查询（`api:read`）+ 4 个写操作（`api:write`） |
 | 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout/change-password 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
 | 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
@@ -73,7 +73,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 `X-Forwarded-For` 不能改写限速所见 IP；WebSocket 还要求 Origin 与代理后的
 请求 origin 一致。
 
-## 2. AI 可见的 20 个操作
+## 2. AI 可见的 22 个操作
 
 | operationId | HTTP | 用途 | 分页/上限 |
 |---|---|---|---|
@@ -98,6 +98,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | 向 Token owner 名下的群发送文本消息 | 写操作，需 `api:write` |
 | `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | 上传 base64 图片并发送到 Token owner 名下的群 | 写操作，需 `api:write`；图片 ≤ 25 MiB |
 | `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | 上传 MP4 并发送到 Token owner 名下的群 | 写操作，需 `api:write`；视频 < 100 MiB 且 < 5 分钟 |
+| `recallGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/:messageId/recall` | 撤回当前账号发送的群消息 | 写操作，需 `api:write`；微博接受后异步归档同步 |
 
 推荐模型调用顺序仍然合理：
 
@@ -117,7 +118,7 @@ listAccounts
 - 每个 AI operation 有稳定且唯一的 `operationId`，直接作为 MCP tool name。
 - 所有可见操作有 summary、description、tag、参数说明和非真实示例。
 - query/path/body 均使用严格 JSON Schema，`additionalProperties: false`；未知字段不会被静默忽略并扩大查询。
-- `src/viewer/contracts/contracts.test.ts` 固定检查 20 个 operation、method/path
+- `src/viewer/contracts/contracts.test.ts` 固定检查 22 个 operation、method/path
   和 operationId 唯一、成功 Schema/示例完整，并禁止 route adapter 重新内联
   URL 或 Schema。
 - MCP 在本地再次用相同 schema 验证参数（`src/mcp/openapi-tools.ts:336-408`），不是把任意模型输入直接拼到 URL。
@@ -136,6 +137,13 @@ listAccounts
 
 - 日期按配置 IANA 时区解释，非法日期和反向范围显式返回 `INVALID_DATE`/`INVALID_RANGE`。
 - lexical/semantic/hybrid 组合有严格参数关系；relevance 必须带 `q`，semantic/hybrid 必须 `sort=relevance`。
+- `q` 使用共享的布尔表达式解析器，支持普通词、引号短语、`from:`/`msgtype:`、
+  `AND`/`OR`/`NOT`（或 `&&`/`||`/`!`）、括号和隐式 AND；`\"` 是短语内字面引号
+  的唯一转义。完整语法和 Viewer 高亮投影规则见
+  [消息搜索语法](SEARCH_SYNTAX.md)。
+- 搜索响应的 `search.highlights` 只返回 `content`、`senderName`、`senderUid` 的
+  原始 UTF-16 偏移；负向分支不高亮，OR 只高亮命中分支，`msgtype:` 名称不会被
+  当作正文词高亮。前端据此安全渲染 `<mark>`，不接受后端 HTML。
 - 语义服务第一次失败会明确返回 lexical fallback metadata；已有 semantic cursor 时不会偷偷换排序，而是 503 `SEMANTIC_SEARCH_UNAVAILABLE`。
 - 群响应暴露 `hasOpenGap`/`openGapCount`，模型在汇总前可以判断归档是否完整。
 - word cloud 明确返回 sample size、limit 和 `truncated`，不会把抽样误报为全量。
@@ -151,6 +159,9 @@ listAccounts
   `src/mcp/http-tools.ts`）。
 - `api:read` 与 `api:write` 分开；三个批量读取虽使用 POST，但显式配置为 read scope。
 - Token 只存 hash，raw secret 只显示一次；请求状态、耗时、operationId、account/group 和 error code 有审计。
+- 运行服务使用结构化 Pino 日志；搜索校验只记录 endpoint、查询长度和失败类别，
+  语义/行情/轮询失败只记录资源标识、错误类型和计数，不记录查询正文、消息内容、
+  Token、Cookie 或 Provider 密钥。字段和排查入口见 [运行日志与可观测性](OBSERVABILITY.md)。
 
 ## 4. 本次确认并修复的功能缺陷
 
@@ -179,7 +190,7 @@ OpenAPI/MCP。
 
 - `src/viewer/api-token-auth.ts` 删除 `required` 旁路；所有 `/api/v1/*` 请求即使 route 不存在，也先要求 Bearer API Token，避免部署配置误把 AI 数据公开。
 - 删除 `apiTokenRequired`/`API_TOKEN_REQUIRED` 配置、示例和 Compose 注入，运行时不再有“声明了 Bearer、实际匿名放行”的模式。
-- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。消息发送（文本 `sendGroupMessage`、图片 `sendGroupImage`、视频 `sendGroupVideo`）注册在两个 namespace，外部调用要求 Token 具备 `api:write` scope 且目标 account 属于 Token 所有者。微博接受发送后 HTTP 请求立即完成；后台 `sync-latest` 持久化后再广播刷新事件。
+- `src/viewer/routes/v1.ts` 只保留一套查询实现，由 `src/viewer/routes/api.ts` 注册到两个 namespace：外部 `/api/v1` 与隐藏的 `/api/ui`。消息写操作（文本 `sendGroupMessage`、图片 `sendGroupImage`、视频 `sendGroupVideo`、撤回 `recallGroupMessage`）注册在两个 namespace，外部调用要求 Token 具备 `api:write` scope 且目标 account 属于 Token 所有者。微博接受发送或撤回后 HTTP 请求立即完成；后台 `sync-latest` 持久化后再广播刷新事件。
 - 新增 `app_users`、`user_sessions`、异步 scrypt 密码 hash 和 opaque Session；`/api/ui/*`、`/api/admin/*` 与 `/ws` 解析同一 Application User。
 - 首个注册用户固定为 `admin`，接管迁移前数据；后续注册默认 `user`，由 `registrationEnabled` 控制。
 - Viewer/Admin 共享 AuthGate，支持 setup、注册、登录、退出和 Session 恢复；密码与 Session token 均不进入 localStorage。
@@ -203,7 +214,7 @@ AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 ow
 - deep backfill、cancel、pause、resume、retry 迁到 `/api/admin/history/jobs/*`。
 - 旧 `/api/history/*` 路径全部移除并由契约测试确认返回 404。
 - 媒体代理从 `/api/assets/proxy` 迁到 `/api/ui/assets/proxy`，旧路径返回 404。
-- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 注册 18 个只读查询 + 2 个显式发送写操作（`api:write`）。
+- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 注册 18 个只读查询 + 4 个显式写操作（发送文本/图片/视频和撤回，均需 `api:write`）。
 
 ## 6. 中优先级改进建议
 
@@ -241,7 +252,7 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 总体合理：
 
 - 资源读取用 GET；复杂复合 key batch 用 POST，但明确 read scope，避免超长 query string。
-- 查询操作只读；三个显式发送写操作（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`）要求 `api:write`，MCP annotations 对写操作声明 `readOnlyHint=false`/`idempotentHint=false`。
+- 查询操作只读；四个显式写操作（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage`）要求 `api:write`，MCP annotations 对写操作声明 `readOnlyHint=false`/`idempotentHint=false`。
 - 404 用于单资源不存在；列表不存在返回空列表，语义一致。
 - 日期是明确的 inclusive calendar day；排序、fallback、truncation、missing keys 都在 envelope 中，不依赖 HTTP header 猜测。
 - error envelope `{code,error}` 适合模型分支。
@@ -263,7 +274,7 @@ tool description 和 MCP initialize instructions 已推荐 search limit 不超�
 - 自动 chronological `searchMessages` 跨 100 条边界聚合、消息预算 partial 状态和
   relevance page-only 分支：通过；分页聚合共享端到端 deadline。
 
-覆盖内容包括 18 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
+覆盖内容包括 22 tools 编译、strict input/output schema、Token 生命周期、稳定错误、
 resource-specific cursor、搜索、semantic fallback、batch、日期/时区、word cloud、
 OpenAPI `$ref`、URL 安全、response deadline/size、initialize instructions 和真实
 stdio MCP 调用。
@@ -281,7 +292,8 @@ stdio MCP 调用。
 
 2026-07-31 经 Nginx HTTPS 入口对当前 Compose 服务执行只读检查：
 
-- `/api/docs/json`：HTTP 200，恰好 18 个 operation（此后新增 2 个发送操作，合计 20）；
+- `/api/docs/json`：HTTP 200；该次 2026-07-31 探针记录了当时的 18 个 operation，
+  随后的行情、视频发送和撤回能力已纳入当前 22 个 operation 契约；
 - `/api/v1/accounts` 无 Token：HTTP 401 `API_TOKEN_REQUIRED`；
 - `/health/ready`：HTTP 200 `{"ok":true}`；
 - Viewer `/` 与管理后台 `/admin.html`：HTTP 200。

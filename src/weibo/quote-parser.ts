@@ -33,8 +33,8 @@ export function isMediaQuotePlaceholder(value: string): boolean {
   return MEDIA_QUOTE_PLACEHOLDERS.has(value);
 }
 
-/** Match `@sender:` prefix at the start of quoted content. */
-const SENDER_PREFIX_RE = /^@([^:]{1,80}):/;
+/** Match `@sender:` (or the full-width `@sender：`) quote prefix. */
+const SENDER_PREFIX_RE = /^@([^:：]{1,80})[:：]/u;
 
 /** Safety limit to prevent stack overflow on pathological input. */
 const MAX_DEPTH = 10;

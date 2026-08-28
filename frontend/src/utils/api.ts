@@ -1,6 +1,14 @@
 import { translate } from '../i18n';
 
 const DEFAULT_TIMEOUT_MS = 30_000;
+/**
+ * Viewer and admin API routes are protected by the HttpOnly `wg_session`
+ * cookie. All calls through this module target the same reverse-proxied app
+ * origin, so credentials must be included even when a caller supplies other
+ * RequestInit fields. Keeping this invariant here prevents a single endpoint
+ * from accidentally turning an authenticated request into an anonymous one.
+ */
+const API_CREDENTIALS: RequestCredentials = 'include';
 export const AUTHENTICATION_REQUIRED_EVENT = 'weibogroup:authentication-required';
 
 export type ApiRequestInit = RequestInit & {
@@ -69,7 +77,12 @@ async function withCheckedResponse<T>(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, { credentials: 'same-origin', ...fetchOptions, signal: controller.signal });
+    const requestInit: RequestInit = {
+      ...fetchOptions,
+      credentials: API_CREDENTIALS,
+      signal: controller.signal,
+    };
+    const response: Response = await fetch(url, requestInit);
     if (!response.ok) {
       const body = await response.json().catch(() => ({})) as Record<string, unknown>;
       const detail = String(body.error || response.statusText);

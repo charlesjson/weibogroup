@@ -23,6 +23,58 @@ import { registerMarketDataRoutes } from './market-data.js';
 import { rootLogger } from '../../logger.js';
 import { isRecord } from '../../utils/helpers.js';
 
+const DATABASE_CONNECTIVITY_CODES: ReadonlySet<string> = new Set([
+  '08000', '08001', '08003', '08004', '08006', '08007', '08008',
+  '08P01', '57P01', '57P02', '57P03', 'ECONNREFUSED', 'ECONNRESET',
+  'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND',
+]);
+const DATABASE_CONNECTIVITY_PATTERN: RegExp = /(?:timeout exceeded when trying to connect|connection terminated|connection refused|connection reset|host unreachable|network is unreachable|could not connect|server closed the connection)/iu;
+
+function apiErrorType(error: unknown): string {
+  return error instanceof Error ? error.name : typeof error;
+}
+
+function errorCause(error: unknown): unknown {
+  if (error instanceof Error) return (error as Error & { cause?: unknown }).cause;
+  return isRecord(error) ? error.cause : undefined;
+}
+
+function apiErrorCategory(error: unknown): 'database_unavailable' | 'database_query' | 'unhandled' {
+  // Drizzle wraps PostgreSQL failures and may put the socket error in a
+  // nested `cause`; inspect the bounded chain without serializing its SQL or
+  // bound parameters into logs.
+  let current: unknown = error;
+  let databaseQuery: boolean = false;
+  let databaseUnavailable: boolean = false;
+  for (let depth: number = 0; current !== undefined && depth < 8; depth += 1) {
+    const record: Record<string, unknown> | undefined = isRecord(current) ? current : undefined;
+    const errorName: string = current instanceof Error ? current.name : String(record?.name ?? '');
+    const errorMessage: string = current instanceof Error ? current.message : String(record?.message ?? '');
+    const errorCode: string = typeof record?.code === 'string' ? record.code : '';
+    if (errorName === 'DrizzleQueryError' || errorName === '_DrizzleQueryError' || /^Failed query:/u.test(errorMessage)) {
+      databaseQuery = true;
+    }
+    if (DATABASE_CONNECTIVITY_CODES.has(errorCode) || DATABASE_CONNECTIVITY_PATTERN.test(errorMessage)) {
+      databaseUnavailable = true;
+    }
+    current = errorCause(current);
+  }
+  if (databaseUnavailable) return 'database_unavailable';
+  if (databaseQuery) return 'database_query';
+  return 'unhandled';
+}
+
+function apiErrorCode(error: unknown): string | undefined {
+  let current: unknown = error;
+  for (let depth: number = 0; current !== undefined && depth < 8; depth += 1) {
+    const record: Record<string, unknown> | undefined = isRecord(current) ? current : undefined;
+    const code: unknown = record?.code;
+    if (typeof code === 'string' && /^[A-Za-z0-9_]+$/u.test(code)) return code;
+    current = errorCause(current);
+  }
+  return undefined;
+}
+
 export async function registerApiRoutes(
   app: FastifyInstance,
   context: ViewerContext,
@@ -33,7 +85,8 @@ export async function registerApiRoutes(
     throwFileSizeLimit: true,
   });
   app.setErrorHandler((error, request, reply) => {
-    const errorRecord = isRecord(error) ? error : undefined;
+    const startedAt: number = Date.now();
+    const errorRecord: Record<string, unknown> | undefined = isRecord(error) ? error : undefined;
     if (errorRecord && 'validation' in errorRecord) {
       const message = error instanceof Error ? error.message : 'Request validation failed';
       return reply.code(400).send({ code: 'INVALID_REQUEST', error: message });
@@ -47,9 +100,14 @@ export async function registerApiRoutes(
         });
       }
       rootLogger.error({
-        err: error,
+        errorType: apiErrorType(error),
+        errorCategory: apiErrorCategory(error),
+        errorCode: apiErrorCode(error),
         method: request.method,
         route: request.routeOptions.url,
+        statusCode,
+        requestId: request.id,
+        durationMs: Date.now() - startedAt,
       }, 'API request failed');
       return reply.code(500).send({ code: 'INTERNAL_ERROR', error: 'Internal server error' });
     }

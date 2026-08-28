@@ -26,6 +26,7 @@
     "db:generate": "node scripts/db-generate.mjs",
     "db:schema:export": "bash scripts/export-latest-schema.sh",
     "db:backfill-quotes": "tsx scripts/backfill-quotes.ts",
+    "db:backfill-system-notices": "tsx scripts/backfill-system-notices.ts",
     "clean": "node scripts/clean-workspace.mjs",
     "clean:test": "node scripts/clean-workspace.test.mjs",
     "dev": "concurrently -n backend,vite -c cyan,magenta \"tsx src/app/viewer.ts\" \"vite\"",

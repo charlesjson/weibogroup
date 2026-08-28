@@ -11,6 +11,8 @@ export interface QuoteSource {
   messageId: string;
   messageTime: number | null;
   senderName: string | null;
+  /** Stable source identity retained when the display nickname is absent. */
+  senderUid?: string | null;
   /** The source's full message content, used to validate persisted links. */
   content: string | null;
   /** The visible reply text when the source itself is a quote envelope. */
@@ -54,6 +56,10 @@ export function normalizeApiQuote(value: unknown, depth = 0): ApiQuote | null {
     text: candidate.text,
     nested: nestedValue === null ? null : normalizeApiQuote(nestedValue, depth + 1)!,
   };
+  if (Object.hasOwn(candidate, 'senderUid')) {
+    if (candidate.senderUid !== null && typeof candidate.senderUid !== 'string') return null;
+    normalized.senderUid = candidate.senderUid;
+  }
   if (Object.hasOwn(candidate, 'quotedContent')) {
     if (typeof candidate.quotedContent !== 'string') return null;
     normalized.quotedContent = candidate.quotedContent;
@@ -126,17 +132,16 @@ function sourceMatchesQuotedContent(source: QuoteSource, quotedContent: string):
 
 /**
  * Persisted quote IDs are a cache, not an authoritative relationship. Verify
- * the source still contains the quoted text (and, when known, sender) before
- * trusting it; historical crawls can otherwise keep an ID that was selected
- * from a duplicate message forever.
+ * the source still contains the quoted text before trusting it. The sender is
+ * intentionally not a hard requirement: Weibo can retain a historical display
+ * name in a quote after the source user renames themselves.
  */
 function sourceMatchesNode(source: QuoteSource, node: ApiQuote): boolean {
   // Older rows may have a linked ID but no quotedContent field. There is no
   // deterministic text available to validate in that shape, so preserve the
   // live, chronologically valid link rather than deleting it on recrawl.
   if (!node.quotedContent) return true;
-  if (!sourceMatchesQuotedContent(source, node.quotedContent)) return false;
-  return !node.sender || !source.senderName || node.sender === source.senderName;
+  return sourceMatchesQuotedContent(source, node.quotedContent);
 }
 
 /** True when a quote tree contains a content match for a newly inserted source. */
@@ -215,6 +220,13 @@ export async function resolveQuoteTree(
       }
       if (!next.sender && source.senderName) {
         next.sender = source.senderName;
+        changed = true;
+      }
+      // A source can be identifiable by UID even when Weibo omitted its
+      // profile payload. Keep that stable identity alongside the optional
+      // display name so the viewer can still identify the quoted person.
+      if (!next.sender && source.senderUid && next.senderUid !== source.senderUid) {
+        next.senderUid = source.senderUid;
         changed = true;
       }
       resolvedNode = next;

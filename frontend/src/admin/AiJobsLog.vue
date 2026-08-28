@@ -156,6 +156,7 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
       const baseUrl: string = encodeURIComponent(window.location.origin);
       const response: Response = await fetch(
         `/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf?baseUrl=${baseUrl}`,
+        { credentials: 'include' },
       );
       if (!response.ok) throw new Error(await response.text());
       const blob: Blob = await response.blob();

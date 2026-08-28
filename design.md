@@ -953,6 +953,11 @@ quote envelope, its visible reply text is also a deterministic source match;
 the same rules are applied recursively to nested quote nodes, with each child
 bounded by its parent's resolved source.
 
+When the exact source row has a stable sender UID but no usable display
+nickname, the resolved quote retains that UID as `senderUid`; the Viewer uses
+`@UID` as an identity fallback and upgrades to the nickname if a later source
+or profile refresh supplies one.
+
 Media placeholder bodies (`图片`, `文件`, `视频`, `链接`, `微博`, `表情`, and
 `动画表情`) are an intentional non-linkable case. They must not be matched by
 media type or by literal placeholder text, because neither identifies the

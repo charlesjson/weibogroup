@@ -742,6 +742,12 @@ export const recallGroupMessageContract = defineAiRouteContract('recallGroupMess
   examples: {
     parameters: { accountId: 'account-id', groupId: 'group-id', messageId: '5000123456789012' },
     success: { ok: true, event: { type: 'group-updated', accountId: 'account-id', groupId: 'group-id', source: 'viewer-recall' } },
+    errors: {
+      404: {
+        description: 'The sending account does not exist or is not owned by the authenticated user.',
+        example: { code: 'ACCOUNT_NOT_FOUND', error: 'Account not found' },
+      },
+    },
   },
 });
 

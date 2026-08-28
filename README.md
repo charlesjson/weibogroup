@@ -649,6 +649,11 @@ The viewer exposes a documented, versioned REST API for data queries:
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
 - **Token management:** `http://localhost:8787/admin/api-tokens`
 
+The complete message-query grammar and Viewer highlighting behavior are
+documented in [消息搜索语法](docs/SEARCH_SYNTAX.md). Runtime structured logging,
+diagnostic fields, and sensitive-data limits are documented in
+[运行日志与可观测性](docs/OBSERVABILITY.md).
+
 The resource-oriented `/api/v1/*` surface is exclusively for external AI/tool
 clients and always requires a valid Bearer API Token. The built-in browser
 Viewer uses a separate `/api/ui/*` namespace plus `/ws`; those requests require
@@ -658,11 +663,13 @@ identity. `ADMIN_TOKEN` is not part of the runtime configuration. In an
 uninitialized intranet deployment, the first successful username/password
 registration atomically becomes the administrator.
 
-The generated AI contract is read-only for queries, with two deliberate write
-operations: `sendGroupMessage` and `sendGroupImage` send text/image messages to
-groups owned by the API token user (they require the `api:write` token scope,
-so a read-only token never sends). Onboarding, export and history-job operator
-controls remain under `/api/admin`. Every visible operation has a stable
+The generated AI contract contains 18 read operations and four deliberate write
+operations: `sendGroupMessage`, `sendGroupImage`, and `sendGroupVideo` send
+messages/media, while `recallGroupMessage` withdraws a message previously sent
+by the current account. All four write operations target groups owned by the API
+token user and require the `api:write` token scope, so a read-only token never
+sends or recalls. Onboarding, export and history-job operator controls remain
+under `/api/admin`. Every visible operation has a stable
 `operationId`, strict parameters and response objects, mandatory Bearer-token
 security, documented defaults, safe non-live parameter/envelope examples, and
 machine-readable 400/401/403/500 responses with explicit semantics. Unknown or
@@ -683,7 +690,8 @@ requests and management navigation. External clients must instead create a
 Token in **Admin → AI API Tokens**. A raw Token is shown once; store it
 as `WEIBOGROUP_API_TOKEN` and send it as `Authorization: Bearer …`. `api:read`
 is sufficient for every read operation in the generated OpenAPI document;
-`sendGroupMessage` / `sendGroupImage` additionally require `api:write`.
+`sendGroupMessage` / `sendGroupImage` / `sendGroupVideo` /
+`recallGroupMessage` additionally require `api:write`.
 `api:write` is a separate scope and does not imply `api:read`.
 
 AI-visible endpoints (the `operationId` is also the MCP tool name):
@@ -709,6 +717,8 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
 | `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | Send a text message to a group owned by the Token user (requires `api:write`). |
 | `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | Upload and send a base64 image to a group owned by the Token user (requires `api:write`). |
+| `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | Upload and send an MP4 video to a group owned by the Token user (requires `api:write`; under 100 MiB and 5 minutes). |
+| `recallGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/:messageId/recall` | Recall a message sent by the current account (requires `api:write`). |
 
 ### AI calling rules
 
@@ -742,7 +752,9 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
   disclose the partial result. Direct REST callers still paginate manually.
   `raw=1` can make responses substantially larger; batch-message `raw` is a
   JSON boolean instead of the search query's `"0"|"1"` string.
-- `q` accepts literal terms and quoted phrases (`"辅酶"`). Boolean operators are
+- `q` accepts literal terms and quoted phrases (`"辅酶"`). See the complete
+  [search syntax and highlight rules](docs/SEARCH_SYNTAX.md) for field filters,
+  escaping, precedence, and frontend behavior. Boolean operators are
   case-insensitive: `AND`/`&&`, `OR`/`||`, and unary `NOT`/`!`; precedence is
   `NOT` > `AND` > `OR`, with parentheses and implicit AND between adjacent
   terms. Escape a quote inside a phrase as `\"` (for example,

@@ -504,6 +504,81 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('links a uniquely matching quote even when its embedded sender is stale', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      'source-renamed', 1000, 'source-uid', '当前昵称', '唯一的历史原文',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      'reply-renamed', 2000, 'reply-uid', '回复者',
+      '「@历史昵称:唯一的历史原文」\n- - - - - - - - - - - - - - -\n回复内容',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const quote = rows.find((row) => row.messageId === 'reply-renamed')?.quote as {
+      messageId?: string;
+      sender?: string;
+    } | undefined;
+    assert.equal(quote?.messageId, 'source-renamed');
+    assert.equal(quote?.sender, '历史昵称');
+    await db.close();
+  });
+
+  test('repairs a quote when an existing source is later filled with text and sender', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const quoted = '「孕妇款复合维生素比较少出大力出奇迹的款。」\n'
+      + '- - - - - - - - - - - - - - -\n'
+      + '@茴字的1970种写法 我也发现了，可能给孕妇吃的，制造的时候规矩很多。';
+
+    // The reply can be crawled before the historical source is complete. The
+    // first source row has neither usable text nor a profile nickname.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('200', 2000, 'reply', 'o0李筱楼0o', quoted)]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'source',
+      '',
+      '',
+      { from_user: { id: 'source' } },
+    )]);
+
+    // A later history page fills the body on the same message instead of
+    // inserting a new row. This must still trigger reverse quote resolution.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'source',
+      '',
+      '孕妇款复合维生素比较少出大力出奇迹的款。',
+      { from_user: { id: 'source' } },
+    )]);
+
+    let rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    let quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, null);
+
+    // The profile nickname can arrive in a subsequent update too. The same
+    // changed-source reverse pass must fill the sender without a new insert.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'source',
+      '茴字的1970种写法',
+      '孕妇款复合维生素比较少出大力出奇迹的款。',
+    )]);
+
+    rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    quote = rows.find((row) => row.messageId === '200')?.quote as { messageId?: string; sender?: string } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, '茴字的1970种写法');
+    await db.close();
+  });
+
   test('reverse-links nested quote senders when historical sources arrive one level at a time', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -594,6 +669,74 @@ describe('persistBatch quote linking', () => {
     const quote = reply?.quote as { messageId?: string; sender?: string } | undefined;
     assert.equal(quote?.messageId, '100');
     assert.equal(quote?.sender, 'Alice');
+    await db.close();
+  });
+
+  test('keeps the source UID available when a quoted sender has no profile name', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      '6185659466',
+      '',
+      '现在加密货币也不在去中心化了',
+      { from_user: { id: '6185659466' } },
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      '1401527553',
+      'tombkeeper',
+      '「现在加密货币也不在去中心化了」\n'
+        + '- - - - - - - - - - - - - - -\n'
+        + '@狮子君2024 所以说暴力机器不会允许“共识”来夺自己的权啊。',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const quote = rows.find((row) => row.messageId === '200')?.quote as {
+      messageId?: string;
+      sender?: string | null;
+      senderUid?: string | null;
+    } | undefined;
+    assert.equal(quote?.messageId, '100');
+    assert.equal(quote?.sender, null);
+    assert.equal(quote?.senderUid, '6185659466');
+
+    // Re-crawling the same envelope must not discard the fallback identity
+    // while the source profile is still unavailable.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      '1401527553',
+      'tombkeeper',
+      '「现在加密货币也不在去中心化了」\n'
+        + '- - - - - - - - - - - - - - -\n'
+        + '@狮子君2024 所以说暴力机器不会允许“共识”来夺自己的权啊。',
+    )]);
+    const recrawled = (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 }))
+      .find((row) => row.messageId === '200')?.quote as {
+        senderUid?: string | null;
+      } | undefined;
+    assert.equal(recrawled?.senderUid, '6185659466');
+
+    // Once a later crawl supplies the profile nickname, it should enrich the
+    // same quote without losing the stable UID fallback.
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      '6185659466',
+      '狮子君2024',
+      '现在加密货币也不在去中心化了',
+    )]);
+    const enriched = (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 }))
+      .find((row) => row.messageId === '200')?.quote as {
+        sender?: string | null;
+        senderUid?: string | null;
+      } | undefined;
+    assert.equal(enriched?.sender, '狮子君2024');
+    assert.equal(enriched?.senderUid, '6185659466');
     await db.close();
   });
 

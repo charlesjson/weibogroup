@@ -51,6 +51,10 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
     # The in-code shutdown drain allows up to 25 s (SHUTDOWN_TIMEOUT_MS); Docker's
     # default 10 s grace would SIGKILL mid-drain and leave history-job leases to
     # expire instead of being released cleanly.
@@ -97,6 +101,10 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
       WEIBO_PROFILES_DIR: /app/profiles
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
     command: ["node", "dist/app/viewer.js"]
     healthcheck:
       test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
@@ -123,6 +131,10 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: matcher
       LOG_DIR: /app/logs
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
     command: ["node", "dist/app/matcher.js"]
     volumes:
       - ./config:/app/config:ro
@@ -140,6 +152,10 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: telegram-worker
       LOG_DIR: /app/logs
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
     command: ["node", "dist/app/telegram-worker.js"]
     volumes:
       - ./config:/app/config:ro
@@ -157,6 +173,10 @@ services:
       WEIBO_CHAT_CONFIG: /app/config/config.yaml
       SERVICE_NAME: discord-worker
       LOG_DIR: /app/logs
+    dns:
+      - 10.10.20.1
+      - 8.8.8.8
+      - 114.114.114.114
     command: ["node", "dist/app/discord-worker.js"]
     volumes:
       - ./config:/app/config:ro

@@ -207,6 +207,44 @@ test('searches, navigates to a result and supports Ctrl+F focus', async ({ page 
   await expect(page).toHaveURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
 });
 
+test('includes the browser session cookie on message search requests', async ({ page }) => {
+  const api = await installMockApi(page);
+  await page.context().addCookies([{
+    name: 'wg_session',
+    value: 'e2e-session',
+    url: 'http://127.0.0.1:5173',
+    httpOnly: true,
+  }]);
+  await page.evaluate(() => {
+    const originalFetch: typeof window.fetch = window.fetch.bind(window);
+    const state = window as Window & { __searchCredentials?: RequestCredentials };
+    window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const requestUrl: string = typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+      if (new URL(requestUrl, window.location.origin).pathname === '/api/ui/messages') {
+        state.__searchCredentials = init?.credentials;
+      }
+      return originalFetch(input, init);
+    };
+  });
+
+  await page.getByPlaceholder(/搜索消息/).fill('运行');
+  await expect.poll(async (): Promise<string> => (
+    await page.evaluate(() => (window as Window & { __searchCredentials?: RequestCredentials }).__searchCredentials ?? '')
+  )).toBe('include');
+  await expect.poll(async (): Promise<string> => {
+    const request = api.requestsFor('GET', '/api/ui/messages').find((candidate) => (
+      new URL(candidate.url()).searchParams.get('q') === '运行'
+    ));
+    if (!request) return '';
+    const headers: Record<string, string> = await request.allHeaders();
+    return headers.cookie ?? '';
+  }).toContain('wg_session=e2e-session');
+});
+
 test('jumps by date and sends a text message', async ({ page }) => {
   const api = await installMockApi(page);
   const date = page.getByTitle('跳转到指定日期');

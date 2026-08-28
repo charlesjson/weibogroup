@@ -154,7 +154,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/weibo/classifier.ts` | 把原始消息分为用户消息、系统消息和细分类别。 |
 | `src/weibo/normalizer.ts` | 原始 Weibo 消息标准化；抽取 sender、类型、撤回状态和顶层 fid 附件。 |
 | `src/weibo/persist.ts` | 批量落库用户/群/消息/附件，控制 ingest policy、幂等写入和错误边界。 |
-| `src/weibo/quote-tree.ts` | 递归解析和解析引用树；对嵌套引用按发送者、时间和确定文本匹配来源，媒体占位符保持不可导航。 |
+| `src/weibo/quote-tree.ts` | 递归解析和解析引用树；对嵌套引用按发送者、时间和确定文本匹配来源，媒体占位符保持不可导航；源昵称缺失时保留精确 sender UID 供 Viewer 回退显示。 |
 | `src/weibo/realtime.ts` | Bayeux 长轮询监听、握手、网络故障分类、退避与 page 恢复。 |
 | `src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem` | Weibo 相关 HTTPS 链使用的 CA 证书素材。 |
 
@@ -335,7 +335,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
 | `v1/resources.ts` | AI v1 公开资源、复合 key、分页 envelope 的严格 response JSON Schema。 |
-| `v1/routes.ts` | 20 个 AI 操作（18 个查询 + `sendGroupMessage`/`sendGroupImage` 发送写操作）的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
+| `v1/routes.ts` | 22 个 AI 操作（18 个查询 + `sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage` 写操作）的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
 | `market-data.ts` | 市场行情 query、统一 quote response、管理员 Provider 配置和 `marketQuote` OpenAPI/MCP Contract。 |
 | `contracts.test.ts` | 架构护栏：method/path 和 operationId 唯一、AI 请求严格、成功 Schema/示例完整、密码常量单一来源，以及 route adapter 不再内联 path/Schema。 |
 
@@ -486,7 +486,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `frontend/src/i18n/locales/zh-CN.ts` | 简体中文全部 UI 文案。 |
 | `frontend/src/i18n/locales/en.ts` | 英文全部 UI 文案；新增 key 必须与中文同步。 |
 | `frontend/src/utils/format.ts` | 跟随当前 locale 的日期和数字格式化。 |
-| `frontend/src/utils/api.ts` | HTTP 错误类型、认证事件和不暴露后端原文的本地化错误展示。 |
+| `frontend/src/utils/api.ts` | HTTP 错误类型、认证事件、固定携带 `wg_session` 的 API 请求，以及不暴露后端原文的本地化错误展示。 |
 | `frontend/src/components/LocaleSwitcher.vue` | 中英文切换控件。 |
 | `frontend/src/auth/AuthGate.vue` | Viewer/Admin 共用的认证门：首次 admin setup、登录、开放注册、Session 恢复、401 返回登录及退出。 |
 
@@ -566,7 +566,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
 | `JobsLog.vue` | 历史任务过滤、分页和操作编排；仅在页面可见且存在活动任务时轮询，并丢弃过期筛选响应。 |
-| `AiJobsLog.vue` | AI 分析任务过滤、分页、结果导出和详情展示；页面隐藏时暂停活动任务轮询，重新可见时按需刷新。 |
+| `AiJobsLog.vue` | AI 分析任务过滤、分页、结果导出和详情展示；页面隐藏时暂停活动任务轮询，重新可见时按需刷新；PDF 导出请求携带浏览器会话。 |
 | `jobs/BackfillForm.vue` | 创建 backfill job 的表单。 |
 | `jobs/JobsTable.vue` | 历史任务表格与动作按钮。 |
 | `jobs/model.ts` | 任务状态 label、active 集合和时间/时长格式化。 |
@@ -589,7 +589,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 
 | 文件 | 作用 |
 |---|---|
-| `frontend/src/utils/api.ts` | `fetchJson`/`fetchBlob`/`fetchVoid` 与带结构化 status/code 的 `HttpError`，统一非 2xx 错误处理。 |
+| `frontend/src/utils/api.ts` | `fetchJson`/`fetchBlob`/`fetchVoid` 与带结构化 status/code 的 `HttpError`，统一非 2xx 错误处理并固定 `credentials: include`。 |
 | `frontend/src/utils/assets.ts` | 决定附件/头像是否走受 session 保护的 `/api/ui/assets/proxy`，并构建 fid/proxy URL。 |
 | `frontend/src/utils/format.ts` | 时间和头像 fallback 格式化。 |
 | `frontend/src/utils/messageReply.ts` | 从消息生成回复目标、引用前缀和剩余草稿长度。 |

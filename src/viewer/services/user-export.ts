@@ -262,6 +262,17 @@ function markdownEscape(text: string): string {
   return text.replace(/\u00a0/gu, ' ');
 }
 
+function markdownLiteral(text: string): string {
+  let maxBackticks = 0;
+  for (const match of text.matchAll(/`+/gu)) maxBackticks = Math.max(maxBackticks, match[0].length);
+  const fence = '`'.repeat(Math.max(3, maxBackticks + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
+function markdownLiteralInline(text: string): string {
+  return markdownEscape(text).replace(/[\\`*_[\]{}()#+\-.!|>]/gu, '\\$&');
+}
+
 function quoteSenderLabel(sender: string): string {
   return sender.startsWith('@') ? sender : `@${sender}`;
 }
@@ -282,9 +293,36 @@ function quoteSourceToMarkdown(message: UserExportMessage, locale: SupportedLoca
     const sourceText = node.nested?.text ?? node.quotedContent;
     if (sourceText) {
       const sender = node.sender
-        ?? node.nested?.sender
-        ?? serverText(locale, 'userExport.unknownSender');
-      lines.push(`${'>'.repeat(depth + 1)} ${quoteSenderLabel(sender)}：${markdownEscape(sourceText)}`);
+        || node.senderUid
+        || node.nested?.sender
+        || node.nested?.senderUid
+        || serverText(locale, 'userExport.unknownSender');
+      const prefix = '>'.repeat(depth + 1);
+      const sourceLines = sourceText.split('\n');
+      lines.push(`${prefix} ${quoteSenderLabel(sender)}：${markdownLiteralInline(sourceLines[0] ?? '')}`);
+      for (const continuation of sourceLines.slice(1)) {
+        lines.push(`${prefix} ${markdownLiteralInline(continuation)}`);
+      }
+    }
+    node = node.nested;
+    depth += 1;
+  }
+  return lines.join('\n');
+}
+
+function quoteSourceToPlainText(message: UserExportMessage, locale: SupportedLocale): string {
+  const lines: string[] = [];
+  let node = normalizeApiQuote(message.quote);
+  let depth = 0;
+  while (node && depth <= 3) {
+    const sourceText = node.nested?.text ?? node.quotedContent;
+    if (sourceText) {
+      const sender = node.sender
+        || node.senderUid
+        || node.nested?.sender
+        || node.nested?.senderUid
+        || serverText(locale, 'userExport.unknownSender');
+      lines.push(`${'>'.repeat(depth + 1)} ${quoteSenderLabel(sender)}：${sourceText}`);
     }
     node = node.nested;
     depth += 1;
@@ -308,7 +346,7 @@ function renderMessageMarkdown(
   // For a quote envelope the viewer displays quote.text as the current
   // message body, not the serialized envelope in messages.content.
   const content = (message.quote?.text ?? message.content ?? '').trim();
-  if (content) parts.push(markdownEscape(content));
+  if (content) parts.push(markdownLiteral(content));
 
   let assetIndex = 0;
   for (const classified of message.assets.map(classifyAsset)) {
@@ -685,7 +723,7 @@ async function buildUserMessagesPdf(
     for (const message of day.messages) {
       const time = message.messageTime != null ? formatZonedDateTime(message.messageTime, timeZone) : serverText(locale, 'userExport.unknownTime');
 
-        const quoteLine = quoteSourceToMarkdown(message, locale);
+      const quoteLine = quoteSourceToPlainText(message, locale);
       if (quoteLine) {
         const height = doc.font('NotoSansSC').fontSize(9).heightOfString(quoteLine, { width: PDF_CONTENT_WIDTH - 10 });
         ensureSpace(height + 2);

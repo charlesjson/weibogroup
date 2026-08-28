@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ChatDatabase } from '../db/index.js';
 import { cookieValue, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
+import { rootLogger } from '../logger.js';
 
 export interface ResolvedBrowserSession {
   user: NonNullable<Awaited<ReturnType<ChatDatabase['auth']['resolveSession']>>>;
@@ -70,8 +71,15 @@ export function isAdministrator(request: FastifyRequest): boolean {
 export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDatabase): void {
   app.addHook('onRequest', async (request, reply) => {
     if (!requiresBrowserIdentity(request.url)) return;
+    const sessionToken: string | undefined = cookieValue(request.headers.cookie, USER_SESSION_COOKIE);
     const session = await resolveBrowserSession(request, db);
     if (!session) {
+      rootLogger.warn({
+        method: request.method,
+        endpoint: request.url.split('?', 1)[0],
+        sessionCookiePresent: Boolean(sessionToken),
+        reason: sessionToken ? 'invalid_or_expired' : 'missing',
+      }, 'browser session rejected');
       return reply.code(401).send({ code: 'AUTHENTICATION_REQUIRED', error: 'A valid user session is required' });
     }
     if (request.url.split('?', 1)[0] === '/ws' && !hasAllowedWebSocketOrigin(request)) {

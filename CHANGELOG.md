@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented here.
 
+## [2026-08-27]
+
+### Fixed
+
+- **Quotes retain a stable source identity when a profile is missing.** A
+  deterministically linked quote now carries the source UID, so the Viewer can
+  show `@UID` until a later source/profile refresh supplies the display nickname.
+
 ## [2026-08-14]
 
 ### Changed

@@ -1328,6 +1328,126 @@ date expressions into a server-approved range and then use its bounded
 - [x] `npm run db:check` — 41 migrations, latest `0040_robust_magik`.
 - [x] `git diff --check`.
 
+---
+
+# Fix: distinguish skipped images from failed downloads
+
+## Goal
+
+区分用户导出中的真正下载失败、URL 不允许和达到图片预算后主动跳过的资源。
+
+## Findings
+
+- 最近一次导出报告 115 个失败资源。
+- 其中 108 个是 `image budget exceeded`，不是上游下载失败；ZIP 已保存约 201 MB 图片。
+- 另外 7 个是 `img.t.sinajs.cn` 表情资源，被 asset proxy 的 host 白名单拒绝。
+- `fid=5327430514116596` 在数据库有完整元数据，直接上游请求和应用 `proxyAsset` 均返回 200 JPEG。
+
+## Implementation
+
+- [x] 导出日志记录失败原因分类和样例 URL。
+- [x] 移除用户导出图片累计预算，不再因为累计大小主动跳过图片。
+- [x] Markdown 将真实下载失败显示为失败原因，不再混入预算跳过状态。
+- [x] 为原因分类增加回归测试。
+
+## Verification
+
+- [x] 用户导出测试。
+- [x] `npm run typecheck`。
+- [x] `git diff --check`。
+
+---
+
+# Fix: filter persisted lifecycle/policy notices from user exports
+
+## Goal
+
+继续从指定用户 PDF/ZIP 导出中排除未被持久化分类为 `isSystem = 1` 的无意义系统文本，
+包括“用户加入了群”和“群聊是网络公共空间”的微博群提示。
+
+## Background
+
+- 部分历史消息虽然内容明显是系统通知，但入库时 `isSystem` 仍为 0，导致仅按
+  `messages.isSystem` 过滤不完整。
+- 典型文本包括 `某人加入了群`、`某人退出了群`、`某人被移出群`，以及
+  `尊敬的用户，群聊是网络公共空间...《微博私信群组使用规范》`。
+- 过滤只作用于指定用户导出，不改变 Viewer 或通用表格导出。
+
+## Implementation
+
+- [x] 在 `listUserMessagesForExport` 增加内容级噪声通知过滤。
+- [x] 增加生命周期通知和群规范提示的回归测试。
+- [x] 新增 `scripts/backfill-system-notices.ts`，并对当前数据库执行历史回填。
+
+## Verification
+
+- [x] DB + 用户导出聚焦测试。
+- [x] `npm run typecheck`。
+- [x] `git diff --check`。
+
+---
+
+# Fix: reuse Viewer quote normalization in user exports
+
+## Goal
+
+不要在用户导出中重新猜测引用关系；直接复用网页 API 的 `compactMessages()` 和
+`normalizeApiQuote()`，确保 Markdown/PDF 与网页使用同一份引用树。
+
+## Implementation
+
+- [x] 用户导出取数先经过 `compactMessages()`，兼容旧消息 envelope。
+- [x] 引用树使用共享 `normalizeApiQuote()` 规范化。
+- [x] 导出继续按 `sender -> nested.text` 语义输出 `>` / `>>` 层级。
+- [x] 增加外层 sender 与多层引用回归测试。
+
+## Verification
+
+- [x] `npm run typecheck`。
+- [x] 用户导出测试 10/10 通过。
+- [x] `git diff --check`。
+
+---
+
+# Fix: retry transient image failures during user export
+
+## Goal
+
+避免导出图片因一次瞬时网络/上游错误直接显示“图片下载失败”，并保留失败原因便于排查。
+
+## Implementation
+
+- [x] 每张图片最多重试 3 次，采用递增退避。
+- [x] 区分 HTTP 状态、代理错误和异常消息，并写入导出失败记录。
+- [x] 增加“第一次失败、第二次成功”和最终失败的回归测试。
+
+## Verification
+
+- [x] 用户导出测试。
+- [x] `npm run typecheck`。
+- [x] `git diff --check`。
+
+---
+
+# Fix: preserve outer sender attribution in nested user-export quotes
+
+## Goal
+
+让多层引用导出与 Viewer 一致：外层 `sender` 表示其内层被引用内容的作者，
+而不是把内层缺失 sender 回退成当前发言人。
+
+## Implementation
+
+- [x] 按引用树的 `sender -> nested.text` 语义生成 `>` / `>>` Markdown 和 PDF 行。
+- [x] 保留已有 sender，只有缺失时才回查引用源或回退未知用户。
+- [x] 增加外层 sender 与多层引用回归测试。
+
+## Verification
+
+- [x] `npm run typecheck`。
+- [x] 用户导出测试 10/10 通过。
+- [x] `git diff --check`。
+
 ## Review result
 
 - Standards review found that omitting `from/to` after server approval still
@@ -5340,3 +5460,255 @@ filter binding、版本兼容与 PostgreSQL 范围校验集中到一个 deep cur
       均通过。没有发现本次改动的断言回归，但不把异常 runner 记作 full-suite pass。
 - [x] Standards and Spec 双轴复审：active logs、symlink safety wording、共享 PostgreSQL
       integer 常量分层和测试计数均已修正；两轴均未发现新 blocker。
+
+---
+
+# Fix: exclude system notices from per-user exports
+
+## Goal
+
+Remove lifecycle/system notices such as `5264310289827704 qq爱小明 加入了群`
+from the specified-user PDF/ZIP exports while keeping them available in the
+normal message viewer and existing general exports.
+
+## Background
+
+- `src/weibo/message-types.ts:101-107` classifies genuine lifecycle notices as
+  system messages.
+- `src/db/repo/messages.ts:1354-1380` is the dedicated query used only by the
+  per-user export and currently filters by sender but not `isSystem`.
+- `src/viewer/services/user-export.ts` consumes those rows for both Markdown/ZIP
+  and PDF output.
+
+## Implementation
+
+- [x] Add `eq(messages.isSystem, 0)` to `listUserMessagesForExport`.
+- [x] Add a regression test proving a sender-matching `system_notice` is absent
+      while ordinary messages from the same sender remain exported.
+
+## Guardrails
+
+- Do not change the normal Viewer query or the existing CSV/XLSX/JSON export.
+- Keep ownership, sender, date-range, deletion, asset hydration, and truncation
+  behavior unchanged.
+
+## Verification
+
+- [x] Focused user-export and DB tests.
+- [x] `npm run typecheck`.
+- [x] `git diff --check`.
+
+---
+
+# Fix: preserve user Markdown and quoted Markdown as literal text
+
+## Goal
+
+用户消息本身可能是 Markdown/提示词。导出 Markdown 时必须保护正文和引用正文，避免 `#`、
+列表、代码块、链接等被导出文件再次解释；PDF 也应按原文文本显示。
+
+## Implementation
+
+- [x] Markdown 导出使用 fenced code block 或等效转义保护用户正文。
+- [x] 引用层级仍使用 `>` / `>>`，但引用内容本身按原文保护。
+- [x] PDF 继续按纯文本渲染，不解析用户 Markdown。
+- [x] 增加消息 `5251801630114835` 类型正文和引用正文回归测试。
+- [x] 增加多行引用和嵌套 `图片` 引用的层级回归测试。
+
+## Verification
+
+- [x] 用户导出测试。
+- [x] `npm run typecheck`。
+- [x] `git diff --check`。
+
+---
+
+# Fix: preserve user Markdown and quoted Markdown as literal text
+
+## Implementation
+
+- [x] Markdown 正文使用动态 fenced code block，避免用户 `#`、列表、链接和代码语法被二次解析。
+- [x] 引用内容保持 `>` / `>>` 层级，同时转义 Markdown 特殊字符。
+- [x] PDF 使用纯文本渲染，不解析用户 Markdown。
+- [x] 增加 Markdown 正文回归测试。
+
+## Verification
+
+- [x] 用户导出测试 13/13 通过。
+- [x] `npm run typecheck`。
+- [x] `git diff --check`。
+
+---
+
+# Audit: quote source attribution and backtracking
+
+## Goal
+
+全面审查 Weibo 引用从原始解析、数据库持久化、网页 API 到用户导出的 sender/messageId
+回溯逻辑，确认多层引用、历史昵称和未解析引用的行为是否一致。
+
+## Scope
+
+- `src/weibo/quote-parser.ts`
+- `src/weibo/quote-tree.ts`
+- `src/db/repo/messages.ts`
+- `src/utils/helpers.ts` / Viewer API compacting
+- `src/viewer/services/user-export.ts`
+- 生产 PostgreSQL 中的 quote 节点
+
+## Verification
+
+- [ ] 全库引用树统计：已链接、未链接、sender/source 不一致、重复源候选。
+- [ ] 真实案例回放。
+- [ ] 聚焦测试、typecheck、diff check。
+
+---
+
+# Fix: make quote backtracking tolerant of historical sender names
+
+## Finding
+
+`sourceMatchesNode()` currently invalidates a persisted `messageId` when the quote
+sender differs from the source row's current nickname. For unresolved nodes,
+`findQuotedMessage()` applies the quote sender as a hard SQL filter. A historical
+or stale Weibo nickname therefore prevents an otherwise unique content match
+from being linked.
+
+## Plan
+
+- [x] Treat a chronologically valid, content-matching persisted `messageId` as
+      authoritative; use sender only to prefer a duplicate candidate.
+- [x] For unlinked quotes, fall back to an exact/prefix content match without
+      sender only when the bounded candidate set contains exactly one row.
+- [x] Add regressions for renamed source senders and unique content with stale
+      quoted sender; preserve ambiguity safety.
+- [x] Scan production quote statistics after the fix.
+
+---
+
+# Performance: batch quote backfill source lookup
+
+## Goal
+
+优化 `scripts/backfill-quotes.ts` 的全库历史回填，避免每个引用节点调用一次
+`findMessageSource` / `findQuotedMessage`，保持现有时间边界、昵称优先、唯一候选和 CAS 安全写入语义。
+
+## Plan
+
+- [ ] 每个 account/group 一次加载可用消息源索引。
+- [ ] 使用内存索引完成 messageId/content/visibleText 候选查询。
+- [ ] 保留数字 messageId 排序、同秒边界、前序约束和重复文本安全。
+- [ ] 保持显式 messageId 源校验和媒体占位符规则。
+- [ ] 运行脚本测试并重新执行剩余历史回填。
+
+# Feature: keyword-filtered message export
+
+**Date:** 2026-08-27 · **Branch:** `dev`
+
+## Goal
+
+在现有管理员群组消息导出中增加关键词筛选，让操作员可以导出选定账号/群组和日期范围内，正文包含指定关键词的全部可见消息。
+
+## Background
+
+- `src/viewer/routes/admin.ts` 的 `/api/admin/export` 已负责日期范围、格式和所有权边界，但没有正文关键词条件。
+- `src/db/repo/messages.ts` 的 `exportMessageConditions()` 是 CSV/XLSX/JSON 导出的统一查询入口；关键词统计已经采用字面量 `LIKE` 匹配。
+- `frontend/src/admin/ExportPanel.vue` 与 `frontend/src/api/admin.ts` 是管理员导出表单和下载请求的边界。
+
+## Implementation
+
+- [x] 为导出查询契约、数据库选项和前端 API 增加可选 `keyword` 参数。
+- [x] 使用转义后的字面量正文匹配；逗号、中文逗号、分号或换行分隔的多个关键词按 OR 处理，并保持软删除和账号/群组所有权过滤。
+- [x] 在导出面板加入关键词文本框、中英文提示和安全长度限制；关键词导出文件名带有清洗后的关键词片段。
+- [x] 对空关键词、仅分隔符和控制字符请求返回稳定的 `INVALID_KEYWORD` 错误。
+
+## Design decisions / guardrails
+
+- 关键词只匹配 `messages.content`，不把发送者昵称或 UID 当作正文命中；大小写和现有关键词统计一致，保持敏感匹配。
+- 多关键词命中任意一个即可导出；留空保持原有“导出全部消息”行为。
+- 继续使用现有 100,000 行导出上限和截断响应头，避免宽范围导出导致内存失控。
+
+## Verification
+
+- [x] 增加数据库字面量/多关键词回归测试、管理员路由筛选/校验测试和前端端到端请求断言。
+- [x] `npm run typecheck`、`npm run build`、聚焦导出测试和关键词端到端测试通过。
+- [x] 运行完整 `npm test`：957 项通过；3 项既有 OpenAPI 工具数量断言仍报告 22 实际值与 21 期望值不一致。
+
+# Polish: export panel interaction and responsive layout
+
+**Date:** 2026-08-27 · **Branch:** `dev`
+
+## Goal
+
+让关键词导出在桌面和窄屏下更容易理解和操作，同时保持已有下载接口和筛选语义不变。
+
+## Plan
+
+- [x] 为普通导出和按用户导出增加统一的标题层级、说明文字和状态标识。
+- [x] 展示已解析的关键词标签，提供一键重置筛选，并为下载中的按钮补充忙碌状态和旋转指示。
+- [x] 优化卡片宽度、标题操作区和 420px/720px 断点下的布局，补充浏览器断言。
+
+## Verification
+
+- [x] `npm run typecheck`、`npm run build` 和导出相关 Playwright 测试；完整前端套件 80/80 通过。
+
+# Feature: expression-based message search and UI keyword highlighting
+
+## Goal
+
+扩展 Viewer/API 的消息搜索语法：保留直接搜索和现有 `from:`/`msgtype:`
+过滤，同时支持带转义双引号的短语、AND/OR/NOT（以及 `&&`/`||`/`!`）表达式；
+查询必须在单条消息范围内求值，并在搜索结果正文/发送者字段中高亮实际匹配的关键词。
+
+## Background
+
+- `src/db/utils.ts:14` 当前按空白切词，所有文本词被隐式 AND，不能表达 OR/NOT，也不能解析 `\"`。
+- `src/db/repo/messages.ts:834` 将解析后的数组逐项追加 SQL 条件，无法保留表达式分组。
+- `src/viewer/services/search-presentation.ts:42` 已产生安全的纯文本 highlight offset，可复用解析出的正向字面量。
+- `frontend/src/viewer/SearchBox.vue:81` 与 `frontend/src/viewer/MessageItem.vue:112` 当前使用纯文本插值，搜索 API 返回的 highlights 尚未渲染。
+
+## Design decisions / guardrails
+
+- 采用大小写不敏感的符号和单词操作符：`AND`/`&&`、`OR`/`||`、`NOT`/`!`；优先级为 `NOT > AND > OR`，支持括号；相邻词默认 AND，以保持旧语法兼容。
+- 双引号表示一个字面量短语，内部双引号用 `\\"` 表示；反斜杠仅在引号内转义双引号，未闭合/非法表达式返回稳定的 `INVALID_SEARCH`，避免静默扩大结果集。
+- 短语与其他裸词必须用空白或运算符分隔（`&&`/`||` 可无空格）；`from:"..."` 与 `msgtype:"..."` 过滤器保留紧邻前缀形式，未知 `msgtype` 值视为非法表达式。
+- `from:<sender>` 和 `msgtype:<type>` 作为原子过滤器参与同一表达式；裸词匹配正文、senderName、senderUid。NOT 原子不会用于高亮；OR 只高亮消息中实际出现的分支。
+- 解析器输出 AST 与用于 embedding/highlight 的正向字面量列表；词项使用 SQL 参数和 LIKE 转义，避免 SQL 注入及 `%`/`_` 被误解释。
+- 前端优先使用 API 的结构化 offsets 生成 escaped HTML/DOM 文本节点，不把用户消息或匹配文本直接当 HTML，覆盖下拉结果和已加载消息正文/发送者。
+
+## Implementation steps
+
+- [x] 为搜索 AST、tokenizer/parser、错误类型和正向 highlight terms 增加纯函数实现与单元测试。
+- [x] 将 AST 编译到 lexical SQL 条件和 relevance score；让 semantic/hybrid 仅使用正向文本词生成 embedding，并保留 sender/media 过滤。
+- [x] 更新 API 描述/错误映射和 Viewer 搜索请求，返回并渲染对应字段的 highlights；处理 quote/system/fallback 文本不破坏安全性。
+- [x] 增加数据库、展示层和前端 helper 测试；已运行 focused tests、typecheck、build。
+
+## Verification
+
+- [x] 直接词、短语、转义引号、AND/OR/NOT、括号、隐式 AND、`from:`/`msgtype:` 组合及非法语法回归测试。
+- [x] API/UI 结果中的正文/发送者命中高亮和 XSS 安全测试。
+- [ ] `npm test`、`git diff --check`（完整套件待最后运行）。
+
+---
+
+# Audit: explicit variable types and operational logging
+
+## Goal
+
+扫描 `src/` 与 `frontend/src/` 的 TypeScript/Vue 边界，优先为公共接口、异步 I/O、
+复杂集合和动态数据转换补充显式类型；为必要的异常/降级路径增加结构化日志，且不记录
+搜索原文、消息正文、令牌、Cookie 或其他敏感数据。
+
+## Guardrails
+
+- 不机械改写所有可由 TypeScript 推断的局部变量；保留 strict 类型检查和现有代码风格。
+- 不改变业务语义、API 契约、权限边界或分页行为。
+- 日志只记录稳定的操作类型、范围 ID、数量、耗时/错误类别等最小诊断字段。
+- 保留工作区中与本审计无关的用户改动，并将本轮改动单独提交。
+
+## Verification
+
+- [ ] `npm run typecheck`。
+- [ ] `npm run build`。
+- [ ] 相关单元/端到端测试与 `git diff --check`。
+- [ ] 复核日志没有敏感查询内容，复核 diff 未混入无关文件。

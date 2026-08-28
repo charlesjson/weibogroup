@@ -450,4 +450,69 @@ describe('GET /api/admin/export/user', () => {
     assert.match(markdown, /> @引用人：原始被引用内容/);
     assert.doesNotMatch(markdown, /> @tombkeeper：原始被引用内容/);
   });
+
+  test('protects user Markdown in the Markdown export', async () => {
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'markdown-message',
+      messageTime: T2 + 400,
+      senderUid: SENDER_UID,
+      senderName: '小明',
+      content: '# User heading\n\n- item\n\n`code`',
+      rawJson: {},
+    });
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+    assert.ok(result);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const zip = await JSZip.loadAsync(result.body);
+    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown = await zip.file(mdName)!.async('string');
+    assert.match(markdown, /```\n# User heading\n\n- item\n\n`code`\n```/);
+  });
+
+  test('keeps every line of a multi-line nested quote inside its quote level', async () => {
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      messageId: 'multiline-quote',
+      messageTime: T2 + 500,
+      senderUid: SENDER_UID,
+      senderName: 'tombkeeper',
+      content: '「@周冫公奇缘_:「图片」\n- - - - - - - - - - - - - - -\n原问题第一行\n\n原问题第二行」\n- - - - - - - - - - - - - - -\n回复正文',
+      quote: {
+        sender: '周冫公奇缘_',
+        text: '回复正文',
+        nested: {
+          sender: null,
+          text: '原问题第一行\n\n原问题第二行',
+          nested: { sender: null, text: '图片', nested: null },
+        },
+      },
+      rawJson: {},
+    });
+    const result = await buildUserMessagesExport(context, {
+      accountId: ACCOUNT_ID,
+      groupId: GROUP_ID,
+      senderUid: SENDER_UID,
+      format: 'zip',
+      locale: 'zh-CN',
+    }, BOOTSTRAP_OWNER_ID);
+    assert.ok(result);
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const JSZip = require('jszip') as typeof import('jszip');
+    const zip = await JSZip.loadAsync(result.body);
+    const mdName = Object.keys(zip.files).find((name) => name.endsWith('.md'))!;
+    const markdown = await zip.file(mdName)!.async('string');
+    assert.match(markdown, /> @周冫公奇缘_：原问题第一行\n> \n> 原问题第二行/);
+    assert.match(markdown, />> @未知用户：图片/);
+    assert.match(markdown, /回复正文/);
+  });
 });

@@ -679,7 +679,6 @@ export class MessagesRepo {
         eq(messages.isDeleted, 0),
         ne(messages.messageId, quotingMessageId),
         contentCondition,
-        quotedSender ? eq(sourceSenderName, quotedSender) : undefined,
         previous,
       ))
       .orderBy(
@@ -687,9 +686,15 @@ export class MessagesRepo {
         sql`${messageIdOrderExpr(messages.messageId)} DESC`,
         desc(messages.messageId),
       )
-      .limit(1)
+      .limit(20)
       .execute();
-    return rows[0];
+    if (quotedSender) {
+      const senderMatch = rows.find((row) => row.senderName === quotedSender);
+      if (senderMatch) return senderMatch;
+    }
+    // A stale quote nickname is common after a user rename. Only fall back to
+    // content-only resolution when it is unambiguous, never across duplicates.
+    return rows.length === 1 ? rows[0] : undefined;
   }
 
   // ── Assets ────────────────────────────────────────────────────────────────
@@ -1359,6 +1364,13 @@ export class MessagesRepo {
       eq(messages.groupId, opts.groupId),
       eq(messages.senderUid, opts.senderUid),
       eq(messages.isSystem, 0),
+      sql`NOT (
+        ${messages.content} ~ '^.{1,160} 加入了群$'
+        OR ${messages.content} ~ '^.{1,160} (退出|离开|移出)了群$'
+        OR ${messages.content} ~ '^.{1,160} 被管理员禁言[0-9]+(分钟|小时)$'
+        OR ${messages.content} ~ '^群主 .+(开启|关闭)了全员禁言$'
+        OR ${messages.content} LIKE '%群聊是网络公共空间%'
+      )`,
       opts.from != null ? gte(messages.messageTime, opts.from) : undefined,
       opts.to != null ? lte(messages.messageTime, opts.to) : undefined,
     )!;
