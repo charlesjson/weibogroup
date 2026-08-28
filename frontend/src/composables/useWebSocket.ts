@@ -1,5 +1,28 @@
 import { onMounted, onUnmounted } from 'vue';
-import type { RealtimeEvent } from '../types';
+import type { HistoryJobStatus, RealtimeEvent } from '../types';
+
+const HISTORY_JOB_STATUSES: ReadonlySet<HistoryJobStatus> = new Set<HistoryJobStatus>([
+  'queued', 'running', 'paused', 'succeeded', 'failed', 'canceling', 'canceled',
+]);
+
+function isRealtimeEvent(value: unknown): value is RealtimeEvent {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  if (record.type === 'group-updated') {
+    return typeof record.accountId === 'string' && typeof record.groupId === 'string';
+  }
+  if (record.type === 'history-job-updated') {
+    return Number.isInteger(record.id)
+      && typeof record.accountId === 'string'
+      && typeof record.groupId === 'string'
+      && typeof record.status === 'string'
+      && HISTORY_JOB_STATUSES.has(record.status as HistoryJobStatus);
+  }
+  if (record.type === 'account-status') {
+    return typeof record.accountId === 'string' && typeof record.online === 'boolean';
+  }
+  return false;
+}
 
 export function useWebSocket(onEvent: (event: RealtimeEvent) => void): void {
   let socket: WebSocket | null = null;
@@ -12,12 +35,8 @@ export function useWebSocket(onEvent: (event: RealtimeEvent) => void): void {
 
     socket.addEventListener('message', (event: MessageEvent<unknown>) => {
       try {
-        const payload: RealtimeEvent = JSON.parse(String(event.data)) as RealtimeEvent;
-        if (
-          payload.type === 'group-updated' ||
-          payload.type === 'history-job-updated' ||
-          payload.type === 'account-status'
-        ) onEvent(payload);
+        const rawPayload: unknown = JSON.parse(String(event.data));
+        if (isRealtimeEvent(rawPayload)) onEvent(rawPayload);
       } catch {
         // ignore malformed frames
       }
