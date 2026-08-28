@@ -197,6 +197,8 @@ test('first intranet setup registers the administrator without a deployment toke
 
 test('searches, navigates to a result and supports Ctrl+F focus', async ({ page }) => {
   const search = page.getByPlaceholder(/搜索消息/);
+  await expect(search).toBeVisible();
+  await expect(search).toHaveAttribute('placeholder', /\|\|/u);
   await page.keyboard.press('Control+f');
   await expect(search).toBeFocused();
   await search.fill('运行');
