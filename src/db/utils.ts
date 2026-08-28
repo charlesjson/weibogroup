@@ -7,40 +7,301 @@ import {
   users,
 } from './schema.js';
 import type * as schema from './schema.js';
-import type { ParsedSearchQuery } from './types.js';
+import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.js';
+import type { ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
 
 // ── Pure utilities (no db dependency) ───────────────────────────────────────
 
+export class SearchQuerySyntaxError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SearchQuerySyntaxError';
+  }
+}
+
+type SearchToken =
+  | { kind: 'atom'; value: string; quoted: boolean }
+  | { kind: 'and' | 'or' | 'not' | 'leftParen' | 'rightParen' };
+
+function tokenizeSearchQuery(raw: string): SearchToken[] {
+  const tokens: SearchToken[] = [];
+  let index = 0;
+  while (index < raw.length) {
+    const current = raw[index]!;
+    if (/\s/u.test(current)) {
+      index += 1;
+      continue;
+    }
+    if (current === '(') {
+      tokens.push({ kind: 'leftParen' });
+      index += 1;
+      continue;
+    }
+    if (current === ')') {
+      tokens.push({ kind: 'rightParen' });
+      index += 1;
+      continue;
+    }
+    if (current === '&' || current === '|') {
+      const expected = current;
+      if (raw[index + 1] !== expected) {
+        throw new SearchQuerySyntaxError(`expected ${expected}${expected}`);
+      }
+      tokens.push({ kind: current === '&' ? 'and' : 'or' });
+      index += 2;
+      continue;
+    }
+    if (current === '!') {
+      tokens.push({ kind: 'not' });
+      index += 1;
+      continue;
+    }
+
+    const quotedToken = current === '"';
+    let value = '';
+    let consumedQuoted = false;
+    while (index < raw.length) {
+      const character = raw[index]!;
+      if (/\s/u.test(character) || character === '(' || character === ')' || character === '&' || character === '|'
+        || character === '!') {
+        break;
+      }
+      if (character === '\\' && raw[index + 1] === '"') {
+        // Also accept an escaped quote in a bare atom. This makes a literal
+        // quote convenient even when the surrounding phrase is omitted.
+        value += '"';
+        index += 2;
+        continue;
+      }
+      if (character !== '"') {
+        value += character;
+        index += 1;
+        continue;
+      }
+
+      consumedQuoted = true;
+      index += 1;
+      let closed = false;
+      while (index < raw.length) {
+        const quoted = raw[index]!;
+        if (quoted === '"') {
+          index += 1;
+          closed = true;
+          break;
+        }
+        if (quoted === '\\' && raw[index + 1] === '"') {
+          value += '"';
+          index += 2;
+          continue;
+        }
+        if (quoted === '\\' && raw[index + 1] === '\\') {
+          value += '\\';
+          index += 2;
+          continue;
+        }
+        value += quoted;
+        index += 1;
+      }
+      if (!closed) throw new SearchQuerySyntaxError('unterminated quoted phrase');
+    }
+    if (!value && !consumedQuoted) throw new SearchQuerySyntaxError('empty search term');
+    if (!value.trim()) throw new SearchQuerySyntaxError('empty search term');
+    const normalized = value.trim();
+    const operator = normalized.toUpperCase();
+    if (!consumedQuoted && operator === 'AND') tokens.push({ kind: 'and' });
+    else if (!consumedQuoted && operator === 'OR') tokens.push({ kind: 'or' });
+    else if (!consumedQuoted && operator === 'NOT') tokens.push({ kind: 'not' });
+    else tokens.push({ kind: 'atom', value: normalized, quoted: quotedToken });
+  }
+  return tokens;
+}
+
+function startsUnary(token: SearchToken | undefined): boolean {
+  return token?.kind === 'atom' || token?.kind === 'not' || token?.kind === 'leftParen';
+}
+
+function parseSearchAtom(value: string, quoted: boolean): SearchAtom {
+  if (quoted) return { kind: 'text', term: value };
+  const lower = value.toLowerCase();
+  if (lower.startsWith('from:')) {
+    const term = value.slice(5).trim();
+    if (!term) throw new SearchQuerySyntaxError('from: requires a sender value');
+    return { kind: 'sender', term };
+  }
+  if (lower.startsWith('msgtype:')) {
+    const filter = value.slice(8).trim().toLowerCase();
+    if (!filter) throw new SearchQuerySyntaxError('msgtype: requires a media type');
+    return { kind: 'mediaType', filter };
+  }
+  return { kind: 'text', term: value };
+}
+
+function parseExpressionTokens(tokens: SearchToken[]): SearchExpression {
+  let cursor = 0;
+  const peek = (): SearchToken | undefined => tokens[cursor];
+  const consume = (): SearchToken => {
+    const token = tokens[cursor];
+    if (!token) throw new SearchQuerySyntaxError('expected a search expression');
+    cursor += 1;
+    return token;
+  };
+
+  const parsePrimary = (): SearchExpression => {
+    const token = consume();
+    if (token.kind === 'atom') return { type: 'atom', atom: parseSearchAtom(token.value, token.quoted) };
+    if (token.kind !== 'leftParen') throw new SearchQuerySyntaxError('expected a search term');
+    const expression = parseOr();
+    if (consume().kind !== 'rightParen') throw new SearchQuerySyntaxError('missing closing parenthesis');
+    return expression;
+  };
+
+  const parseUnary = (): SearchExpression => {
+    if (peek()?.kind === 'not') {
+      consume();
+      return { type: 'not', expression: parseUnary() };
+    }
+    return parsePrimary();
+  };
+
+  const parseAnd = (): SearchExpression => {
+    let expression = parseUnary();
+    while (true) {
+      const token = peek();
+      if (token?.kind === 'and') {
+        consume();
+        expression = { type: 'and', left: expression, right: parseUnary() };
+        continue;
+      }
+      // Whitespace between operands has always meant AND. The tokenizer has
+      // already separated them, so this also handles `foo NOT bar`.
+      if (startsUnary(token)) {
+        expression = { type: 'and', left: expression, right: parseUnary() };
+        continue;
+      }
+      break;
+    }
+    return expression;
+  };
+
+  function parseOr(): SearchExpression {
+    let expression = parseAnd();
+    while (peek()?.kind === 'or') {
+      consume();
+      expression = { type: 'or', left: expression, right: parseAnd() };
+    }
+    return expression;
+  }
+
+  if (!tokens.length) throw new SearchQuerySyntaxError('search query is empty');
+  const expression = parseOr();
+  if (cursor < tokens.length) {
+    if (peek()?.kind === 'rightParen') throw new SearchQuerySyntaxError('unexpected closing parenthesis');
+    throw new SearchQuerySyntaxError('missing operator between search terms');
+  }
+  return expression;
+}
+
+function collectSearchAtoms(
+  expression: SearchExpression,
+  negated: boolean,
+  all: SearchAtom[],
+  positive: SearchAtom[],
+): void {
+  if (expression.type === 'atom') {
+    all.push(expression.atom);
+    if (!negated) positive.push(expression.atom);
+    return;
+  }
+  if (expression.type === 'not') {
+    collectSearchAtoms(expression.expression, !negated, all, positive);
+    return;
+  }
+  collectSearchAtoms(expression.left, negated, all, positive);
+  collectSearchAtoms(expression.right, negated, all, positive);
+}
+
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
-  const tokens: string[] = raw.match(/(?:from:)?"[^"]+"|\S+/g) || [];
-  const parsed: ParsedSearchQuery = { senderTerms: [], textTerms: [], mediaTypeFilters: [] };
+  const expression = parseExpressionTokens(tokenizeSearchQuery(raw));
+  const all: SearchAtom[] = [];
+  const positive: SearchAtom[] = [];
+  collectSearchAtoms(expression, false, all, positive);
+  const terms = (atoms: SearchAtom[], kind: SearchAtom['kind']): string[] => atoms
+    .filter((atom) => atom.kind === kind)
+    .map((atom) => atom.kind === 'mediaType' ? atom.filter : atom.term);
+  return {
+    expression,
+    senderTerms: terms(all, 'sender'),
+    textTerms: terms(all, 'text'),
+    mediaTypeFilters: terms(all, 'mediaType'),
+    positiveSenderTerms: terms(positive, 'sender'),
+    positiveTextTerms: terms(positive, 'text'),
+    positiveMediaTypeFilters: terms(positive, 'mediaType'),
+  };
+}
 
-  for (const token of tokens) {
-    const quotedSender: RegExpMatchArray | null = token.match(/^from:"([^"]+)"$/i);
-    if (quotedSender) {
-      parsed.senderTerms.push(quotedSender[1]!);
-      continue;
-    }
-    const normalized: string = token.replace(/^"|"$/g, '').trim();
-    if (!normalized) continue;
-    if (normalized.toLowerCase().startsWith('from:')) {
-      const value = normalized.slice(5).trim();
-      if (value) parsed.senderTerms.push(value);
-      continue;
-    }
-    if (normalized.toLowerCase().startsWith('msgtype:')) {
-      const value = normalized.slice(8).trim().toLowerCase();
-      if (value) parsed.mediaTypeFilters.push(value);
-      continue;
-    }
-    parsed.textTerms.push(normalized);
+const MSGTYPE_ALIASES: Record<string, string> = {
+  img: 'image', image: 'image',
+  video: 'video',
+  file: 'file',
+  audio: 'audio', voice: 'audio',
+  link: 'link', url: 'link',
+  emoticon: 'emoticon', emoji: 'emoticon',
+  red_envelope: 'red_envelope', redenvelope: 'red_envelope', hongbao: 'red_envelope',
+  system: 'system', system_notice: 'system',
+  text: 'text',
+  recall: 'recall',
+};
+
+function mediaTypeCondition(filter: string): SQL<unknown> {
+  const category = MSGTYPE_ALIASES[filter];
+  switch (category) {
+    case 'image': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.IMAGE}`;
+    case 'video': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.VIDEO}`;
+    case 'file': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.FILE}`;
+    case 'link': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.LINK}`;
+    case 'emoticon': return sql`${messages.mediaType} IN (${WEIBO_MEDIA_TYPES.EMOTICON_CARD}, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI})`;
+    case 'red_envelope': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.RED_ENVELOPE}`;
+    case 'system': return sql`${messages.isSystem} = 1`;
+    case 'recall': return sql`${messages.messageType} = ${WEIBO_MESSAGE_TYPES.RECALL}`;
+    case 'text': return sql`COALESCE(${messages.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
+    case 'audio': return sql`EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${messages.accountId} AND ${messageAssets.groupId} = ${messages.groupId} AND ${messageAssets.messageId} = ${messages.messageId} AND ${messageAssets.assetType} = 'audio')`;
+    default: return sql`FALSE`;
   }
+}
 
-  if (!parsed.senderTerms.length && !parsed.textTerms.length && !parsed.mediaTypeFilters.length && raw.trim()) {
-    parsed.textTerms.push(raw.trim());
+function searchAtomCondition(
+  db: DrizzleDB,
+  atom: SearchAtom,
+): SQL<unknown> {
+  if (atom.kind === 'mediaType') return mediaTypeCondition(atom.filter);
+  const pattern = `%${escapeLikePattern(atom.term)}%`;
+  if (atom.kind === 'text') {
+    return sql`(
+      COALESCE(${messages.content}, '') LIKE ${pattern} ESCAPE '\\'
+      OR COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
+      OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'
+    )`;
   }
+  const senderSubquery = db
+    .select({ uid: users.uid })
+    .from(users)
+    .where(sql`${users.accountId} = ${messages.accountId} AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'`);
+  return sql`(
+    COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
+    OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'
+    OR COALESCE(${messages.senderUid}, '') IN (${senderSubquery})
+  )`;
+}
 
-  return parsed;
+/** Compile a parsed expression into a row-local, parameterized SQL predicate. */
+export function searchExpressionCondition(db: DrizzleDB, expression: SearchExpression): SQL<unknown> {
+  if (expression.type === 'atom') return searchAtomCondition(db, expression.atom);
+  if (expression.type === 'not') {
+    return sql`NOT COALESCE((${searchExpressionCondition(db, expression.expression)}), FALSE)`;
+  }
+  const left = searchExpressionCondition(db, expression.left);
+  const right = searchExpressionCondition(db, expression.right);
+  return expression.type === 'and' ? sql`(${left}) AND (${right})` : sql`(${left}) OR (${right})`;
 }
 
 export function escapeLikePattern(value: string): string {

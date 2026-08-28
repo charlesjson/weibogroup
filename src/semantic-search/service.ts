@@ -8,6 +8,7 @@ import {
   type MessagePageCursor,
   type MessagePageQuery,
   type MessageSearchMode,
+  type SearchExpression,
 } from '../db/types.js';
 import { parseSearchQuery } from '../db/utils.js';
 import { rootLogger } from '../logger.js';
@@ -20,6 +21,7 @@ export type SearchFallbackReason =
   | 'index_error'
   | 'index_empty'
   | 'no_semantic_terms'
+  | 'complex_expression'
   | 'cursor_pinned_lexical';
 
 export interface SearchExecutionMetadata {
@@ -61,6 +63,29 @@ interface RankedCandidate extends MessageResourceKey {
   score: number;
   lexicalScore?: number;
   semanticScore?: number;
+}
+
+/**
+ * Semantic ranking can broaden plain text terms, but Boolean OR/NOT changes
+ * lexical truth conditions in a way an embedding cannot represent safely.
+ * Keep only positive sender/media filters for compatible AND expressions and
+ * pin all other shapes to the authoritative lexical evaluator.
+ */
+function semanticFilterExpression(
+  expression: SearchExpression,
+): { expression?: SearchExpression; unsupported: boolean } {
+  if (expression.type === 'atom') {
+    return expression.atom.kind === 'text'
+      ? { unsupported: false }
+      : { expression, unsupported: false };
+  }
+  if (expression.type === 'not' || expression.type === 'or') return { unsupported: true };
+  const left = semanticFilterExpression(expression.left);
+  const right = semanticFilterExpression(expression.right);
+  if (left.unsupported || right.unsupported) return { unsupported: true };
+  if (!left.expression) return right;
+  if (!right.expression) return left;
+  return { expression: { type: 'and', left: left.expression, right: right.expression }, unsupported: false };
 }
 
 const RRF_K = 60;
@@ -390,10 +415,15 @@ export class SemanticSearchService {
     }
 
     const parsed = parseSearchQuery(query.search);
-    const semanticText = parsed.textTerms.join(' ').trim();
+    const semanticText = parsed.positiveTextTerms.join(' ').trim();
     if (!semanticText) {
       if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor has no semantic query terms');
       return this.fallbackLexical(query, requestedMode, 'no_semantic_terms');
+    }
+    const semanticFilters = semanticFilterExpression(parsed.expression);
+    if (semanticFilters.unsupported) {
+      if (cursorMode) throw new InvalidSemanticCursorError('semantic cursor cannot continue a complex Boolean expression');
+      return this.fallbackLexical(query, requestedMode, 'complex_expression');
     }
 
     let embedding: number[];
@@ -420,7 +450,8 @@ export class SemanticSearchService {
           accountId: query.accountId,
           groupId: query.groupId,
           senderUid: query.senderUid,
-          senderTerms: parsed.senderTerms,
+          senderTerms: parsed.positiveSenderTerms,
+          ...(semanticFilters.expression ? { searchExpression: semanticFilters.expression } : {}),
           fromTs: query.fromTs,
           toTs: query.toTs,
           model: this.config.model,

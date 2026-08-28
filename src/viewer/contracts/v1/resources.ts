@@ -94,7 +94,7 @@ export const searchExecutionSchema = {
     semanticApplied: { type: 'boolean', description: 'True only when semantic scoring contributed to this page.' },
     fallbackReason: {
       anyOf: [
-        { type: 'string', enum: ['not_configured', 'provider_error', 'index_error', 'index_empty', 'no_semantic_terms', 'cursor_pinned_lexical'] },
+        { type: 'string', enum: ['not_configured', 'provider_error', 'index_error', 'index_empty', 'no_semantic_terms', 'complex_expression', 'cursor_pinned_lexical'] },
         { type: 'null' },
       ],
       description: 'Why the request fell back from semantic/hybrid ranking; null means no fallback was needed.',

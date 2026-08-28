@@ -18,6 +18,7 @@ import {
   replyTargetDetails,
 } from '../src/utils/messageReply';
 import { parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
+import { highlightTextParts, highlightWeiboSegments } from '../src/utils/search-highlights';
 
 const route: RouteEntry = {
   id: 1, botId: 2, label: '测试规则', targetChats: '@alerts', keywords: '故障,超时',
@@ -90,6 +91,21 @@ test('renders an unknown legacy filename through the durable emoji endpoint', ()
     { text: '之前 ' },
     { text: '[/ee9092.png]', img: '/api/ui/emojis/ee9092.png', alt: '[/ee9092.png]' },
     { text: ' 之后' },
+  ]);
+});
+
+test('renders search highlights from safe API offsets without injecting markup', () => {
+  const highlights = [{ field: 'content' as const, start: 1, end: 3, matchedText: '辅酶' }];
+  expect(highlightTextParts('x辅酶y', highlights, 'content')).toEqual([
+    { text: 'x', highlighted: false },
+    { text: '辅酶', highlighted: true },
+    { text: 'y', highlighted: false },
+  ]);
+  expect(highlightWeiboSegments('x辅酶[doge]y', highlights)).toEqual([
+    { text: 'x', highlighted: false },
+    { text: '辅酶', highlighted: true },
+    { text: '[doge]', img: '/emoji/2018new_doge02_org.png', alt: '[doge]', highlighted: false },
+    { text: 'y', highlighted: false },
   ]);
 });
 

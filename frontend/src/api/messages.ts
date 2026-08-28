@@ -8,6 +8,7 @@ export type SearchFallbackReason =
   | 'index_error'
   | 'index_empty'
   | 'no_semantic_terms'
+  | 'complex_expression'
   | 'cursor_pinned_lexical';
 
 export interface SearchExecutionMetadata {

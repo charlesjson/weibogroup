@@ -43,8 +43,8 @@ function allOccurrences(value: string, term: string): Array<{ start: number; end
 function collectHighlights(row: Record<string, unknown>, rawSearch: string): SearchHighlight[] {
   const parsed = parseSearchQuery(rawSearch);
   const candidates: Array<{ term: string; fields: SearchHighlightField[] }> = [
-    ...parsed.textTerms.map((term) => ({ term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] })),
-    ...parsed.senderTerms.map((term) => ({ term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] })),
+    ...parsed.positiveTextTerms.map((term) => ({ term, fields: ['content', 'senderName', 'senderUid'] as SearchHighlightField[] })),
+    ...parsed.positiveSenderTerms.map((term) => ({ term, fields: ['senderName', 'senderUid'] as SearchHighlightField[] })),
   ];
   const highlights: SearchHighlight[] = [];
   const seen = new Set<string>();

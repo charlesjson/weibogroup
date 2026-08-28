@@ -316,10 +316,27 @@ export interface GapRecord {
 }
 
 export interface ParsedSearchQuery {
+  /** Parsed expression tree. The tree is evaluated against one message row. */
+  expression: SearchExpression;
+  /** All atoms grouped by field, retained for ranking/embedding callers. */
   senderTerms: string[];
   textTerms: string[];
   mediaTypeFilters: string[];
+  /** Atoms that are not under an odd number of NOT operators. */
+  positiveSenderTerms: string[];
+  positiveTextTerms: string[];
+  positiveMediaTypeFilters: string[];
 }
+
+export type SearchAtom =
+  | { kind: 'text'; term: string }
+  | { kind: 'sender'; term: string }
+  | { kind: 'mediaType'; filter: string };
+
+export type SearchExpression =
+  | { type: 'atom'; atom: SearchAtom }
+  | { type: 'not'; expression: SearchExpression }
+  | { type: 'and' | 'or'; left: SearchExpression; right: SearchExpression };
 
 export function mapCrawlSessionRow(row: Record<string, unknown> | undefined): CrawlSessionRecord | undefined {
   if (!row) return undefined;

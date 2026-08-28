@@ -6,7 +6,8 @@ import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
 import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import { parseWeiboEmojiSegments, type WeiboEmojiSegment } from '../utils/weibo-emoji';
+import type { HighlightedWeiboSegment, HighlightTextPart } from '../utils/search-highlights';
+import { highlightTextParts, highlightWeiboSegments } from '../utils/search-highlights';
 
 const props = defineProps<{ message: Message; highlighted: boolean }>();
 const emit = defineEmits<{
@@ -26,17 +27,30 @@ function onQuoteSourceClick(messageId: string): void {
   emit('anchor-click', { ...props.message, messageId });
 }
 
-const contentSegments = computed<WeiboEmojiSegment[]>(() => {
+const contentSegments = computed<HighlightedWeiboSegment[]>(() => {
+  const highlights = parsedQuote.value ? undefined : props.message.search?.highlights;
   if (parsedQuote.value) {
-    return parseWeiboEmojiSegments(parsedQuote.value.text);
+    return highlightWeiboSegments(parsedQuote.value.text, highlights);
   }
   const raw = props.message.content;
   if (!raw) return [];
-  return parseWeiboEmojiSegments(raw);
+  return highlightWeiboSegments(raw, highlights);
 });
 
+const senderLabel = computed<string>(() => props.message.senderName || props.message.senderUid || '');
+const senderField = computed<'senderName' | 'senderUid'>(() => (
+  props.message.senderName ? 'senderName' : 'senderUid'
+));
+const senderParts = computed<HighlightTextPart[]>(() => highlightTextParts(
+  senderLabel.value,
+  props.message.search?.highlights,
+  senderField.value,
+));
+
 const quoteNested = computed<Quote | null>(() => parsedQuote.value?.nested ?? null);
-const quoteSender = computed<string | null>(() => parsedQuote.value?.sender ?? null);
+const quoteSender = computed<string | null>(() => (
+  parsedQuote.value?.sender || parsedQuote.value?.senderUid || null
+));
 
 const LONG_PRESS_MS = 500;
 const MOVE_TOLERANCE = 10;
@@ -97,7 +111,15 @@ onBeforeUnmount(clearLongPress);
     />
     <div>
       <div class="message-head">
-        <span class="sender">{{ message.senderName ?? message.senderUid ?? $t('common.unknownSender') }}</span>
+        <span class="sender">
+          <template v-if="senderParts.length">
+            <template v-for="(part, i) in senderParts" :key="i">
+              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </template>
+          <template v-else>{{ $t('common.unknownSender') }}</template>
+        </span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span class="muted">{{ message.groupName ?? '' }}</span>
         <button
@@ -117,8 +139,9 @@ onBeforeUnmount(clearLongPress);
         />
         <template v-if="contentSegments.length">
           <template v-for="(seg, i) in contentSegments" :key="i">
-            <a v-if="seg.href" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
-            <img v-else-if="seg.img" class="weibo-emoji" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
+            <a v-if="seg.href" :class="{ 'search-term-highlight': seg.highlighted }" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
+            <img v-else-if="seg.img" class="weibo-emoji" :class="{ 'search-term-highlight': seg.highlighted }" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
+            <mark v-else-if="seg.highlighted" class="search-term-highlight">{{ seg.text }}</mark>
             <template v-else>{{ seg.text }}</template>
           </template>
         </template>
@@ -226,6 +249,18 @@ onBeforeUnmount(clearLongPress);
 
 .message-content a:hover {
   color: var(--color-accent);
+}
+
+.search-term-highlight {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  color: inherit;
+  padding: 0 1px;
+}
+
+img.search-term-highlight {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 48%, transparent);
+  outline-offset: 1px;
 }
 
 .message-type-fallback {

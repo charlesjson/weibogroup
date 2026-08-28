@@ -78,31 +78,51 @@ export interface WeiboEmojiSegment {
   alt?: string;
 }
 
+export interface RangedWeiboEmojiSegment extends WeiboEmojiSegment {
+  /** UTF-16 offsets into the original source string. */
+  sourceStart: number;
+  sourceEnd: number;
+}
+
 const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,160})\]/gu;
 
-export function parseWeiboEmojiSegments(text: string): WeiboEmojiSegment[] {
-  const segments: WeiboEmojiSegment[] = [];
+function parseWeiboEmojiSegmentsInternal(
+  text: string,
+  includeRanges: boolean,
+): Array<WeiboEmojiSegment | RangedWeiboEmojiSegment> {
+  const segments: Array<WeiboEmojiSegment | RangedWeiboEmojiSegment> = [];
+  const push = (segment: WeiboEmojiSegment, start: number, end: number): void => {
+    segments.push(includeRanges ? { ...segment, sourceStart: start, sourceEnd: end } : segment);
+  };
   let lastIndex = 0;
   for (const match of text.matchAll(CONTENT_PATTERN)) {
     const index = match.index!;
-    if (index > lastIndex) segments.push({ text: text.slice(lastIndex, index) });
+    if (index > lastIndex) push({ text: text.slice(lastIndex, index) }, lastIndex, index);
     const [full, url, code] = match;
     if (url) {
-      segments.push({ text: url, href: url });
+      push({ text: url, href: url }, index, index + full.length);
       lastIndex = index + full.length;
       continue;
     }
     const img = resolveWeiboEmojiImage(code);
     if (img) {
-      segments.push({ text: full, img, alt: full });
+      push({ text: full, img, alt: full }, index, index + full.length);
     } else {
       const unicode = WEIBO_EMOJI_MAP[code];
-      segments.push({ text: unicode ?? full });
+      push({ text: unicode ?? full }, index, index + full.length);
     }
     lastIndex = index + full.length;
   }
-  if (lastIndex < text.length) segments.push({ text: text.slice(lastIndex) });
+  if (lastIndex < text.length) push({ text: text.slice(lastIndex) }, lastIndex, text.length);
   return segments;
+}
+
+export function parseWeiboEmojiSegments(text: string): WeiboEmojiSegment[] {
+  return parseWeiboEmojiSegmentsInternal(text, false) as WeiboEmojiSegment[];
+}
+
+export function parseWeiboEmojiSegmentsWithRanges(text: string): RangedWeiboEmojiSegment[] {
+  return parseWeiboEmojiSegmentsInternal(text, true) as RangedWeiboEmojiSegment[];
 }
 
 export interface WeiboEmojiItem {

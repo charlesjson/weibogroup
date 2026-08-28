@@ -16,9 +16,15 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { escapeLikePattern, messageIdOrderExpr, messageTimeOrderExpr } from '../utils.js';
+import {
+  escapeLikePattern,
+  messageIdOrderExpr,
+  messageTimeOrderExpr,
+  searchExpressionCondition,
+} from '../utils.js';
 import { accounts, messageEmbeddings, messages, users } from '../schema.js';
 import type * as schema from '../schema.js';
+import type { SearchExpression } from '../types.js';
 import { nowEpochSql } from '../shared.js';
 
 export type MessageEmbeddingStatus = 'pending' | 'processing' | 'ready' | 'failed';
@@ -46,6 +52,8 @@ export interface SemanticCandidateQuery {
   groupId?: string;
   senderUid?: string;
   senderTerms: string[];
+  /** Full lexical expression, when semantic ranking must honor its filters. */
+  searchExpression?: SearchExpression;
   fromTs?: number;
   toTs?: number;
   model: string;
@@ -306,16 +314,20 @@ export class MessageEmbeddingsRepo {
     if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
     if (query.fromTs !== undefined) conditions.push(gte(messages.messageTime, query.fromTs));
     if (query.toTs !== undefined) conditions.push(lte(messages.messageTime, query.toTs));
-    for (const senderTerm of query.senderTerms) {
-      const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
-      const senderSubquery = this.db
-        .select({ uid: users.uid })
-        .from(users)
-        .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
-      conditions.push(or(
-        sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
-        inArray(messages.senderUid, senderSubquery),
-      )!);
+    if (query.searchExpression) {
+      conditions.push(searchExpressionCondition(this.db, query.searchExpression));
+    } else {
+      for (const senderTerm of query.senderTerms) {
+        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
+        const senderSubquery = this.db
+          .select({ uid: users.uid })
+          .from(users)
+          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
+        conditions.push(or(
+          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
+          inArray(messages.senderUid, senderSubquery),
+        )!);
+      }
     }
     const distance = cosineDistance(messageEmbeddings.embedding, query.embedding);
     const rows = await this.db.transaction(async (tx) => {

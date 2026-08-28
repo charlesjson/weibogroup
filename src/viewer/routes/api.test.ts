@@ -1777,6 +1777,15 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(blankSearch.json().code, 'INVALID_SEARCH', url);
     }
 
+    for (const url of [
+      '/api/v1/messages?q=foo%20OR',
+      '/api/v1/messages/timeline?q=%28foo',
+    ]) {
+      const invalidSearch = await app.inject({ method: 'GET', url });
+      assert.equal(invalidSearch.statusCode, 400, url);
+      assert.equal(invalidSearch.json().code, 'INVALID_SEARCH', url);
+    }
+
     const ambiguousWindow = await app.inject({
       method: 'GET',
       url: '/api/v1/messages/window?accountId=a&groupId=g&beforeMessageId=m1&afterMessageId=m2',

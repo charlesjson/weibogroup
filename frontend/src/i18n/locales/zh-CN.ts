@@ -79,7 +79,7 @@ export default {
       messageTooLong: '消息最多 {max} 个字符',
       accountOrderFailed: '账号排序保存失败：{error}',
       groupOrderFailed: '群组排序保存失败：{error}',
-      searchPlaceholder: '搜索消息… (支持 from:昵称 msgtype:img/video/file)',
+      searchPlaceholder: '搜索消息…（from:昵称 && 关键词；AND/OR/NOT 或 &&/||/!；\\\" 转义）',
       jumpToDate: '跳转到指定日期',
       jumpToFirstOnDate: '跳转到该日期最早消息',
       jump: '跳转',

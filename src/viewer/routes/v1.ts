@@ -22,6 +22,7 @@ import {
 } from '../services/cursors.js';
 import { sendGroupImageMessage, sendGroupTextMessage, sendGroupVideoMessage, recallGroupMessage, uploadGroupImage, uploadGroupVideo } from '../services/weibo/client.js';
 import { presentSearchRows } from '../services/search-presentation.js';
+import { SearchQuerySyntaxError, parseSearchQuery } from '../../db/utils.js';
 
 /** Max image payload for viewer image sends (base64-decoded bytes). */
 const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
@@ -260,6 +261,17 @@ export function registerQueryRoutes(
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
     }
+    if (query.q?.trim()) {
+      try {
+        parseSearchQuery(query.q);
+      } catch (error) {
+        if (error instanceof SearchQuerySyntaxError) {
+          reply.code(400);
+          return apiError('INVALID_SEARCH', error.message);
+        }
+        throw error;
+      }
+    }
     if (query.sort === 'relevance' && query.q === undefined) {
       reply.code(400);
       return apiError('SEARCH_QUERY_REQUIRED', 'q is required when sort is relevance');
@@ -413,6 +425,17 @@ export function registerQueryRoutes(
     if (q !== undefined && !q.trim()) {
       reply.code(400);
       return apiError('INVALID_SEARCH', 'q must contain at least one non-whitespace character');
+    }
+    if (q?.trim()) {
+      try {
+        parseSearchQuery(q);
+      } catch (error) {
+        if (error instanceof SearchQuerySyntaxError) {
+          reply.code(400);
+          return apiError('INVALID_SEARCH', error.message);
+        }
+        throw error;
+      }
     }
     const scope = parseAccountGroupScope(accountId, groupId);
     if (!scope.ok) {

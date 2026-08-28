@@ -148,6 +148,55 @@ describe('listMessages', () => {
     await db.close();
   });
 
+  test('supports boolean operators within one message and quoted escaped text', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      const messages = [
+        ['1', '辅酶和养生牌'],
+        ['2', '只有辅酶'],
+        ['3', '只有养生'],
+        ['4', '只有牌'],
+        ['5', '他说"你好"'],
+      ] as const;
+      for (const [messageId, content] of messages) {
+        await db.messages.upsertMessage({
+          accountId: 'acc1', groupId: 'g1', messageId, messageTime: Number(messageId), content, rawJson: {},
+        });
+      }
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'g1', messageId: '6', messageTime: 6, rawJson: {},
+      });
+      assert.deepEqual(
+        (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: '辅酶 || 养生', limit: 20 }))
+          .map((message) => message.messageId),
+        ['1', '2', '3'],
+      );
+      assert.deepEqual(
+        (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: '辅酶 && 牌', limit: 20 }))
+          .map((message) => message.messageId),
+        ['1'],
+      );
+      assert.deepEqual(
+        (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: '辅酶 AND NOT 养生', limit: 20 }))
+          .map((message) => message.messageId),
+        ['2'],
+      );
+      assert.deepEqual(
+        (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: '"他说\\"你好\\""', limit: 20 }))
+          .map((message) => message.messageId),
+        ['5'],
+      );
+      assert.deepEqual(
+        (await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'NOT 辅酶', limit: 20 }))
+          .map((message) => message.messageId),
+        ['3', '4', '5', '6'],
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
   test('text search matches sender name', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
@@ -195,7 +244,7 @@ describe('listMessages', () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db); await seedMessages(db);
     // from:Alice AND "world 4" -> only message 400
-    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Alice world 4', limit: 10 });
+    const msgs = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', search: 'from:Alice && "world 4"', limit: 10 });
     assert.equal(msgs.length, 1);
     assert.equal(msgs[0].messageId, '400');
     await db.close();

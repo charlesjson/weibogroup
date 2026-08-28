@@ -34,10 +34,11 @@ import {
   messageIdOrderExpr,
   messageTimeOrderExpr,
   parseSearchQuery,
+  searchExpressionCondition,
   queryMessages,
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
-import { WEIBO_MESSAGE_TYPES, WEIBO_MEDIA_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
+import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
 import { parseQuoteContent } from '../../weibo/quote-parser.js';
 import {
   quoteNeedsResolution,
@@ -49,37 +50,6 @@ import {
 } from '../../weibo/quote-tree.js';
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
-
-const MSGTYPE_ALIASES: Record<string, string> = {
-  img: 'image', image: 'image',
-  video: 'video',
-  file: 'file',
-  audio: 'audio', voice: 'audio',
-  link: 'link', url: 'link',
-  emoticon: 'emoticon', emoji: 'emoticon',
-  red_envelope: 'red_envelope', redenvelope: 'red_envelope', hongbao: 'red_envelope',
-  system: 'system', system_notice: 'system',
-  text: 'text',
-  recall: 'recall',
-};
-
-function mediaTypeCondition(filter: string): SQL<unknown> | undefined {
-  const category = MSGTYPE_ALIASES[filter];
-  if (!category) return undefined;
-  switch (category) {
-    case 'image':       return eq(messages.mediaType, WEIBO_MEDIA_TYPES.IMAGE);
-    case 'video':       return eq(messages.mediaType, WEIBO_MEDIA_TYPES.VIDEO);
-    case 'file':        return eq(messages.mediaType, WEIBO_MEDIA_TYPES.FILE);
-    case 'link':        return eq(messages.mediaType, WEIBO_MEDIA_TYPES.LINK);
-    case 'emoticon':    return inArray(messages.mediaType, [WEIBO_MEDIA_TYPES.EMOTICON_CARD, WEIBO_MEDIA_TYPES.ANIMATED_EMOJI]);
-    case 'red_envelope': return eq(messages.mediaType, WEIBO_MEDIA_TYPES.RED_ENVELOPE);
-    case 'system':      return eq(messages.isSystem, 1);
-    case 'recall':      return eq(messages.messageType, WEIBO_MESSAGE_TYPES.RECALL);
-    case 'text':        return sql`COALESCE(${messages.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
-    case 'audio':       return sql`EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${messages.accountId} AND ${messageAssets.groupId} = ${messages.groupId} AND ${messageAssets.messageId} = ${messages.messageId} AND ${messageAssets.assetType} = 'audio')`;
-    default:            return undefined;
-  }
-}
 
 // Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
 // date range is requested on a high-traffic group (word cloud / export downloads).
@@ -831,30 +801,7 @@ export class MessagesRepo {
     if (query.toTs != null) conditions.push(lte(messages.messageTime, query.toTs));
     if (query.search?.trim()) {
       const parsed = parseSearchQuery(query.search);
-      for (const senderTerm of parsed.senderTerms) {
-        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
-        const senderSubq = this.db
-          .select({ uid: users.uid })
-          .from(users)
-          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
-        conditions.push(or(
-          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
-          sql`${messages.senderUid} LIKE ${senderPattern} ESCAPE '\\'`,
-          inArray(messages.senderUid, senderSubq),
-        ));
-      }
-      for (const filter of parsed.mediaTypeFilters) {
-        const mt = mediaTypeCondition(filter);
-        if (mt) conditions.push(mt);
-      }
-      for (const textTerm of parsed.textTerms) {
-        const textPattern = `%${escapeLikePattern(textTerm)}%`;
-        conditions.push(or(
-          sql`${messages.content} LIKE ${textPattern} ESCAPE '\\'`,
-          sql`${messages.senderName} LIKE ${textPattern} ESCAPE '\\'`,
-          sql`${messages.senderUid} LIKE ${textPattern} ESCAPE '\\'`,
-        ));
-      }
+      conditions.push(searchExpressionCondition(this.db, parsed.expression));
     }
     return conditions;
   }
@@ -868,7 +815,7 @@ export class MessagesRepo {
   private messageSearchScore(rawSearch: string): SQL<number> {
     const parsed = parseSearchQuery(rawSearch);
     const parts: SQL[] = [];
-    for (const term of parsed.textTerms) {
+    for (const term of parsed.positiveTextTerms) {
       const pattern = `%${escapeLikePattern(term)}%`;
       parts.push(sql`(
         CASE WHEN coalesce(${messages.content}, '') LIKE ${pattern} ESCAPE '\\' THEN 3.0 ELSE 0.0 END
@@ -881,7 +828,7 @@ export class MessagesRepo {
           )
       )`);
     }
-    for (const term of parsed.senderTerms) {
+    for (const term of parsed.positiveSenderTerms) {
       const pattern = `%${escapeLikePattern(term)}%`;
       parts.push(sql`(
         CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 2.0 ELSE 0.0 END

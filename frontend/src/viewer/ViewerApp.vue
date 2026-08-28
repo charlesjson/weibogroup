@@ -215,7 +215,11 @@ function onSearchQueryChange(q: string): void {
       syncToUrl();
     }
     reset();
-    await loadMessages();
+    try {
+      await loadMessages();
+    } catch (error) {
+      setHint(localizedError(error));
+    }
   }, 250);
 }
 

@@ -51,4 +51,9 @@ describe('search presentation', () => {
     assert.deepEqual(match.highlights, []);
     assert.equal(match.snippet, 'The vehicle stopped working');
   });
+
+  test('highlights only positive branches of a boolean expression', () => {
+    const match = presentSearchMatch({ content: '辅酶和牌，排除养生' }, '辅酶 AND 牌 NOT 养生');
+    assert.deepEqual(match.highlights.map((highlight) => highlight.matchedText), ['辅酶', '牌']);
+  });
 });

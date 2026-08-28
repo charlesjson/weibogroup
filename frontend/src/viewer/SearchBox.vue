@@ -4,6 +4,7 @@ import { useSearch } from '../composables/useSearch';
 import { formatTime } from '../utils/format';
 import type { SearchResult } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
+import { highlightTextParts } from '../utils/search-highlights';
 
 const props = defineProps<{
   accountId: string | null;
@@ -48,6 +49,15 @@ function onResultClick(result: SearchResult): void {
   emit('navigate', result, sourceQuery);
 }
 
+function resultSenderParts(result: SearchResult) {
+  const field = result.senderName ? 'senderName' : 'senderUid';
+  return highlightTextParts(result.senderName || result.senderUid, result.search?.highlights, field);
+}
+
+function resultContentParts(result: SearchResult) {
+  return highlightTextParts(result.content, result.search?.highlights, 'content');
+}
+
 function focus(select = true): void {
   inputRef.value?.focus();
   if (select) inputRef.value?.select();
@@ -87,10 +97,23 @@ onUnmounted(() => document.removeEventListener('click', onDocClick));
         @click="onResultClick(result)"
       >
         <div class="search-result-meta">
-          {{ result.senderName ?? result.senderUid ?? $t('common.unknownSender') }} · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
+          <template v-if="resultSenderParts(result).length">
+            <template v-for="(part, i) in resultSenderParts(result)" :key="i">
+              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </template>
+          <template v-else>{{ $t('common.unknownSender') }}</template>
+          · {{ result.groupName ?? '' }} · {{ formatTime(result.messageTime) }}
         </div>
         <div class="search-result-content">
-          {{ result.content || $t(messageCategoryLabelKey(result)) }}
+          <template v-if="result.content && resultContentParts(result).length">
+            <template v-for="(part, i) in resultContentParts(result)" :key="i">
+              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </template>
+          <template v-else>{{ result.content || $t(messageCategoryLabelKey(result)) }}</template>
         </div>
       </button>
     </div>
@@ -164,5 +187,12 @@ input:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 13px;
+}
+
+.search-term-highlight {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  color: inherit;
+  padding: 0 1px;
 }
 </style>

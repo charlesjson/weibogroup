@@ -1,12 +1,20 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { formatTime } from '../utils/format';
 import type { Message } from '../types';
 import AssetRenderer from './AssetRenderer.vue';
+import { highlightTextParts, type HighlightTextPart } from '../utils/search-highlights';
 
-defineProps<{ message: Message; highlighted?: boolean }>();
+const props = defineProps<{ message: Message; highlighted?: boolean }>();
 const emit = defineEmits<{
   (e: 'context-menu', event: MouseEvent, message: Message): void;
 }>();
+
+const contentParts = computed<HighlightTextPart[]>(() => highlightTextParts(
+  props.message.content,
+  props.message.search?.highlights,
+  'content',
+));
 </script>
 
 <template>
@@ -20,7 +28,15 @@ const emit = defineEmits<{
       <div class="system-line">
         <span class="system-label">{{ $t('viewer.systemNotice') }}</span>
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
-        <span class="system-content">{{ message.content ?? $t('viewer.systemFallback') }}</span>
+        <span class="system-content">
+          <template v-if="contentParts.length">
+            <template v-for="(part, i) in contentParts" :key="i">
+              <mark v-if="part.highlighted" class="search-term-highlight">{{ part.text }}</mark>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </template>
+          <template v-else>{{ $t('viewer.systemFallback') }}</template>
+        </span>
       </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
     </div>
@@ -82,5 +98,12 @@ const emit = defineEmits<{
   text-overflow: ellipsis;
   line-height: 1.3;
   font-size: 11.5px;
+}
+
+.search-term-highlight {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  color: inherit;
+  padding: 0 1px;
 }
 </style>
