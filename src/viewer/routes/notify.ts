@@ -12,6 +12,7 @@ import {
   parseRuleDraft,
   parseRulePatch,
   splitList,
+  type RuleDestinationDraft,
   type RuleMatchType,
 } from '../../notify/rule-intake.js';
 import { resolveTargets } from '../../services/telegram/targets.js';
@@ -80,7 +81,22 @@ import {
   type WhitelistListQuery,
 } from '../contracts/notify.js';
 
-function notifyStatsFilters(query: NotifyStatsQuery, ownerUserId?: string) {
+interface NotifyStatsFilters {
+  ownerUserId?: string;
+  from?: number;
+  to?: number;
+  platform?: string;
+  channelConfigId?: number;
+  chatId?: string;
+}
+
+interface RuleDestinationWriteFields {
+  targetId?: number;
+  targetIds?: number[];
+  destinations?: RuleDestinationDraft[];
+}
+
+function notifyStatsFilters(query: NotifyStatsQuery, ownerUserId?: string): NotifyStatsFilters {
   return {
     ownerUserId,
     from: query.from,
@@ -100,7 +116,7 @@ function boolQuery(value: BooleanQueryValue | undefined): boolean | undefined {
   return value === '1' || value === 'true';
 }
 
-function ruleDestinationWriteFields(body: RuleWriteBody) {
+function ruleDestinationWriteFields(body: RuleWriteBody): RuleDestinationWriteFields {
   return {
     targetId: body.targetId === undefined ? undefined : Number(body.targetId),
     targetIds: body.targetIds?.map(Number),

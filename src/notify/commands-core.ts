@@ -56,7 +56,7 @@ function commandCreator(scope: CommandScope): string {
   return scope.platform === 'telegram' ? 'tg:' + scope.userId : scope.platform + ':' + scope.userId;
 }
 
-async function ensureCommandTarget(db: ChatDatabase, scope: CommandScope) {
+async function ensureCommandTarget(db: ChatDatabase, scope: CommandScope): Promise<{ id: number }> {
   return db.targets.upsertTarget({
     ownerUserId: scope.ownerUserId,
     platform: scope.platform,
