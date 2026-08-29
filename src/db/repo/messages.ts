@@ -996,8 +996,7 @@ export class MessagesRepo {
     const rows = await queryMessages(
       this.db,
       and(
-        eq(messages.isDeleted, 0),
-        ownedAccountCondition(this.db, messages.accountId, ownerUserId),
+        ...messageReadScopeConditions(this.db, messages, { ownerUserId }),
         sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) IN (${tuples})`,
       )!,
       true,
@@ -1065,11 +1064,12 @@ export class MessagesRepo {
       })
       .from(messages)
       .where(and(
-        eq(messages.accountId, query.accountId),
-        eq(messages.groupId, query.groupId),
+        ...messageReadScopeConditions(this.db, messages, {
+          ownerUserId: query.ownerUserId,
+          accountId: query.accountId,
+          groupId: query.groupId,
+        }),
         eq(messages.messageId, query.messageId),
-        eq(messages.isDeleted, 0),
-        ownedAccountCondition(this.db, messages.accountId, query.ownerUserId),
       ))
       .limit(1);
     const target = rows[0];
@@ -1078,10 +1078,11 @@ export class MessagesRepo {
     const t = target.messageTime ?? 0;
     const mid = query.messageId;
     const base = and(
-      eq(messages.accountId, query.accountId),
-      eq(messages.groupId, query.groupId),
-      eq(messages.isDeleted, 0),
-      ownedAccountCondition(this.db, messages.accountId, query.ownerUserId),
+      ...messageReadScopeConditions(this.db, messages, {
+        ownerUserId: query.ownerUserId,
+        accountId: query.accountId,
+        groupId: query.groupId,
+      }),
     )!;
 
     const older = (await queryMessages(
@@ -1114,20 +1115,22 @@ export class MessagesRepo {
   async messageWindow(query: MessageWindowQuery): Promise<Array<Record<string, unknown>>> {
     const limit = Math.max(1, query.limit);
     const base = and(
-      eq(messages.accountId, query.accountId),
-      eq(messages.groupId, query.groupId),
-      eq(messages.isDeleted, 0),
-      ownedAccountCondition(this.db, messages.accountId, query.ownerUserId),
-      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
+      ...messageReadScopeConditions(this.db, messages, {
+        ownerUserId: query.ownerUserId,
+        accountId: query.accountId,
+        groupId: query.groupId,
+        senderUid: query.senderUid,
+      }),
     )!;
 
     const cursorWhere = and(
-      eq(messages.accountId, query.accountId),
-      eq(messages.groupId, query.groupId),
+      ...messageReadScopeConditions(this.db, messages, {
+        ownerUserId: query.ownerUserId,
+        accountId: query.accountId,
+        groupId: query.groupId,
+        senderUid: query.senderUid,
+      }),
       eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
-      eq(messages.isDeleted, 0),
-      ownedAccountCondition(this.db, messages.accountId, query.ownerUserId),
-      ...(query.senderUid ? [eq(messages.senderUid, query.senderUid)] : []),
     );
 
     if (query.beforeMessageId) {
@@ -1180,12 +1183,13 @@ export class MessagesRepo {
       .select({ messageId: messages.messageId })
       .from(messages)
       .where(and(
-        eq(messages.accountId, accountId),
-        eq(messages.groupId, groupId),
-        eq(messages.isDeleted, 0),
-        ownedAccountCondition(this.db, messages.accountId, ownerUserId),
-        gte(messages.messageTime, fromTs),
-        lte(messages.messageTime, toTs),
+        ...messageReadScopeConditions(this.db, messages, {
+          ownerUserId,
+          accountId,
+          groupId,
+          fromTs,
+          toTs,
+        }),
       ))
       .orderBy(asc(messages.messageTime), sql`${messageIdOrderExpr(messages.messageId)} ASC`, asc(messages.messageId))
       .limit(1);
