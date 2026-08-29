@@ -21,6 +21,12 @@ async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> 
       ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}` });
 }
 
+async function seedOwnedAccount(db: ChatDatabase, accountId: string, ownerUserId: string): Promise<void> {
+  await db.accounts.upsertAccount({
+    ownerUserId, accountId, profileDir: `/tmp/test-${accountId}`,
+  });
+}
+
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'Group'): Promise<void> {
   await db.groups.upsertGroup(accountId, groupId, name);
 }
@@ -546,6 +552,114 @@ describe('messageContext', () => {
     assert.ok(msgs.some((m) => m.messageId === '290'));
     assert.ok(msgs.some((m) => m.messageId === '310'));
     await db.close();
+  });
+});
+
+describe('owner-scoped message reads', () => {
+  test('keyed, context, window and range reads exclude another owner', async () => {
+    const db = await makeDb();
+    try {
+      const ownerA = (await db.auth.register({
+        username: 'scope-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      const ownerB = (await db.auth.register({
+        username: 'scope-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      await seedOwnedAccount(db, 'scope-own-account', ownerA);
+      await seedOwnedAccount(db, 'scope-foreign-account', ownerB);
+      await seedGroup(db, 'scope-own-account', 'scope-group');
+      await seedGroup(db, 'scope-foreign-account', 'scope-group');
+      await db.messages.upsertMessage({
+        accountId: 'scope-own-account', groupId: 'scope-group', messageId: 'own-message',
+        messageTime: 100, senderUid: 'scope-sender', content: 'owner A', rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'scope-foreign-account', groupId: 'scope-group', messageId: 'foreign-message',
+        messageTime: 200, senderUid: 'scope-sender', content: 'owner B', rawJson: {},
+      });
+
+      const keyed = await db.messages.getMessagesByKeys([
+        { accountId: 'scope-own-account', groupId: 'scope-group', messageId: 'own-message' },
+        { accountId: 'scope-foreign-account', groupId: 'scope-group', messageId: 'foreign-message' },
+      ], ownerA);
+      assert.deepEqual(keyed.map((row) => row.messageId), ['own-message']);
+
+      assert.deepEqual(
+        await db.messages.messageContext({
+          accountId: 'scope-foreign-account', groupId: 'scope-group', messageId: 'foreign-message',
+          ownerUserId: ownerA,
+        }),
+        [],
+      );
+      assert.deepEqual(
+        await db.messages.messageWindow({
+          accountId: 'scope-foreign-account', groupId: 'scope-group', limit: 10, ownerUserId: ownerA,
+        }),
+        [],
+      );
+      assert.equal(
+        await db.messages.findFirstMessageInRange(
+          'scope-foreign-account', 'scope-group', 0, 300, ownerA,
+        ),
+        undefined,
+      );
+      assert.equal(
+        await db.messages.findFirstMessageInRange(
+          'scope-foreign-account', 'scope-group', 0, 300, ownerB,
+        ),
+        'foreign-message',
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('normal and per-user exports exclude another owner', async () => {
+    const db = await makeDb();
+    try {
+      const ownerA = (await db.auth.register({
+        username: 'export-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      const ownerB = (await db.auth.register({
+        username: 'export-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      await seedOwnedAccount(db, 'export-own-account', ownerA);
+      await seedOwnedAccount(db, 'export-foreign-account', ownerB);
+      await seedGroup(db, 'export-own-account', 'export-group');
+      await seedGroup(db, 'export-foreign-account', 'export-group');
+      await db.messages.upsertMessage({
+        accountId: 'export-foreign-account', groupId: 'export-group', messageId: 'foreign-export',
+        messageTime: 100, senderUid: 'export-sender', senderName: 'Foreign Sender',
+        content: 'private export', rawJson: {},
+      });
+
+      const exportRows = await db.messages.exportMessages({
+        accountId: 'export-foreign-account', groupId: 'export-group', ownerUserId: ownerA,
+      });
+      assert.deepEqual(exportRows, []);
+
+      const userExport = await db.messages.listUserMessagesForExport({
+        accountId: 'export-foreign-account', groupId: 'export-group', senderUid: 'export-sender',
+        ownerUserId: ownerA,
+      });
+      assert.deepEqual(userExport.rows, []);
+      assert.equal(userExport.truncated, false);
+      assert.equal(
+        (await db.messages.exportMessages({
+          accountId: 'export-foreign-account', groupId: 'export-group', ownerUserId: ownerB,
+        })).length,
+        1,
+      );
+      assert.equal(
+        (await db.messages.listUserMessagesForExport({
+          accountId: 'export-foreign-account', groupId: 'export-group', senderUid: 'export-sender',
+          ownerUserId: ownerB,
+        })).rows.length,
+        1,
+      );
+    } finally {
+      await db.close();
+    }
   });
 });
 
