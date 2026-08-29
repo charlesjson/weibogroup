@@ -113,6 +113,8 @@ src/
 ├── db/                     # Database layer (Drizzle + node-postgres)
 │   ├── schema.ts           #   PG table definitions
 │   ├── index.ts            #   ChatDatabase class
+│   ├── account-ownership.ts / message-read-scope.ts
+│   │                         #   shared tenant/account and live-message predicates
 │   ├── repo/               #   account/group/message/notify repositories
 │   ├── types.ts / shared.ts / testing.ts / utils.ts
 ├── weibo/                  # Weibo domain logic
@@ -919,6 +921,15 @@ The primary message key is `(account_id, group_id, message_id)`. Every message s
 If Weibo later replaces a message with a recall envelope, the existing `raw_json`
 is retained and `is_recalled` records the state change; a subsequent ordinary
 message observation may refresh the payload again.
+
+Database read scopes have two small shared boundaries. `account-ownership.ts`
+builds the optional predicate that limits an account-id column to accounts owned
+by the requesting application user. `message-read-scope.ts` builds the normal
+live-message scope on top of that predicate: it excludes soft-deleted rows and
+applies account, group, sender, and inclusive time filters. Specialized reads
+(for example tuple-key lookups, exports, trash, and statistics) keep their own
+additional predicates and ordering local to the repository method; they should
+not be forced through the live-message scope when their semantics differ.
 
 ### Migrations
 
