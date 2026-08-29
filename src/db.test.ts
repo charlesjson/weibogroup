@@ -16,15 +16,20 @@ async function makeDb(): Promise<ChatDatabase> {
   return createTestDatabase();
 }
 
-async function seedAccount(db: ChatDatabase, accountId = 'acc1'): Promise<void> {
-  await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/test-${accountId}` });
-}
-
-async function seedOwnedAccount(db: ChatDatabase, accountId: string, ownerUserId: string): Promise<void> {
+async function seedAccount(
+  db: ChatDatabase,
+  accountId = 'acc1',
+  ownerUserId = BOOTSTRAP_OWNER_ID,
+): Promise<void> {
   await db.accounts.upsertAccount({
     ownerUserId, accountId, profileDir: `/tmp/test-${accountId}`,
   });
+}
+
+async function registerTestOwner(db: ChatDatabase, username: string): Promise<string> {
+  return (await db.auth.register({
+    username, passwordHash: 'test-only-password-hash', registrationEnabled: true,
+  })).id;
 }
 
 async function seedGroup(db: ChatDatabase, accountId = 'acc1', groupId = 'g1', name = 'Group'): Promise<void> {
@@ -559,14 +564,10 @@ describe('owner-scoped message reads', () => {
   test('keyed, context, window and range reads exclude another owner', async () => {
     const db = await makeDb();
     try {
-      const ownerA = (await db.auth.register({
-        username: 'scope-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      const ownerB = (await db.auth.register({
-        username: 'scope-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      await seedOwnedAccount(db, 'scope-own-account', ownerA);
-      await seedOwnedAccount(db, 'scope-foreign-account', ownerB);
+      const ownerA = await registerTestOwner(db, 'scope-owner-a');
+      const ownerB = await registerTestOwner(db, 'scope-owner-b');
+      await seedAccount(db, 'scope-own-account', ownerA);
+      await seedAccount(db, 'scope-foreign-account', ownerB);
       await seedGroup(db, 'scope-own-account', 'scope-group');
       await seedGroup(db, 'scope-foreign-account', 'scope-group');
       await db.messages.upsertMessage({
@@ -617,14 +618,10 @@ describe('owner-scoped message reads', () => {
   test('normal and per-user exports exclude another owner', async () => {
     const db = await makeDb();
     try {
-      const ownerA = (await db.auth.register({
-        username: 'export-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      const ownerB = (await db.auth.register({
-        username: 'export-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      await seedOwnedAccount(db, 'export-own-account', ownerA);
-      await seedOwnedAccount(db, 'export-foreign-account', ownerB);
+      const ownerA = await registerTestOwner(db, 'export-owner-a');
+      const ownerB = await registerTestOwner(db, 'export-owner-b');
+      await seedAccount(db, 'export-own-account', ownerA);
+      await seedAccount(db, 'export-foreign-account', ownerB);
       await seedGroup(db, 'export-own-account', 'export-group');
       await seedGroup(db, 'export-foreign-account', 'export-group');
       await db.messages.upsertMessage({
@@ -667,14 +664,10 @@ describe('owner-scoped asset and stats reads', () => {
   test('asset reads isolate owners while omitted owner remains global', async () => {
     const db = await makeDb();
     try {
-      const ownerA = (await db.auth.register({
-        username: 'asset-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      const ownerB = (await db.auth.register({
-        username: 'asset-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      await seedOwnedAccount(db, 'asset-own-account', ownerA);
-      await seedOwnedAccount(db, 'asset-foreign-account', ownerB);
+      const ownerA = await registerTestOwner(db, 'asset-owner-a');
+      const ownerB = await registerTestOwner(db, 'asset-owner-b');
+      await seedAccount(db, 'asset-own-account', ownerA);
+      await seedAccount(db, 'asset-foreign-account', ownerB);
       await seedGroup(db, 'asset-own-account', 'asset-group');
       await seedGroup(db, 'asset-foreign-account', 'asset-group');
       await db.messages.upsertMessage({
@@ -729,14 +722,10 @@ describe('owner-scoped asset and stats reads', () => {
   test('admin stats isolate owners while omitted owner remains global', async () => {
     const db = await makeDb();
     try {
-      const ownerA = (await db.auth.register({
-        username: 'stats-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      const ownerB = (await db.auth.register({
-        username: 'stats-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
-      })).id;
-      await seedOwnedAccount(db, 'stats-own-account', ownerA);
-      await seedOwnedAccount(db, 'stats-foreign-account', ownerB);
+      const ownerA = await registerTestOwner(db, 'stats-owner-a');
+      const ownerB = await registerTestOwner(db, 'stats-owner-b');
+      await seedAccount(db, 'stats-own-account', ownerA);
+      await seedAccount(db, 'stats-foreign-account', ownerB);
       await seedGroup(db, 'stats-own-account', 'stats-group');
       await seedGroup(db, 'stats-foreign-account', 'stats-group');
       await db.messages.upsertMessage({
