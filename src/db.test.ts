@@ -663,6 +663,107 @@ describe('owner-scoped message reads', () => {
   });
 });
 
+describe('owner-scoped asset and stats reads', () => {
+  test('asset reads isolate owners while omitted owner remains global', async () => {
+    const db = await makeDb();
+    try {
+      const ownerA = (await db.auth.register({
+        username: 'asset-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      const ownerB = (await db.auth.register({
+        username: 'asset-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      await seedOwnedAccount(db, 'asset-own-account', ownerA);
+      await seedOwnedAccount(db, 'asset-foreign-account', ownerB);
+      await seedGroup(db, 'asset-own-account', 'asset-group');
+      await seedGroup(db, 'asset-foreign-account', 'asset-group');
+      await db.messages.upsertMessage({
+        accountId: 'asset-own-account', groupId: 'asset-group', messageId: 'asset-own-message',
+        messageTime: 100, rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'asset-foreign-account', groupId: 'asset-group', messageId: 'asset-foreign-message',
+        messageTime: 200, rawJson: {},
+      });
+      await db.messages.upsertAsset({
+        accountId: 'asset-own-account', groupId: 'asset-group', messageId: 'asset-own-message',
+        assetType: 'fid', assetKey: 'asset-own-fid', rawJson: {},
+      });
+      await db.messages.upsertAsset({
+        accountId: 'asset-foreign-account', groupId: 'asset-group', messageId: 'asset-foreign-message',
+        assetType: 'fid', assetKey: 'asset-foreign-fid', rawJson: {},
+      });
+
+      const keys = [
+        {
+          accountId: 'asset-own-account', groupId: 'asset-group', messageId: 'asset-own-message',
+          assetType: 'fid', assetKey: 'asset-own-fid',
+        },
+        {
+          accountId: 'asset-foreign-account', groupId: 'asset-group', messageId: 'asset-foreign-message',
+          assetType: 'fid', assetKey: 'asset-foreign-fid',
+        },
+      ];
+      assert.deepEqual(
+        (await db.messages.getAssetsByKeys(keys, ownerA)).map((asset) => asset.assetKey),
+        ['asset-own-fid'],
+      );
+      assert.deepEqual(
+        (await db.messages.getAssetsByKeys(keys)).map((asset) => asset.assetKey),
+        ['asset-own-fid', 'asset-foreign-fid'],
+      );
+
+      assert.deepEqual(
+        (await db.messages.listBrokenFidAssets({ ownerUserId: ownerA })).map((asset) => asset.accountId),
+        ['asset-own-account'],
+      );
+      assert.deepEqual(
+        (await db.messages.listBrokenFidAssets()).map((asset) => asset.accountId).sort(),
+        ['asset-foreign-account', 'asset-own-account'],
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('admin stats isolate owners while omitted owner remains global', async () => {
+    const db = await makeDb();
+    try {
+      const ownerA = (await db.auth.register({
+        username: 'stats-owner-a', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      const ownerB = (await db.auth.register({
+        username: 'stats-owner-b', passwordHash: 'test-only-password-hash', registrationEnabled: true,
+      })).id;
+      await seedOwnedAccount(db, 'stats-own-account', ownerA);
+      await seedOwnedAccount(db, 'stats-foreign-account', ownerB);
+      await seedGroup(db, 'stats-own-account', 'stats-group');
+      await seedGroup(db, 'stats-foreign-account', 'stats-group');
+      await db.messages.upsertMessage({
+        accountId: 'stats-own-account', groupId: 'stats-group', messageId: 'stats-own-message',
+        messageTime: 100, rawJson: {},
+      });
+      await db.messages.upsertMessage({
+        accountId: 'stats-foreign-account', groupId: 'stats-group', messageId: 'stats-foreign-message',
+        messageTime: 200, rawJson: {},
+      });
+      await db.users.upsertUserProfile({ uid: 'stats-own-user', screenName: 'Own', rawJson: {} });
+      await db.users.upsertUserProfile({ uid: 'stats-foreign-user', screenName: 'Foreign', rawJson: {} });
+      await db.users.upsertGroupMember('stats-own-account', 'stats-group', 'stats-own-user');
+      await db.users.upsertGroupMember('stats-foreign-account', 'stats-group', 'stats-foreign-user');
+
+      assert.deepEqual(await db.messages.getAdminStats(ownerA), {
+        trackedGroups: 1, totalMessages: 1, scrapedUsers: 1, totalMembers: 1,
+      });
+      assert.deepEqual(await db.messages.getAdminStats(), {
+        trackedGroups: 2, totalMessages: 2, scrapedUsers: 2, totalMembers: 2,
+      });
+    } finally {
+      await db.close();
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Soft delete
 // ---------------------------------------------------------------------------
