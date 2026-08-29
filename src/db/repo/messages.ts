@@ -2,7 +2,6 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notExists, o
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import {
-  accounts,
   groupMembers,
   groups,
   messageAssets,
@@ -735,11 +734,8 @@ export class MessagesRepo {
     ];
     if (filters.accountId) conditions.push(eq(messageAssets.accountId, filters.accountId));
     if (filters.groupId) conditions.push(eq(messageAssets.groupId, filters.groupId));
-    if (filters.ownerUserId) conditions.push(inArray(
-      messageAssets.accountId,
-      this.db.select({ accountId: accounts.accountId }).from(accounts)
-        .where(eq(accounts.ownerUserId, filters.ownerUserId)),
-    ));
+    const ownerCondition = ownedAccountCondition(this.db, messageAssets.accountId, filters.ownerUserId);
+    if (ownerCondition) conditions.push(ownerCondition);
     return this.db
       .select({
         accountId: messageAssets.accountId,
@@ -1036,11 +1032,7 @@ export class MessagesRepo {
           ${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId},
           ${messageAssets.assetType}, ${messageAssets.assetKey}
         ) IN (${tuples})`,
-        ownerUserId ? inArray(
-          messageAssets.accountId,
-          this.db.select({ accountId: accounts.accountId }).from(accounts)
-            .where(eq(accounts.ownerUserId, ownerUserId)),
-        ) : undefined,
+        ownedAccountCondition(this.db, messageAssets.accountId, ownerUserId),
       ))
       .execute();
     const byKey = new Map(rows.map((row) => [
@@ -1525,24 +1517,21 @@ export class MessagesRepo {
 
   async getAdminStats(ownerUserId?: string): Promise<{ trackedGroups: number; totalMessages: number; scrapedUsers: number; totalMembers: number }> {
     const cnt = sql<number>`count(*)::int`;
-    const ownedAccounts = ownerUserId
-      ? this.db.select({ accountId: accounts.accountId }).from(accounts).where(eq(accounts.ownerUserId, ownerUserId))
-      : undefined;
     const trackedGroups = await this.db.select({ cnt }).from(groups).where(and(
-      eq(groups.tracked, 1), ownedAccounts ? inArray(groups.accountId, ownedAccounts) : undefined,
+      eq(groups.tracked, 1), ownedAccountCondition(this.db, groups.accountId, ownerUserId),
     )).limit(1);
     const totalMessages = await this.db.select({ cnt }).from(messages).where(and(
-      eq(messages.isDeleted, 0), ownedAccounts ? inArray(messages.accountId, ownedAccounts) : undefined,
+      eq(messages.isDeleted, 0), ownedAccountCondition(this.db, messages.accountId, ownerUserId),
     )).limit(1);
     const visibleProfiles = this.db.selectDistinct({ uid: groupMembers.uid }).from(groupMembers)
-      .where(ownedAccounts ? inArray(groupMembers.accountId, ownedAccounts) : undefined)
+      .where(ownedAccountCondition(this.db, groupMembers.accountId, ownerUserId))
       .as('visible_profiles');
     const scrapedUsers = ownerUserId
       ? await this.db.select({ cnt }).from(visibleProfiles)
         .innerJoin(userProfiles, eq(userProfiles.uid, visibleProfiles.uid)).limit(1)
       : await this.db.select({ cnt }).from(userProfiles).limit(1);
     const totalMembers = await this.db.select({ cnt }).from(groupMembers).where(
-      ownedAccounts ? inArray(groupMembers.accountId, ownedAccounts) : undefined,
+      ownedAccountCondition(this.db, groupMembers.accountId, ownerUserId),
     ).limit(1);
     return {
       trackedGroups: Number(trackedGroups[0]?.cnt ?? 0),
