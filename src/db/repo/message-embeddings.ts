@@ -17,12 +17,11 @@ import {
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
-  escapeLikePattern,
   messageIdOrderExpr,
   messageTimeOrderExpr,
   searchExpressionCondition,
 } from '../utils.js';
-import { accounts, messageEmbeddings, messages, users } from '../schema.js';
+import { accounts, messageEmbeddings, messages } from '../schema.js';
 import type * as schema from '../schema.js';
 import type { SearchExpression } from '../types.js';
 import { nowEpochSql } from '../shared.js';
@@ -315,18 +314,13 @@ export class MessageEmbeddingsRepo {
     if (query.fromTs !== undefined) conditions.push(gte(messages.messageTime, query.fromTs));
     if (query.toTs !== undefined) conditions.push(lte(messages.messageTime, query.toTs));
     if (query.searchExpression) {
-      conditions.push(searchExpressionCondition(this.db, query.searchExpression));
+      conditions.push(searchExpressionCondition(this.db, query.searchExpression, query));
     } else {
       for (const senderTerm of query.senderTerms) {
-        const senderPattern = `%${escapeLikePattern(senderTerm)}%`;
-        const senderSubquery = this.db
-          .select({ uid: users.uid })
-          .from(users)
-          .where(sql`${users.screenName} LIKE ${senderPattern} ESCAPE '\\'`);
-        conditions.push(or(
-          sql`${messages.senderName} LIKE ${senderPattern} ESCAPE '\\'`,
-          inArray(messages.senderUid, senderSubquery),
-        )!);
+        conditions.push(searchExpressionCondition(this.db, {
+          type: 'atom',
+          atom: { kind: 'sender', term: senderTerm },
+        }, query));
       }
     }
     const distance = cosineDistance(messageEmbeddings.embedding, query.embedding);

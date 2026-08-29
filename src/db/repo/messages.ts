@@ -813,7 +813,7 @@ export class MessagesRepo {
     if (query.toTs != null) conditions.push(lte(messages.messageTime, query.toTs));
     if (query.search?.trim()) {
       const parsed = parseSearchQuery(query.search);
-      conditions.push(searchExpressionCondition(this.db, parsed.expression));
+      conditions.push(searchExpressionCondition(this.db, parsed.expression, query));
     }
     return conditions;
   }

@@ -530,6 +530,7 @@ export const users = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.accountId, t.uid] }),
+    index('idx_users_screen_name_trgm').using('gin', t.screenName.op('gin_trgm_ops')),
     foreignKey({
       columns: [t.accountId], foreignColumns: [accounts.accountId], name: 'users_account_fk',
     }).onUpdate('cascade').onDelete('cascade'),
@@ -598,6 +599,9 @@ export const messages = pgTable(
     primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
+    index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
+    index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
+    index('idx_messages_sender_uid_trgm').using('gin', t.senderUid.op('gin_trgm_ops')),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
     index('idx_messages_unlinked_quote_content')
       .on(t.accountId, t.groupId, sql`(${t.quote}->>'quotedContent')`)
@@ -607,7 +611,6 @@ export const messages = pgTable(
       foreignColumns: [groups.accountId, groups.groupId],
       name: 'messages_group_fk',
     }).onUpdate('cascade').onDelete('cascade'),
-    // content full-text search is accelerated by idx_messages_content_trgm (GIN + pg_trgm) — see migration 0009
   ],
 );
 

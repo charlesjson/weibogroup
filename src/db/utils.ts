@@ -1,6 +1,8 @@
-import { and, asc, desc, eq, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lte, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { alias } from 'drizzle-orm/pg-core';
 import {
+  accounts,
   groups,
   messageAssets,
   messages,
@@ -8,7 +10,7 @@ import {
 } from './schema.js';
 import type * as schema from './schema.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.js';
-import type { ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
+import type { MessageQuery, ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
 
 // ── Pure utilities (no db dependency) ───────────────────────────────────────
 
@@ -291,36 +293,88 @@ function mediaTypeCondition(filter: string): SQL<unknown> {
 function searchAtomCondition(
   db: DrizzleDB,
   atom: SearchAtom,
+  scope: MessageSearchScope,
 ): SQL<unknown> {
   if (atom.kind === 'mediaType') return mediaTypeCondition(atom.filter);
   const pattern = `%${escapeLikePattern(atom.term)}%`;
-  const senderSubquery = db
-    .select({ uid: users.uid })
-    .from(users)
-    .where(sql`${users.accountId} = ${messages.accountId} AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'`);
-  if (atom.kind === 'text') {
-    return sql`(
-      COALESCE(${messages.content}, '') LIKE ${pattern} ESCAPE '\\'
-      OR COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
-      OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'
-      OR COALESCE(${messages.senderUid}, '') IN (${senderSubquery})
-    )`;
-  }
+  const candidateMessages = alias(messages, 'search_candidate_messages');
+  const canonicalUsers = alias(users, 'canonical_search_users');
+
+  const scopeConditions = (candidate: typeof candidateMessages): SQL[] => {
+    const conditions: SQL[] = [eq(candidate.isDeleted, 0)];
+    if (scope.ownerUserId) {
+      conditions.push(inArray(
+        candidate.accountId,
+        db.select({ accountId: accounts.accountId }).from(accounts)
+          .where(eq(accounts.ownerUserId, scope.ownerUserId)),
+      ));
+    }
+    if (scope.accountId) conditions.push(eq(candidate.accountId, scope.accountId));
+    if (scope.groupId) conditions.push(eq(candidate.groupId, scope.groupId));
+    if (scope.senderUid) conditions.push(eq(candidate.senderUid, scope.senderUid));
+    if (scope.fromTs !== undefined) conditions.push(gte(candidate.messageTime, scope.fromTs));
+    if (scope.toTs !== undefined) conditions.push(lte(candidate.messageTime, scope.toTs));
+    return conditions;
+  };
+
+  const directMatch = atom.kind === 'text'
+    ? or(
+      sql`${candidateMessages.content} LIKE ${pattern} ESCAPE '\\'`,
+      sql`${candidateMessages.senderName} LIKE ${pattern} ESCAPE '\\'`,
+      sql`${candidateMessages.senderUid} LIKE ${pattern} ESCAPE '\\'`,
+    )!
+    : or(
+      sql`${candidateMessages.senderName} LIKE ${pattern} ESCAPE '\\'`,
+      sql`${candidateMessages.senderUid} LIKE ${pattern} ESCAPE '\\'`,
+    )!;
+  const directCandidates = db
+    .select({
+      accountId: candidateMessages.accountId,
+      groupId: candidateMessages.groupId,
+      messageId: candidateMessages.messageId,
+    })
+    .from(candidateMessages)
+    .where(and(...scopeConditions(candidateMessages), directMatch));
+
+  // Canonical profile names live in users rather than messages. Resolve that
+  // branch once as a set of message keys. Keeping it uncorrelated prevents the
+  // old plan from scanning users again for every candidate message row.
+  const canonicalCandidates = db
+    .select({
+      accountId: candidateMessages.accountId,
+      groupId: candidateMessages.groupId,
+      messageId: candidateMessages.messageId,
+    })
+    .from(candidateMessages)
+    .innerJoin(canonicalUsers, and(
+      eq(canonicalUsers.accountId, candidateMessages.accountId),
+      eq(canonicalUsers.uid, candidateMessages.senderUid),
+    ))
+    .where(and(
+      ...scopeConditions(candidateMessages),
+      sql`${canonicalUsers.screenName} LIKE ${pattern} ESCAPE '\\'`,
+    ));
+  // The outer tuple-IN predicate is duplicate-insensitive. UNION ALL avoids a
+  // potentially large and otherwise pointless sort/hash step for broad terms.
+  const candidates = directCandidates.unionAll(canonicalCandidates);
+
   return sql`(
-    COALESCE(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\'
-    OR COALESCE(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\'
-    OR COALESCE(${messages.senderUid}, '') IN (${senderSubquery})
-  )`;
+    ${messages.accountId}, ${messages.groupId}, ${messages.messageId}
+  ) IN (${candidates})`;
 }
 
 /** Compile a parsed expression into a row-local, parameterized SQL predicate. */
-export function searchExpressionCondition(db: DrizzleDB, expression: SearchExpression): SQL<unknown> {
-  if (expression.type === 'atom') return searchAtomCondition(db, expression.atom);
+export function searchExpressionCondition(
+  db: DrizzleDB,
+  expression: SearchExpression,
+  scope: MessageSearchScope = {},
+): SQL<unknown> {
+  if (expression.type === 'atom') return searchAtomCondition(db, expression.atom, scope);
   if (expression.type === 'not') {
-    return sql`NOT COALESCE((${searchExpressionCondition(db, expression.expression)}), FALSE)`;
+    return sql`NOT COALESCE((${searchExpressionCondition(db, expression.expression, scope)}), FALSE)`;
   }
-  const left = searchExpressionCondition(db, expression.left);
-  const right = searchExpressionCondition(db, expression.right);
+  const left = searchExpressionCondition(db, expression.left, scope);
+  const right = searchExpressionCondition(db, expression.right, scope);
   return expression.type === 'and' ? sql`(${left}) AND (${right})` : sql`(${left}) OR (${right})`;
 }
 
@@ -349,6 +403,11 @@ export const messageTimeOrderExpr: SQL<number> = sql`coalesce(${messages.message
 // ── DB-dependent utilities ──────────────────────────────────────────────────
 
 type DrizzleDB = NodePgDatabase<typeof schema>;
+
+export type MessageSearchScope = Pick<
+  MessageQuery,
+  'ownerUserId' | 'accountId' | 'groupId' | 'senderUid' | 'fromTs' | 'toTs'
+>;
 
 export async function first<T>(query: { execute(): Promise<T[]> }): Promise<T | undefined> {
   const rows = await query.execute();
