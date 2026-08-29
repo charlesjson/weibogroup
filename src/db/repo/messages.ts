@@ -14,7 +14,8 @@ import {
 } from '../schema.js';
 import type * as schema from '../schema.js';
 import { messageTimeBucket, type TimeBucketPeriod } from '../time-bucket.js';
-import { messageReadScopeConditions, ownedAccountCondition } from '../message-read-scope.js';
+import { ownedAccountCondition } from '../account-ownership.js';
+import { messageReadScopeConditions } from '../message-read-scope.js';
 import { nowEpochSql } from '../shared.js';
 import type {
   CachedAsset,

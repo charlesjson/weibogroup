@@ -15,7 +15,8 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { messageReadScopeConditions, ownedAccountCondition } from '../message-read-scope.js';
+import { ownedAccountCondition } from '../account-ownership.js';
+import { messageReadScopeConditions } from '../message-read-scope.js';
 import {
   messageIdOrderExpr,
   messageTimeOrderExpr,

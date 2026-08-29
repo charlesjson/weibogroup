@@ -1,8 +1,8 @@
-import { eq, gte, inArray, lte, type AnyColumn, type SQL } from 'drizzle-orm';
+import { eq, gte, lte, type AnyColumn, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { accounts } from './schema.js';
 import type * as schema from './schema.js';
 import type { MessageQuery } from './types.js';
+import { ownedAccountCondition } from './account-ownership.js';
 
 type DrizzleDB = NodePgDatabase<typeof schema>;
 
@@ -18,19 +18,6 @@ export type MessageReadScope = Pick<
   MessageQuery,
   'ownerUserId' | 'accountId' | 'groupId' | 'senderUid' | 'fromTs' | 'toTs'
 >;
-
-export function ownedAccountCondition(
-  db: DrizzleDB,
-  accountId: AnyColumn,
-  ownerUserId?: string,
-): SQL | undefined {
-  if (!ownerUserId) return undefined;
-  return inArray(
-    accountId,
-    db.select({ accountId: accounts.accountId }).from(accounts)
-      .where(eq(accounts.ownerUserId, ownerUserId)),
-  );
-}
 
 /**
  * Compile the invariant scope for request-facing message reads.
