@@ -245,6 +245,32 @@ test('includes the browser session cookie on message search requests', async ({ 
   }).toContain('wg_session=e2e-session');
 });
 
+test('does not issue duplicate message searches for one input value', async ({ page }) => {
+  const api = await installMockApi(page);
+  await page.getByPlaceholder(/搜索消息/).fill('辅');
+
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages').filter((request) => (
+    new URL(request.url()).searchParams.get('q') === '辅'
+  )).length).toBe(1);
+});
+
+test('runs the full message search when the query is submitted', async ({ page }) => {
+  const api = await installMockApi(page);
+  const search = page.getByPlaceholder(/搜索消息/);
+  await search.fill('辅');
+  await search.press('Enter');
+
+  await expect.poll(() => api.requestsFor('GET', '/api/ui/messages').filter((request) => (
+    new URL(request.url()).searchParams.get('q') === '辅'
+  )).length).toBe(1);
+  const fullSearch = api.requestsFor('GET', '/api/ui/messages').find((request) => {
+    const params = new URL(request.url()).searchParams;
+    return params.get('q') === '辅' && params.get('limit') === '120';
+  });
+  expect(fullSearch).toBeDefined();
+  expect(new URL(fullSearch!.url()).searchParams.get('order')).toBeNull();
+});
+
 test('jumps by date and sends a text message', async ({ page }) => {
   const api = await installMockApi(page);
   const date = page.getByTitle('跳转到指定日期');

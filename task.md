@@ -5712,3 +5712,56 @@ from being linked.
 - [ ] `npm run build`。
 - [ ] 相关单元/端到端测试与 `git diff --check`。
 - [ ] 复核日志没有敏感查询内容，复核 diff 未混入无关文件。
+
+# Bug: UI message search returns no results
+
+**Date:** 2026-08-29 · **Branch:** `dev`
+
+## Goal
+
+Restore message search for the browser request to
+`GET /api/ui/messages?accountId=…&groupId=…&q=…`, including Chinese queries
+such as `辅`, while preserving owner/session isolation and existing pagination
+and highlighting behavior.
+
+## Background
+
+- `frontend/src/composables/useSearch.ts` constructs the browser search URL and
+  passes the selected account/group and query text to `frontend/src/api/messages.ts`.
+- `src/viewer/routes/api.ts` mounts the browser boundary, while
+  `src/viewer/routes/v1.ts` validates and executes the shared message query.
+- `src/db/repo/messages.ts` builds lexical conditions and search ranking used by
+  both browser and external routes.
+- Existing integration coverage in `src/db.test.ts` and route coverage in
+  `src/viewer/routes/api.test.ts` provide the seams for a deterministic
+  regression test.
+
+## Implementation
+
+- [x] Build and run a focused red-capable reproduction for the exact UI query
+      shape (`accountId`, `groupId`, Chinese `q`, descending order, limit).
+- [x] Rank 3–5 falsifiable hypotheses and probe each against the failing seam;
+      distinguish authentication/route validation from database search and
+      frontend result handling.
+- [x] Add a regression test at the narrowest correct seam before changing code.
+- [x] Implement the smallest fix, keeping API contracts, owner scoping,
+      pagination cursors, and search highlighting unchanged.
+- [x] Re-run the original reproduction plus focused and full relevant tests;
+      remove any temporary diagnostics.
+
+## Design decisions / guardrails
+
+- Treat the user's browser request as the acceptance contract; do not change
+  credentials policy or broaden account/group access to mask an empty result.
+- Preserve support for boolean/search syntax and non-ASCII text; only normalize
+  query text where the existing parser/database contract requires it.
+- Keep browser and external query behavior aligned unless a boundary-specific
+  defect is proven.
+- Do not modify unrelated historical sections or pre-existing dirty files.
+
+## Verification
+
+- [x] Focused regression command is red before the fix and green afterward.
+- [x] `npm run typecheck`.
+- [x] Relevant database/viewer tests and the frontend search test(s).
+- [x] `npm run build` and `git diff --check`.

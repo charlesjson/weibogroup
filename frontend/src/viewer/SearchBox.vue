@@ -18,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'navigate', result: SearchResult): void;
   (e: 'query-change', query: string): void;
+  (e: 'query-submit', query: string): void;
 }>();
 
 const { query, results, dropdownVisible, hideDropdown, scheduleSearch } = useSearch();
@@ -37,8 +38,8 @@ function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') { hideDropdown(); inputRef.value?.blur(); return; }
   if (event.key === 'Enter' && query.value.trim()) {
     event.preventDefault();
-    emit('query-change', query.value);
     hideDropdown();
+    emit('query-submit', query.value);
   }
 }
 

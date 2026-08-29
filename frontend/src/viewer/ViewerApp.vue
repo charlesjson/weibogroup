@@ -28,7 +28,12 @@ const activeAccountId = ref<string | null>(null);
 const activeGroupId = ref<string | null>(null);
 const focusMessageId = ref<string | null>(null);
 const replyToMessage = ref<Message | null>(null);
+// `searchQuery` is the committed query currently displayed in the message
+// pane. While the user is typing, SearchBox owns the dropdown query and this
+// separate value keeps realtime/history loading from treating stale pane data
+// as the new search results before Enter is pressed.
 const searchQuery = ref('');
+const pendingSearchQuery = ref('');
 const errorMsg = ref('');
 const accountRailCollapsed = ref(false);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
@@ -157,7 +162,7 @@ async function onLoadOlder(): Promise<void> {
 async function onLoadNewer(forceBottom = false): Promise<void> {
   const accountId = activeAccountId.value;
   const groupId = activeGroupId.value;
-  if (!accountId || !groupId || searchQuery.value) return;
+  if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
   if (forceBottom) messageListRef.value?.stickToBottom();
   await loadNewer(accountId, groupId);
   if (forceBottom) await loadGroups(accountId);
@@ -166,8 +171,9 @@ async function onLoadNewer(forceBottom = false): Promise<void> {
 async function onViewInContext(message: Message): Promise<void> {
   if (searchQuery.value) {
     searchQuery.value = '';
-    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
   }
+  pendingSearchQuery.value = '';
+  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
   activeAccountId.value = message.accountId;
   activeGroupId.value = message.groupId;
   focusMessageId.value = String(message.messageId);
@@ -199,6 +205,7 @@ async function onNavigateSearch(result: SearchResult): Promise<void> {
   // retaining a `from:`/Boolean query would issue a fresh search page instead
   // and could leave an older result outside the loaded window.
   searchQuery.value = '';
+  pendingSearchQuery.value = '';
   activeAccountId.value = result.accountId;
   activeGroupId.value = result.groupId;
   focusMessageId.value = String(result.messageId);
@@ -212,13 +219,20 @@ async function onNavigateSearch(result: SearchResult): Promise<void> {
 }
 
 function onSearchQueryChange(q: string): void {
-  searchQuery.value = q;
+  const trimmed = q.trim();
+  if (trimmed) {
+    // Typing only drives the SearchBox dropdown. The potentially expensive
+    // full message page is loaded by onSearchQuerySubmit after Enter.
+    pendingSearchQuery.value = q;
+    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+    return;
+  }
+
+  pendingSearchQuery.value = '';
+  if (!searchQuery.value) return;
+  searchQuery.value = '';
   if (searchTimer !== null) clearTimeout(searchTimer);
   searchTimer = setTimeout(async () => {
-    if (focusMessageId.value && q.trim()) {
-      focusMessageId.value = null;
-      syncToUrl();
-    }
     reset();
     try {
       await loadMessages();
@@ -226,6 +240,24 @@ function onSearchQueryChange(q: string): void {
       setHint(localizedError(error));
     }
   }, 250);
+}
+
+async function onSearchQuerySubmit(q: string): Promise<void> {
+  const trimmed = q.trim();
+  if (!trimmed) return;
+  pendingSearchQuery.value = '';
+  searchQuery.value = q;
+  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
+  if (focusMessageId.value) {
+    focusMessageId.value = null;
+    syncToUrl();
+  }
+  reset();
+  try {
+    await loadMessages();
+  } catch (error) {
+    setHint(localizedError(error));
+  }
 }
 
 async function onJumpToDate(date: string): Promise<void> {
@@ -275,10 +307,9 @@ async function onJumpToMessageId(messageId: string): Promise<void> {
     setHint(t('viewer.invalidMessageId'));
     return;
   }
-  if (searchQuery.value) {
-    searchQuery.value = '';
-    if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
-  }
+  if (searchQuery.value || pendingSearchQuery.value) searchQuery.value = '';
+  pendingSearchQuery.value = '';
+  if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }
   focusMessageId.value = messageId;
   syncToUrl();
   reset();
@@ -503,7 +534,7 @@ useWebSocket((event: RealtimeEvent) => {
     void loadGroups(event.accountId).catch(() => undefined);
     return;
   }
-  if (!searchQuery.value) void onLoadNewer(false);
+  if (!searchQuery.value && !pendingSearchQuery.value) void onLoadNewer(false);
 });
 
 onMounted(() => {
@@ -576,6 +607,7 @@ function onToggleAi(): void {
         :ai-open="aiPanelOpen"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
+        @query-submit="onSearchQuerySubmit"
         @jump-to-date="onJumpToDate"
         @jump-to-message-id="onJumpToMessageId"
         @toggle-nav="onToggleNav"

@@ -717,9 +717,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
       const visibleMessages = includeRaw
         ? messages
         : messages.map(({ rawJson: _rawJson, ...message }) => message);
-      // Both the search dropdown and the main pane hit this endpoint. Only the
-      // dropdown (useSearch) sends order=desc + limit=100 — give it the marker
-      // fixture; every other query (incl. the main pane's q filter) gets the
+      // The search dropdown sends order=desc + limit=100 — give it the marker
+      // fixture; the main pane's full search (submitted with Enter) gets the
       // normal messages, so the marker stays unique for the dropdown assertion.
       const isSearchDropdown = url.searchParams.get('q')
         && url.searchParams.get('order') === 'desc'

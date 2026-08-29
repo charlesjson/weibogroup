@@ -1,5 +1,5 @@
 // Typed client for viewer message endpoints (list/window/context/send).
-import { fetchJson } from '../utils/api';
+import { fetchJson, type ApiRequestInit } from '../utils/api';
 import type { Message, SearchMode, SearchResult } from '../types';
 
 export type SearchFallbackReason =
@@ -28,12 +28,12 @@ export interface MessagePage<T extends Message = Message> {
   search: SearchExecutionMetadata | null;
 }
 
-export async function listMessages<T extends Message = Message>(params: URLSearchParams): Promise<MessagePage<T>> {
+export async function listMessages<T extends Message = Message>(params: URLSearchParams, options?: ApiRequestInit): Promise<MessagePage<T>> {
   const data = await fetchJson<{
     messages?: T[];
     nextCursor?: string | null;
     search?: SearchExecutionMetadata | null;
-  }>(`/api/ui/messages?${params}`);
+  }>(`/api/ui/messages?${params}`, options);
   return { messages: data.messages ?? [], nextCursor: data.nextCursor ?? null, search: data.search ?? null };
 }
 
@@ -45,8 +45,8 @@ export async function messageWindow(params: URLSearchParams): Promise<Message[]>
   return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`)).messages ?? [];
 }
 
-export async function searchMessages(params: URLSearchParams): Promise<SearchResult[]> {
-  return (await listMessages<SearchResult>(params)).messages;
+export async function searchMessages(params: URLSearchParams, options?: ApiRequestInit): Promise<SearchResult[]> {
+  return (await listMessages<SearchResult>(params, options)).messages;
 }
 
 /** Resolves the first message id in a date range; null only when none exists. */

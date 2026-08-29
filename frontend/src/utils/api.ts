@@ -75,6 +75,10 @@ async function withCheckedResponse<T>(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const externalSignal = fetchOptions.signal;
+  const abortFromCaller = (): void => controller.abort();
+  if (externalSignal?.aborted) controller.abort();
+  else externalSignal?.addEventListener('abort', abortFromCaller, { once: true });
 
   try {
     const requestInit: RequestInit = {
@@ -95,6 +99,7 @@ async function withCheckedResponse<T>(
     return await consume(response);
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', abortFromCaller);
   }
 }
 

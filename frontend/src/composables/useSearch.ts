@@ -18,12 +18,24 @@ export function useSearch(): SearchComposable {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let requestToken = 0;
   let lastSearchKey = '';
+  let requestController: AbortController | null = null;
 
   onUnmounted(() => {
-    if (timer !== null) clearTimeout(timer);
+    cancelSearch();
   });
 
+  function cancelSearch(): void {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    requestToken += 1;
+    requestController?.abort();
+    requestController = null;
+  }
+
   function hideDropdown(): void {
+    cancelSearch();
     dropdownVisible.value = false;
     results.value = [];
     lastSearchKey = '';
@@ -38,23 +50,31 @@ export function useSearch(): SearchComposable {
     const searchKey: string = `${accountId}|${groupId ?? ''}|${keyword}`;
     if (searchKey === lastSearchKey) return;
     lastSearchKey = searchKey;
+    requestController?.abort();
     const token: number = ++requestToken;
+    const controller = new AbortController();
+    requestController = controller;
     const params: URLSearchParams = new URLSearchParams({ accountId, q: keyword, limit: '100', order: 'desc' });
     if (groupId) params.set('groupId', groupId);
     try {
-      const messages: SearchResult[] = await searchMessages(params);
+      const messages: SearchResult[] = await searchMessages(params, { signal: controller.signal });
       if (token !== requestToken) return;
       results.value = messages;
       dropdownVisible.value = results.value.length > 0;
     } catch {
       if (token !== requestToken) return;
       hideDropdown();
+    } finally {
+      if (requestController === controller) requestController = null;
     }
   }
 
   function scheduleSearch(accountId: string, groupId: string | null): void {
     if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(() => search(accountId, groupId), 250);
+    timer = setTimeout(() => {
+      timer = null;
+      void search(accountId, groupId);
+    }, 250);
   }
 
   return { query, results, dropdownVisible, hideDropdown, scheduleSearch, search };
