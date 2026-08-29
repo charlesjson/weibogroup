@@ -1197,15 +1197,14 @@ export class MessagesRepo {
   }
 
   private exportMessageConditions(opts: SampleMessagesOptions): Array<SQL<unknown> | undefined> {
-    const conditions: (SQL<unknown> | undefined)[] = [
-      eq(messages.isDeleted, 0),
-      ownedAccountCondition(this.db, messages.accountId, opts.ownerUserId),
-    ];
-    if (opts.accountId) conditions.push(eq(messages.accountId, opts.accountId));
-    if (opts.groupId) conditions.push(eq(messages.groupId, opts.groupId));
-    if (opts.from != null) conditions.push(gte(messages.messageTime, opts.from));
-    if (opts.to != null) conditions.push(lte(messages.messageTime, opts.to));
-    if (opts.senderUid) conditions.push(eq(messages.senderUid, opts.senderUid));
+    const conditions: (SQL<unknown> | undefined)[] = messageReadScopeConditions(this.db, messages, {
+      ownerUserId: opts.ownerUserId,
+      accountId: opts.accountId,
+      groupId: opts.groupId,
+      senderUid: opts.senderUid,
+      fromTs: opts.from,
+      toTs: opts.to,
+    });
     const keywords = parseExportKeywords(opts.keyword);
     if (keywords.length === 1) {
       const pattern = `%${escapeLikePattern(keywords[0]!)}%`;
@@ -1347,11 +1346,14 @@ export class MessagesRepo {
   }): Promise<{ rows: Array<Record<string, unknown>>; rowLimit: number; truncated: boolean }> {
     const rowLimit = normalizeExportRowLimit(opts.limit);
     const base = and(
-      eq(messages.isDeleted, 0),
-      ownedAccountCondition(this.db, messages.accountId, opts.ownerUserId),
-      eq(messages.accountId, opts.accountId),
-      eq(messages.groupId, opts.groupId),
-      eq(messages.senderUid, opts.senderUid),
+      ...messageReadScopeConditions(this.db, messages, {
+        ownerUserId: opts.ownerUserId,
+        accountId: opts.accountId,
+        groupId: opts.groupId,
+        senderUid: opts.senderUid,
+        fromTs: opts.from,
+        toTs: opts.to,
+      }),
       eq(messages.isSystem, 0),
       sql`NOT (
         ${messages.content} ~ '^.{1,160} 加入了群$'
@@ -1360,8 +1362,6 @@ export class MessagesRepo {
         OR ${messages.content} ~ '^群主 .+(开启|关闭)了全员禁言$'
         OR ${messages.content} LIKE '%群聊是网络公共空间%'
       )`,
-      opts.from != null ? gte(messages.messageTime, opts.from) : undefined,
-      opts.to != null ? lte(messages.messageTime, opts.to) : undefined,
     )!;
     const rows = await queryMessages(this.db, base, false, rowLimit + 1);
     const pageRows = rows.slice(0, rowLimit);
