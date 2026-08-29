@@ -4,7 +4,6 @@ import {
   cosineDistance,
   desc,
   eq,
-  gte,
   inArray,
   isNotNull,
   isNull,
@@ -16,12 +15,13 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { messageReadScopeConditions, ownedAccountCondition } from '../message-read-scope.js';
 import {
   messageIdOrderExpr,
   messageTimeOrderExpr,
   searchExpressionCondition,
 } from '../utils.js';
-import { accounts, messageEmbeddings, messages } from '../schema.js';
+import { messageEmbeddings, messages } from '../schema.js';
 import type * as schema from '../schema.js';
 import type { SearchExpression } from '../types.js';
 import { nowEpochSql } from '../shared.js';
@@ -296,23 +296,13 @@ export class MessageEmbeddingsRepo {
 
   async searchCandidates(query: SemanticCandidateQuery): Promise<SemanticCandidate[]> {
     const conditions: SQL[] = [
-      eq(messages.isDeleted, 0),
+      ...messageReadScopeConditions(this.db, messages, query),
       nonBlankContentCondition(),
       eq(messageEmbeddings.model, query.model),
       eq(messageEmbeddings.status, 'ready'),
       isNotNull(messageEmbeddings.embedding),
       sql`${messageEmbeddings.sourceRevision} = ${messages.embeddingRevision}`,
     ];
-    if (query.ownerUserId) conditions.push(inArray(
-      messages.accountId,
-      this.db.select({ accountId: accounts.accountId }).from(accounts)
-        .where(eq(accounts.ownerUserId, query.ownerUserId)),
-    ));
-    if (query.accountId) conditions.push(eq(messages.accountId, query.accountId));
-    if (query.groupId) conditions.push(eq(messages.groupId, query.groupId));
-    if (query.senderUid) conditions.push(eq(messages.senderUid, query.senderUid));
-    if (query.fromTs !== undefined) conditions.push(gte(messages.messageTime, query.fromTs));
-    if (query.toTs !== undefined) conditions.push(lte(messages.messageTime, query.toTs));
     if (query.searchExpression) {
       conditions.push(searchExpressionCondition(this.db, query.searchExpression, query));
     } else {
@@ -379,11 +369,7 @@ export class MessageEmbeddingsRepo {
       .where(and(
         eq(messages.isDeleted, 0),
         nonBlankContentCondition(),
-        ownerUserId ? inArray(
-          messages.accountId,
-          this.db.select({ accountId: accounts.accountId }).from(accounts)
-            .where(eq(accounts.ownerUserId, ownerUserId)),
-        ) : undefined,
+        ownedAccountCondition(this.db, messages.accountId, ownerUserId),
       ));
     return {
       eligible: Number(row?.eligible ?? 0),
