@@ -14,7 +14,7 @@ import {
 import type * as schema from '../schema.js';
 import { messageTimeBucket, type TimeBucketPeriod } from '../time-bucket.js';
 import { ownedAccountCondition } from '../account-ownership.js';
-import { messageReadScopeConditions } from '../message-read-scope.js';
+import { messageReadScopeConditions, type MessageReadScope } from '../message-read-scope.js';
 import { nowEpochSql } from '../shared.js';
 import type {
   CachedAsset,
@@ -86,6 +86,22 @@ export type SampleMessagesOptions = Omit<ExportMessagesOptions, 'accountId' | 'g
   accountId?: string;
   groupId?: string;
 };
+
+type ExportMessageScopeInput = Pick<
+  SampleMessagesOptions,
+  'ownerUserId' | 'accountId' | 'groupId' | 'senderUid' | 'from' | 'to'
+>;
+
+function exportMessageReadScope(options: ExportMessageScopeInput): MessageReadScope {
+  return {
+    ownerUserId: options.ownerUserId,
+    accountId: options.accountId,
+    groupId: options.groupId,
+    senderUid: options.senderUid,
+    fromTs: options.from,
+    toTs: options.to,
+  };
+}
 
 export interface ExportMessageRow {
   messageId: string;
@@ -1048,6 +1064,12 @@ export class MessagesRepo {
   async messageContext(query: MessageContextQuery): Promise<Array<Record<string, unknown>>> {
     const before = Math.max(0, query.before ?? 30);
     const after = Math.max(0, query.after ?? 30);
+    const scope: MessageReadScope = {
+      ownerUserId: query.ownerUserId,
+      accountId: query.accountId,
+      groupId: query.groupId,
+    };
+    const scopeConditions = messageReadScopeConditions(this.db, messages, scope);
     const rows = await this.db
       .select({
         accountId: messages.accountId,
@@ -1057,11 +1079,7 @@ export class MessagesRepo {
       })
       .from(messages)
       .where(and(
-        ...messageReadScopeConditions(this.db, messages, {
-          ownerUserId: query.ownerUserId,
-          accountId: query.accountId,
-          groupId: query.groupId,
-        }),
+        ...scopeConditions,
         eq(messages.messageId, query.messageId),
       ))
       .limit(1);
@@ -1070,13 +1088,7 @@ export class MessagesRepo {
 
     const t = target.messageTime ?? 0;
     const mid = query.messageId;
-    const base = and(
-      ...messageReadScopeConditions(this.db, messages, {
-        ownerUserId: query.ownerUserId,
-        accountId: query.accountId,
-        groupId: query.groupId,
-      }),
-    )!;
+    const base = and(...scopeConditions)!;
 
     const older = (await queryMessages(
       this.db,
@@ -1107,22 +1119,17 @@ export class MessagesRepo {
 
   async messageWindow(query: MessageWindowQuery): Promise<Array<Record<string, unknown>>> {
     const limit = Math.max(1, query.limit);
-    const base = and(
-      ...messageReadScopeConditions(this.db, messages, {
-        ownerUserId: query.ownerUserId,
-        accountId: query.accountId,
-        groupId: query.groupId,
-        senderUid: query.senderUid,
-      }),
-    )!;
+    const scope: MessageReadScope = {
+      ownerUserId: query.ownerUserId,
+      accountId: query.accountId,
+      groupId: query.groupId,
+      senderUid: query.senderUid,
+    };
+    const scopeConditions = messageReadScopeConditions(this.db, messages, scope);
+    const base = and(...scopeConditions)!;
 
     const cursorWhere = and(
-      ...messageReadScopeConditions(this.db, messages, {
-        ownerUserId: query.ownerUserId,
-        accountId: query.accountId,
-        groupId: query.groupId,
-        senderUid: query.senderUid,
-      }),
+      ...scopeConditions,
       eq(messages.messageId, query.beforeMessageId || query.afterMessageId || ''),
     );
 
@@ -1190,14 +1197,9 @@ export class MessagesRepo {
   }
 
   private exportMessageConditions(opts: SampleMessagesOptions): Array<SQL<unknown> | undefined> {
-    const conditions: (SQL<unknown> | undefined)[] = messageReadScopeConditions(this.db, messages, {
-      ownerUserId: opts.ownerUserId,
-      accountId: opts.accountId,
-      groupId: opts.groupId,
-      senderUid: opts.senderUid,
-      fromTs: opts.from,
-      toTs: opts.to,
-    });
+    const conditions: (SQL<unknown> | undefined)[] = messageReadScopeConditions(
+      this.db, messages, exportMessageReadScope(opts),
+    );
     const keywords = parseExportKeywords(opts.keyword);
     if (keywords.length === 1) {
       const pattern = `%${escapeLikePattern(keywords[0]!)}%`;
@@ -1339,14 +1341,7 @@ export class MessagesRepo {
   }): Promise<{ rows: Array<Record<string, unknown>>; rowLimit: number; truncated: boolean }> {
     const rowLimit = normalizeExportRowLimit(opts.limit);
     const base = and(
-      ...messageReadScopeConditions(this.db, messages, {
-        ownerUserId: opts.ownerUserId,
-        accountId: opts.accountId,
-        groupId: opts.groupId,
-        senderUid: opts.senderUid,
-        fromTs: opts.from,
-        toTs: opts.to,
-      }),
+      ...messageReadScopeConditions(this.db, messages, exportMessageReadScope(opts)),
       eq(messages.isSystem, 0),
       sql`NOT (
         ${messages.content} ~ '^.{1,160} 加入了群$'
