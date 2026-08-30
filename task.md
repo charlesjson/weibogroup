@@ -1,3 +1,63 @@
+# Feature: AMR voice playback in Viewer
+
+**Date:** 2026-08-30 · **Branch:** `dev`
+
+## Goal
+
+Play Weibo `.amr` voice attachments in the Viewer by converting them to MP3
+on demand, while keeping the original AMR URL available for opening and
+downloading.
+
+## Background
+
+- `frontend/src/viewer/AssetRenderer.vue:35-72,145-177,279-296` classifies
+  fid/audio assets and currently points `<audio>` at the original asset URL;
+  playback needs a separate URL so original actions remain unchanged.
+- `frontend/src/utils/assets.ts:7-39` builds the authenticated media-proxy
+  URL and is the narrow seam for adding the `transcode=mp3` option.
+- `src/viewer/contracts/assets.ts:3-24` owns the strict media-proxy query
+  contract; `src/viewer/routes/assets.ts:8-26` forwards it to
+  `src/viewer/services/weibo/asset-proxy.ts:224-314`.
+- `src/viewer/services/weibo/asset-proxy.ts:112-222` already bounds upstream
+  redirects, body size, timeout, ownership and host allowlisting; transcoding
+  must retain those boundaries and avoid the image cache.
+- `docker/viewer.Dockerfile:1-31` builds and runs the Viewer image; runtime
+  ffmpeg must be installed with minimal apt layers.
+
+## Implementation
+
+- [x] Add the strict `transcode=mp3` query enum and route plumbing; suppress
+      upstream Range forwarding for full AMR pulls.
+- [x] Add a bounded, timeout/concurrency-limited ffmpeg AMR→MP3 module with an
+      injectable runner seam, and map failures to stable proxy errors.
+- [x] Keep original/open/download URLs separate from AMR playback URLs in the
+      Viewer renderer; cover fid and ordinary audio filename detection.
+- [x] Add backend/frontend regression coverage, Docker runtime ffmpeg setup,
+      and README usage notes.
+
+## Design decisions / guardrails
+
+- Only an explicit `transcode=mp3` request with an AMR filename hint is
+  accepted; the fetched body must also carry the `#!AMR\n` or `#!AMR-WB\n`
+  signature, so a forged filename cannot turn this into a generic converter.
+- AMR input is fully buffered under a dedicated limit (below the generic
+  200 MiB proxy limit), output and process lifetime are bounded, and a small
+  independent transcode gate returns a safe busy error.
+- Transcoded responses are `audio/mpeg`, `200`, `no-store`, without range
+  headers or the existing image asset cache. Original proxy behavior remains
+  unchanged.
+- ffmpeg is invoked with `spawn` and argument arrays only (no shell); stderr
+  is discarded and internal process details never cross the HTTP boundary.
+
+## Verification
+
+- [x] Run focused asset-proxy/transcoder and frontend model/e2e tests (AMR
+      coverage passes; an unrelated pre-existing mouse-selection menu test
+      still times out when run in isolation).
+- [x] Run `npm run typecheck`, `npm run build:all`, and `npm test`.
+- [x] Run `git diff --check`; commit only the implementation files and leave
+      the pre-existing untracked `122.png` untouched.
+
 # Refactor: user-statistics query and realtime refresh
 
 **Date:** 2026-08-08 · **Branch:** `dev`

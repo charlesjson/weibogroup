@@ -10,7 +10,7 @@ import {
   type RouteEntry,
 } from '../src/admin/telegram/model';
 import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
-import { proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset } from '../src/utils/assets';
+import { isAmrAsset, proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset } from '../src/utils/assets';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
 import {
   buildReplyContent,
@@ -64,6 +64,17 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
   expect(resolvedAssetUrl(image, message)).toContain('/api/ui/assets/proxy?accountId=a%2Fb');
   expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
   expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
+});
+
+test('asset URL helpers identify AMR filenames and append only the mp3 transcode option', () => {
+  const voice = { assetKey: 'voice', assetType: 'audio', url: 'https://wx1.sinaimg.cn/voice', title: 'voice.amr' } as const;
+  const playback = proxiedAssetUrl('a', voice.url, {
+    transcode: 'mp3',
+    filename: voice.title,
+  });
+  expect(isAmrAsset(voice, voice.url)).toBe(true);
+  expect(playback).toContain('transcode=mp3');
+  expect(playback).toContain('filename=voice.amr');
 });
 
 test('renders legacy Weibo filename emoji tokens from local assets', () => {

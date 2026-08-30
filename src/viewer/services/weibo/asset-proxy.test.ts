@@ -2,8 +2,15 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import type { ViewerContext } from '../../context.js';
 import { AssetProxyError, proxyAsset } from './asset-proxy.js';
+import {
+  MAX_AMR_INPUT_BYTES,
+  MAX_MP3_OUTPUT_BYTES,
+  AmrTranscodeError,
+  transcodeAmrToMp3,
+} from './amr-transcoder.js';
 
 const originalFetch = globalThis.fetch;
+const testAmr = Buffer.from('#!AMR\namr');
 
 function testContext(): ViewerContext {
   return {
@@ -24,6 +31,73 @@ afterEach(() => {
 });
 
 describe('asset proxy resource boundaries', () => {
+  test('transcodes a complete AMR response without forwarding browser ranges', async () => {
+    let requestedHeaders: Record<string, string> | undefined;
+    globalThis.fetch = async (_input, init) => {
+      requestedHeaders = init?.headers as Record<string, string>;
+      return new Response(testAmr, {
+        status: 200,
+        headers: { 'content-type': 'audio/amr' },
+      });
+    };
+    const result = await proxyAsset(
+      testContext(),
+      'a',
+      'https://wx1.sinaimg.cn/voice',
+      undefined,
+      'bytes=0-10',
+      'mp3',
+      'voice.amr',
+      { transcodeRunner: async () => Buffer.from('mp3-bytes') },
+    );
+    assert.equal(requestedHeaders?.range, undefined);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['content-type'], 'audio/mpeg');
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.equal(result.headers['accept-ranges'], undefined);
+    assert.equal(result.body.toString(), 'mp3-bytes');
+  });
+
+  test('rejects transcode requests without an AMR filename hint', async () => {
+    let called = false;
+    globalThis.fetch = async () => {
+      called = true;
+      return new Response('unexpected');
+    };
+    await assert.rejects(
+      proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/voice.mp3', undefined, undefined, 'mp3'),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'ASSET_TRANSCODE_NOT_ALLOWED',
+    );
+    assert.equal(called, false);
+  });
+
+  test('does not invoke the converter for a forged AMR filename on non-AMR bytes', async () => {
+    let runnerCalled = false;
+    globalThis.fetch = async () => new Response('not-amr', {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg' },
+    });
+    await assert.rejects(
+      proxyAsset(
+        testContext(),
+        'a',
+        'https://wx1.sinaimg.cn/voice',
+        undefined,
+        undefined,
+        'mp3',
+        'voice.amr',
+        { transcodeRunner: async () => {
+          runnerCalled = true;
+          return Buffer.from('mp3');
+        } },
+      ),
+      (error: unknown) => error instanceof AssetProxyError
+        && error.statusCode === 415
+        && error.code === 'ASSET_TRANSCODE_UNSUPPORTED',
+    );
+    assert.equal(runnerCalled, false);
+  });
+
   test('upgrades legacy HTTP Sina image URLs before fetching', async () => {
     let requestedUrl = '';
     globalThis.fetch = async (input) => {
@@ -38,6 +112,28 @@ describe('asset proxy resource boundaries', () => {
     assert.equal(result.status, 200);
     assert.equal(result.headers['content-type'], 'image/gif');
     assert.equal(result.body.toString(), 'gif-bytes');
+  });
+
+  test('keeps Range forwarding and partial responses for ordinary proxy requests', async () => {
+    let requestedHeaders: Record<string, string> | undefined;
+    globalThis.fetch = async (_input, init) => {
+      requestedHeaders = init?.headers as Record<string, string>;
+      return new Response('partial-image', {
+        status: 206,
+        headers: { 'content-type': 'image/jpeg', 'content-range': 'bytes 0-12/100' },
+      });
+    };
+    const result = await proxyAsset(
+      testContext(),
+      'a',
+      'https://wx1.sinaimg.cn/file.jpg',
+      undefined,
+      'bytes=0-12',
+    );
+    assert.equal(requestedHeaders?.range, 'bytes=0-12');
+    assert.equal(result.status, 206);
+    assert.equal(result.headers['content-range'], 'bytes 0-12/100');
+    assert.equal(result.headers['content-type'], 'image/jpeg');
   });
 
   test('rejects non-HTTPS URLs for untrusted hosts before fetching', async () => {
@@ -76,5 +172,70 @@ describe('asset proxy resource boundaries', () => {
       proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/file.jpg'),
       (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413,
     );
+  });
+});
+
+describe('AMR transcoder boundaries', () => {
+  test('returns runner output for a successful conversion', async () => {
+    const result = await transcodeAmrToMp3(testAmr, {
+      runner: async (input) => {
+        assert.equal(input, testAmr);
+        return Buffer.from('mp3');
+      },
+    });
+    assert.equal(result.toString(), 'mp3');
+  });
+
+  test('enforces input and output limits', async () => {
+    await assert.rejects(
+      transcodeAmrToMp3(Buffer.alloc(MAX_AMR_INPUT_BYTES + 1), { runner: async () => Buffer.from('mp3') }),
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_INPUT_TOO_LARGE',
+    );
+    await assert.rejects(
+      transcodeAmrToMp3(testAmr, {
+        runner: async () => Buffer.alloc(MAX_MP3_OUTPUT_BYTES + 1),
+      }),
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_OUTPUT_TOO_LARGE',
+    );
+  });
+
+  test('maps runner failures and timeout to stable errors', async () => {
+    await assert.rejects(
+      transcodeAmrToMp3(testAmr, { runner: async () => { throw new Error('private ffmpeg detail'); } }),
+      (error: unknown) => error instanceof AmrTranscodeError
+        && error.code === 'AMR_TRANSCODE_FAILED'
+        && !error.message.includes('private'),
+    );
+    await assert.rejects(
+      transcodeAmrToMp3(testAmr, {
+        timeoutMs: 5,
+        runner: async (_input, { signal }) => new Promise<Buffer>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        }),
+      }),
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT',
+    );
+  });
+
+  test('returns a busy error at the independent transcode concurrency limit', async () => {
+    let started = 0;
+    const pending = () => transcodeAmrToMp3(testAmr, {
+      timeoutMs: 100,
+      runner: async (_input, { signal }) => {
+        started += 1;
+        return new Promise<Buffer>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        });
+      },
+    });
+    const first = pending();
+    const second = pending();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(started, 2);
+    await assert.rejects(
+      transcodeAmrToMp3(testAmr, { runner: async () => Buffer.from('mp3') }),
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_BUSY',
+    );
+    await Promise.allSettled([first, second]);
   });
 });

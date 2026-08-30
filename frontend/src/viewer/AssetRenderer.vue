@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl } from '../utils/assets';
+import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
 
@@ -106,6 +106,20 @@ function fidOpenUrl(asset: Asset): string {
   );
 }
 
+function amrPlaybackUrl(item: Pick<ProcessedItem, 'asset' | 'displayUrl'>): string {
+  const filename = fidFilename(item.asset);
+  if (item.asset.assetType === 'fid') {
+    return fidDirectUrl(props.message.accountId, item.asset.assetKey, {
+      filename,
+      transcode: 'mp3',
+    });
+  }
+  return proxiedAssetUrl(props.message.accountId, item.asset.url ?? item.displayUrl, {
+    filename,
+    transcode: 'mp3',
+  });
+}
+
 function assetOpenUrl(item: ProcessedItem): string {
   if (item.asset.assetType === 'fid') return fidOpenUrl(item.asset);
   return item.displayUrl;
@@ -129,6 +143,7 @@ function friendlyUrl(url: string): string {
 interface ProcessedItem {
   asset: Asset;
   displayUrl: string;
+  playbackUrl: string;
   isImage: boolean;
   key: string;
 }
@@ -161,8 +176,12 @@ const processed = computed((): ProcessedItem[] => {
       asset.assetType === 'image' ||
       (asset.assetType === 'fid' && !fidIsFile(asset) && !fidIsVideo(asset)) ||
       (asset.assetType !== 'fid' && isImageUrl(asset.url ?? ''));
+    const isAmr = (asset.assetType === 'audio' || (asset.assetType === 'fid' && fidIsAudio(asset)))
+      && isAmrAsset(asset, asset.url ?? displayUrl);
 
-    result.push({ asset, displayUrl, isImage, key: dedupeKey });
+    const item = { asset, displayUrl, playbackUrl: displayUrl, isImage, key: dedupeKey };
+    if (isAmr) item.playbackUrl = amrPlaybackUrl(item);
+    result.push(item);
   }
   return result;
 });
@@ -266,7 +285,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
   <div v-if="audioItems.length || videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
     <!-- Audio / voice message -->
     <div v-for="item in audioItems" :key="item.key" class="audio-player-wrap">
-      <audio class="audio-player" :src="item.displayUrl" controls preload="metadata">
+      <audio class="audio-player" :src="item.playbackUrl" controls preload="metadata">
         {{ $t('viewer.audioUnsupported') }}
       </audio>
       <div class="media-meta">

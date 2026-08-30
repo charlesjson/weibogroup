@@ -190,6 +190,7 @@ export const messages = [
   {
     messageId: '1005', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
     messageTime: 1_700_000_500, senderUid: '80004', senderName: '王五', content: '引用后的回复',
+    assets: [{ assetKey: 'voice.amr', assetType: 'audio', url: 'https://wx1.sinaimg.cn/voice.amr', title: 'voice.amr' }],
     rawJson: {
       content: '「服务运行正常 https://example.com」\n'
         + '- - - - - - - - - - - - - - -\n'

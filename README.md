@@ -651,6 +651,11 @@ The viewer exposes a documented, versioned REST API for data queries:
 - **OpenAPI spec:** `http://localhost:8787/api/docs/json`
 - **Token management:** `http://localhost:8787/admin/api-tokens`
 
+Viewer audio attachments with an `.amr` filename are converted to MP3 on
+demand for browser playback. **打开原文件** and **下载原文件** continue to use
+the original AMR payload. The `viewer` Docker image includes `ffmpeg` for this
+conversion; other service images do not need it.
+
 The complete message-query grammar and Viewer highlighting behavior are
 documented in [消息搜索语法](docs/SEARCH_SYNTAX.md). Runtime structured logging,
 diagnostic fields, and sensitive-data limits are documented in

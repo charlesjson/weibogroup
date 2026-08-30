@@ -7,12 +7,20 @@ import { registerContractRoute } from '../contracts/common.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {
   registerContractRoute<{ Querystring: AssetProxyQuery }>(app, proxyAssetContract, {}, async (request, reply) => {
-      const { accountId, url, filename } = request.query;
+      const { accountId, url, filename, transcode } = request.query;
       try {
         const rangeHeader = request.headers.range as string | undefined;
-        const proxied = await proxyAsset(context, accountId, url, requirePrincipal(request).userId, rangeHeader);
+        const proxied = await proxyAsset(
+          context,
+          accountId,
+          url,
+          requirePrincipal(request).userId,
+          rangeHeader,
+          transcode,
+          filename,
+        );
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
-      if (filename) {
+      if (filename && !transcode) {
         const safe = filename.replace(/[^\w一-鿿　-〿＀-￯.\-_ ()[\]]/g, '_');
         reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(safe)}`);
       }

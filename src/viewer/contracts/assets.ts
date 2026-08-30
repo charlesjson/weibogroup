@@ -4,6 +4,7 @@ export interface AssetProxyQuery {
   accountId: string;
   url: string;
   filename?: string;
+  transcode?: 'mp3';
 }
 
 export const proxyAssetContract = defineRouteContract({
@@ -18,6 +19,7 @@ export const proxyAssetContract = defineRouteContract({
         accountId: { type: 'string', minLength: 1 },
         url: { type: 'string', minLength: 1 },
         filename: { type: 'string', minLength: 1 },
+        transcode: { type: 'string', enum: ['mp3'] },
       },
     },
   },

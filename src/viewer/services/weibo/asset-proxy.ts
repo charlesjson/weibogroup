@@ -1,5 +1,11 @@
 import type { ViewerContext } from '../../context.js';
 import { cookieHeaderFor, requiresWeiboCookie } from './cookies.js';
+import {
+  MAX_AMR_INPUT_BYTES,
+  type AmrTranscodeRunner,
+  transcodeAmrToMp3,
+  AmrTranscodeError,
+} from './amr-transcoder.js';
 
 function isCacheableHost(assetUrl: URL): boolean {
   if (assetUrl.hostname.endsWith('.sinaimg.cn')) return true;
@@ -118,11 +124,11 @@ function releaseFetchSlot(): void {
   activeFetches -= 1;
 }
 
-async function readBoundedBody(response: Response): Promise<Buffer> {
+async function readBoundedBody(response: Response, maxBytes = MAX_ASSET_BYTES): Promise<Buffer> {
   const contentLength = response.headers.get('content-length');
   if (contentLength !== null) {
     const declaredSize = Number.parseInt(contentLength, 10);
-    if (Number.isFinite(declaredSize) && declaredSize > MAX_ASSET_BYTES) {
+    if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
       await response.body?.cancel().catch(() => undefined);
       throw new AssetProxyError('Upstream asset exceeds the size limit', 413, 'ASSET_TOO_LARGE');
     }
@@ -137,7 +143,7 @@ async function readBoundedBody(response: Response): Promise<Buffer> {
       const { done, value } = await reader.read();
       if (done) break;
       totalBytes += value.byteLength;
-      if (totalBytes > MAX_ASSET_BYTES) {
+      if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new AssetProxyError('Upstream asset exceeds the size limit', 413, 'ASSET_TOO_LARGE');
       }
@@ -170,6 +176,7 @@ interface BufferedUpstream {
 async function fetchUpstreamAsset(
   initialUrl: URL,
   headersForUrl: (url: URL) => Record<string, string>,
+  maxBytes = MAX_ASSET_BYTES,
 ): Promise<BufferedUpstream> {
   try {
     await acquireFetchSlot();
@@ -184,7 +191,7 @@ async function fetchUpstreamAsset(
     for (let redirects = 0; ; redirects += 1) {
       const response = await fetchWithRetries(assetUrl, headersForUrl(assetUrl), controller.signal);
       if (!REDIRECT_STATUSES.has(response.status)) {
-        return { response, body: await readBoundedBody(response) };
+        return { response, body: await readBoundedBody(response, maxBytes) };
       }
 
       const location = response.headers.get('location');
@@ -217,6 +224,41 @@ async function fetchUpstreamAsset(
   }
 }
 
+function hasAmrExtension(value: string | null | undefined): boolean {
+  return Boolean(value && /\.amr(?:$|[?#])/iu.test(value));
+}
+
+function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
+  if (hasAmrExtension(assetUrl.pathname) || hasAmrExtension(sourceFilename)) return true;
+  // FID-backed voice assets carry their original filename in the fid query
+  // value even though the msget endpoint itself has no file extension.
+  return hasAmrExtension(assetUrl.searchParams.get('fid'));
+}
+
+export interface ProxyAssetOptions {
+  transcodeRunner?: AmrTranscodeRunner;
+}
+
+function mapTranscodeError(error: unknown): AssetProxyError {
+  if (!(error instanceof AmrTranscodeError)) {
+    return new AssetProxyError('AMR audio conversion failed', 502, 'ASSET_TRANSCODE_FAILED');
+  }
+  switch (error.code) {
+    case 'AMR_INPUT_TOO_LARGE':
+      return new AssetProxyError('AMR audio exceeds the size limit', 413, 'ASSET_TOO_LARGE');
+    case 'AMR_INVALID_INPUT':
+      return new AssetProxyError('Asset is not an AMR audio file', 415, 'ASSET_TRANSCODE_UNSUPPORTED');
+    case 'AMR_OUTPUT_TOO_LARGE':
+      return new AssetProxyError('Converted audio exceeds the size limit', 413, 'ASSET_TRANSCODE_TOO_LARGE');
+    case 'AMR_TRANSCODE_BUSY':
+      return new AssetProxyError('Asset proxy is busy', 503, 'ASSET_PROXY_BUSY');
+    case 'AMR_TRANSCODE_TIMEOUT':
+      return new AssetProxyError('AMR audio conversion timed out', 504, 'ASSET_TRANSCODE_TIMEOUT');
+    case 'AMR_TRANSCODE_FAILED':
+      return new AssetProxyError('AMR audio conversion failed', 502, 'ASSET_TRANSCODE_FAILED');
+  }
+}
+
 /**
  * Proxy a Weibo image/asset through the viewer, attaching account cookies and
  * enforcing URL, redirect, timeout, concurrency and response-size boundaries.
@@ -227,12 +269,22 @@ export async function proxyAsset(
   rawUrl: string,
   ownerUserId?: string,
   rangeHeader?: string,
+  transcode?: 'mp3',
+  sourceFilename?: string,
+  options: ProxyAssetOptions = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const account = await context.db.accounts.getAccount(accountId, ownerUserId);
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
 
+  if (transcode !== undefined && transcode !== 'mp3') {
+    throw new AssetProxyError('Asset transcode option is not allowed', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
+  }
   const assetUrl = parseAssetUrl(rawUrl);
-  const cacheable = isCacheableHost(assetUrl);
+  const wantsMp3 = transcode === 'mp3';
+  if (wantsMp3 && !isAmrAssetUrl(assetUrl, sourceFilename)) {
+    throw new AssetProxyError('Only AMR audio may be transcoded', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
+  }
+  const cacheable = !wantsMp3 && isCacheableHost(assetUrl);
   if (cacheable) {
     const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
@@ -273,9 +325,9 @@ export async function proxyAsset(
       'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
       'sec-fetch-mode': 'no-cors',
       'sec-fetch-site': 'same-site',
-      ...(rangeHeader ? { range: rangeHeader } : {}),
+      ...(!wantsMp3 && rangeHeader ? { range: rangeHeader } : {}),
     };
-  });
+  }, wantsMp3 ? MAX_AMR_INPUT_BYTES : MAX_ASSET_BYTES);
 
   const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';
   const isImage = contentType.startsWith('image/');
@@ -292,6 +344,23 @@ export async function proxyAsset(
     return {
       status: expired ? 404 : upstream.response.status,
       headers: { 'content-type': contentType, 'cache-control': 'no-store' },
+      body,
+    };
+  }
+
+  if (wantsMp3) {
+    if (upstream.response.status !== 200 || contentRange) {
+      throw new AssetProxyError('AMR source did not return a complete response', 502, 'ASSET_TRANSCODE_SOURCE_PARTIAL');
+    }
+    let body: Buffer;
+    try {
+      body = await transcodeAmrToMp3(upstream.body, { runner: options.transcodeRunner });
+    } catch (error) {
+      throw mapTranscodeError(error);
+    }
+    return {
+      status: 200,
+      headers: { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' },
       body,
     };
   }

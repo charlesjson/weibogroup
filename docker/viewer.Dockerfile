@@ -22,6 +22,9 @@ COPY --chown=node:node src/weibo/certs ./src/weibo/certs
 COPY --from=builder --chown=node:node /app/dist/app/viewer.js ./dist/app/viewer.js
 COPY --from=builder --chown=node:node /app/public ./public
 COPY --chown=node:node config.example.yaml README.md ./
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /app/config /app/data /app/logs && \
     chown node:node /app/config /app/data /app/logs
 

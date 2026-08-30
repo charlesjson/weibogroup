@@ -38,6 +38,16 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);
 });
 
+test('plays AMR audio through the mp3 proxy while original actions stay unchanged', async ({ page }) => {
+  const audio = page.locator('#message-1005 .audio-player');
+  await expect(audio).toHaveAttribute('src', /transcode=mp3/);
+  const actions = page.locator('#message-1005 .audio-player-wrap .media-actions a');
+  await expect(actions).toHaveCount(2);
+  await expect(actions.nth(0)).not.toHaveAttribute('href', /transcode=mp3/);
+  await expect(actions.nth(1)).not.toHaveAttribute('href', /transcode=mp3/);
+  await expect(actions.nth(1)).toHaveAttribute('download', 'voice.amr');
+});
+
 test('renders a quoted sender inline and jumps to the linked source', async ({ page }) => {
   const quote = page.locator('#message-1005 .message-content > .quote-block');
   const sender = quote.locator(':scope > .quote-line .quote-sender');
