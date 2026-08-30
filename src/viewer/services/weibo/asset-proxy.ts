@@ -236,6 +236,10 @@ function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
 }
 
 export interface ProxyAssetOptions {
+  ownerUserId?: string;
+  rangeHeader?: string;
+  transcode?: 'mp3';
+  sourceFilename?: string;
   transcodeRunner?: AmrTranscodeRunner;
 }
 
@@ -267,12 +271,9 @@ export async function proxyAsset(
   context: ViewerContext,
   accountId: string,
   rawUrl: string,
-  ownerUserId?: string,
-  rangeHeader?: string,
-  transcode?: 'mp3',
-  sourceFilename?: string,
   options: ProxyAssetOptions = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
+  const { ownerUserId, rangeHeader, transcode, sourceFilename } = options;
   const account = await context.db.accounts.getAccount(accountId, ownerUserId);
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
 

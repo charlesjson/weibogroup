@@ -14,10 +14,12 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
           context,
           accountId,
           url,
-          requirePrincipal(request).userId,
-          rangeHeader,
-          transcode,
-          filename,
+          {
+            ownerUserId: requirePrincipal(request).userId,
+            rangeHeader,
+            transcode,
+            sourceFilename: filename,
+          },
         );
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);
       if (filename && !transcode) {

@@ -30,6 +30,8 @@ downloading.
       upstream Range forwarding for full AMR pulls.
 - [x] Add a bounded, timeout/concurrency-limited ffmpeg AMR→MP3 module with an
       injectable runner seam, and map failures to stable proxy errors.
+- [x] Keep conversion slots occupied until a timed-out runner settles while
+      returning HTTP timeout responses promptly.
 - [x] Keep original/open/download URLs separate from AMR playback URLs in the
       Viewer renderer; cover fid and ordinary audio filename detection.
 - [x] Add backend/frontend regression coverage, Docker runtime ffmpeg setup,
@@ -54,6 +56,8 @@ downloading.
 - [x] Run focused asset-proxy/transcoder and frontend model/e2e tests (AMR
       coverage passes; an unrelated pre-existing mouse-selection menu test
       still times out when run in isolation).
+- [x] Recheck the timeout/slot race with runners that ignore abort until they
+      are explicitly released.
 - [x] Run `npm run typecheck`, `npm run build:all`, and `npm test`.
 - [x] Run `git diff --check`; commit only the implementation files and leave
       the pre-existing untracked `122.png` untouched.

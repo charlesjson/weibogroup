@@ -44,11 +44,12 @@ describe('asset proxy resource boundaries', () => {
       testContext(),
       'a',
       'https://wx1.sinaimg.cn/voice',
-      undefined,
-      'bytes=0-10',
-      'mp3',
-      'voice.amr',
-      { transcodeRunner: async () => Buffer.from('mp3-bytes') },
+      {
+        rangeHeader: 'bytes=0-10',
+        transcode: 'mp3',
+        sourceFilename: 'voice.amr',
+        transcodeRunner: async () => Buffer.from('mp3-bytes'),
+      },
     );
     assert.equal(requestedHeaders?.range, undefined);
     assert.equal(result.status, 200);
@@ -65,7 +66,7 @@ describe('asset proxy resource boundaries', () => {
       return new Response('unexpected');
     };
     await assert.rejects(
-      proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/voice.mp3', undefined, undefined, 'mp3'),
+      proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/voice.mp3', { transcode: 'mp3' }),
       (error: unknown) => error instanceof AssetProxyError && error.code === 'ASSET_TRANSCODE_NOT_ALLOWED',
     );
     assert.equal(called, false);
@@ -82,14 +83,14 @@ describe('asset proxy resource boundaries', () => {
         testContext(),
         'a',
         'https://wx1.sinaimg.cn/voice',
-        undefined,
-        undefined,
-        'mp3',
-        'voice.amr',
-        { transcodeRunner: async () => {
-          runnerCalled = true;
-          return Buffer.from('mp3');
-        } },
+        {
+          transcode: 'mp3',
+          sourceFilename: 'voice.amr',
+          transcodeRunner: async () => {
+            runnerCalled = true;
+            return Buffer.from('mp3');
+          },
+        },
       ),
       (error: unknown) => error instanceof AssetProxyError
         && error.statusCode === 415
@@ -127,8 +128,7 @@ describe('asset proxy resource boundaries', () => {
       testContext(),
       'a',
       'https://wx1.sinaimg.cn/file.jpg',
-      undefined,
-      'bytes=0-12',
+      { rangeHeader: 'bytes=0-12' },
     );
     assert.equal(requestedHeaders?.range, 'bytes=0-12');
     assert.equal(result.status, 206);
@@ -237,5 +237,35 @@ describe('AMR transcoder boundaries', () => {
       (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_BUSY',
     );
     await Promise.allSettled([first, second]);
+  });
+
+  test('keeps timed-out slots occupied until runners settle', async () => {
+    let started = 0;
+    const releases: Array<(output: Buffer) => void> = [];
+    const runner = async (): Promise<Buffer> => {
+      started += 1;
+      return new Promise<Buffer>((resolve) => releases.push(resolve));
+    };
+    const first = transcodeAmrToMp3(testAmr, { timeoutMs: 5, runner });
+    const second = transcodeAmrToMp3(testAmr, { timeoutMs: 5, runner });
+    await assert.rejects(first, (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT');
+    await assert.rejects(second, (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_TIMEOUT');
+    assert.equal(started, 2);
+
+    await assert.rejects(
+      transcodeAmrToMp3(testAmr, { runner: async () => Buffer.from('mp3') }),
+      (error: unknown) => error instanceof AmrTranscodeError && error.code === 'AMR_TRANSCODE_BUSY',
+    );
+
+    for (const release of releases) release(Buffer.from('mp3'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const third = await transcodeAmrToMp3(testAmr, {
+      runner: async () => {
+        started += 1;
+        return Buffer.from('mp3');
+      },
+    });
+    assert.equal(third.toString(), 'mp3');
+    assert.equal(started, 3);
   });
 });

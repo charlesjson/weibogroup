@@ -501,7 +501,7 @@ async function fetchOneExportImage(
   let lastReason = 'unknown error';
   for (let attempt = 1; attempt <= IMAGE_FETCH_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const response = await proxyAsset(context, input.accountId, item.fetchUrl, ownerUserId);
+      const response = await proxyAsset(context, input.accountId, item.fetchUrl, { ownerUserId });
       const contentType = response.headers['content-type'] ?? '';
       if ((response.status === 200 || response.status === 206) && contentType.startsWith('image/')) {
         return { item, ok: true, buffer: response.body, contentType };

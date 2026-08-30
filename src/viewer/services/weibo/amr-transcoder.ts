@@ -85,21 +85,23 @@ export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutput
   const chunks: Buffer[] = [];
   let totalBytes = 0;
   let settled = false;
+  let pendingError: AmrTranscodeError | undefined;
 
   const cleanup = (): void => {
     signal.removeEventListener('abort', onAbort);
   };
 
-  const fail = (error: AmrTranscodeError): void => {
+  // Request termination but keep the runner promise pending until ffmpeg's
+  // close/error event. This makes the conversion slot represent the actual
+  // child lifetime, even when abort/kill is asynchronous.
+  const requestStop = (error: AmrTranscodeError): void => {
     if (settled) return;
-    settled = true;
-    cleanup();
+    pendingError ??= error;
     killProcess(child);
-    reject(error);
   };
 
   const onAbort = (): void => {
-    fail(new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out'));
+    requestStop(new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out'));
   };
   signal.addEventListener('abort', onAbort, { once: true });
 
@@ -108,7 +110,7 @@ export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutput
     const output = Buffer.from(chunk);
     totalBytes += output.length;
     if (totalBytes > maxOutputBytes) {
-      fail(new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit'));
+      requestStop(new AmrTranscodeError('AMR_OUTPUT_TOO_LARGE', 'Converted audio exceeds the size limit'));
       return;
     }
     chunks.push(output);
@@ -118,13 +120,19 @@ export const runFfmpegAmrToMp3: AmrTranscodeRunner = (input, { signal, maxOutput
   // A short/invalid AMR stream can close stdin while ffmpeg is still exiting.
   child.stdin.on('error', () => undefined);
   child.on('error', () => {
-    fail(new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
+    if (settled) return;
+    settled = true;
+    cleanup();
+    reject(pendingError ?? new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
   });
   child.on('close', (code) => {
     if (settled) return;
     settled = true;
     cleanup();
-    if (code !== 0 || totalBytes === 0) {
+    if (pendingError) {
+      reject(pendingError);
+      return;
+    } else if (code !== 0 || totalBytes === 0) {
       reject(new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed'));
       return;
     }
@@ -164,9 +172,16 @@ export async function transcodeAmrToMp3(
   const controller = new AbortController();
   let timedOut = false;
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  let slotReleased = false;
+  const releaseSlot = (): void => {
+    if (slotReleased) return;
+    slotReleased = true;
+    activeTranscodes -= 1;
+  };
+  let runnerPromise: Promise<Buffer> | undefined;
 
   try {
-    const runnerPromise = Promise.resolve().then(() => runner(input, {
+    runnerPromise = Promise.resolve().then(() => runner(input, {
       signal: controller.signal,
       maxOutputBytes,
     }));
@@ -186,6 +201,12 @@ export async function transcodeAmrToMp3(
     }
     return output;
   } catch (error) {
+    if (timedOut) {
+      // Return the timeout to HTTP immediately, but hold the slot until the
+      // runner settles so an abort-ignoring child cannot exceed the gate.
+      void runnerPromise?.then(releaseSlot, releaseSlot);
+      throw new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out');
+    }
     if (error instanceof AmrTranscodeError) throw error;
     if (timedOut || controller.signal.aborted) {
       throw new AmrTranscodeError('AMR_TRANSCODE_TIMEOUT', 'AMR audio conversion timed out');
@@ -193,6 +214,6 @@ export async function transcodeAmrToMp3(
     throw new AmrTranscodeError('AMR_TRANSCODE_FAILED', 'AMR audio conversion failed');
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
-    activeTranscodes -= 1;
+    if (!timedOut) releaseSlot();
   }
 }
