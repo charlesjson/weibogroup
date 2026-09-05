@@ -208,6 +208,7 @@ function onPickImage(event: Event): void {
     status.value = t('viewer.imageTypeInvalid');
     return;
   }
+  clearPendingImage();
   pendingImage.value = {
     blob: file,
     fileName: file.name,
@@ -384,6 +385,15 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
         @input="onInput"
         @keydown="onKeydown"
       />
+      <div v-if="pendingImage" class="composer-image-preview">
+        <img :src="pendingImage.previewUrl" alt="pending image" />
+        <div class="composer-image-actions">
+          <button type="button" class="image-send" :disabled="sendingImage" @click="sendPendingImage">
+            {{ sendingImage ? $t('viewer.sendingImage') : $t('viewer.sendImage') }}
+          </button>
+          <button type="button" class="image-cancel" :disabled="sendingImage" @click="clearPendingImage">✕</button>
+        </div>
+      </div>
       <div v-if="pendingVideo" class="composer-image-preview">
         <div class="video-placeholder">🎬 {{ pendingVideo.name }} ({{ Math.round(pendingVideo.size / 1024 / 1024) }}MB)</div>
         <div class="composer-image-actions">

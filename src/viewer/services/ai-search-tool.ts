@@ -7,6 +7,7 @@ import type { LlmToolDefinition } from '../../llm/chat-client.js';
 import { compactMessages, parseDayRange } from './common.js';
 import { presentSearchRows } from './search-presentation.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
+import { normalizeApiQuote } from '../../weibo/quote-tree.js';
 
 export interface ConversationSearchScope {
   ownerUserId: string;
@@ -391,6 +392,7 @@ function decodeSearchChatToolCursor(
 function aiToolMessage(row: Record<string, unknown>, timezone: string): Record<string, unknown> {
   const rawContent: string | null = typeof row.content === 'string' ? row.content : null;
   const messageTime: number | null = typeof row.messageTime === 'number' ? row.messageTime : null;
+  const quote = normalizeApiQuote(row.quote);
   const contentTruncated: boolean = rawContent !== null && rawContent.length > SEARCH_TOOL_CONTENT_LIMIT;
   const content: string | null = rawContent === null
     ? null
@@ -405,6 +407,7 @@ function aiToolMessage(row: Record<string, unknown>, timezone: string): Record<s
     senderName: typeof row.senderName === 'string' ? row.senderName : null,
     messageKind: typeof row.messageKind === 'string' ? row.messageKind : 'unknown',
     content,
+    ...(quote ? { quote } : {}),
     ...(contentTruncated ? { contentTruncated: true } : {}),
     ...(isRecord(row.search) ? { search: row.search } : {}),
   };

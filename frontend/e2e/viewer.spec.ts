@@ -299,6 +299,69 @@ test('jumps by date and sends a text message', async ({ page }) => {
   await expect(page.getByText('已发送')).toBeVisible();
 });
 
+test('previews and sends an image from the selected group', async ({ page }) => {
+  const api = await installMockApi(page);
+  const image = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108000000003a7e9b55'
+      + '0000000a49444154789c636800000082008177cd72b60000000049454e44ae426082',
+    'hex',
+  );
+  await page.evaluate(() => {
+    const state = window as Window & { __revokedObjectUrls?: string[] };
+    state.__revokedObjectUrls = [];
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = (url: string): void => {
+      state.__revokedObjectUrls!.push(url);
+      revoke(url);
+    };
+  });
+
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
+    name: 'viewer-test.png',
+    mimeType: 'image/png',
+    buffer: image,
+  });
+
+  await expect(page.locator('.composer-image-preview img')).toBeVisible();
+  const firstPreviewUrl = await page.locator('.composer-image-preview img').getAttribute('src');
+  expect(firstPreviewUrl).toMatch(/^blob:/u);
+  const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages/image';
+  expect(api.requestsFor('POST', sendPath)).toHaveLength(0);
+
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
+    name: 'viewer-test-repick.png',
+    mimeType: 'image/png',
+    buffer: image,
+  });
+  await expect.poll(async () => page.evaluate(() => (
+    (window as Window & { __revokedObjectUrls?: string[] }).__revokedObjectUrls ?? []
+  ))).toContain(firstPreviewUrl);
+
+  await page.locator('.composer-image-preview .image-cancel').click();
+  await expect(page.locator('.composer-image-preview')).toHaveCount(0);
+  expect(api.requestsFor('POST', sendPath)).toHaveLength(0);
+
+  await page.locator('input[type="file"][accept="image/*"]').setInputFiles({
+    name: 'viewer-test.png',
+    mimeType: 'image/png',
+    buffer: image,
+  });
+  await expect(page.locator('.composer-image-preview img')).toBeVisible();
+  const sendImageButton = page.locator('.composer-image-preview .image-send');
+  await expect(sendImageButton).toHaveText('发送图片');
+  await sendImageButton.click();
+
+  await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
+  const payload = api.requestsFor('POST', sendPath)[0]!.postDataJSON() as {
+    image: string;
+    fileName: string;
+  };
+  expect(payload.fileName).toBe('viewer-test.png');
+  expect(Buffer.from(payload.image, 'base64')).toEqual(image);
+  await expect(page.locator('.composer-image-preview')).toHaveCount(0);
+  await expect(page.getByText('已发送')).toBeVisible();
+});
+
 test('distinguishes a date-jump request failure from an empty date', async ({ page }) => {
   await page.route('**/api/ui/messages/jump?*', (route) => route.fulfill({
     status: 500,

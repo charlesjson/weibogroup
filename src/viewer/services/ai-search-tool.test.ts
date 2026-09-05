@@ -339,6 +339,48 @@ describe('conversation search history policy', () => {
     );
   });
 
+  test('preserves structured quote evidence in search results', async () => {
+    const quote = {
+      sender: '某翀要修生养息',
+      messageId: '5339789886489154',
+      quotedContent: '中间回复',
+      text: '80%这个比例是怎么得出的？',
+      nested: {
+        sender: '某翀要修生养息',
+        messageId: '5339759262043538',
+        quotedContent: '原始发言',
+        text: '中间回复',
+        nested: null,
+      },
+    };
+    const context: ViewerContext = {
+      db: {
+        messages: {
+          listMessagesPage: async () => ({
+            messages: [{
+              messageId: '5339791756363708',
+              messageTime: 1_788_589_026,
+              accountId: scope.accountId,
+              groupId: scope.groupId,
+              senderUid: '8014516591',
+              senderName: '陈陈想吃西瓜',
+              content: '80%这个比例是怎么得出的？',
+              messageKind: 'user_message',
+              quote,
+            }],
+          }),
+        },
+      },
+    } as unknown as ViewerContext;
+    const tool = createConversationSearchTool(scope, context);
+
+    const result = JSON.parse(await tool.execute('{"sender":"陈陈想吃西瓜","limit":1}')) as {
+      messages: Array<{ quote?: typeof quote }>;
+    };
+
+    assert.deepEqual(result.messages[0]?.quote, quote);
+  });
+
   test('collects every chronological page for one sender across an approved five-day range', async () => {
     const fixture = paginatedMessageFixture('message');
     const tool = createConversationSearchTool(scope, fixture.context, {

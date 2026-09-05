@@ -1,3 +1,68 @@
+# Bug: restore image upload controls and verify TT Viewer rendering
+
+**Date:** 2026-09-05 · **Branch:** `dev`
+
+## Goal
+
+Restore the Viewer image-pick flow so a selected image visibly offers preview,
+send, and cancel actions, then verify the live `tt` group does not produce a
+frontend rendering error when selected.
+
+## Background
+
+- `frontend/src/viewer/Composer.vue:195-238` still owns image selection,
+  Object URL cleanup, and `sendGroupImage()` invocation, but the template at
+  `:387-395` renders only the video pending state. Selecting an image therefore
+  leaves `pendingImage` set without any send control.
+- `frontend/src/api/messages.ts:72-78` and
+  `src/viewer/routes/v1.ts:513-530` already define the image request boundary;
+  the first fix should stay in the Composer presentation seam.
+- The live `tt` group must be checked separately from the selected AI date:
+  its archived messages may be outside the currently selected day, so a zero
+  AI sample is not itself a render failure.
+- `src/viewer/services/ai-search-tool.ts:391-410` maps database search rows to
+  AI-facing messages and currently drops the already-normalized `quote` tree;
+  this is the previously reported cause of missing quote senders/IDs in
+  interactive AI searches.
+
+## Implementation
+
+- [x] Reproduce the TT group selection and image-pick flow in a browser-level
+      harness, capturing console errors, failed requests, and rendered state.
+- [x] Restore the pending-image preview/send/cancel block without changing the
+      existing video flow or image API contract; release a previous preview URL
+      when the user picks a replacement image.
+- [x] Add a frontend regression that selects a PNG in the Composer, verifies
+      the preview and send control, asserts that selection/cancel do not send,
+      and verifies the image request payload.
+- [x] Confirm that TT has no independent selection/rendering defect: its
+      2026-09-05 AI range contains zero messages by database fact, while its
+      archived history remains visible.
+- [x] Preserve the normalized quote tree in interactive AI search results,
+      including root and nested sender names and message IDs.
+
+## Design decisions / guardrails
+
+- Keep image and video pending states independent; image sending remains an
+  explicit action and must not be triggered merely by file selection.
+- Revoke image Object URLs on cancel, successful send, and component unmount.
+- Use a harmless local PNG fixture in automated tests; do not send the user's
+  screenshot or another sensitive workspace file to TT.
+- Do not treat “no messages for the selected date” in the AI panel as an error
+  unless browser state or console/network evidence shows a real failure.
+
+## Verification
+
+- [x] Focused frontend regression passes.
+- [x] Live TT upload check accepted a harmless 1×1 PNG as message
+      `5339807326406058`; the archive contains its `fid` asset.
+- [x] `npm run typecheck` and `npm run build` pass.
+- [x] `git diff --check`; preserve unrelated untracked screenshots. The full
+      frontend suite has one known pre-existing mouse-selection timeout.
+- [x] `npm test` completed with 990/991 tests passing; the one full-suite
+      failure was the pre-existing `message send completion does not wait for
+      collector synchronization` timing test, which passes in isolation.
+
 # Feature: AMR voice playback in Viewer
 
 **Date:** 2026-08-30 · **Branch:** `dev`
