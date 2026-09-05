@@ -17,6 +17,8 @@ export interface QuoteSource {
   content: string | null;
   /** The visible reply text when the source itself is a quote envelope. */
   visibleText: string | null;
+  /** The source message's own quote tree, when it has one. */
+  quote: ApiQuote | null;
 }
 
 export interface QuoteResolver {
@@ -124,7 +126,7 @@ function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): 
   return values.includes(quotedContent);
 }
 
-function sourceMatchesQuotedContent(source: QuoteSource, quotedContent: string): boolean {
+export function quoteSourceMatchesContent(source: QuoteSource, quotedContent: string): boolean {
   const candidates = [source.content, source.visibleText]
     .filter((value): value is string => Boolean(value));
   return quoteTextMatches(quotedContent, candidates);
@@ -141,7 +143,53 @@ function sourceMatchesNode(source: QuoteSource, node: ApiQuote): boolean {
   // deterministic text available to validate in that shape, so preserve the
   // live, chronologically valid link rather than deleting it on recrawl.
   if (!node.quotedContent) return true;
-  return sourceMatchesQuotedContent(source, node.quotedContent);
+  return quoteSourceMatchesContent(source, node.quotedContent);
+}
+
+/**
+ * A reply can carry only the visible text of a quoted source. When that source
+ * is itself a reply, graft its quote envelope onto the visible-text node so
+ * the complete conversation chain remains available to every consumer.
+ *
+ * The current node wins for fields observed directly in the new envelope.
+ * `quotedContent` from the inherited node is authoritative because the
+ * current node's value may have described only the source's visible text
+ * before this merge.
+ */
+function mergeSourceQuote(
+  current: ApiQuote | null,
+  inherited: ApiQuote,
+  depth: number,
+): { quote: ApiQuote | null; linkedCount: number } {
+  if (depth > MAX_QUOTE_TREE_DEPTH) return { quote: current, linkedCount: 0 };
+
+  let nested: ApiQuote | null = current?.nested ?? null;
+  let linkedCount = 0;
+  if (depth < MAX_QUOTE_TREE_DEPTH && inherited.nested) {
+    const nestedMerge = mergeSourceQuote(current?.nested ?? null, inherited.nested, depth + 1);
+    nested = nestedMerge.quote;
+    linkedCount += nestedMerge.linkedCount;
+  }
+
+  const merged: ApiQuote = {
+    sender: current?.sender || inherited.sender || null,
+    text: current?.text ?? inherited.text,
+    nested,
+  };
+  const quotedContent = inherited.quotedContent ?? current?.quotedContent;
+  if (quotedContent !== undefined) merged.quotedContent = quotedContent;
+  const messageId = current?.messageId || inherited.messageId;
+  if (messageId !== undefined) {
+    merged.messageId = messageId;
+    if (!current?.messageId && inherited.messageId) linkedCount += 1;
+  }
+  const senderUid = current?.senderUid ?? inherited.senderUid;
+  if (senderUid !== undefined) merged.senderUid = senderUid;
+  return { quote: merged, linkedCount };
+}
+
+function quoteJson(value: ApiQuote | null): string {
+  return JSON.stringify(normalizeApiQuote(value));
 }
 
 /** True when a quote tree contains a content match for a newly inserted source. */
@@ -169,6 +217,8 @@ export async function resolveQuoteTree(
   async function visit(
     node: ApiQuote,
     before: QuoteBoundary,
+    depth: number,
+    resolvingSourceIds: ReadonlySet<string>,
   ): Promise<QuoteTreeResolution> {
     let source: QuoteSource | undefined;
     let changed = false;
@@ -232,11 +282,16 @@ export async function resolveQuoteTree(
       resolvedNode = next;
     }
 
-    if (resolvedNode.nested) {
+    if (resolvedNode.nested && depth < MAX_QUOTE_TREE_DEPTH) {
       const nestedBoundary = source
         ? { messageId: source.messageId, messageTime: source.messageTime }
         : before;
-      const nested = await visit(resolvedNode.nested, nestedBoundary);
+      const nested = await visit(
+        resolvedNode.nested,
+        nestedBoundary,
+        depth + 1,
+        resolvingSourceIds,
+      );
       if (nested.changed) {
         resolvedNode = { ...resolvedNode, nested: nested.quote };
         changed = true;
@@ -244,8 +299,32 @@ export async function resolveQuoteTree(
       linkedCount += nested.linkedCount;
     }
 
+    if (source?.quote && depth < MAX_QUOTE_TREE_DEPTH) {
+      let sourceQuote = source.quote;
+      if (!resolvingSourceIds.has(source.messageId)) {
+        const nextResolvingSourceIds = new Set(resolvingSourceIds);
+        nextResolvingSourceIds.add(source.messageId);
+        const sourceResolution = await visit(
+          source.quote,
+          { messageId: source.messageId, messageTime: source.messageTime },
+          depth + 1,
+          nextResolvingSourceIds,
+        );
+        sourceQuote = sourceResolution.quote;
+        linkedCount += sourceResolution.linkedCount;
+      } else {
+        sourceQuote = { ...source.quote, nested: null };
+      }
+      const inherited = mergeSourceQuote(resolvedNode.nested, sourceQuote, depth + 1);
+      if (quoteJson(inherited.quote) !== quoteJson(resolvedNode.nested)) {
+        resolvedNode = { ...resolvedNode, nested: inherited.quote };
+        changed = true;
+      }
+      linkedCount += inherited.linkedCount;
+    }
+
     return { quote: resolvedNode, changed, linkedCount };
   }
 
-  return visit(root, outerBoundary);
+  return visit(root, outerBoundary, 0, new Set());
 }

@@ -428,6 +428,196 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
+  test('inherits a quoted source message quote tree from its visible reply text', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'inner-author',
+      '内层作者',
+      '最初原文',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'source-author',
+      '来源作者',
+      '「最初原文」\n- - - - - - - - - - - - - - -\n来源作者的回复',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '300',
+      3000,
+      'outer-author',
+      '外层作者',
+      '「来源作者的回复」\n- - - - - - - - - - - - - - -\n外层作者的回复',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as {
+      sender?: string;
+      messageId?: string;
+      nested?: {
+        sender?: string;
+        messageId?: string;
+        text?: string;
+        nested?: { text?: string } | null;
+      } | null;
+    } | undefined;
+    assert.equal(quote?.sender, '来源作者');
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.nested?.sender, '内层作者');
+    assert.equal(quote?.nested?.messageId, '100');
+    assert.equal(quote?.nested?.text, '来源作者的回复');
+    assert.equal(quote?.nested?.nested?.text, '最初原文');
+
+    const recrawl = await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '300',
+      3000,
+      'outer-author',
+      '外层作者',
+      '「来源作者的回复」\n- - - - - - - - - - - - - - -\n外层作者的回复',
+    )]);
+    assert.equal(recrawl.saved, 0);
+    await db.close();
+  });
+
+  test('resolves an outer quote after older quote sources arrive in one newest-first batch', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg(
+        '300',
+        3000,
+        'outer-author',
+        '外层作者',
+        '「来源作者的回复」\n- - - - - - - - - - - - - - -\n外层作者的回复',
+      ),
+      rawMsg(
+        '200',
+        2000,
+        'source-author',
+        '来源作者',
+        '「最初原文」\n- - - - - - - - - - - - - - -\n来源作者的回复',
+      ),
+      rawMsg('100', 1000, 'inner-author', '内层作者', '最初原文'),
+    ]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as {
+      messageId?: string;
+      nested?: {
+        messageId?: string;
+        nested?: { text?: string } | null;
+      } | null;
+    } | undefined;
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.nested?.messageId, '100');
+    assert.equal(quote?.nested?.nested?.text, '最初原文');
+    await db.close();
+  });
+
+  test('recovers a nested quote from a legacy source row without a quote column value', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg('100', 1000, 'inner-author', '内层作者', '最初原文')]);
+    const legacySource = normalizeMessage(
+      'acc1',
+      'g1',
+      rawMsg(
+        '200',
+        2000,
+        'source-author',
+        '来源作者',
+        '「最初原文」\n- - - - - - - - - - - - - - -\n来源作者的回复',
+      ),
+    ).message;
+    await db.messages.upsertMessage({ ...legacySource, quote: null });
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '300',
+      3000,
+      'outer-author',
+      '外层作者',
+      '「来源作者的回复」\n- - - - - - - - - - - - - - -\n外层作者的回复',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '300');
+    const quote = outer?.quote as {
+      messageId?: string;
+      nested?: { messageId?: string } | null;
+    } | undefined;
+    assert.equal(quote?.messageId, '200');
+    assert.equal(quote?.nested?.messageId, '100');
+    await db.close();
+  });
+
+  test('reconstructs the reported Weibo quote chain from visible reply text', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    const innermostText = '现在不爬山路了，但得去健身房，以后也有健脑房，不然大概率大部分人类越来越傻，科幻成真了。';
+    const middleText = '@茴字的1970种写法 想起皮克斯的《机器人总动员》成年人类是圆圆的婴儿形态，每天躺着吃吃喝喝看虚拟视频，完全丧失了身体的行动力和大脑的思考能力，由机器人统治';
+    const sourceVisibleText = '@endlessummerr- 如果人没有价值，为什么会给你吃饱\n就比如你都没用了，为啥给你工作给你钱？';
+    await persistBatch(db, 'acc1', 'g1', [
+      rawMsg(
+        '5339789886489154',
+        1788588580,
+        '7741759157',
+        '懒大王0916',
+        `「${sourceVisibleText}」\n- - - - - - - - - - - - - - -\n@某翀要修生养息 现在～80%的人都没什么用，为什么养人呢？如果未来是ai主导世界，为了节省算力和能源，圈养人类去完成一些任务不是很划算？`,
+      ),
+      rawMsg(
+        '5339759262043538',
+        1788581279,
+        '1885856153',
+        '某翀要修生养息',
+        `「「${innermostText}」\n- - - - - - - - - - - - - - -\n${middleText}」\n- - - - - - - - - - - - - - -\n${sourceVisibleText}`,
+      ),
+      rawMsg(
+        '5339753136259223',
+        1788580500,
+        'endless',
+        'endlessummerr-',
+        `「${innermostText}」\n- - - - - - - - - - - - - - -\n${middleText}`,
+      ),
+      rawMsg('5339744030163769', 1788580000, 'hui', '茴字的1970种写法', innermostText),
+    ]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const outer = rows.find((row) => row.messageId === '5339789886489154');
+    const quote = outer?.quote as {
+      sender?: string;
+      messageId?: string;
+      nested?: {
+        sender?: string;
+        messageId?: string;
+        text?: string;
+        nested?: {
+          sender?: string;
+          messageId?: string;
+          text?: string;
+          nested?: { text?: string } | null;
+        } | null;
+      } | null;
+    } | undefined;
+    assert.equal(quote?.sender, '某翀要修生养息');
+    assert.equal(quote?.messageId, '5339759262043538');
+    assert.equal(quote?.nested?.sender, 'endlessummerr-');
+    assert.equal(quote?.nested?.messageId, '5339753136259223');
+    assert.equal(quote?.nested?.text, sourceVisibleText);
+    assert.equal(quote?.nested?.nested?.sender, '茴字的1970种写法');
+    assert.equal(quote?.nested?.nested?.messageId, '5339744030163769');
+    assert.equal(quote?.nested?.nested?.text, middleText);
+    assert.equal(quote?.nested?.nested?.nested?.text, innermostText);
+    await db.close();
+  });
+
   test('repairs an existing unlinked quote when the same historical message is crawled again', async () => {
     const db = await makeDb();
     await seedAccount(db);

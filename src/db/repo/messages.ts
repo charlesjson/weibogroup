@@ -45,12 +45,37 @@ import {
   quoteNeedsResolution,
   normalizeApiQuote,
   quoteSourceTexts,
+  quoteSourceMatchesContent,
   quoteTreeMatchesTexts,
   resolveQuoteTree,
   type QuoteSource,
 } from '../../weibo/quote-tree.js';
 
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
+
+interface QuoteSourceRow {
+  messageId: string;
+  messageTime: number | null;
+  senderName: string | null;
+  senderUid: string | null;
+  content: string | null;
+  visibleText: string | null;
+  quote: unknown;
+}
+
+function quoteSourceFromRow(row: QuoteSourceRow): QuoteSource {
+  const quote = normalizeApiQuote(row.quote)
+    ?? (row.content ? parseQuoteContent(row.content) : null);
+  return {
+    messageId: row.messageId,
+    messageTime: row.messageTime,
+    senderName: row.senderName,
+    senderUid: row.senderUid,
+    content: row.content,
+    visibleText: quote?.text ?? row.visibleText,
+    quote,
+  };
+}
 
 // Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
 // date range is requested on a high-traffic group (word cloud / export downloads).
@@ -315,6 +340,19 @@ export class MessagesRepo {
           THEN jsonb_build_object('senderUid', ${messages.quote}->'senderUid')
           ELSE '{}'::jsonb
         END
+        || CASE
+          WHEN ${messages.quote}->'nested' IS NOT NULL
+            AND excluded.quote->'nested' IS NOT NULL
+            AND ${messages.quote}->'nested'->>'text' IS NOT DISTINCT FROM excluded.quote->'nested'->>'text'
+            AND (
+              ${messages.quote}->'nested'->>'messageId' IS NOT NULL
+              OR ${messages.quote}->'nested'->>'sender' IS NOT NULL
+              OR ${messages.quote}->'nested'->>'senderUid' IS NOT NULL
+              OR ${messages.quote}->'nested'->'nested' IS NOT NULL
+            )
+          THEN jsonb_build_object('nested', ${messages.quote}->'nested')
+          ELSE '{}'::jsonb
+        END
       ELSE excluded.quote
     END`;
     const result = await this.db
@@ -570,7 +608,11 @@ export class MessagesRepo {
 
     let forwardLinked = 0;
     let reverseLinked = 0;
-    for (const candidate of candidates.values()) {
+    const orderedCandidates = [...candidates.values()].sort((left, right) => {
+      const timeDiff = (left.messageTime ?? 0) - (right.messageTime ?? 0);
+      return timeDiff || compareMessageId(left.messageId, right.messageId);
+    });
+    for (const candidate of orderedCandidates) {
       const resolved = await resolveQuoteTree(candidate.quote, {
         messageId: candidate.messageId,
         messageTime: candidate.messageTime,
@@ -631,6 +673,7 @@ export class MessagesRepo {
       senderUid: messages.senderUid,
       content: messages.content,
       visibleText: sql<string | null>`${messages.quote}->>'text'`,
+      quote: messages.quote,
     }).from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .where(and(
@@ -641,7 +684,8 @@ export class MessagesRepo {
       ))
       .limit(1)
       .execute();
-    return rows[0];
+    const row = rows[0];
+    return row ? quoteSourceFromRow(row) : undefined;
   }
 
   private async findQuotedMessage(
@@ -662,12 +706,29 @@ export class MessagesRepo {
           )
         )`;
     const sourceVisibleText = sql`${messages.quote}->>'text'`;
+    const legacyVisibleText = sql`regexp_replace(
+      ${messages.content},
+      '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),
+      '',
+      's'
+    )`;
     const contentCondition = quotedContent.endsWith('…')
       ? or(
         sql`${messages.content} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`,
         sql`${sourceVisibleText} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'`,
+        sql`(
+          ${messages.content} LIKE '「%'
+          AND ${legacyVisibleText} LIKE ${`${escapeLikePattern(quotedContent.slice(0, -1))}%`} ESCAPE '\\'
+        )`,
       )
-      : or(eq(messages.content, quotedContent), eq(sourceVisibleText, quotedContent));
+      : or(
+        eq(messages.content, quotedContent),
+        eq(sourceVisibleText, quotedContent),
+        sql`(
+          ${messages.content} LIKE '「%'
+          AND ${legacyVisibleText} = ${quotedContent}
+        )`,
+      );
     const sourceSenderName = sql<string | null>`coalesce(
       nullif(${messages.senderName}, ''),
       nullif(${users.screenName}, '')
@@ -679,6 +740,7 @@ export class MessagesRepo {
       senderUid: messages.senderUid,
       content: messages.content,
       visibleText: sql<string | null>`${messages.quote}->>'text'`,
+      quote: messages.quote,
     })
       .from(messages)
       .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
@@ -697,13 +759,18 @@ export class MessagesRepo {
       )
       .limit(20)
       .execute();
+    const matchingRows = rows.filter((row) => quoteSourceMatchesContent(
+      quoteSourceFromRow(row),
+      quotedContent,
+    ));
     if (quotedSender) {
-      const senderMatch = rows.find((row) => row.senderName === quotedSender);
-      if (senderMatch) return senderMatch;
+      const senderMatch = matchingRows.find((row) => row.senderName === quotedSender);
+      if (senderMatch) return quoteSourceFromRow(senderMatch);
     }
     // A stale quote nickname is common after a user rename. Only fall back to
     // content-only resolution when it is unambiguous, never across duplicates.
-    return rows.length === 1 ? rows[0] : undefined;
+    const row = matchingRows.length === 1 ? matchingRows[0] : undefined;
+    return row ? quoteSourceFromRow(row) : undefined;
   }
 
   // ── Assets ────────────────────────────────────────────────────────────────

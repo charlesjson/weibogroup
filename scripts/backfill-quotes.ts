@@ -16,8 +16,10 @@
 import pg from 'pg';
 import { compareMessageId } from '../src/utils/message-id.js';
 import { parseQuoteContent } from '../src/weibo/quote-parser.js';
+import type { ApiQuote } from '../src/types.js';
 import {
   quoteNeedsResolution,
+  quoteSourceMatchesContent,
   normalizeApiQuote,
   resolveQuoteTree,
   type QuoteBoundary,
@@ -103,6 +105,34 @@ function escapeLike(value: string): string {
   return value.replace(/[%_\\]/g, '\\$&');
 }
 
+interface SourceRow {
+  message_id: string;
+  message_time: number | null;
+  sender_name: string | null;
+  sender_uid: string | null;
+  content: string | null;
+  visible_text: string | null;
+  quote: unknown;
+}
+
+function sourceQuoteFromRow(row: Pick<SourceRow, 'quote' | 'content'>): ApiQuote | null {
+  return normalizeApiQuote(row.quote)
+    ?? (row.content ? parseQuoteContent(row.content) : null);
+}
+
+function sourceFromRow(row: SourceRow): QuoteSource {
+  const quote = sourceQuoteFromRow(row);
+  return {
+    messageId: row.message_id,
+    messageTime: row.message_time,
+    senderName: row.sender_name,
+    senderUid: row.sender_uid,
+    content: row.content,
+    visibleText: quote?.text ?? row.visible_text,
+    quote,
+  };
+}
+
 // Keep the one-off backfill's ordering identical to MessagesRepo. Weibo mids
 // are numeric strings larger than Number.MAX_SAFE_INTEGER, so plain text
 // comparison is not a valid chronology tie-breaker.
@@ -121,19 +151,13 @@ async function findMessageSource(
   groupId: string,
   messageId: string,
 ): Promise<QuoteSource | undefined> {
-  const result = await client.query<{
-    message_id: string;
-    message_time: number | null;
-    sender_name: string | null;
-    sender_uid: string | null;
-    content: string | null;
-    visible_text: string | null;
-  }>(`
+  const result = await client.query<SourceRow>(`
     SELECT source.message_id, source.message_time,
            coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
            source.sender_uid,
            source.content,
-           source.quote->>'text' AS visible_text
+           source.quote->>'text' AS visible_text,
+           source.quote
     FROM messages AS source
     LEFT JOIN users AS source_user
       ON source_user.account_id = source.account_id
@@ -145,14 +169,7 @@ async function findMessageSource(
     LIMIT 1
   `, [accountId, groupId, messageId]);
   const row = result.rows[0];
-  return row ? {
-    messageId: row.message_id,
-    messageTime: row.message_time,
-    senderName: row.sender_name,
-    senderUid: row.sender_uid,
-    content: row.content,
-    visibleText: row.visible_text,
-  } : undefined;
+  return row ? sourceFromRow(row) : undefined;
 }
 
 async function findQuotedMessage(
@@ -167,9 +184,16 @@ async function findQuotedMessage(
   const contentValue = isPrefix
     ? `${escapeLike(quotedContent.slice(0, -1))}%`
     : quotedContent;
+  const legacyVisibleText = "regexp_replace(source.content, '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10), '', 's')";
   const contentCondition = isPrefix
-    ? `(source.content LIKE $3 ESCAPE '\\' OR source.quote->>'text' LIKE $3 ESCAPE '\\')`
-    : `(source.content = $3 OR source.quote->>'text' = $3)`;
+    ? `(source.content LIKE $3 ESCAPE '\\' OR source.quote->>'text' LIKE $3 ESCAPE '\\' OR (
+         source.content LIKE '「%'
+         AND ${legacyVisibleText} LIKE $3 ESCAPE '\\'
+       ))`
+    : `(source.content = $3 OR source.quote->>'text' = $3 OR (
+         source.content LIKE '「%'
+         AND ${legacyVisibleText} = $3
+       ))`;
   const params: unknown[] = [accountId, groupId, contentValue, before.messageTime ?? 0, before.messageId];
   const chronologyCondition = before.messageTime == null
     ? `${messageIdOrderSql('source.message_id')} < ${messageIdOrderSql('$5')}`
@@ -185,7 +209,8 @@ async function findQuotedMessage(
            coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
            source.sender_uid,
            source.content,
-           source.quote->>'text' AS visible_text
+           source.quote->>'text' AS visible_text,
+           source.quote
     FROM messages AS source
     LEFT JOIN users AS source_user
       ON source_user.account_id = source.account_id
@@ -208,26 +233,16 @@ async function findQuotedMessage(
              source.message_id DESC
      LIMIT 20
   `;
-  const result = await client.query<{
-    message_id: string;
-    message_time: number | null;
-    sender_name: string | null;
-    sender_uid: string | null;
-    content: string | null;
-    visible_text: string | null;
-  }>(query, params);
+  const result = await client.query<SourceRow>(query, params);
+  const matchingRows = result.rows.filter((row) => quoteSourceMatchesContent(
+    sourceFromRow(row),
+    quotedContent,
+  ));
   const senderMatch = quotedSender
-    ? result.rows.find((candidate) => candidate.sender_name === quotedSender)
+    ? matchingRows.find((candidate) => candidate.sender_name === quotedSender)
     : undefined;
-  const row = senderMatch ?? (result.rows.length === 1 ? result.rows[0] : undefined);
-  return row ? {
-    messageId: row.message_id,
-    messageTime: row.message_time,
-    senderName: row.sender_name,
-    senderUid: row.sender_uid,
-    content: row.content,
-    visibleText: row.visible_text,
-  } : undefined;
+  const row = senderMatch ?? (matchingRows.length === 1 ? matchingRows[0] : undefined);
+  return row ? sourceFromRow(row) : undefined;
 }
 
 async function updateQuote(
@@ -297,19 +312,13 @@ async function loadSourceIndex(client: pg.Client, accountId: string, groupId: st
   const key = sourceKey(accountId, groupId);
   const existing = sourceIndexes.get(key);
   if (existing) return existing;
-  const loading = client.query<{
-    message_id: string;
-    message_time: number | null;
-    sender_name: string | null;
-    sender_uid: string | null;
-    content: string | null;
-    visible_text: string | null;
-  }>(`
+  const loading = client.query<SourceRow>(`
     SELECT source.message_id, source.message_time,
            coalesce(nullif(source.sender_name, ''), nullif(source_user.screen_name, '')) AS sender_name,
            source.sender_uid,
            source.content,
-           source.quote->>'text' AS visible_text
+           source.quote->>'text' AS visible_text,
+           source.quote
     FROM messages AS source
     LEFT JOIN users AS source_user
       ON source_user.account_id = source.account_id AND source_user.uid = source.sender_uid
@@ -317,10 +326,9 @@ async function loadSourceIndex(client: pg.Client, accountId: string, groupId: st
   `, [accountId, groupId]).then((result): SourceIndex => {
     const index: SourceIndex = { byId: new Map(), byText: new Map() };
     for (const row of result.rows) {
+      const sourceRow = sourceFromRow(row);
       const source: IndexedSource = {
-        accountId, groupId, messageId: row.message_id, messageTime: row.message_time,
-        senderName: row.sender_name, senderUid: row.sender_uid,
-        content: row.content, visibleText: row.visible_text,
+        accountId, groupId, ...sourceRow,
       };
       index.byId.set(source.messageId, source);
       addSourceText(index, source.content, source);
@@ -330,6 +338,20 @@ async function loadSourceIndex(client: pg.Client, accountId: string, groupId: st
   });
   sourceIndexes.set(key, loading);
   return loading;
+}
+
+function refreshIndexedSourceQuote(index: SourceIndex, row: BackfillRow, quote: ReturnType<typeof normalizeApiQuote>): void {
+  const source = index.byId.get(row.message_id);
+  if (!source) return;
+  for (const [text, sources] of index.byText) {
+    const retained = sources.filter((candidate) => candidate.messageId !== source.messageId);
+    if (retained.length === 0) index.byText.delete(text);
+    else if (retained.length !== sources.length) index.byText.set(text, retained);
+  }
+  source.quote = quote;
+  source.visibleText = quote?.text ?? (source.content ? parseQuoteContent(source.content)?.text : null);
+  addSourceText(index, source.content, source);
+  addSourceText(index, source.visibleText, source);
 }
 
 function sourcePrecedes(source: QuoteSource, before: QuoteBoundary): boolean {
@@ -515,6 +537,7 @@ async function main(): Promise<void> {
               if (await updateQuote(client, row, resolved.quote)) {
                 totalUpdated++;
                 totalLinked += resolved.linkedCount;
+                refreshIndexedSourceQuote(sourceIndex, row, resolved.quote);
               }
             }
           } else if (!stored) {

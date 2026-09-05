@@ -5894,3 +5894,47 @@ and highlighting behavior.
 - [x] `npm run typecheck`.
 - [x] Relevant database/viewer tests and the frontend search test(s).
 - [x] `npm run build` and `git diff --check`.
+
+# Fix: inherit nested quote trees when Weibo sends visible reply text
+
+**Date:** 2026-09-05 · **Branch:** `dev`
+
+## Goal
+
+让回复一条本身带有引用的消息时，继续展示并持久化完整引用链。Weibo 有时只在
+新的引用信封中携带上一条消息的可见回复文本；如果该来源消息自身还有引用，系统应
+从已归档来源的 `quote` 树补齐发送者、来源 ID 和后续层级，并保持重复采集幂等。
+修复后回填已有历史消息，核验 `5339789886489154` 的完整链路。
+
+## Background
+
+- `src/weibo/quote-tree.ts:164-250` 当前只解析当前消息携带的树，并在直接来源上补 ID/昵称，未继承来源消息自己的 `quote`。
+- `src/db/repo/messages.ts:618-707` 与 `scripts/backfill-quotes.ts:118-231` 的来源查询只返回正文/可见文本，无法完成树继承。
+- `src/utils/helpers.ts:56-63`、`frontend/src/viewer/MessageItem.vue:149-158` 会保留并递归渲染已有树，因此修复应集中在共享持久化/回填路径。
+- 真实消息 `5339759262043538` 已保存多层引用，而 `5339789886489154` 只保存了指向前者的一层可见文本节点。
+
+## Implementation steps
+
+- [x] 在 `persist.test.ts` 增加“来源消息自身带引用、二次回复只携带可见文本”的失败回归，并覆盖重复采集的 `saved=0` 幂等要求。
+- [x] 扩展共享 `QuoteSource` 和 Viewer/回填来源索引，携带规范化来源 `quote`；兼容旧行从原始正文重新解析。
+- [x] 在有边界和深度限制的情况下合并来源 quote 树，保留当前信封的显式昵称/正文，并保留已有完整子树。
+- [x] 修正 upsert 的 quote 合并，避免完整继承树被下一次一层原始 payload 覆盖。
+- [x] 保持回填索引在同一轮更新后最新，确保按时间顺序处理时后续父消息能看到刚修复的来源树。
+- [ ] 运行聚焦测试、完整测试、类型检查、构建和代码审查；提交本次代码变更。
+- [ ] 先按消息 ID 回填并核验真实案例，再执行全库历史回填；记录扫描、更新、链接数量和代表性引用树。
+
+## Design decisions / guardrails
+
+- 来源消息的 `quote` 只用于文本引用继承；图片、文件、视频、表情等媒体占位符继续保持不可确定链接。
+- 继承遵循已有时间边界和 `MAX_QUOTE_TREE_DEPTH`，不允许跨群组、跳到未来消息或构造无限树。
+- 当前消息中 Weibo 明确提供的 sender/text 优先；来源树只补齐缺失的结构、身份和子节点。
+- 回填使用现有行锁与 quote compare-and-swap 条件，遇到并发采集时不覆盖较新的正文/引用树。
+- 保留工作区中已有的 `122.png` 与 `Snipaste_2026-09-05_14-59-07.png`，不把它们纳入本次变更。
+
+## Verification
+
+- [x] 新增回归先在旧实现上失败，再在修复后通过；现有引用/媒体/删除/重复文本测试继续通过。
+- [x] `npm run typecheck`、`npm run build:all`、`npm test`、`git diff --check`。
+- [ ] Viewer 与 Collector 镜像使用修复后的代码重建并健康检查通过。
+- [ ] 定向回填后 `5339789886489154` 至少包含 `5339759262043538`、`5339753136259223`、`5339744030163769` 的连续来源信息。
+- [ ] 全库回填可重复执行，第二次不产生新的更新。
