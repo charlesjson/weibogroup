@@ -374,9 +374,11 @@ function findIndexedQuotedSource(
   before: QuoteBoundary,
 ): QuoteSource | undefined {
   const prefix = quotedContent.endsWith('…') ? quotedContent.slice(0, -1) : null;
-  const candidates = [...index.byText.entries()]
-    .filter(([text]) => prefix ? text.startsWith(prefix) : text === quotedContent)
-    .flatMap(([, sources]) => sources)
+  const candidates = (prefix
+    ? [...index.byText.entries()]
+      .filter(([text]) => text.startsWith(prefix))
+      .flatMap(([, sources]) => sources)
+    : index.byText.get(quotedContent) ?? [])
     .filter((source) => sourcePrecedes(source, before));
   const unique = new Map(candidates.map((source) => [source.messageId, source]));
   const ordered = [...unique.values()].sort((a, b) => {
