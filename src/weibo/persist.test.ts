@@ -383,6 +383,89 @@ describe('persistent user message stats', () => {
 });
 
 describe('persistBatch quote linking', () => {
+  test('installs indexed lookup paths for quote resolution', async () => {
+    const db = await makeDb();
+    try {
+      const indexes = await rawPool(db).query(
+        `SELECT indexname
+         FROM pg_indexes
+         WHERE schemaname = current_schema()
+           AND tablename = 'messages'`,
+      );
+      const names = new Set(indexes.rows.map((row) => String(row.indexname)));
+
+      assert.ok(names.has('idx_messages_quote_content_depth_0_search'));
+      assert.ok(names.has('idx_messages_quote_text_search'));
+      assert.ok(names.has('idx_messages_content_search'));
+      assert.ok(names.has('idx_messages_legacy_quote_text_search'));
+      for (let depth = 1; depth <= 10; depth += 1) {
+        assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_search`));
+      }
+      for (let depth = 0; depth <= 10; depth += 1) {
+        assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_truncated_search`));
+      }
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('keeps quote candidate plans index-backed on a large history', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db);
+      await seedGroup(db);
+      await rawPool(db).query(`
+        INSERT INTO messages (account_id, group_id, message_id, content, raw_json, inserted_at, updated_at)
+        SELECT 'acc1', 'g1', 'decoy-' || value, 'decoy-' || value, '{}'::jsonb, 1, 1
+        FROM generate_series(1, 20000) AS series(value)
+      `);
+      await rawPool(db).query('ANALYZE messages');
+
+      const sourcePlan = await rawPool(db).query(`
+        EXPLAIN (COSTS OFF)
+        SELECT message_id
+        FROM messages
+        WHERE account_id = 'acc1'
+          AND group_id = 'g1'
+          AND is_deleted = 0
+          AND content = 'target text'
+        LIMIT 20
+      `);
+      const reversePlan = await rawPool(db).query(`
+        EXPLAIN (COSTS OFF)
+        SELECT message_id
+        FROM messages
+        WHERE account_id = 'acc1'
+          AND group_id = 'g1'
+          AND quote IS NOT NULL
+          AND quote->>'quotedContent' = 'target text'
+      `);
+      const truncatedReversePlan = await rawPool(db).query(`
+        EXPLAIN (COSTS OFF)
+        SELECT message_id
+        FROM messages
+        WHERE account_id = 'acc1'
+          AND group_id = 'g1'
+          AND is_deleted = 0
+          AND quote IS NOT NULL
+          AND quote->>'quotedContent' LIKE 'ta%' ESCAPE '\\'
+          AND quote->>'quotedContent' LIKE '%…'
+      `);
+      const sourcePlanText = sourcePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
+      const reversePlanText = reversePlan.rows.map((row) => String(row['QUERY PLAN'])).join('\n');
+      const truncatedReversePlanText = truncatedReversePlan.rows
+        .map((row) => String(row['QUERY PLAN'])).join('\n');
+      assert.match(sourcePlanText, /idx_messages_content_search/);
+      assert.doesNotMatch(sourcePlanText, /Seq Scan on messages/);
+      assert.match(reversePlanText, /idx_messages_quote_content_depth_0_search/);
+      assert.doesNotMatch(reversePlanText, /Seq Scan on messages/);
+      assert.match(truncatedReversePlanText, /idx_messages_quote_content_depth_0_(?:truncated_)?search/);
+      assert.doesNotMatch(truncatedReversePlanText, /Seq Scan on messages/);
+    } finally {
+      await db.close();
+    }
+  });
+
   test('forward links a new quote to an existing message', async () => {
     const db = await makeDb();
     await seedAccount(db);
@@ -1043,6 +1126,31 @@ describe('persistBatch quote linking', () => {
       'alice',
       'Alice',
       'original with more historical text',
+    )]);
+
+    const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+    const reply = rows.find((row) => row.messageId === '200');
+    assert.equal((reply?.quote as { messageId?: string } | undefined)?.messageId, '100');
+    await db.close();
+  });
+
+  test('reverse-links a truncated quote whose retained prefix is one character', async () => {
+    const db = await makeDb();
+    await seedAccount(db);
+    await seedGroup(db);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '200',
+      2000,
+      'bob',
+      'Bob',
+      '「@Alice:a…」\n- - - - - - - - - - - - - - -\nreply',
+    )]);
+    await persistBatch(db, 'acc1', 'g1', [rawMsg(
+      '100',
+      1000,
+      'alice',
+      'Alice',
+      'abc',
     )]);
 
     const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });

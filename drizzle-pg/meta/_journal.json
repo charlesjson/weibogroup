@@ -428,6 +428,20 @@
       "when": 1790302200026,
       "tag": "0060_clever_alex_wilder",
       "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1790302200027,
+      "tag": "0061_silly_talkback",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1790302200028,
+      "tag": "0062_curvy_kat_farrell",
+      "breakpoints": true
     }
   ]
 }

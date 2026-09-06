@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { parseQuoteContent } from './quote-parser.js';
-import { normalizeApiQuote } from './quote-tree.js';
+import { normalizeApiQuote, quoteSourceMatchesContent, quoteTreeMatchesTexts } from './quote-tree.js';
 
 test('returns null for non-quote content', () => {
   assert.equal(parseQuoteContent('普通消息'), null);
@@ -94,4 +94,19 @@ test('normalizes persisted quote JSON and rejects malformed nested fields', () =
   assert.equal(normalizeApiQuote({ sender: 'alice', senderUid: 42, text: 'reply', nested: null }), null);
   assert.equal(normalizeApiQuote({ sender: 'alice', text: 'reply', nested: { quotedContent: 42 } }), null);
   assert.equal(normalizeApiQuote({ sender: 'alice', text: { bad: true }, nested: null }), null);
+});
+
+test('does not treat a bare ellipsis as an unbounded quote prefix', () => {
+  const source = {
+    messageId: 'source',
+    messageTime: 1,
+    senderName: 'Alice',
+    content: 'some source text',
+    visibleText: null,
+    quote: null,
+  };
+  const quote = { sender: null, text: 'reply', quotedContent: '…', nested: null };
+
+  assert.equal(quoteSourceMatchesContent(source, '…'), false);
+  assert.equal(quoteTreeMatchesTexts(quote, new Set(['some source text'])), false);
 });

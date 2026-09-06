@@ -602,6 +602,44 @@ export const messages = pgTable(
     index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
     index('idx_messages_sender_uid_trgm').using('gin', t.senderUid.op('gin_trgm_ops')),
+    // Quote resolution only needs candidate rows matching one of the source
+    // texts. Pattern-ops indexes keep exact and prefix lookups bounded by the
+    // account/group instead of scanning the whole message history.
+    index('idx_messages_content_search')
+      .on(t.accountId, t.groupId, sql`${t.content} text_pattern_ops`)
+      .where(sql`${t.content} IS NOT NULL`),
+    index('idx_messages_quote_text_search')
+      .on(t.accountId, t.groupId, sql`(${t.quote}->>'text') text_pattern_ops`)
+      .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'text' IS NOT NULL`),
+    index('idx_messages_legacy_quote_text_search')
+      .on(t.accountId, t.groupId, sql`(
+        regexp_replace(
+          ${t.content},
+          '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),
+          '',
+          's'
+        )
+      ) text_pattern_ops`)
+      .where(sql`${t.content} LIKE '「%'`),
+    ...Array.from({ length: 11 }, (_, depth) => {
+      let node = sql`${t.quote}`;
+      for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
+      const quotedContent = sql`${node}->>'quotedContent'`;
+      return index(`idx_messages_quote_content_depth_${depth}_search`)
+        .on(t.accountId, t.groupId, sql`(${quotedContent}) text_pattern_ops`)
+        .where(sql`${quotedContent} IS NOT NULL`);
+    }),
+    // Truncated quote text needs a suffix predicate to discover the stored
+    // prefix. Keep that fallback in a tiny partial index so it never scans all
+    // quote-bearing messages.
+    ...Array.from({ length: 11 }, (_, depth) => {
+      let node = sql`${t.quote}`;
+      for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
+      const quotedContent = sql`${node}->>'quotedContent'`;
+      return index(`idx_messages_quote_content_depth_${depth}_truncated_search`)
+        .on(t.accountId, t.groupId, sql`(${quotedContent}) text_pattern_ops`)
+        .where(sql`${quotedContent} LIKE '%…'`);
+    }),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),
     index('idx_messages_unlinked_quote_content')
       .on(t.accountId, t.groupId, sql`(${t.quote}->>'quotedContent')`)

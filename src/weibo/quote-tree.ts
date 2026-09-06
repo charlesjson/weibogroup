@@ -106,7 +106,7 @@ export function quoteNeedsResolution(quote: ApiQuote | null | undefined): boolea
   return quoteNeedsResolution(quote.nested);
 }
 
-function sourcePrecedes(source: QuoteSource, boundary: QuoteBoundary): boolean {
+export function quoteSourcePrecedes(source: QuoteSource, boundary: QuoteBoundary): boolean {
   if (source.messageId === boundary.messageId) return false;
   if (boundary.messageTime === null) {
     return compareMessageId(source.messageId, boundary.messageId) < 0;
@@ -121,6 +121,7 @@ function quoteTextMatches(quotedContent: string, candidates: Iterable<string>): 
   const values = [...candidates];
   if (quotedContent.endsWith('…')) {
     const prefix = quotedContent.slice(0, -1);
+    if (!prefix) return false;
     return values.some((candidate) => candidate.startsWith(prefix));
   }
   return values.includes(quotedContent);
@@ -232,7 +233,7 @@ export async function resolveQuoteTree(
       }
     } else if (node.messageId) {
       source = await resolver.findById(node.messageId);
-      if (source && sourcePrecedes(source, before) && sourceMatchesNode(source, node)) {
+      if (source && quoteSourcePrecedes(source, before) && sourceMatchesNode(source, node)) {
         // Re-run the canonical content/sender matcher for linked rows too.
         // This repairs an ID that points at an older duplicate even when both
         // duplicate messages have the same sender name.
