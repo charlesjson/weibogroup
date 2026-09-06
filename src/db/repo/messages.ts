@@ -6,6 +6,7 @@ import {
   groups,
   messageAssets,
   messages,
+  MESSAGE_TEXT_INDEX_PREFIX_LENGTH,
   proxyCache,
   userProfiles,
   userMessageStats,
@@ -87,6 +88,10 @@ function quotePrefix(value: string): string {
   // its ellipsis. One code point is the shortest valid retained prefix; using
   // two would miss a legitimate quote such as `a…` for source text `abc`.
   return Array.from(value).slice(0, 1).join('');
+}
+
+function quoteIndexPrefix(value: string): string {
+  return Array.from(value).slice(0, MESSAGE_TEXT_INDEX_PREFIX_LENGTH).join('');
 }
 
 function compareQuoteSourcesDescending(left: QuoteSource, right: QuoteSource): number {
@@ -608,8 +613,12 @@ export class MessagesRepo {
       // limited to relevant quote rows, and the JS tree matcher performs the
       // authoritative prefix check.
       const quoteTextPaths = Array.from({ length: 11 }, (_, depth) => this.quoteTextPath(depth));
+      const reverseTextPrefixes = [...new Set(reverseMatchTexts.map(quoteIndexPrefix))];
       const reverseMatchConditions: SQL[] = [
-        or(...quoteTextPaths.map((path) => inArray(path, reverseMatchTexts)))!,
+        or(...quoteTextPaths.map((path) => and(
+          inArray(this.quoteTextIndexPrefixPath(path), reverseTextPrefixes),
+          inArray(path, reverseMatchTexts),
+        )!))!,
       ];
       const truncatedPrefixPatterns = [...new Set(reverseMatchTexts
         .map((text) => quotePrefix(text))
@@ -618,7 +627,8 @@ export class MessagesRepo {
       if (truncatedPrefixPatterns.length > 0) {
         reverseMatchConditions.push(or(...quoteTextPaths.flatMap((path) => (
           truncatedPrefixPatterns.map((pattern) => sql`(
-            ${path} LIKE ${pattern} ESCAPE '\\'
+            ${this.quoteTextIndexPrefixPath(path)} LIKE ${pattern} ESCAPE '\\'
+            AND ${path} LIKE ${pattern} ESCAPE '\\'
             AND ${path} LIKE '%…'
           )`)
         )))!);
@@ -771,6 +781,10 @@ export class MessagesRepo {
     return sql`${node}->>'quotedContent'`;
   }
 
+  private quoteTextIndexPrefixPath(path: SQL<string | null>): SQL<string | null> {
+    return sql`left((${path}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH})`;
+  }
+
   private quoteSourceQuery() {
     const sourceSenderName = sql<string | null>`coalesce(
       nullif(${messages.senderName}, ''),
@@ -809,10 +823,13 @@ export class MessagesRepo {
     prefixes: readonly string[],
   ): Promise<QuoteSourceRow[]> {
     const exactValues = [...new Set(exactTexts.filter(Boolean))];
-    const prefixPatterns = [...new Set(prefixes
-      .filter(Boolean)
-      .map((prefix) => `${escapeLikePattern(prefix)}%`))];
+    const sourcePrefixes = [...new Set(prefixes.filter(Boolean))];
+    const prefixPatterns = sourcePrefixes.map((prefix) => `${escapeLikePattern(prefix)}%`);
     if (exactValues.length === 0 && prefixPatterns.length === 0) return [];
+    const exactIndexValues = [...new Set(exactValues.map(quoteIndexPrefix))];
+    const indexedPrefixPatterns = [...new Set(sourcePrefixes.map((prefix) => (
+      `${escapeLikePattern(quoteIndexPrefix(prefix))}%`
+    )))];
 
     const sourceVisibleText = sql`${messages.quote}->>'text'`;
     const legacyVisibleText = sql`regexp_replace(
@@ -831,12 +848,22 @@ export class MessagesRepo {
     ];
     const rowsByMessageId = new Map<string, QuoteSourceRow>();
     for (const { expression, guard } of sourceExpressions) {
+      const indexedMatchParts: SQL[] = [];
+      if (exactIndexValues.length > 0) {
+        indexedMatchParts.push(inArray(
+          sql`left((${expression}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH})`,
+          exactIndexValues,
+        ));
+      }
+      for (const pattern of indexedPrefixPatterns) {
+        indexedMatchParts.push(sql`left((${expression}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH}) LIKE ${pattern} ESCAPE '\\'`);
+      }
       const matchParts: SQL[] = [];
       if (exactValues.length > 0) matchParts.push(inArray(expression, exactValues));
       for (const pattern of prefixPatterns) {
         matchParts.push(sql`${expression} LIKE ${pattern} ESCAPE '\\'`);
       }
-      const match = or(...matchParts);
+      const match = and(or(...indexedMatchParts)!, or(...matchParts)!);
       if (!match) continue;
       const rows = await this.quoteSourceQuery().where(and(
         eq(messages.accountId, accountId),

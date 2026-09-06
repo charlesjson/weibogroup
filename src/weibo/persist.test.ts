@@ -428,6 +428,7 @@ describe('persistBatch quote linking', () => {
         WHERE account_id = 'acc1'
           AND group_id = 'g1'
           AND is_deleted = 0
+          AND left(content, 256) = 'target text'
           AND content = 'target text'
         LIMIT 20
       `);
@@ -438,6 +439,7 @@ describe('persistBatch quote linking', () => {
         WHERE account_id = 'acc1'
           AND group_id = 'g1'
           AND quote IS NOT NULL
+          AND left(quote->>'quotedContent', 256) = 'target text'
           AND quote->>'quotedContent' = 'target text'
       `);
       const truncatedReversePlan = await rawPool(db).query(`
@@ -448,6 +450,7 @@ describe('persistBatch quote linking', () => {
           AND group_id = 'g1'
           AND is_deleted = 0
           AND quote IS NOT NULL
+          AND left(quote->>'quotedContent', 256) LIKE 'ta%' ESCAPE '\\'
           AND quote->>'quotedContent' LIKE 'ta%' ESCAPE '\\'
           AND quote->>'quotedContent' LIKE '%…'
       `);

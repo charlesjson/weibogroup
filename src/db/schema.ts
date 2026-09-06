@@ -9,6 +9,11 @@ import type { LlmTransportProtocol } from '../llm/protocol.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import type { MarketDataConfig } from '../market-data/types.js';
 
+// PostgreSQL B-tree entries cannot contain arbitrarily long text values. The
+// lookup indexes use this bounded prefix and query code keeps the original
+// exact/prefix predicate as the correctness filter.
+export const MESSAGE_TEXT_INDEX_PREFIX_LENGTH = 256;
+
 // Field names are camelCase and map to the existing snake_case columns, so
 // `db.select()` results keep the camelCase keys the API/frontend already read.
 // Integer flags (enabled/tracked/verified/isSystem) stay plain numbers (0/1) —
@@ -606,19 +611,19 @@ export const messages = pgTable(
     // texts. Pattern-ops indexes keep exact and prefix lookups bounded by the
     // account/group instead of scanning the whole message history.
     index('idx_messages_content_search')
-      .on(t.accountId, t.groupId, sql`${t.content} text_pattern_ops`)
+      .on(t.accountId, t.groupId, sql`left(${t.content}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
       .where(sql`${t.content} IS NOT NULL`),
     index('idx_messages_quote_text_search')
-      .on(t.accountId, t.groupId, sql`(${t.quote}->>'text') text_pattern_ops`)
+      .on(t.accountId, t.groupId, sql`left((${t.quote}->>'text'), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
       .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'text' IS NOT NULL`),
     index('idx_messages_legacy_quote_text_search')
       .on(t.accountId, t.groupId, sql`(
-        regexp_replace(
+        left(regexp_replace(
           ${t.content},
           '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),
           '',
           's'
-        )
+        ), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))})
       ) text_pattern_ops`)
       .where(sql`${t.content} LIKE '「%'`),
     ...Array.from({ length: 11 }, (_, depth) => {
@@ -626,7 +631,7 @@ export const messages = pgTable(
       for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
       const quotedContent = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_search`)
-        .on(t.accountId, t.groupId, sql`(${quotedContent}) text_pattern_ops`)
+        .on(t.accountId, t.groupId, sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
         .where(sql`${quotedContent} IS NOT NULL`);
     }),
     // Truncated quote text needs a suffix predicate to discover the stored
@@ -637,7 +642,7 @@ export const messages = pgTable(
       for (let index = 0; index < depth; index += 1) node = sql`${node}->'nested'`;
       const quotedContent = sql`${node}->>'quotedContent'`;
       return index(`idx_messages_quote_content_depth_${depth}_truncated_search`)
-        .on(t.accountId, t.groupId, sql`(${quotedContent}) text_pattern_ops`)
+        .on(t.accountId, t.groupId, sql`left((${quotedContent}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
         .where(sql`${quotedContent} LIKE '%…'`);
     }),
     index('idx_messages_trash').on(t.isDeleted, t.deletedAt, t.accountId, t.groupId, t.messageId),

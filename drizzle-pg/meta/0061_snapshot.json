@@ -4053,7 +4053,7 @@
               "nulls": "last"
             },
             {
-              "expression": "\"content\" text_pattern_ops",
+              "expression": "left(\"content\", 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4081,7 +4081,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->>'text') text_pattern_ops",
+              "expression": "left((\"quote\"->>'text'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4109,7 +4109,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\n        regexp_replace(\n          \"content\",\n          '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),\n          '',\n          's'\n        )\n      ) text_pattern_ops",
+              "expression": "(\n        left(regexp_replace(\n          \"content\",\n          '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),\n          '',\n          's'\n        ), 256)\n      ) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4137,7 +4137,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4165,7 +4165,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4193,7 +4193,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4221,7 +4221,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4249,7 +4249,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4277,7 +4277,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4305,7 +4305,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4333,7 +4333,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4361,7 +4361,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4389,7 +4389,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
@@ -4417,7 +4417,7 @@
               "nulls": "last"
             },
             {
-              "expression": "(\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent') text_pattern_ops",
+              "expression": "left((\"quote\"->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->'nested'->>'quotedContent'), 256) text_pattern_ops",
               "asc": true,
               "isExpression": true,
               "nulls": "last"
