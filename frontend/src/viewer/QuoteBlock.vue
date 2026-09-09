@@ -14,8 +14,10 @@ import {
   projectQuoteSenderHighlights,
   quoteChildSource,
 } from '../utils/search-highlights';
+import WeiboContentSegments from './WeiboContentSegments.vue';
 
 const props = defineProps<{
+  accountId: string;
   quotedBy: string | null;
   quote: Quote;
   sourceMessageId?: string | null;
@@ -66,12 +68,7 @@ const nestedSource = computed<SearchHighlightSource | undefined>(() => (
       </span>
       <span v-if="quotedBy" class="quote-separator">：</span>
       <span class="quote-body">
-        <template v-for="(seg, i) in bodySegments" :key="i">
-          <a v-if="seg.href" :class="{ 'search-term-highlight': seg.highlighted }" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
-          <img v-else-if="seg.img" class="weibo-emoji" :class="{ 'search-term-highlight': seg.highlighted }" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
-          <mark v-else-if="seg.highlighted" class="search-term-highlight">{{ seg.text }}</mark>
-          <template v-else>{{ seg.text }}</template>
-        </template>
+        <WeiboContentSegments :segments="bodySegments" :account-id="accountId" />
       </span>
       <button
         v-if="sourceMessageId"
@@ -84,6 +81,7 @@ const nestedSource = computed<SearchHighlightSource | undefined>(() => (
     </div>
     <div v-if="quote.nested" class="quote-nested">
       <QuoteBlock
+        :account-id="accountId"
         :quoted-by="quote.sender || quote.senderUid || null"
         :quote="quote.nested"
         :source-message-id="quote.messageId"

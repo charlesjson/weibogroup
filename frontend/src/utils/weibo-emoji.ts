@@ -76,6 +76,8 @@ export interface WeiboEmojiSegment {
   href?: string;
   img?: string;
   alt?: string;
+  /** Original H5 page URL for a Weibo dynamic emoji. */
+  dynamicEmojiUrl?: string;
 }
 
 export interface RangedWeiboEmojiSegment extends WeiboEmojiSegment {
@@ -85,6 +87,26 @@ export interface RangedWeiboEmojiSegment extends WeiboEmojiSegment {
 }
 
 const CONTENT_PATTERN: RegExp = /(https?:\/\/[^\s"'<>）)]+)|\[([^\[\]]{1,160})\]/gu;
+// This browser-side copy intentionally mirrors the proxy boundary. The
+// server must enforce the same allowlist independently of client markup.
+const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN = /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
+
+/** Return whether a URL is the safe Weibo H5 dynamic-emoji form. */
+export function isWeiboDynamicEmojiUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:')
+      && url.hostname === 'photo.weibo.com'
+      && url.port === ''
+      && url.username === ''
+      && url.password === ''
+      && url.search === ''
+      && url.hash === ''
+      && WEIBO_DYNAMIC_EMOJI_PATH_PATTERN.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
 
 function parseWeiboEmojiSegmentsInternal(
   text: string,
@@ -100,7 +122,13 @@ function parseWeiboEmojiSegmentsInternal(
     if (index > lastIndex) push({ text: text.slice(lastIndex, index) }, lastIndex, index);
     const [full, url, code] = match;
     if (url) {
-      push({ text: url, href: url }, index, index + full.length);
+      push(
+        isWeiboDynamicEmojiUrl(url)
+          ? { text: url, href: url, dynamicEmojiUrl: url, alt: '微博动态表情' }
+          : { text: url, href: url },
+        index,
+        index + full.length,
+      );
       lastIndex = index + full.length;
       continue;
     }

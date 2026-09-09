@@ -17,7 +17,7 @@ import {
   replyDraftLimit,
   replyTargetDetails,
 } from '../src/utils/messageReply';
-import { parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
+import { isWeiboDynamicEmojiUrl, parseWeiboEmojiSegments } from '../src/utils/weibo-emoji';
 import { highlightTextParts, highlightWeiboSegments } from '../src/utils/search-highlights';
 
 const route: RouteEntry = {
@@ -102,6 +102,29 @@ test('renders an unknown legacy filename through the durable emoji endpoint', ()
     { text: '之前 ' },
     { text: '[/ee9092.png]', img: '/api/ui/emojis/ee9092.png', alt: '[/ee9092.png]' },
     { text: ' 之后' },
+  ]);
+});
+
+test('recognizes only Weibo compic links as dynamic emoji image segments', () => {
+  const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+  expect(isWeiboDynamicEmojiUrl(dynamicUrl)).toBe(true);
+  expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}?source=chat`)).toBe(false);
+  expect(isWeiboDynamicEmojiUrl(`${dynamicUrl}#image`)).toBe(false);
+  expect(isWeiboDynamicEmojiUrl('https://photo.weibo.com/h5/comment/other/1022:2305976acf865f8ly1geywlxltceg2074074tbp')).toBe(false);
+  expect(isWeiboDynamicEmojiUrl('https://photo.example.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp')).toBe(false);
+  expect(parseWeiboEmojiSegments(`前 ${dynamicUrl} 后`)).toEqual([
+    { text: '前 ' },
+    {
+      text: dynamicUrl,
+      href: dynamicUrl,
+      dynamicEmojiUrl: dynamicUrl,
+      alt: '微博动态表情',
+    },
+    { text: ' 后' },
+  ]);
+  expect(parseWeiboEmojiSegments('普通链接 https://example.com/a.gif')).toEqual([
+    { text: '普通链接 ' },
+    { text: 'https://example.com/a.gif', href: 'https://example.com/a.gif' },
   ]);
 });
 

@@ -4,6 +4,7 @@ import { formatTime, fallbackAvatar } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 import AssetRenderer from './AssetRenderer.vue';
 import QuoteBlock from './QuoteBlock.vue';
+import WeiboContentSegments from './WeiboContentSegments.vue';
 import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
 import type {
@@ -148,6 +149,7 @@ onBeforeUnmount(clearLongPress);
       <div class="message-content">
         <QuoteBlock
           v-if="parsedQuote && quoteNested"
+          :account-id="message.accountId"
           :quoted-by="quoteSender"
           :quote="quoteNested"
           :source-message-id="parsedQuote.messageId"
@@ -157,12 +159,7 @@ onBeforeUnmount(clearLongPress);
           @source-click="onQuoteSourceClick"
         />
         <template v-if="contentSegments.length">
-          <template v-for="(seg, i) in contentSegments" :key="i">
-            <a v-if="seg.href" :class="{ 'search-term-highlight': seg.highlighted }" :href="seg.href" target="_blank" rel="noreferrer noopener">{{ seg.text }}</a>
-            <img v-else-if="seg.img" class="weibo-emoji" :class="{ 'search-term-highlight': seg.highlighted }" :src="seg.img" :alt="seg.alt ?? seg.text" loading="lazy" />
-            <mark v-else-if="seg.highlighted" class="search-term-highlight">{{ seg.text }}</mark>
-            <template v-else>{{ seg.text }}</template>
-          </template>
+          <WeiboContentSegments :segments="contentSegments" :account-id="message.accountId" />
         </template>
         <template v-else-if="!parsedQuote">
           <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>

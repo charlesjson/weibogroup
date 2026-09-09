@@ -19,6 +19,23 @@ function isAllowedAssetHost(assetUrl: URL): boolean {
     || assetUrl.hostname.endsWith('.weibo.com');
 }
 
+// Keep this validation at the server boundary even though the browser parser
+// has the same shape check; client-side classification is never trusted.
+const WEIBO_DYNAMIC_EMOJI_PATH_PATTERN = /^\/h5\/comment\/compic_id\/[A-Za-z0-9][A-Za-z0-9:_-]{0,255}$/u;
+const DYNAMIC_EMOJI_IMAGE_PATTERN = /<img\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/iu;
+const MAX_DYNAMIC_EMOJI_BYTES = 2 * 1024 * 1024;
+
+function isWeiboDynamicEmojiUrl(assetUrl: URL): boolean {
+  return (assetUrl.protocol === 'https:' || assetUrl.protocol === 'http:')
+    && assetUrl.hostname === 'photo.weibo.com'
+    && assetUrl.port === ''
+    && assetUrl.username === ''
+    && assetUrl.password === ''
+    && assetUrl.search === ''
+    && assetUrl.hash === ''
+    && WEIBO_DYNAMIC_EMOJI_PATH_PATTERN.test(assetUrl.pathname);
+}
+
 /**
  * Older Weibo chat responses commonly serialize Sina CDN images with an
  * `http://` URL even though the same resource is available over HTTPS. Keep
@@ -59,6 +76,43 @@ function validateAssetUrl(assetUrl: URL): void {
   ) {
     throw new AssetProxyError('Asset URL is not allowed', 400, 'ASSET_URL_NOT_ALLOWED');
   }
+}
+
+function extractDynamicEmojiImageUrl(pageUrl: URL, body: Buffer): URL {
+  const source = DYNAMIC_EMOJI_IMAGE_PATTERN.exec(body.toString('utf8'))?.[2];
+  if (!source) {
+    throw new AssetProxyError(
+      'Weibo dynamic emoji page does not contain an image',
+      502,
+      'DYNAMIC_EMOJI_IMAGE_NOT_FOUND',
+    );
+  }
+
+  let imageUrl: URL;
+  try {
+    imageUrl = new URL(source, pageUrl);
+  } catch {
+    throw new AssetProxyError(
+      'Weibo dynamic emoji image URL is invalid',
+      502,
+      'INVALID_DYNAMIC_EMOJI_IMAGE',
+    );
+  }
+  normalizeLegacyAssetProtocol(imageUrl);
+  if (!imageUrl.hostname.endsWith('.sinaimg.cn')) {
+    throw new AssetProxyError(
+      'Weibo dynamic emoji image URL is not allowed',
+      502,
+      'INVALID_DYNAMIC_EMOJI_IMAGE',
+    );
+  }
+  validateAssetUrl(imageUrl);
+  return imageUrl;
+}
+
+function isHtmlResponse(response: Response): boolean {
+  const contentType = (response.headers.get('content-type') || '').split(';', 1)[0]!.trim().toLowerCase();
+  return contentType === 'text/html' || contentType === 'application/xhtml+xml';
 }
 
 function parseAssetUrl(rawUrl: string): URL {
@@ -308,7 +362,7 @@ export async function proxyAsset(
     assetUrl.searchParams.delete('size');
   }
 
-  const upstream = await fetchUpstreamAsset(assetUrl, (requestUrl) => {
+  const headersForUrl = (requestUrl: URL): Record<string, string> => {
     const cookie = cookieHeaderFor(account, requestUrl);
     if (requiresWeiboCookie(requestUrl) && !cookie) {
       throw new AssetProxyError(
@@ -328,7 +382,20 @@ export async function proxyAsset(
       'sec-fetch-site': 'same-site',
       ...(!wantsMp3 && rangeHeader ? { range: rangeHeader } : {}),
     };
-  }, wantsMp3 ? MAX_AMR_INPUT_BYTES : MAX_ASSET_BYTES);
+  };
+
+  let upstream = await fetchUpstreamAsset(
+    assetUrl,
+    headersForUrl,
+    isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : (wantsMp3 ? MAX_AMR_INPUT_BYTES : MAX_ASSET_BYTES),
+  );
+  // The H5 compic endpoint is an HTML wrapper around the actual animated GIF.
+  // Resolve only this known shape and only to Sina's image CDN; arbitrary HTML
+  // pages and arbitrary image URLs remain ordinary proxy responses/errors.
+  if (isWeiboDynamicEmojiUrl(assetUrl) && upstream.response.ok && isHtmlResponse(upstream.response)) {
+    const imageUrl = extractDynamicEmojiImageUrl(assetUrl, upstream.body);
+    upstream = await fetchUpstreamAsset(imageUrl, headersForUrl, MAX_DYNAMIC_EMOJI_BYTES);
+  }
 
   const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';
   const isImage = contentType.startsWith('image/');

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from 'playwright/test';
-import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
+import { assertMountedWithoutErrors, dynamicEmojiUrl, installMockApi } from './support/mock-api';
 
 async function startReply(page: Page, messageId = '1001', menuLabel = '回复该消息'): Promise<void> {
   await page.locator(`#message-${messageId}`).click({ button: 'right' });
@@ -46,6 +46,44 @@ test('plays AMR audio through the mp3 proxy while original actions stay unchange
   await expect(actions.nth(0)).not.toHaveAttribute('href', /transcode=mp3/);
   await expect(actions.nth(1)).not.toHaveAttribute('href', /transcode=mp3/);
   await expect(actions.nth(1)).toHaveAttribute('download', 'voice.amr');
+});
+
+test('renders a Weibo dynamic emoji through the account-scoped asset proxy', async ({ page }) => {
+  await installMockApi(page, { includeDynamicEmoji: true });
+  await page.reload();
+
+  const link = page.locator('#message-1001 .weibo-dynamic-emoji');
+  await expect(link).toHaveAttribute('href', dynamicEmojiUrl);
+  await expect(link.locator('img')).toHaveAttribute('alt', '微博动态表情');
+  await expect(link.locator('img')).toHaveAttribute(
+    'src',
+    `/api/ui/assets/proxy?accountId=acc-1&url=${encodeURIComponent(dynamicEmojiUrl)}`,
+  );
+  await expect(page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'))
+    .toHaveAttribute('alt', '微博动态表情');
+  await expect(page.locator('#message-1005 .message-content > .quote-block .weibo-dynamic-emoji img'))
+    .toHaveAttribute(
+      'src',
+      `/api/ui/assets/proxy?accountId=acc-1&url=${encodeURIComponent(dynamicEmojiUrl)}`,
+    );
+});
+
+test('keeps the original dynamic emoji URL when its image cannot be loaded', async ({ page }) => {
+  await installMockApi(page, { includeDynamicEmoji: true });
+  await page.route('**/api/ui/assets/proxy?*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('url') === dynamicEmojiUrl) {
+      await route.fulfill({ status: 404, body: 'not found' });
+      return;
+    }
+    await route.fallback();
+  });
+  await page.reload();
+
+  const link = page.locator('#message-1001 .weibo-dynamic-emoji');
+  await expect(link).toHaveAttribute('href', dynamicEmojiUrl);
+  await expect(link.locator('img')).toHaveCount(0);
+  await expect(link).toHaveText(dynamicEmojiUrl);
 });
 
 test('renders a quoted sender inline and jumps to the linked source', async ({ page }) => {

@@ -165,6 +165,8 @@ export const user = {
   friendsCount: 30, weiboLevel: 8, verified: 1, verifiedReason: '测试认证', scrapedAt: 1_700_000_000,
 };
 
+export const dynamicEmojiUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+
 export const messages = [
   {
     messageId: '1001', accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
@@ -304,8 +306,29 @@ export const notifyAuthCode = {
   id: 41, code: 'AUTH-1234', level: 'admin', note: '', maxUses: 1, usedCount: 0, expiresAt: 1_700_100_000,
 };
 
-export async function installMockApi(page: Page): Promise<MockApi> {
+interface MockApiOptions {
+  includeDynamicEmoji?: boolean;
+}
+
+function dynamicEmojiMessages() {
+  return messages.map((message) => {
+    if (message.messageId === '1001') {
+      return { ...message, content: `${message.content} ${dynamicEmojiUrl}` };
+    }
+    if (message.messageId !== '1005' || !message.quote?.nested) return message;
+    return {
+      ...message,
+      quote: {
+        ...message.quote,
+        nested: { ...message.quote.nested, text: `${message.quote.nested.text} ${dynamicEmojiUrl}` },
+      },
+    };
+  });
+}
+
+export async function installMockApi(page: Page, options: MockApiOptions = {}): Promise<MockApi> {
   const requests: Request[] = [];
+  const fixtureMessages = options.includeDynamicEmoji ? dynamicEmojiMessages() : messages;
   const publicAccounts = createPublicAccounts();
   let authenticated = true;
   let userStatsMessageCount = 9;
@@ -716,8 +739,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     if (path === '/api/ui/messages') {
       const includeRaw = url.searchParams.get('raw') === '1';
       const visibleMessages = includeRaw
-        ? messages
-        : messages.map(({ rawJson: _rawJson, ...message }) => message);
+        ? fixtureMessages
+        : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
       // The search dropdown sends order=desc + limit=100 — give it the marker
       // fixture; the main pane's full search (submitted with Enter) gets the
       // normal messages, so the marker stays unique for the dropdown assertion.
@@ -732,8 +755,8 @@ export async function installMockApi(page: Page): Promise<MockApi> {
     if (path === '/api/ui/messages/window' || path === '/api/ui/messages/context') {
       const includeRaw = url.searchParams.get('raw') === '1';
       const visibleMessages = includeRaw
-        ? messages
-        : messages.map(({ rawJson: _rawJson, ...message }) => message);
+        ? fixtureMessages
+        : fixtureMessages.map(({ rawJson: _rawJson, ...message }) => message);
       if (path === '/api/ui/messages/context' && url.searchParams.get('messageId') === '1005') {
         return route.fulfill({ json: {
           messages: visibleMessages.filter((message) => message.messageId === '1005'),

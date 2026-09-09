@@ -12,11 +12,11 @@ import {
 const originalFetch = globalThis.fetch;
 const testAmr = Buffer.from('#!AMR\namr');
 
-function testContext(): ViewerContext {
+function testContext(cookiesJson = '[]'): ViewerContext {
   return {
     db: {
       accounts: {
-        getAccount: async () => ({ accountId: 'a', cookiesJson: '[]' }),
+        getAccount: async () => ({ accountId: 'a', cookiesJson }),
       },
     },
     assetCache: {
@@ -113,6 +113,60 @@ describe('asset proxy resource boundaries', () => {
     assert.equal(result.status, 200);
     assert.equal(result.headers['content-type'], 'image/gif');
     assert.equal(result.body.toString(), 'gif-bytes');
+  });
+
+  test('unwraps a Weibo compic page before returning its animated image', async () => {
+    const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+    const imageUrl = 'https://wx1.sinaimg.cn/bmiddle/acf865f8ly1geywlxltceg2074074tbp.gif';
+    const requestedUrls: string[] = [];
+    const requestedHeaders: Array<Record<string, string>> = [];
+    globalThis.fetch = async (input, init) => {
+      requestedUrls.push(String(input));
+      requestedHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      if (requestedUrls.length === 1) {
+        return new Response(`<html><body><img src="${imageUrl}"></body></html>`, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('gif-bytes', {
+        status: 200,
+        headers: { 'content-type': 'image/gif' },
+      });
+    };
+
+    const result = await proxyAsset(
+      testContext(JSON.stringify([{ name: 'SUB', value: 'cookie', domain: '.weibo.com' }])),
+      'a',
+      dynamicUrl,
+    );
+    assert.deepEqual(requestedUrls, [dynamicUrl, imageUrl]);
+    assert.equal(requestedHeaders[0]?.cookie, 'SUB=cookie');
+    assert.equal(result.status, 200);
+    assert.equal(result.headers['content-type'], 'image/gif');
+    assert.equal(result.body.toString(), 'gif-bytes');
+  });
+
+  test('rejects a compic wrapper that points outside the Sina image CDN', async () => {
+    const dynamicUrl = 'https://photo.weibo.com/h5/comment/compic_id/1022:2305976acf865f8ly1geywlxltceg2074074tbp';
+    let requestCount = 0;
+    globalThis.fetch = async () => {
+      requestCount += 1;
+      return new Response('<html><body><img src="https://example.com/not-an-emoji.gif"></body></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    };
+
+    await assert.rejects(
+      proxyAsset(
+        testContext(JSON.stringify([{ name: 'SUB', value: 'cookie', domain: '.weibo.com' }])),
+        'a',
+        dynamicUrl,
+      ),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'INVALID_DYNAMIC_EMOJI_IMAGE',
+    );
+    assert.equal(requestCount, 1);
   });
 
   test('keeps Range forwarding and partial responses for ordinary proxy requests', async () => {
