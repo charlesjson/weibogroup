@@ -1,4 +1,5 @@
 import { expect, test } from 'playwright/test';
+import { parseQuoteContent } from '../../src/weibo/quote-parser';
 import {
   composeRouteConditions,
   jobSummary,
@@ -176,6 +177,25 @@ test('message reply formatting matches Weibo and stays within the send limit', (
   expect(content.endsWith(draft)).toBe(true);
 });
 
+test('replying to CADgen keeps the message author distinct from the quoted sender and mention', () => {
+  const separator = '\n- - - - - - - - - - - - - - -\n';
+  const content = `「我们都算好的，10后被男女对立荼毒更严重」${separator}@懒大王0916 10后马上就要上大学了…[衰]`;
+  const details = replyTargetDetails({
+    messageId: '5341626882852367', accountId: 'a', groupId: 'g', senderName: 'CADgen的肉身',
+    content: '@懒大王0916 10后马上就要上大学了…[衰]',
+    rawJson: { content },
+    quote: { sender: '懒大王0916', text: '@懒大王0916 10后马上就要上大学了…[衰]', nested: null },
+  }, '媒体消息', '图片');
+  expect(details.sender).toBe('CADgen的肉身');
+  expect(details.quotedContent).toBe(content);
+  expect(buildReplyContent('最早的还要两年吧，一般18岁上大学', details))
+    .toBe(`「@CADgen的肉身:${content}」${separator}最早的还要两年吧，一般18岁上大学`);
+  const parsed = parseQuoteContent(buildReplyContent('最早的还要两年吧，一般18岁上大学', details));
+  expect(parsed?.sender).toBe('CADgen的肉身');
+  expect(parsed?.nested?.text).toBe('@懒大王0916 10后马上就要上大学了…[衰]');
+  expect(parsed?.nested?.nested?.text).toBe('我们都算好的，10后被男女对立荼毒更严重');
+});
+
 test('replies to a nested target using its raw JSON quote content', () => {
   const target = {
     messageId: 'nested-quote', accountId: 'a', groupId: 'g', senderName: '教皇_28527',
@@ -199,7 +219,7 @@ test('replies to a nested target using its raw JSON quote content', () => {
     },
   };
   const draft = '是的，7.31发了，一直没处理，想着把余额捐了，发不出去短信';
-  const expected = '「@陈陈想吃西瓜:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
+  const expected = '「@教皇_28527:「giffgaff有信号发短信发不出去是不是就是被干掉了」\n'
     + '- - - - - - - - - - - - - - -\n'
     + '@教皇_28527 邮箱有发通知吗」\n'
     + '- - - - - - - - - - - - - - -\n'
@@ -216,10 +236,11 @@ test('replies to a nested target using its raw JSON quote content', () => {
         + '@教皇_28527 邮箱有发通知吗',
     },
   };
-  expect(buildReplyContent(draft, replyTargetDetails(fullEnvelopeTarget, '媒体消息', '图片'))).toBe(expected);
+  expect(buildReplyContent(draft, replyTargetDetails(fullEnvelopeTarget, '媒体消息', '图片')))
+    .toBe(`「@教皇_28527:${fullEnvelopeTarget.rawJson.content}」\n- - - - - - - - - - - - - - -\n${draft}`);
 });
 
-test('flattens the extra outer boundary in the mobile nested reply preview', () => {
+test('preserves the mobile nested reply envelope under the actual message author', () => {
   const separator = '- - - - - - - - - - - - - - -';
   const mobileReply = '「@筰也的大哥哥:「nihao」\n'
     + `${separator}\n22」\n${separator}\n222`;
@@ -230,13 +251,21 @@ test('flattens the extra outer boundary in the mobile nested reply preview', () 
     quote: { sender: null, text: '222', nested: null },
   }, '媒体消息', '图片');
 
-  expect(details.sender).toBe('筰也的大哥哥');
-  expect(details.quotedContent).toBe('「nihao」\n'
-    + `${separator}\n22\n${separator}\n222`);
+  expect(details.sender).toBe('陈陈想吃西瓜');
+  expect(details.quotedContent).toBe(mobileReply);
   expect(buildReplyContent('格式探测', details)).toBe(
-    '「@筰也的大哥哥:「nihao」\n'
-      + `${separator}\n22\n${separator}\n222」\n${separator}\n格式探测`,
+    `「@陈陈想吃西瓜:${mobileReply}」\n${separator}\n格式探测`,
   );
+});
+
+test('missing author names use their UID, never an inner quoted sender', () => {
+  const target = {
+    messageId: '1', accountId: 'a', groupId: 'g', senderUid: '7725290813',
+    rawJson: { content: '「@懒大王0916:原话」\n- - - - - - - - - - - - - - -\n回复' },
+    quote: { sender: '懒大王0916', text: '回复', nested: null },
+  };
+  expect(replyTargetDetails(target, '媒体消息', '图片').sender).toBe('7725290813');
+  expect(replyTargetDetails({ ...target, senderUid: '' }, '媒体消息', '图片').sender).toBe('');
 });
 
 test('preserves the double-opening raw payload used by mobile message 5330469241753292', () => {

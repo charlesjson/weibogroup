@@ -1,7 +1,6 @@
 import { MAX_MESSAGE_CONTENT_LENGTH, WEIBO_MEDIA_TYPES, type Message } from '../types';
 const REPLY_SEPARATOR = '- - - - - - - - - - - - - - -';
 const REPLY_SUFFIX = `」\n${REPLY_SEPARATOR}\n`;
-const REPLY_SEPARATOR_LINE = `\n${REPLY_SEPARATOR}\n`;
 const REPLY_BODY_BUDGET = MAX_MESSAGE_CONTENT_LENGTH - 1 - REPLY_SUFFIX.length;
 
 export interface ReplyTargetDetails {
@@ -18,32 +17,10 @@ function isImagePlaceholder(message: ReplySourceMessage, content: string): boole
   return Boolean(hasImage && (!content || content === '分享图片'));
 }
 
-function rawMessageContent(message: ReplySourceMessage): { content: string; fromRaw: boolean } {
+function rawMessageContent(message: ReplySourceMessage): string {
   const rawContent = message.rawJson?.content;
-  if (typeof rawContent === 'string' && rawContent) return { content: rawContent, fromRaw: true };
-  return { content: message.content || '', fromRaw: false };
-}
-
-function rawEnvelopeSender(content: string): string {
-  return content.trimStart().match(/^「@([^:]{1,80}):/u)?.[1]?.trim() || '';
-}
-
-/**
- * Mobile nested payloads can already contain one complete outer envelope.
- * Remove only that boundary for the composer preview; the inner raw text and
- * its reply order stay untouched before the canonical wrapper is rebuilt.
- */
-function unprefixRawEnvelope(content: string, sender: string): string {
-  if (!sender) return content;
-  const prefix = `「@${sender}:`;
-  const normalized = content.trimStart();
-  if (!normalized.startsWith(prefix)) return content;
-  const body = normalized.slice(prefix.length);
-  const boundary = body.lastIndexOf(REPLY_SUFFIX);
-  if (boundary < 0) return content;
-  const nested = body.slice(0, boundary);
-  const quoted = nested.startsWith('「') ? nested : `「${nested}」`;
-  return `${quoted}${REPLY_SEPARATOR_LINE}${body.slice(boundary + REPLY_SUFFIX.length)}`;
+  if (typeof rawContent === 'string' && rawContent) return rawContent;
+  return message.content || '';
 }
 
 export function replyTargetDetails(
@@ -51,19 +28,16 @@ export function replyTargetDetails(
   mediaFallback: string,
   imageFallback: string,
 ): ReplyTargetDetails {
-  const raw = rawMessageContent(message);
-  const content = raw.content;
+  const content = rawMessageContent(message);
   const normalizedContent = content.trim();
-  const rawSender = raw.fromRaw ? rawEnvelopeSender(content) : '';
-  const sourceSender = normalizedContent.startsWith('「')
-    ? rawSender || message.quote?.sender?.trim() || ''
-    : '';
-  const sender = sourceSender || message.senderName?.trim() || message.senderUid?.trim() || '';
-  const quotedContent = sourceSender ? unprefixRawEnvelope(content, sourceSender) : content;
+  // A message's quote sender authored the inner quotation, not this message.
+  // Wrap the complete source envelope under its actual author; stripping it
+  // would erase a level of the conversation when replying to a reply.
+  const sender = message.senderName?.trim() || message.senderUid?.trim() || '';
   return {
     quotedContent: isImagePlaceholder(message, normalizedContent)
       ? imageFallback.trim()
-      : normalizedContent ? quotedContent : mediaFallback.trim(),
+      : normalizedContent ? content : mediaFallback.trim(),
     sender,
   };
 }

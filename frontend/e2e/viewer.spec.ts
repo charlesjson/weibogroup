@@ -458,14 +458,14 @@ test('fetches raw quote content before replying to a nested message', async ({ p
   expect(contextUrl.searchParams.get('after')).toBe('0');
   expect(contextUrl.searchParams.get('raw')).toBe('1');
 
-  await expect(page.locator('.composer-reply')).toContainText('张三');
+  await expect(page.locator('.composer-reply')).toContainText('王五');
   await page.locator('.composer textarea').fill('再次回复');
   await page.getByRole('button', { name: '发送', exact: true }).click();
 
   const sendPath = '/api/ui/accounts/acc-1/groups/group-1/messages';
   await expect.poll(() => api.requestsFor('POST', sendPath).length).toBe(1);
   expect(api.requestsFor('POST', sendPath)[0]!.postDataJSON()).toEqual({
-    content: '「@张三:「服务运行正常 https://example.com」\n'
+    content: '「@王五:「服务运行正常 https://example.com」\n'
       + '- - - - - - - - - - - - - - -\n'
       + '@王五 引用后的回复」\n'
       + '- - - - - - - - - - - - - - -\n'
