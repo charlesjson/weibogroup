@@ -111,6 +111,42 @@ describe('LatestScheduler characterization', () => {
     );
   });
 
+  test('continuous live pages advance the next recovery target instead of recrawling the whole session', async () => {
+    await db.groups.createSession(account.id, 'group-1', '100', '81');
+    const page = (newest: number) => Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
+    const gateway = new ScriptedWeiboGateway([{ messages: page(110) }, { messages: page(120) }, { messages: page(180) }]);
+    const scheduler = createLatestScheduler(db, {} as never, gateway, config as never, createPublisherStub(), fidQueue, account, log);
+    await scheduler.refreshGroups();
+    await scheduler.trigger('group-1', 'realtime');
+    await scheduler.trigger('group-1', 'fallback-timer');
+    assert.equal((await db.groups.latestSession(account.id, 'group-1'))?.sessionNewest, '120');
+    await scheduler.trigger('group-1', 'resume-recovery', { captureSession: true });
+    const latest = (await db.groups.latestSession(account.id, 'group-1'))!;
+    const job = await db.groups.getActiveCatchupJobForSession(latest.id);
+    assert.equal(job?.targetMid, '120');
+    assert.equal(job?.cursorMid, '161');
+  });
+
+  test('a disjoint live page creates a durable gap without losing an older open gap', async () => {
+    await db.groups.createSession(account.id, 'group-1', '50', '31');
+    await db.groups.createSession(account.id, 'group-1', '100', '81');
+    const page = (newest: number) => Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));
+    const gateway = new ScriptedWeiboGateway([{ messages: page(200) }, { messages: page(210) }, { messages: page(195) }]);
+    const scheduler = createLatestScheduler(db, {} as never, gateway, config as never, createPublisherStub(), fidQueue, account, log);
+    await scheduler.refreshGroups();
+    await scheduler.trigger('group-1', 'realtime');
+    const latest = (await db.groups.latestSession(account.id, 'group-1'))!;
+    const job = await db.groups.getActiveCatchupJobForSession(latest.id);
+    assert.equal(job?.targetMid, '100');
+    assert.equal(job?.cursorMid, '181');
+    await scheduler.trigger('group-1', 'realtime');
+    await scheduler.trigger('group-1', 'queued-update');
+    assert.equal((await db.groups.latestSession(account.id, 'group-1'))?.sessionNewest, '210');
+    assert.equal((await db.groups.listSessions(account.id, 'group-1')).length, 3);
+    assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 2);
+    assert.equal((await db.groups.getActiveCatchupJobForSession(latest.id))?.targetMid, '100');
+  });
+
   test('resume recovery snapshots a full latest page and queues the unseen gap', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
     const resumedPage = Array.from(
@@ -138,6 +174,23 @@ describe('LatestScheduler characterization', () => {
     const catchup = await db.groups.getActiveCatchupJobForSession(sessions[1].id);
     assert.equal(catchup?.cursorMid, '181');
     assert.equal(catchup?.targetMid, '100');
+  });
+
+  test('coverage changes and gap jobs roll back together, and IDs retain full precision', async () => {
+    await db.groups.createSession(account.id, 'group-1', '90071992547409930', '90071992547409910');
+    await assert.rejects(db.withTransaction(async tx => {
+      await tx.groups.recordLatestPageCoverage(account.id, 'group-1', '90071992547409980', '90071992547409960', 20);
+      throw new Error('simulate failed commit');
+    }), /simulate failed commit/);
+    assert.equal((await db.groups.listSessions(account.id, 'group-1')).length, 1);
+    assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
+    await db.withTransaction(async tx => {
+      await tx.groups.recordLatestPageCoverage(account.id, 'group-1', '90071992547409940', '90071992547409930', 20);
+    });
+    assert.equal((await db.groups.latestSession(account.id, 'group-1'))?.sessionNewest, '90071992547409940');
+    const resumed = await db.groups.createSession(account.id, 'group-1', '90071992547409950', '90071992547409935');
+    assert.ok(resumed.gapFilledAt);
+    assert.equal((await db.groups.findGaps(account.id, 'group-1')).length, 0);
   });
 
   test('a long live fallback outage captures a session and queues its gap', async () => {

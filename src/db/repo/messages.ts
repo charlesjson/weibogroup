@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notExists, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
+import { legacyQuoteVisibleTextSql } from '../quote-index.js';
 import {
   groupMembers,
   groups,
@@ -782,7 +783,7 @@ export class MessagesRepo {
   }
 
   private quoteTextIndexPrefixPath(path: SQL<string | null>): SQL<string | null> {
-    return sql`left((${path}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH})`;
+    return sql`left((${path}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))})`;
   }
 
   private quoteSourceQuery() {
@@ -822,6 +823,23 @@ export class MessagesRepo {
     exactTexts: readonly string[],
     prefixes: readonly string[],
   ): Promise<QuoteSourceRow[]> {
+    // Long quote chains can expand into hundreds of distinct source texts.
+    // One large OR/IN expression makes PostgreSQL choose broad scans over the
+    // legacy regexp index. Bound each lookup while retaining every candidate;
+    // the caller still applies the same chronology/ambiguity checks.
+    const batchSize = 16;
+    const exact = [...new Set(exactTexts.filter(Boolean))];
+    const starts = [...new Set(prefixes.filter(Boolean))];
+    if (exact.length + starts.length > batchSize) {
+      const rows = new Map<string, QuoteSourceRow>();
+      for (let offset = 0; offset < exact.length; offset += batchSize) {
+        for (const row of await this.loadQuoteSourceRowsByTexts(accountId, groupId, exact.slice(offset, offset + batchSize), [])) rows.set(row.messageId, row);
+      }
+      for (let offset = 0; offset < starts.length; offset += batchSize) {
+        for (const row of await this.loadQuoteSourceRowsByTexts(accountId, groupId, [], starts.slice(offset, offset + batchSize))) rows.set(row.messageId, row);
+      }
+      return [...rows.values()];
+    }
     const exactValues = [...new Set(exactTexts.filter(Boolean))];
     const sourcePrefixes = [...new Set(prefixes.filter(Boolean))];
     const prefixPatterns = sourcePrefixes.map((prefix) => `${escapeLikePattern(prefix)}%`);
@@ -832,12 +850,7 @@ export class MessagesRepo {
     )))];
 
     const sourceVisibleText = sql`${messages.quote}->>'text'`;
-    const legacyVisibleText = sql`regexp_replace(
-      ${messages.content},
-      '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),
-      '',
-      's'
-    )`;
+    const legacyVisibleText = legacyQuoteVisibleTextSql(messages.content);
     const sourceExpressions: Array<{ expression: SQLWrapper; guard: SQLWrapper }> = [
       { expression: messages.content, guard: sql`${messages.content} IS NOT NULL` },
       {
@@ -851,12 +864,12 @@ export class MessagesRepo {
       const indexedMatchParts: SQL[] = [];
       if (exactIndexValues.length > 0) {
         indexedMatchParts.push(inArray(
-          sql`left((${expression}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH})`,
+          sql`left((${expression}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))})`,
           exactIndexValues,
         ));
       }
       for (const pattern of indexedPrefixPatterns) {
-        indexedMatchParts.push(sql`left((${expression}), ${MESSAGE_TEXT_INDEX_PREFIX_LENGTH}) LIKE ${pattern} ESCAPE '\\'`);
+        indexedMatchParts.push(sql`left((${expression}), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) LIKE ${pattern} ESCAPE '\\'`);
       }
       const matchParts: SQL[] = [];
       if (exactValues.length > 0) matchParts.push(inArray(expression, exactValues));

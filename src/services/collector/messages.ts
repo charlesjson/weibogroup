@@ -175,7 +175,11 @@ export async function pollLatest(
   const messages = result.messages || [];
   // Realtime push and fallback-timer polling are the only alert-raising paths.
   const ingestSource: IngestSource = source.startsWith('realtime') ? 'realtime' : 'latest-poll';
-  const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource);
+  const p = await persistMessagesAtomically(db, group, messages, fidQueue, ingestSource, async (tx, page) => {
+    if (page.newestMid && page.oldestMid) {
+      await tx.groups.recordLatestPageCoverage(group.accountId, group.id, page.newestMid, page.oldestMid, config.queryCount);
+    }
+  });
   governor?.recordPagePersisted(p.saved);
   log.info({
     source,

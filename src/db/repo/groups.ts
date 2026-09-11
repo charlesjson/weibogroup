@@ -433,6 +433,7 @@ export class GroupsRepo {
   }
 
   async createSession(accountId: string, groupId: string, sessionNewest: string, sessionOldest: string): Promise<CrawlSessionRecord> {
+    await this.lockCoverageGroup(accountId, groupId);
     const prev = await this.latestSession(accountId, groupId);
     const gapFilledAt = (!prev || compareMessageId(sessionOldest, prev.sessionNewest) <= 0) ? nowEpochSql : null;
 
@@ -443,6 +444,36 @@ export class GroupsRepo {
     const session = mapCrawlSessionRow(inserted as unknown as Record<string, unknown>) as CrawlSessionRecord;
     await this.pruneOldSessions(accountId, groupId);
     return session;
+  }
+
+  /** Called within the same transaction as the page's message writes. */
+  private async lockCoverageGroup(accountId: string, groupId: string): Promise<void> {
+    await this.db.select({ groupId: groups.groupId }).from(groups)
+      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId)))
+      .for('update').execute();
+  }
+
+  /** Advance only a continuous latest page; a disjoint page starts a new gap. */
+  async recordLatestPageCoverage(accountId: string, groupId: string, newest: string, oldest: string, requestCount: number): Promise<void> {
+    if (compareMessageId(oldest, newest) > 0) throw new Error('Invalid latest page coverage');
+    await this.lockCoverageGroup(accountId, groupId);
+    const session = await this.latestSession(accountId, groupId);
+    if (!session) {
+      await this.createSession(accountId, groupId, newest, oldest);
+      return;
+    }
+    // Delayed/duplicate responses must never regress or split newer coverage.
+    if (compareMessageId(newest, session.sessionNewest) <= 0) return;
+    if (compareMessageId(oldest, session.sessionNewest) <= 0) {
+      await this.db.update(crawlSessions).set({ sessionNewest: newest, updatedAt: nowEpochSql })
+        .where(eq(crawlSessions.id, session.id)).execute();
+      return;
+    }
+    // Persist the new interval and its job atomically. Existing open gaps stay
+    // attached to their original sessions, with their original targets.
+    const next = await this.createSession(accountId, groupId, newest, oldest);
+    await this.enqueueCatchupJob({ accountId, groupId, sessionId: next.id,
+      cursorMid: oldest, targetMid: session.sessionNewest, requestCount });
   }
 
   async updateSessionOldest(sessionId: number, sessionOldest: string): Promise<void> {

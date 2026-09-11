@@ -3,6 +3,7 @@ import {
   serial, bigserial, customType, foreignKey, vector, check,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { legacyQuoteVisibleTextSql } from './quote-index.js';
 import type { ApiTokenScope } from '../api-token.js';
 import type { LlmProvider } from '../llm/config.js';
 import type { LlmTransportProtocol } from '../llm/protocol.js';
@@ -616,15 +617,8 @@ export const messages = pgTable(
     index('idx_messages_quote_text_search')
       .on(t.accountId, t.groupId, sql`left((${t.quote}->>'text'), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
       .where(sql`${t.quote} IS NOT NULL AND ${t.quote}->>'text' IS NOT NULL`),
-    index('idx_messages_legacy_quote_text_search')
-      .on(t.accountId, t.groupId, sql`(
-        left(regexp_replace(
-          ${t.content},
-          '^.*」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10),
-          '',
-          's'
-        ), ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))})
-      ) text_pattern_ops`)
+    index('idx_messages_legacy_quote_tail_search')
+      .on(t.accountId, t.groupId, sql`left(${legacyQuoteVisibleTextSql(t.content)}, ${sql.raw(String(MESSAGE_TEXT_INDEX_PREFIX_LENGTH))}) text_pattern_ops`)
       .where(sql`${t.content} LIKE '「%'`),
     ...Array.from({ length: 11 }, (_, depth) => {
       let node = sql`${t.quote}`;

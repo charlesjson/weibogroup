@@ -1,0 +1,2 @@
+DROP INDEX "idx_messages_legacy_quote_text_search";--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_messages_legacy_quote_tail_search" ON "messages" USING btree ("account_id","group_id",left(split_part("content", '」' || chr(10) || '- - - - - - - - - - - - - - -' || chr(10), -1), 256) text_pattern_ops) WHERE "messages"."content" LIKE '「%';
