@@ -220,7 +220,7 @@ onMounted(() => { void load(); });
 </template>
 
 <style scoped>
-.application-users { display: grid; gap: 16px; }
+.application-users { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; container-type: inline-size; }
 .manager-head, .create-card, .editor-card, .user-list { border: 1px solid var(--color-line); border-radius: 10px; background: var(--color-panel); }
 .manager-head { display: flex; justify-content: space-between; gap: 20px; padding: 20px; }
 .manager-head h2, .editor-card h3 { margin: 4px 0; }
@@ -252,7 +252,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 label { display: grid; gap: 5px; color: var(--color-muted); font-size: 10px; font-weight: 700; }
 .security-actions { display: grid; grid-template-columns: minmax(220px, 1fr) auto auto; gap: 10px; align-items: end; padding-top: 14px; border-top: 1px solid var(--color-line); }
 button.secondary { background: var(--color-wash); color: var(--color-ink); }
-@media (max-width: 980px) {
+@container (max-width: 1100px) {
   .create-card, .edit-form, .security-actions { grid-template-columns: 1fr; }
   .manager-layout { grid-template-columns: 1fr; }
 }

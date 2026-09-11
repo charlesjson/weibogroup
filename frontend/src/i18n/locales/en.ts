@@ -116,6 +116,7 @@ export default {
       selectGroupToSend: 'Select a group to send text messages',
       send: 'Send',
       sending: 'Sending…',
+      delivery: { sending: 'Sending…', sent: 'Sent', failed: 'Send failed', unknown: 'Delivery unconfirmed; check the conversation first', retry: 'Retry', retryUnknown: 'Send again (may duplicate)' },
       sent: 'Sent',
       sendFailed: 'Failed to send: {error}',
       attachImage: 'Send image',

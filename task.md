@@ -1,3 +1,65 @@
+# Feature: render Weibo dynamic emoji links in the Viewer
+
+**Date:** 2026-09-10 · **Branch:** `dev`
+
+## Goal
+
+Render Weibo dynamic-emoji links such as
+`https://photo.weibo.com/h5/comment/compic_id/...` as animated inline images
+in message and quote content, while retaining the original URL as a fallback
+when the upstream resource is unavailable.
+
+## Background
+
+- `frontend/src/utils/weibo-emoji.ts:90-147` splits message content into
+  emoji, URL, and text segments, but currently treats every absolute URL as a
+  text link.
+- `frontend/src/viewer/MessageItem.vue:127-138` and
+  `frontend/src/viewer/QuoteBlock.vue:51-63` already render emoji segments as
+  inline images and are the two content presentation seams that must share the
+  new dynamic-link behavior.
+- `frontend/src/utils/assets.ts:20-39` builds the authenticated media-proxy
+  URL, and `src/viewer/services/weibo/asset-proxy.ts:15-49` already allows
+  Weibo subdomains and attaches the saved account cookies required by
+  `photo.weibo.com`.
+- The supplied URL currently cannot be assumed to be a directly cacheable
+  image: its host may require the account session and the resource may expire.
+
+## Implementation
+
+- [x] Add a strict `photo.weibo.com` `compic_id` URL recognizer and annotate
+      matching parser segments as dynamic images without changing ordinary URL
+      rendering.
+- [x] Resolve recognized absolute image segments through the existing
+      account-scoped asset proxy in messages and nested quotes; keep the source
+      URL clickable and show it if image loading fails.
+- [x] Add parser/helper and Viewer regression coverage for recognition,
+      authenticated proxy URL construction, ordinary-link preservation, and
+      broken-resource fallback.
+- [x] Run focused tests, typecheck, production build, the full test suite, and
+      review/commit only the implementation files while preserving unrelated
+      user files.
+
+## Design decisions / guardrails
+
+- Allow only HTTPS/legacy-HTTP `photo.weibo.com/h5/comment/compic_id/<safe-id>`
+  URLs; do not turn arbitrary links into remote images or broaden the proxy
+  allowlist.
+- Use the existing proxy rather than a browser-direct request so Weibo cookies,
+  tenant ownership, redirects, and response limits remain enforced server-side.
+- Preserve the complete original URL in the DOM as an accessible link. If the
+  image fails, the UI must not leave a broken-image icon or hide the link.
+- Keep support in the shared segment renderer so quoted dynamic emoji behave
+  the same as root-message dynamic emoji.
+
+## Verification
+
+- [x] Focused frontend model/Viewer regression passes; the full frontend suite
+      has one pre-existing mouse-selection clipboard timeout.
+- [x] `npm run typecheck`, `npm run build:all`, and `npm test` pass.
+- [x] `git diff --check` passes; `/code-review` completed and the implementation
+      files are ready to commit.
+
 # Bug: restore image upload controls and verify TT Viewer rendering
 
 **Date:** 2026-09-05 · **Branch:** `dev`
@@ -5938,3 +6000,85 @@ and highlighting behavior.
 - [x] Viewer 与 Collector 镜像使用修复后的代码重建并健康检查通过。
 - [x] 定向回填后 `5339789886489154` 至少包含 `5339759262043538`、`5339753136259223`、`5339744030163769` 的连续来源信息。
 - [x] 全库回填扫描 113,586 条，首次更新 23,592 条并建立 22,442 个链接；后续稳定复跑更新 0、链接 0。
+
+# Fix: nested reply attribution reverses the visible reply author (2026-09-08)
+
+## Goal
+
+When replying to a message that is itself a quote, keep the direct target
+message's sender as the new outer quoted sender and preserve the target's raw
+envelope verbatim. The visible text of that target must not be relabeled with
+the nested quoted author.
+
+## Background
+
+- The former implementation in `frontend/src/utils/messageReply.ts` derived
+  `sender` from the raw envelope's `@sender:` prefix and then stripped that
+  prefix with `unprefixRawEnvelope()`.
+- That prefix identifies the *nested source being quoted*, not the direct reply
+  target. In the reported case, a reply from `Ars_404` was rewrapped as
+  `@陈陈想吃西瓜`, so `Ars_404`'s visible text appeared to be sent by
+  `陈陈想吃西瓜`.
+- `frontend/e2e/models.spec.ts` is the deterministic model-level seam for the
+  outgoing reply text.
+
+## Implementation steps
+
+- [x] Add a red regression test using the reported nested-reply shape.
+- [x] Make the direct message sender (`senderName`/`senderUid`) own the new
+      outer reply prefix.
+- [x] Keep raw nested content, media fallback behavior, and the 5000-character
+      budget unchanged.
+- [x] Update affected legacy tests that encoded the reversed attribution.
+- [x] Run focused frontend model tests and typecheck.
+
+## Verification
+
+- [x] Focused model test fails before the fix and passes afterward.
+- [x] `npm run typecheck`.
+- [x] Review the final diff and ensure no temporary instrumentation remains.
+- [x] Focused Viewer E2E request assertion passes.
+- [x] Full frontend suite: 91 passed; the mouse-selection clipboard test timed
+      out twice; it does not exercise this reply-formatting path to this reply-format change.
+- [x] Final diff review and temporary Playwright config cleanup.
+- [x] `./build.sh` rebuilt and deployed the updated Viewer; both HTTPS and
+      direct Viewer health checks return `{"ok":true}`.
+- [x] Read-only production verification on the reported message now shows the
+      composer reply target as `Ars_404`, not `陈陈想吃西瓜`. No message was
+      sent during verification.
+
+# Follow-up: repair inherited malformed nested reply chains (2026-09-08)
+
+## Goal
+
+Replying to a message that was already produced by the old attribution bug must
+not preserve that bug in the inherited quote chain. The new reply should use the
+direct target author for the outer quote and authoritative source rows to repair
+only suspicious/missing nested sender prefixes.
+
+## Background
+
+- The 10:51 message was produced before the first fix. Its direct author is
+  `陈陈想吃西瓜`, so a later reply correctly uses `@陈陈想吃西瓜` as the outer
+  sender, but its inherited raw envelope still labels `Ars_404`'s visible reply
+  as `陈陈想吃西瓜`.
+- The raw chain contains a mobile double-opening envelope and a prefix equal to
+  the direct target's own author; both are repairable when the referenced source
+  row is available.
+- A valid historical nickname embedded in a quote must remain untouched.
+
+## Implementation steps
+
+- [ ] Add a model regression using the actual four-message source chain.
+- [ ] Canonicalize only suspicious nested prefixes using fetched source rows.
+- [ ] Fetch the target plus expanding quote-source chain through the batch API.
+- [ ] Keep valid historical quote nicknames and plain replies unchanged.
+- [ ] Update Viewer E2E plumbing and run focused tests/typecheck.
+
+## Verification
+
+- [ ] Model regression is red before the follow-up fix and green afterward.
+- [ ] Focused Viewer E2E passes.
+- [ ] Typecheck and production build/deployment pass.
+- [ ] Read-only production verification no longer preserves the wrong inherited
+      attribution; no message is sent.

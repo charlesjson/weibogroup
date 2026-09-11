@@ -41,7 +41,11 @@ export type {
   ApiAdminStats as AdminStats,
 } from '@backend/types';
 
-export type Message = ApiMessage;
+export type Message = ApiMessage & {
+  delivery?: import('./composables/useOutbox').Delivery;
+  confirmedMessageId?: string;
+  localPreview?: { url: string; kind: 'image' | 'video'; name: string };
+};
 
 export type SearchMode = ApiSearchMode;
 

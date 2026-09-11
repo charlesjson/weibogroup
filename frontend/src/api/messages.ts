@@ -1,6 +1,7 @@
 // Typed client for viewer message endpoints (list/window/context/send).
 import { fetchJson, type ApiRequestInit } from '../utils/api';
 import type { Message, SearchMode, SearchResult } from '../types';
+import type { SendReceipt } from '../composables/useOutbox';
 
 export type SearchFallbackReason =
   | 'not_configured'
@@ -55,8 +56,8 @@ export async function jumpToMessage(params: URLSearchParams): Promise<string | n
   return data.messageId;
 }
 
-export async function sendGroupMessage(accountId: string, groupId: string, content: string): Promise<void> {
-  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
+export async function sendGroupMessage(accountId: string, groupId: string, content: string): Promise<SendReceipt> {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ content }),
@@ -69,9 +70,9 @@ export async function recallMessage(accountId: string, groupId: string, messageI
   });
 }
 
-export async function sendGroupImage(accountId: string, groupId: string, image: Blob, fileName: string): Promise<void> {
+export async function sendGroupImage(accountId: string, groupId: string, image: Blob, fileName: string): Promise<SendReceipt> {
   const base64 = await blobToBase64(image);
-  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`, {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/image`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ image: base64, fileName }),
@@ -80,13 +81,13 @@ export async function sendGroupImage(accountId: string, groupId: string, image: 
 
 export interface VideoMetadata { width: number; height: number; duration: number }
 
-export async function sendGroupVideo(accountId: string, groupId: string, video: File, metadata: VideoMetadata): Promise<void> {
+export async function sendGroupVideo(accountId: string, groupId: string, video: File, metadata: VideoMetadata): Promise<SendReceipt> {
   const formData = new FormData();
   formData.append('width', String(metadata.width));
   formData.append('height', String(metadata.height));
   formData.append('duration', String(metadata.duration));
   formData.append('video', video);
-  await fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`, {
+  return fetchJson(`/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/messages/video`, {
     method: 'POST',
     body: formData,
   });

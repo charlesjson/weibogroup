@@ -803,6 +803,7 @@ watch(activeTab, (tab) => {
   min-width: 0;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .accounts-layout {

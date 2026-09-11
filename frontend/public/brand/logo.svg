@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>WeiboGroup — 对话成册</title>
+  <rect width="512" height="512" rx="112" fill="#26221C"/>
+  <path d="M108 146C153 130 202 136 246 160V352C220 336 193 329 166 330L108 380V146Z" fill="#FBF9F4"/>
+  <path d="M266 160C310 136 359 130 404 146V336C356 322 310 328 266 352V160Z" fill="#FBF9F4"/>
+  <path d="M336 139C348 138 360 138 372 140V236L354 222L336 236V139Z" fill="#B04026"/>
+</svg>

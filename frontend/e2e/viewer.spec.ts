@@ -11,6 +11,22 @@ test.beforeEach(async ({ page }) => {
   await assertMountedWithoutErrors(page, '/');
 });
 
+test('keeps messages and composer inside their column when the viewport changes', async ({ page }) => {
+  for (const width of [2560, 1982, 1440, 1280, 1024, 960, 768, 390, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect.poll(async () => page.evaluate(() => {
+      const column = document.querySelector('.message-column')!.getBoundingClientRect();
+      const selectors = ['.composer', '.composer textarea', '.composer-actions', '.messages-wrapper'];
+      return selectors.every((selector) => {
+        const element = document.querySelector(selector)!;
+        const rect = element.getBoundingClientRect();
+        return rect.left >= column.left - 1 && rect.right <= column.right + 1
+          && element.scrollWidth <= element.clientWidth + 1;
+      });
+    }), { message: `Chat contents must fit at ${width}px` }).toBe(true);
+  }
+});
+
 test('loads accounts, groups, messages, links and recalled state', async ({ page }) => {
   await expect(page.getByRole('heading', { name: '产品群' })).toBeVisible();
   await expect(page.getByText('测试账号 · 5 条消息')).toBeVisible();
@@ -334,7 +350,7 @@ test('jumps by date and sends a text message', async ({ page }) => {
   expect(api.requestsFor('POST', sendPath)[0].postDataJSON()).toEqual({
     content: '浏览器测试消息',
   });
-  await expect(page.getByText('已发送')).toBeVisible();
+  await expect(page.locator('.composer-status')).toHaveText('已发送');
 });
 
 test('previews and sends an image from the selected group', async ({ page }) => {
@@ -397,7 +413,7 @@ test('previews and sends an image from the selected group', async ({ page }) => 
   expect(payload.fileName).toBe('viewer-test.png');
   expect(Buffer.from(payload.image, 'base64')).toEqual(image);
   await expect(page.locator('.composer-image-preview')).toHaveCount(0);
-  await expect(page.getByText('已发送')).toBeVisible();
+  await expect(page.locator('.composer-status')).toHaveText('已发送');
 });
 
 test('distinguishes a date-jump request failure from an empty date', async ({ page }) => {
@@ -498,7 +514,20 @@ test('copies mouse-selected text from the message context menu', async ({ page }
   await page.keyboard.press('Escape');
 
   const content = page.locator('#message-1001 .message-content');
-  const box = (await content.boundingBox())!;
+  await content.scrollIntoViewIfNeeded();
+  // Use the first line of text: the whole content block can wrap on narrower
+  // layouts, putting its vertical midpoint on a link or a different line.
+  const box = await content.evaluate((element) => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+    });
+    const text = walker.nextNode()!;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, Math.min(text.textContent!.length, 8));
+    const rect = range.getClientRects()[0]!;
+    return { x: rect.x, y: rect.y, height: rect.height };
+  });
   const y = box.y + box.height / 2;
   await page.mouse.move(box.x + 8, y);
   await page.mouse.down();

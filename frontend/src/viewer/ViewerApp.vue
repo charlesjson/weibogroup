@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onMounted, onUnmounted, onBeforeUnmount, watch, watchEffect } from 'vue';
+import { ref, computed, nextTick, onMounted, onUnmounted, onBeforeUnmount, watch, watchEffect, provide } from 'vue';
+import { createOutbox, outboxKey } from '../composables/useOutbox';
 import { useI18n } from 'vue-i18n';
 import AccountRail from './AccountRail.vue';
 import GroupColumn from './GroupColumn.vue';
@@ -21,6 +22,16 @@ import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../ty
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
 const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
 const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
+const outbox = createOutbox(id => accounts.value.find(account => account.accountId === id));
+provide(outboxKey, outbox);
+onUnmounted(outbox.dispose);
+watchEffect(() => outbox.reconcile(messages.value));
+const displayedMessages = computed(() => [...messages.value, ...outbox.entries.filter(entry =>
+  entry.accountId === activeAccountId.value && entry.groupId === activeGroupId.value)]);
+watch(() => outbox.entries.length, (count, previous) => {
+  if (count > previous) messageListRef.value?.stickToBottom();
+});
+
 const { lightboxUrl, closeLightbox } = useLightbox();
 const { t } = useI18n({ useScope: 'global' });
 
@@ -43,6 +54,42 @@ let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
+
+// Confirmed sends get a bounded reconciliation path independent of WebSocket
+// delivery. Local IDs never enter history cursors or message API requests.
+watch(() => [activeAccountId.value, activeGroupId.value, searchQuery.value, pendingSearchQuery.value,
+  ...outbox.entries.map(entry => entry.confirmedMessageId ?? '')], (_value, _old, onCleanup) => {
+  const accountId = activeAccountId.value, groupId = activeGroupId.value;
+  if (!accountId || !groupId || searchQuery.value || pendingSearchQuery.value) return;
+  const ids = outbox.entries.filter(e => e.accountId === accountId && e.groupId === groupId)
+    .flatMap(e => e.confirmedMessageId ? [e.confirmedMessageId] : []);
+  if (!ids.length) return;
+  let cancelled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => { cancelled = true; clearTimeout(timer); });
+  const delays = [0, 2000, 4000, 8000, 16000, 30000];
+  const synchronized = new Set<string>();
+  async function reconcile(attempt: number) {
+    for (const messageId of ids) {
+      if (cancelled) return;
+      if (synchronized.has(messageId)) continue;
+      try {
+        const records = await messageContext(new URLSearchParams({ accountId: accountId!, groupId: groupId!, messageId, before: '0', after: '0' }));
+        if (cancelled) return;
+        const exact = records.filter(m => m.messageId === messageId && m.accountId === accountId && m.groupId === groupId);
+        if (exact.length) {
+          // Do not advance the history cursor directly to the sent ID: that
+          // could skip other participants' intervening messages.
+          outbox.hydrate(exact);
+          synchronized.add(messageId);
+          void onLoadNewer(false);
+        }
+      } catch { /* The visible accepted message remains until synchronization. */ }
+    }
+    if (!cancelled && synchronized.size < ids.length && attempt + 1 < delays.length) timer = setTimeout(() => void reconcile(attempt + 1), delays[attempt + 1]);
+  }
+  timer = setTimeout(() => void reconcile(0), delays[0]);
+});
 
 interface ContextMenuAction {
   id: string;
@@ -101,7 +148,7 @@ async function selectAccount(accountId: string): Promise<void> {
   activeGroupId.value = groups.value[0]?.groupId ?? null;
   syncToUrl();
   await loadMessages();
-  if (window.matchMedia('(max-width: 640px)').matches) {
+  if (window.matchMedia('(max-width: 960px)').matches) {
     mobileNav.value = 'groups';
   }
 }
@@ -379,6 +426,7 @@ function onGroupContextMenu(event: MouseEvent, group: Group): void {
 }
 
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
+  if (message.delivery) return;
   const items: ContextMenuAction[] = [];
   // Selection must be captured now: clicking a menu item collapses it.
   // The copy uses the raw selection (trim only gates whether the item shows).
@@ -627,7 +675,7 @@ function onToggleAi(): void {
         <div class="message-column">
           <MessageList
             ref="messageListRef"
-            :messages="messages"
+            :messages="displayedMessages"
             :loading="initialLoading"
             :focus-message-id="focusMessageId"
             :history-hint="historyHint"
@@ -790,12 +838,15 @@ function onToggleAi(): void {
 .main-grid {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr) 360px;
+  min-width: 0;
   min-height: 0;
 }
 
 .message-column {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
   min-height: 0;
 }
 
@@ -812,28 +863,15 @@ function onToggleAi(): void {
   display: none;
 }
 
-/* Tablet / small laptop: tighten the rails so the 3 columns still fit. */
-@media (max-width: 960px) {
-  .app-shell {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .app-shell.rail-collapsed {
-    grid-template-columns: 60px minmax(0, 1fr);
-  }
-  .main-grid {
-    grid-template-columns: 190px minmax(0, 1fr) 320px;
-  }
-}
-
 @media (max-width: 1180px) and (min-width: 961px) {
   .main-grid {
     grid-template-columns: 190px minmax(0, 1fr) 300px;
   }
 }
 
-/* Phone: a real chat layout — fixed height with internal scrolling, and the
+/* Narrow windows: fixed height with internal scrolling, and the
    account rail / group list become off-canvas drawers behind a backdrop. */
-@media (max-width: 640px) {
+@media (max-width: 960px) {
   .app-shell {
     grid-template-columns: minmax(0, 1fr);
     height: 100dvh;

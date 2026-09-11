@@ -129,6 +129,8 @@ defineExpose({ focusSearch });
 <style scoped>
 .topbar {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -234,6 +236,8 @@ defineExpose({ focusSearch });
 
 .search-row {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   min-width: min(400px, 40vw);
@@ -325,7 +329,7 @@ defineExpose({ focusSearch });
   opacity: 0.5;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 960px) {
   .topbar {
     flex-direction: column;
     align-items: stretch;
@@ -342,14 +346,16 @@ defineExpose({ focusSearch });
     display: flex;
   }
 
-  .date-jump,
-  .id-jump {
-    display: none;
-  }
-
   .search-row {
     width: 100%;
     min-width: 0;
+  }
+}
+
+@media (max-width: 640px) {
+  .date-jump,
+  .id-jump {
+    display: none;
   }
 }
 </style>

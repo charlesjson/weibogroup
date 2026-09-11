@@ -244,7 +244,11 @@ export function useMessages(): MessagesComposable {
   }
 
   async function loadNewer(accountId: string, groupId: string): Promise<boolean> {
-    if (loadingNewer.value || !newestId.value) return false;
+    if (loadingNewer.value || initialLoading.value) return false;
+    if (!newestId.value) {
+      await fetchWindow(accountId, groupId);
+      return messages.value.length > 0;
+    }
     const gen: number = generation;
     loadingNewer.value = true;
     try {

@@ -140,6 +140,7 @@ onBeforeUnmount(clearLongPress);
         <span class="message-time">{{ formatTime(message.messageTime) }}</span>
         <span class="muted">{{ message.groupName ?? '' }}</span>
         <button
+          v-if="!message.delivery"
           type="button"
           class="message-anchor"
           :title="$t('viewer.messageLink')"
@@ -147,6 +148,10 @@ onBeforeUnmount(clearLongPress);
         >#</button>
       </div>
       <div class="message-content">
+        <template v-if="message.localPreview">
+          <img v-if="message.localPreview.kind === 'image'" class="outbox-preview" :src="message.localPreview.url" :alt="message.localPreview.name" />
+          <video v-else class="outbox-preview" :src="message.localPreview.url" controls />
+        </template>
         <QuoteBlock
           v-if="parsedQuote && quoteNested"
           :account-id="message.accountId"
@@ -161,9 +166,15 @@ onBeforeUnmount(clearLongPress);
         <template v-if="contentSegments.length">
           <WeiboContentSegments :segments="contentSegments" :account-id="message.accountId" />
         </template>
-        <template v-else-if="!parsedQuote">
+        <template v-else-if="!parsedQuote && !message.localPreview">
           <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>
         </template>
+      </div>
+      <div v-if="message.delivery" class="delivery-status" :data-state="message.delivery.state" role="status">
+        {{ $t(`viewer.delivery.${message.delivery.state}`) }}
+        <span v-if="message.delivery.error"> · {{ message.delivery.error }}</span>
+        <button v-if="message.delivery.state === 'failed' || message.delivery.state === 'unknown'"
+          type="button" @click="message.delivery.retry()">{{ $t(message.delivery.state === 'unknown' ? 'viewer.delivery.retryUnknown' : 'viewer.delivery.retry') }}</button>
       </div>
       <AssetRenderer :message="message" :assets="message.assets ?? []" />
       <div v-if="showRecalled" class="message-status">{{ $t('viewer.recalled') }}</div>
@@ -172,6 +183,10 @@ onBeforeUnmount(clearLongPress);
 </template>
 
 <style scoped>
+.outbox-preview { max-width: 100%; max-height: 240px; border-radius: 8px; }
+.delivery-status { color: var(--color-muted); font-size: 12px; margin-top: 8px; overflow-wrap: anywhere; }
+.delivery-status[data-state="failed"], .delivery-status[data-state="unknown"] { color: var(--color-danger); }
+.delivery-status button { margin-left: 8px; cursor: pointer; text-decoration: underline; }
 .message {
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr);

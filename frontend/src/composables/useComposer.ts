@@ -11,7 +11,8 @@ export interface ComposerComposable {
   send: (accountId: string, groupId: string, groupName: string, outgoingContent?: string) => Promise<boolean>;
 }
 
-export function useComposer(): ComposerComposable {
+export function useComposer(sendRequest: (accountId: string, groupId: string, content: string) => Promise<unknown> = sendGroupMessage,
+  currentScope: () => string = () => ''): ComposerComposable {
   const value: Ref<string> = ref<string>('');
   const sending: Ref<boolean> = ref<boolean>(false);
   const status: Ref<string> = ref<string>('');
@@ -29,19 +30,23 @@ export function useComposer(): ComposerComposable {
       return false;
     }
     sending.value = true;
+    const draft = value.value;
+    const scope = currentScope();
     status.value = translate('viewer.sending');
     try {
-      await sendGroupMessage(accountId, groupId, content);
-      value.value = '';
-      status.value = translate('viewer.sent');
+      await sendRequest(accountId, groupId, content);
+      if (currentScope() === scope) {
+        if (value.value === draft) value.value = '';
+        status.value = translate('viewer.sent');
+      }
       return true;
     } catch (error) {
-      status.value = translate('viewer.sendFailed', { error: localizedError(error) });
+      if (currentScope() === scope) status.value = translate('viewer.sendFailed', { error: localizedError(error) });
       return false;
     } finally {
       sending.value = false;
       if (statusTimer !== null) clearTimeout(statusTimer);
-      statusTimer = setTimeout(() => { status.value = translate('viewer.sendTo', { group: groupName }); }, 3000);
+      statusTimer = setTimeout(() => { if (currentScope() === scope) status.value = translate('viewer.sendTo', { group: groupName }); }, 3000);
     }
   }
 

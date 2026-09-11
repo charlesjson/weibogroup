@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch, onUnmounted } from 'vue';
+import { computed, ref, watch, onUnmounted, inject } from 'vue';
+import { outboxKey } from '../composables/useOutbox';
 import { useComposer } from '../composables/useComposer';
 import { useI18n } from 'vue-i18n';
 import { MAX_MESSAGE_CONTENT_LENGTH, type Message, type UserProfile } from '../types';
 import { listGroupMembers } from '../api/accounts';
-import { sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
+import { sendGroupMessage, sendGroupImage, sendGroupVideo, type VideoMetadata } from '../api/messages';
 import { weiboEmojiList } from '../utils/weibo-emoji';
 import { localizedError } from '../utils/api';
 import {
@@ -25,7 +26,27 @@ const emit = defineEmits<{
   (e: 'cancel-reply'): void;
 }>();
 
-const { value, sending, status, send } = useComposer();
+const outbox = inject(outboxKey)!;
+const { value, sending, status, send } = useComposer((accountId, groupId, content) => {
+  const target = props.replyTo;
+  const draft = value.value;
+  const quote = target && replyDetails.value ? {
+    sender: replyDetails.value.sender, text: value.value, messageId: target.messageId,
+    quotedContent: replyDetails.value.quotedContent,
+    nested: target.quote ?? { sender: null, text: target.content ?? '', nested: null },
+  } : undefined;
+  return outbox.send({ accountId, groupId, groupName: props.groupName, content: value.value, quote },
+    async () => {
+      const result = await sendGroupMessage(accountId, groupId, content);
+      if (props.accountId === accountId && props.groupId === groupId) {
+        if (value.value === draft) {
+          value.value = '';
+          if (props.replyTo === target) emit('cancel-reply');
+        }
+      }
+      return result;
+    });
+}, () => `${props.accountId}/${props.groupId}`);
 const { t, locale } = useI18n({ useScope: 'global' });
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
 const enabled = () => Boolean(props.accountId && props.groupId);
@@ -226,13 +247,18 @@ async function sendPendingImage(): Promise<void> {
   if (!enabled() || !pendingImage.value || sendingImage.value || !props.accountId || !props.groupId) return;
   sendingImage.value = true;
   status.value = t('viewer.sendingImage');
+  const image = pendingImage.value;
+  const accountId = props.accountId, groupId = props.groupId;
   try {
-    await sendGroupImage(props.accountId, props.groupId, pendingImage.value.blob, pendingImage.value.fileName);
-    clearPendingImage();
+    await outbox.send({ accountId, groupId, groupName: props.groupName, content: '',
+      file: image.blob, fileName: image.fileName, kind: 'image' },
+    () => sendGroupImage(accountId, groupId, image.blob, image.fileName));
+    if (props.accountId !== accountId || props.groupId !== groupId) return;
+    if (pendingImage.value === image) clearPendingImage();
     status.value = t('viewer.sent');
     emit('sent');
   } catch (error) {
-    status.value = t('viewer.sendFailed', { error: localizedError(error) });
+    if (props.accountId === accountId && props.groupId === groupId) status.value = t('viewer.sendFailed', { error: localizedError(error) });
   } finally {
     sendingImage.value = false;
   }
@@ -249,9 +275,10 @@ async function submit(): Promise<void> {
     status.value = t('viewer.messageTooLong', { max: draftMaxLength.value });
     return;
   }
-  const sent = await send(props.accountId!, props.groupId!, props.groupName, outgoingContent());
-  if (!sent) return;
-  emit('cancel-reply');
+  const accountId = props.accountId, groupId = props.groupId, target = props.replyTo;
+  const sent = await send(accountId!, groupId!, props.groupName, outgoingContent());
+  if (!sent || props.accountId !== accountId || props.groupId !== groupId) return;
+  if (props.replyTo === target && !value.value) emit('cancel-reply');
   emit('sent');
 }
 
@@ -329,13 +356,18 @@ async function sendPendingVideo(): Promise<void> {
   if (!pendingVideo.value || !pendingVideoMetadata.value || !props.accountId || !props.groupId || sendingVideo.value) return;
   sendingVideo.value = true;
   status.value = t('viewer.sendingVideo');
+  const video = pendingVideo.value, metadata = pendingVideoMetadata.value;
+  const accountId = props.accountId, groupId = props.groupId;
   try {
-    await sendGroupVideo(props.accountId, props.groupId, pendingVideo.value, pendingVideoMetadata.value);
-    clearPendingVideo();
+    await outbox.send({ accountId, groupId, groupName: props.groupName, content: '',
+      file: video, fileName: video.name, kind: 'video' },
+    () => sendGroupVideo(accountId, groupId, video, metadata));
+    if (props.accountId !== accountId || props.groupId !== groupId) return;
+    if (pendingVideo.value === video) clearPendingVideo();
     emit('sent');
     status.value = t('viewer.videoSent');
   } catch (error) {
-    status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
+    if (props.accountId === accountId && props.groupId === groupId) status.value = t('viewer.videoSendFailed', { error: localizedError(error) });
   } finally {
     sendingVideo.value = false;
   }
@@ -379,7 +411,7 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
       <textarea
         ref="textareaRef"
         v-model="value"
-        :disabled="!enabled() || sending"
+        :disabled="!enabled()"
         :maxlength="draftMaxLength"
         :placeholder="enabled() ? $t('viewer.sendTo', { group: groupName }) : $t('viewer.selectGroupToSend')"
         @input="onInput"
@@ -466,6 +498,8 @@ function nextTickFocus(el: HTMLTextAreaElement, pos: number): void {
 <style scoped>
 .composer {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 8px;
   padding: 12px 20px 14px;
   border-top: 1px solid var(--color-line);
@@ -609,6 +643,7 @@ textarea:disabled {
 
 .composer-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -616,6 +651,7 @@ textarea:disabled {
 
 .composer-buttons {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -787,6 +823,7 @@ textarea:disabled {
 }
 
 .composer-status {
+  overflow-wrap: anywhere;
   color: var(--color-muted);
   font-size: 11.5px;
 }

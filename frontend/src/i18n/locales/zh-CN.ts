@@ -116,6 +116,7 @@ export default {
       selectGroupToSend: '选择群组后可发送文本消息',
       send: '发送',
       sending: '发送中…',
+      delivery: { sending: '发送中…', sent: '已发送', failed: '发送失败', unknown: '发送结果未确认，请先检查群聊', retry: '重试', retryUnknown: '重新发送（可能重复）' },
       sent: '已发送',
       sendFailed: '发送失败：{error}',
       attachImage: '发送图片',
