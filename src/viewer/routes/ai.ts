@@ -133,7 +133,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
   runtime.start();
   const scheduleScheduler = new AiSummaryScheduleScheduler({
     db: context.db,
-    submit: async (schedule: AiSummarySchedule, summaryDate: string) => {
+    submit: async (schedule: AiSummarySchedule, summaryDate: string, scheduleRunId: string) => {
       const llmConfig: ResolvedLlmConfig = await resolveLlmConfig(context);
       const profile = schedule.promptProfileId
         ? await context.db.aiPromptProfiles.getForOwner(schedule.promptProfileId, schedule.ownerUserId)
@@ -147,6 +147,7 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
         },
         ownerUserId: schedule.ownerUserId,
         kind: 'summary',
+        scheduleRunId,
         summaryPrompt: profile
           ? composePromptOverlay([
             { source: 'profile', text: profile.promptOverlay },

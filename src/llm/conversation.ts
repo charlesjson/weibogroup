@@ -2,6 +2,7 @@ import type { ExportMessageRow } from '../db/repo/messages.js';
 import type { ApiQuote } from '../types.js';
 import {
   MAX_LLM_TOOL_CALLS,
+  LlmToolAbortError,
   type LlmChatMessage,
   type LlmToolDefinition,
   type LlmToolExecutor,
@@ -733,7 +734,8 @@ export class ConversationAiService {
             'ai tool executed',
           );
           return emitToolResult(result);
-        } catch {
+        } catch (error: unknown) {
+          if (error instanceof LlmToolAbortError) throw error;
           aiServiceLog.warn({ tool: toolCall.function.name }, 'ai tool failed');
           return emitToolResult(toolError('TOOL_EXECUTION_FAILED', 'Tool input was invalid or the search failed'));
         }

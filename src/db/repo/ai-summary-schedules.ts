@@ -322,7 +322,19 @@ export class AiSummarySchedulesRepo {
             eq(aiSummaryScheduleRuns.id, run.id),
             eq(aiSummaryScheduleRuns.status, 'submitted'),
           )).returning();
-          if (reset[0]) return runFromRow(reset[0]);
+          if (reset[0]) {
+            if (run.jobId) {
+              await tx.update(aiAnalysisJobs).set({ scheduleRunId: null, updatedAt: now })
+                .where(and(
+                  eq(aiAnalysisJobs.id, run.jobId),
+                  eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+                  eq(aiAnalysisJobs.kind, 'summary'),
+                  eq(aiAnalysisJobs.status, 'failed'),
+                  eq(aiAnalysisJobs.scheduleRunId, run.id),
+                )).execute();
+            }
+            return runFromRow(reset[0]);
+          }
         }
       }
       if (schedule.nextRunDate === local.date) {

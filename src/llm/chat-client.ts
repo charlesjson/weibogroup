@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import { boundedFetch, BoundedFetchError } from '../http/bounded-fetch.js';
 import { isRecord } from '../utils/helpers.js';
-import { LlmProviderError } from './chat-errors.js';
+import { LlmProviderError, LlmToolAbortError } from './chat-errors.js';
 import {
   createLlmTransport,
   modelsEndpoint,
@@ -32,7 +32,7 @@ export type {
   LlmToolExecutor,
   LlmToolResultMessage,
 } from './chat-types.js';
-export { LlmProviderError, llmTransportErrorCode } from './chat-errors.js';
+export { LlmProviderError, LlmToolAbortError, llmTransportErrorCode } from './chat-errors.js';
 export type { LlmProviderErrorCode, LlmTransportErrorCode } from './chat-errors.js';
 export type { LlmTransportProtocol } from './protocol.js';
 
@@ -247,7 +247,8 @@ export class OpenAiChatClient {
         let toolContent: string;
         try {
           toolContent = await executeTool(toolCall);
-        } catch {
+        } catch (error: unknown) {
+          if (error instanceof LlmToolAbortError) throw error;
           toolContent = JSON.stringify({ error: 'Tool execution failed' });
         }
         conversation.push({ role: 'tool', content: toolContent, tool_call_id: toolCall.id });

@@ -41,6 +41,43 @@ function testConfig(): AppConfig {
   } as AppConfig;
 }
 
+test('reuses the selected provider key when an earlier preset has the same URL but no key', async () => {
+  const db = await createTestDatabase();
+  const app = Fastify();
+  try {
+    const config = testConfig();
+    config.llm = { ...config.llm, provider: 'custom', apiKey: 'custom-bootstrap-secret' };
+    const admin = await db.auth.register({ username: 'key-reuse-admin',
+      passwordHash: 'test-only-password-hash', registrationEnabled: false });
+    const token = generateSessionToken();
+    await db.auth.createSession({ userId: admin.id, tokenHash: hashSessionToken(token),
+      expiresAt: Math.floor(Date.now() / 1000) + 3600 });
+    const headers = { cookie: `${USER_SESSION_COOKIE}=${token}` };
+    registerUserSessionAuthHook(app, db);
+    registerLlmSettingsRoutes(app, { app, config, db } as unknown as ViewerContext);
+    const settings = await app.inject({ method: 'GET', url: '/api/admin/llm-settings', headers });
+    assert.equal(settings.json().profiles.custom.apiKeyConfigured, true);
+    assert.equal(settings.json().profiles.openai.apiKeyConfigured, false);
+    const saved = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/profiles', headers,
+      payload: { name: 'Reuse bootstrap key', provider: 'custom', protocol: 'responses',
+        baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', activate: false } });
+    assert.equal(saved.statusCode, 200, saved.body);
+    assert.equal(saved.json().savedProfiles[0].apiKeyConfigured, true);
+    assert.doesNotMatch(saved.body, /custom-bootstrap-secret/);
+    const profileId: string = saved.json().savedProfiles[0].id;
+    await app.inject({ method: 'PATCH', url: '/api/admin/llm-settings', headers,
+      payload: { provider: 'openai', apiKey: 'selected-provider-secret' } });
+    const switched = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/profiles', headers,
+      payload: { profileId, name: 'Changed provider', provider: 'openai', protocol: 'responses',
+        baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', activate: false } });
+    assert.equal(switched.statusCode, 200, switched.body);
+    assert.equal((await db.llmSettings.getSavedProfile(profileId))?.apiKey, 'selected-provider-secret');
+  } finally {
+    await app.close();
+    await db.close();
+  }
+});
+
 describe('LLM settings routes', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
@@ -69,7 +106,15 @@ describe('LLM settings routes', () => {
       }
       if (request.method === 'POST' && request.url === '/v1/responses') {
         response.setHeader('content-type', 'application/json');
-        response.end(JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] }));
+        let body = '';
+        request.on('data', (chunk: Buffer) => { body += chunk.toString('utf8'); });
+        request.on('end', () => {
+          const input = JSON.parse(body) as { model: string };
+          response.end(JSON.stringify(input.model === 'reasoning-probe'
+            ? { status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+              output: [{ type: 'reasoning', summary: [] }] }
+            : { output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] }));
+        });
         return;
       }
       response.statusCode = 404;
@@ -324,5 +369,13 @@ describe('LLM settings routes', () => {
     });
     assert.deepEqual(tested.json(), { ok: true, model: 'gpt-5.6-luna' });
     assert.deepEqual(providerRequests, ['/v1/responses']);
+  });
+
+  test('accepts a valid reasoning response when the small connection-probe budget is exhausted', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/admin/llm-settings/test', headers: { cookie },
+      payload: { provider: 'custom', protocol: 'responses', baseUrl: providerBaseUrl,
+        apiKey: 'connection-test-key', model: 'reasoning-probe' } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json(), { ok: true, model: 'reasoning-probe' });
   });
 });

@@ -6228,6 +6228,116 @@ containers remain stopped; source PostgreSQL, Redis, volumes, and final backup
 are retained. Real-user SSO account linking still uses the documented first
 login with the original password; no identities or passwords were reassigned.
 
+# Whole-code review with AI configuration and prompt focus (2026-10-01)
+
+## Scope and evidence
+
+The user requested a review of the current overall code, especially AI settings
+and prompts. Review the complete `dfabca9` snapshot, with recent changes as
+context, rather than limiting the review to a branch diff. Behavior references
+are README.md, CONTEXT.md, docs/CODE_MAP.md, docs/TELEGRAM_NOTIFICATIONS.md,
+docs/REST_API_AUDIT.md, and docs/adr/0001-registered-users-and-resource-ownership.md.
+
+Important boundaries: src/llm/config.ts (defaults/budgets),
+src/llm/chat-{client,transport}.ts (provider protocols and retries),
+src/llm/prompts/ (system policies and task prompts), src/llm/conversation.ts
+(evidence/chunking/tools), src/viewer/services/ai-analysis-runtime.ts (jobs),
+src/db/repo/llm-settings.ts (persistent profiles), and frontend/src/admin/LlmSettings.vue.
+
+## Execution
+
+- [x] Map settings, prompts, provider calls, evidence retrieval, and ownership.
+- [x] Run the code-review skill's independent Standards and Spec reviews,
+  adapting its diff scope to the user's explicit whole-code scope.
+- [x] Run static checks and relevant tests using an isolated test database.
+- [x] Reproduce suspected defects without making paid AI calls or sending
+  Telegram/Weibo messages; verify live configuration only with redacted reads.
+- [x] Report confirmed issues with severity, trigger, file/line evidence,
+  practical impact, and remediation direction; distinguish remaining questions.
+
+This is a review. Do not change application behavior or deploy fixes. Keep the
+source Compose stack stopped as requested. No issue-tracker configuration or
+external issue publication is needed for this local review.
+
+Results are recorded in `docs/CODE_REVIEW_2026-10-01.md`: one Standards-axis
+finding and five Spec-axis findings, including two P1 cases. Full suite:
+1,010/1,015 passed; three fresh-test-DB extension failures passed a focused
+11-test auth rerun after public extension initialization. Two remaining
+regressions concern OAuth contract registration and an obsolete quote-index
+assertion. Typecheck and migration metadata checks passed. Runtime, cursor,
+scheduler, and provider-budget findings were reproduced locally without paid
+provider requests or actual message sends. No application behavior was edited.
+
+# Fix the AI review findings (2026-10-01)
+
+## Goal and seams
+
+Implement all six confirmed findings from `docs/CODE_REVIEW_2026-10-01.md`,
+the OAuth contract/index assertion regressions, and self-contained test DB
+extension initialization. The user approved fixing the reported behavior;
+regression tests use the same public seams as the review reproductions:
+provider budget/request construction, LLM settings HTTP routes, conversation
+search/send tools, AI job repository/runtime, and daily schedule submission.
+
+## Design
+
+- `ai-analysis-runtime.ts:370` / `ai-send-tool.ts:64`: persist a claim-fenced
+  write-start marker before sending to Weibo. A marked job must never replay
+  automatically after provider failure or stale-lease recovery. Treat an
+  uncertain send outcome explicitly instead of silently retrying it.
+- `ai-summary-scheduler.ts:107` / `ai-analysis-jobs.ts:181`: persist the logical
+  schedule-run identity with the submitted job, reuse that job even after it
+  becomes terminal, and preserve publication deduplication on recovery.
+- `llm/config.ts:240`: recognize the default GPT-4o mini family and its official
+  16,384 output-token ceiling; preserve explicitly configured unknown-model
+  behavior and the existing DeepSeek/GPT provider presets.
+- `llm-settings.ts:184`: select a configured key from the requested profile or
+  provider at the same endpoint, skipping empty candidates.
+- `llm-settings.ts:327`: distinguish a valid budget-truncated connection probe
+  from connectivity/protocol failures, without accepting truncated analyses.
+- `ai-search-tool.ts:449`: normalize cleared archive dates for both cursor
+  construction and validation.
+- Move OAuth paths/wire schemas to the contract layer, update the obsolete
+  quote-index assertion, and initialize shared test extensions in public.
+
+## Implementation and verification
+
+- [x] Add a failing regression and fix default model budgets.
+- [x] Add failing settings regressions and fix key reuse/connection probes.
+- [x] Add a failing archive-pagination regression and fix cursor scope.
+- [x] Add durable side-effect protection and its error/recovery regressions.
+- [x] Add durable schedule-run job identity and interruption regressions.
+- [x] Restore OAuth contract registration and index/test-DB invariants.
+- [x] Generate/review migration SQL and schema snapshot; run migration checks.
+- [x] Run focused tests and typecheck throughout; full suite once at the end.
+- [x] Review the final diff through independent Standards and Spec agents.
+- [x] Commit verified changes and report deployment status explicitly.
+
+Keep the paused source Compose stack stopped. Use a separate disposable
+PostgreSQL database and mocked providers/Weibo requests. Preserve production
+data, existing prompt profiles, and current DeepSeek configuration. No real
+model requests, test messages, or production updates are required for code
+verification.
+
+Independent review identified follow-up cases before final verification:
+
+- [x] Require provider matching for explicit profile IDs when reusing keys.
+- [x] Abort the entire tool loop after an uncertain send acknowledgement or
+      write-lease loss, retaining recoverable validation errors.
+- [x] Detach failed summary jobs from the logical schedule run only within
+      the explicit manual-retry transaction; keep automatic recovery deduped.
+- [x] Recheck both review axes after the regressions and fixes pass.
+
+Focused regressions passed after reproducing each failure. Final typecheck,
+release build, migration metadata check (67 migrations), and diff whitespace
+check passed. Both review agents confirmed all follow-up findings resolved
+with no new required changes. The full backend suite passed all 1,029 tests
+(154 suites; no failures, skips, or cancellations; 348.5 seconds) against the
+dedicated `weibogroup-fix-postgres-20261001` container. The eight original
+Compose containers remain stopped. LazyCat production has not been updated.
+The dedicated test container and its anonymous data volume were removed after
+verification; all test/build terminal sessions completed.
+
 # Follow-up: repair inherited malformed nested reply chains (2026-09-08)
 
 ## Goal

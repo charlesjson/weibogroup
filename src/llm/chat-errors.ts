@@ -17,6 +17,14 @@ export class LlmProviderError extends Error {
   }
 }
 
+/** Stops the tool loop when another model turn could repeat an unsafe action. */
+export class LlmToolAbortError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+    this.name = 'LlmToolAbortError';
+  }
+}
+
 export type LlmTransportErrorCode =
   | 'LLM_PROVIDER_TIMEOUT'
   | 'LLM_PROVIDER_RESPONSE_TOO_LARGE'

@@ -20,6 +20,47 @@ function input(question: string): CreateAiAnalysisJobInput {
 }
 
 describe('AiAnalysisJobsRepo admission', () => {
+  test('never automatically replays a job after a claim-fenced write has started', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+      const created = await db.aiAnalysisJobs.create(input('send once'));
+      const running = await db.aiAnalysisJobs.claim(created.id);
+      assert.ok(running?.claimToken);
+      assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, 'obsolete-claim'), false);
+      assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, running.claimToken), true);
+      assert.equal(await db.aiAnalysisJobs.requeueInterrupted(created.id, BOOTSTRAP_OWNER_ID, running.claimToken), undefined);
+      assert.equal(await db.aiAnalysisJobs.requeueStale(created.id, BOOTSTRAP_OWNER_ID, running.updatedAt + 10), undefined);
+      const recovered = await db.aiAnalysisJobs.getForOwner(created.id, BOOTSTRAP_OWNER_ID);
+      assert.equal(recovered?.status, 'failed');
+      assert.equal(recovered?.errorCode, 'AI_WRITE_RESULT_UNCERTAIN');
+      assert.equal(await db.aiAnalysisJobs.claim(created.id), undefined);
+      assert.equal(await db.aiAnalysisJobs.markWriteStarted(created.id, running.claimToken), false);
+    } finally { await db.close(); }
+  });
+
+  test('bulk recovery fails uncertain sends while safely requeuing read-only work', async () => {
+    const db = await createTestDatabase();
+    try {
+      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+        accountId: 'ai-job-account', profileDir: '/tmp/ai-job-account' });
+      await db.groups.upsertGroup('ai-job-account', 'ai-job-group', 'AI Jobs');
+      const write = await db.aiAnalysisJobs.create(input('write'));
+      const read = await db.aiAnalysisJobs.create({ ...input('read'), allowSend: false });
+      const writing = await db.aiAnalysisJobs.claim(write.id);
+      const reading = await db.aiAnalysisJobs.claim(read.id);
+      assert.ok(writing?.claimToken && reading?.claimToken);
+      assert.equal(await db.aiAnalysisJobs.markWriteStarted(read.id, reading.claimToken), false);
+      assert.equal(await db.aiAnalysisJobs.markWriteStarted(write.id, writing.claimToken), true);
+      const requeued = await db.aiAnalysisJobs.requeueStaleJobs(Math.floor(Date.now() / 1000) + 10, 10);
+      assert.equal(requeued, 1);
+      assert.equal((await db.aiAnalysisJobs.getForOwner(write.id, BOOTSTRAP_OWNER_ID))?.errorCode, 'AI_WRITE_RESULT_UNCERTAIN');
+      assert.equal((await db.aiAnalysisJobs.getForOwner(read.id, BOOTSTRAP_OWNER_ID))?.status, 'queued');
+    } finally { await db.close(); }
+  });
+
   test('lists owner-scoped AI jobs with kind/status filters and pagination', async () => {
     const db = await createTestDatabase({ poolMax: 4 });
     try {

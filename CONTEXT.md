@@ -56,6 +56,20 @@ Every execution has a persistent claim token and attempt count: stale workers
 cannot overwrite a replacement worker, and a read-only worker cannot claim a
 job that requires the Weibo send capability.
 
+A write-start checkpoint is persisted under that claim before an external
+message send. A marked job cannot automatically replay after failure or stale
+recovery. If the send acknowledgement is lost, the current tool loop also
+aborts; the user must check delivery before submitting another request.
+
+## AI Summary Schedule Run
+
+One logical local calendar day for an owner-scoped daily summary schedule.
+Its stable identity is stored on the AI Analysis Job when the job is created,
+so automatic recovery reuses even a terminal job after interrupted scheduler
+bookkeeping. An explicit manual retry of a failed summary keeps the run but
+detaches the old failed job in the same transaction, allowing a fresh analysis.
+The old job and its failure remain available as history.
+
 ## AI Publication
 
 A durable delivery subscription from one terminal AI Analysis Job to one

@@ -1,6 +1,7 @@
 import {
   pgTable, text, integer, bigint, jsonb, primaryKey, index, unique, uniqueIndex,
   serial, bigserial, customType, foreignKey, vector, check,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
@@ -174,6 +175,10 @@ export const aiAnalysisJobs = pgTable(
     claimToken: text('claim_token'),
     /** Number of provider executions claimed across all worker processes. */
     runAttempts: integer('run_attempts').notNull().default(0),
+    /** Persisted before external sends, so recovery never replays an uncertain write. */
+    writeStartedAt: integer('write_started_at'),
+    /** Stable identity of a scheduled invocation, including after completion. */
+    scheduleRunId: text('schedule_run_id').references((): AnyPgColumn => aiSummaryScheduleRuns.id, { onDelete: 'set null' }),
     messageCount: integer('message_count').notNull(),
     sampledMessageCount: integer('sampled_message_count').notNull(),
     processedChunks: integer('processed_chunks').notNull().default(0),
@@ -192,6 +197,7 @@ export const aiAnalysisJobs = pgTable(
   (t) => [
     index('idx_ai_analysis_jobs_owner_updated').on(t.ownerUserId, t.updatedAt),
     index('idx_ai_analysis_jobs_status_created').on(t.status, t.createdAt),
+    unique('uq_ai_analysis_jobs_owner_schedule_run').on(t.ownerUserId, t.scheduleRunId),
     unique('uq_ai_analysis_jobs_owner_id').on(t.id, t.ownerUserId),
     check('ai_analysis_jobs_kind_check', sql`${t.kind} in ('summary', 'ask')`),
     check('ai_analysis_jobs_status_check', sql`${t.status} in ('queued', 'running', 'succeeded', 'failed')`),

@@ -168,21 +168,26 @@ async function storedApiKey(
   context: ViewerContext,
   baseUrl: string,
   profileId?: string,
+  provider?: LlmProvider,
 ): Promise<string | undefined> {
   if (profileId) {
     const savedProfile = await context.db.llmSettings.getSavedProfile(profileId);
-    if (savedProfile && validateHttpUrl(savedProfile.baseUrl) === baseUrl) return savedProfile.apiKey;
+    if (savedProfile && (!provider || savedProfile.provider === provider)
+      && validateHttpUrl(savedProfile.baseUrl) === baseUrl && savedProfile.apiKey.trim()) {
+      return savedProfile.apiKey.trim();
+    }
   }
   const settings = await context.db.llmSettings.ensure(context.config.llm);
   const activeSavedProfile = settings.activeProfileId
     ? await context.db.llmSettings.getSavedProfile(settings.activeProfileId)
     : undefined;
   const candidates = [
-    ...(activeSavedProfile ? [activeSavedProfile] : []),
-    ...Object.values(settings.profiles),
+    ...(activeSavedProfile && (!provider || activeSavedProfile.provider === provider) ? [activeSavedProfile] : []),
+    ...(provider ? [settings.profiles[provider]] : Object.values(settings.profiles)),
   ];
-  const matched = candidates.find((profile): boolean => validateHttpUrl(profile.baseUrl) === baseUrl);
-  return matched && 'apiKey' in matched ? matched.apiKey : undefined;
+  const matched = candidates.find((profile): boolean =>
+    validateHttpUrl(profile.baseUrl) === baseUrl && Boolean(profile.apiKey?.trim()));
+  return matched?.apiKey?.trim();
 }
 
 interface LlmCredentialInput {
@@ -198,7 +203,7 @@ async function connectionInput(
   body: LlmCredentialInput,
 ): Promise<{ provider?: LlmProvider; protocol: LlmTransportProtocol; baseUrl: string; apiKey: string } | { error: string }> {
   const baseUrl: string | undefined = validateHttpUrl(body.baseUrl.trim());
-  const apiKey: string = body.apiKey?.trim() || (baseUrl ? await storedApiKey(context, baseUrl, body.profileId) ?? '' : '');
+  const apiKey: string = body.apiKey?.trim() || (baseUrl ? await storedApiKey(context, baseUrl, body.profileId, body.provider) ?? '' : '');
   if (!baseUrl) return { error: 'baseUrl must be a valid HTTP(S) URL' };
   if (!apiKey) return { error: 'apiKey must not be blank; enter it once or select a saved profile' };
   return { provider: body.provider, protocol: body.protocol, baseUrl, apiKey };
@@ -331,6 +336,9 @@ export function registerLlmSettingsRoutes(app: FastifyInstance, context: ViewerC
       await client.complete([{ role: 'user', content: 'Reply with OK.' }]);
       return { ok: true, model };
     } catch (error: unknown) {
+      // A valid completion that exhausted this deliberately tiny probe budget
+      // proves connectivity and model access. Analysis jobs still reject it.
+      if (llmTransportErrorCode(error) === 'LLM_PROVIDER_OUTPUT_TRUNCATED') return { ok: true, model };
       const failure = providerRouteFailure(error, 'LLM_CONNECTION_FAILED', 'The provider rejected the connection test');
       return reply.code(failure.statusCode).send(failure.body);
     }

@@ -70,6 +70,41 @@ function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCh
 }
 
 describe('conversation search history policy', () => {
+  test('continues archive keyword pages without reintroducing the selected Viewer dates', async () => {
+    const queries: MessagePageQuery[] = [];
+    const context = {
+      semanticSearch: {
+        searchMessages: async (query: MessagePageQuery) => {
+          queries.push(query);
+          return {
+            page: {
+              messages: [{ accountId: scope.accountId, groupId: scope.groupId,
+                messageId: queries.length === 1 ? 'archive-1' : 'archive-2',
+                messageTime: 123, content: '历史主题' }],
+              ...(queries.length === 1 ? { nextCursor: {
+                accountId: scope.accountId, groupId: scope.groupId,
+                messageId: 'archive-1', messageTime: 123, relevance: 1, searchMode: 'lexical',
+              } } : {}),
+            },
+            execution: { requestedMode: 'hybrid', appliedMode: 'lexical', semanticApplied: false,
+              fallbackReason: 'disabled', embeddingModel: null, candidateLimit: null,
+              semanticCandidateCount: 0, candidateSetTruncated: false },
+          };
+        },
+      },
+    } as unknown as ViewerContext;
+    const tool = createConversationSearchTool(scope, context, {
+      rangeMode: 'group-history', defaultRange: 'entire-group-history',
+    });
+    const first = JSON.parse(await tool.execute(JSON.stringify({ query: '主题', limit: 1 })));
+    assert.equal(first.hasMore, true);
+    const second = JSON.parse(await tool.execute(JSON.stringify({ query: '主题', limit: 1, cursor: first.nextCursor })));
+    assert.equal(second.hasMore, false);
+    assert.equal(second.messages[0].messageId, 'archive-2');
+    assert.equal(queries.length, 2);
+    assert.ok(queries.every(query => query.fromTs === undefined && query.toTs === undefined));
+  });
+
   test('counts an approved local-day range inside the server-fixed current group', async () => {
     let countQuery: Record<string, unknown> | undefined;
     const context: ViewerContext = {

@@ -48,6 +48,17 @@ function testContext(
 }
 
 describe('resolveLlmConfig model budgets', () => {
+  test('caps the default OpenAI model and its dated snapshots at the model output limit', async () => {
+    for (const model of ['gpt-4o-mini', 'gpt-4o-mini-2024-07-18']) {
+      const resolved = await resolveLlmConfig(testContext(model, {
+        maxInputCharacters: 1_050_000,
+        maxOutputTokens: 384_000,
+      }));
+      assert.equal(resolved.maxOutputTokens, 16_384);
+      assert.ok(resolved.maxInputCharacters < 128_000);
+    }
+  });
+
   test('applies the active GPT profile model preset', async () => {
     const resolved = await resolveLlmConfig(testContext('gpt-5.6-terra', {
       maxInputCharacters: 1_050_000,

@@ -1,12 +1,14 @@
 import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { aiAnalysisJobs } from '../schema.js';
+import { aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules } from '../schema.js';
 import type * as schema from '../schema.js';
 import { promptTemplateForOperation } from '../../llm/prompts/metadata.js';
 
 export type AiAnalysisKind = 'summary' | 'ask';
 export type AiAnalysisJobStatus = 'queued' | 'running' | 'succeeded' | 'failed';
+export const AI_WRITE_RESULT_UNCERTAIN = 'AI_WRITE_RESULT_UNCERTAIN';
+export const AI_WRITE_RESULT_UNCERTAIN_MESSAGE = 'A message send was started and may already have been delivered. Automatic retries are disabled; check the group before submitting another request.';
 
 export interface AiAnalysisJob {
   id: string;
@@ -28,6 +30,8 @@ export interface AiAnalysisJob {
   status: AiAnalysisJobStatus;
   claimToken: string | null;
   runAttempts: number;
+  writeStartedAt: number | null;
+  scheduleRunId: string | null;
   messageCount: number;
   sampledMessageCount: number;
   processedChunks: number;
@@ -60,6 +64,7 @@ export interface CreateAiAnalysisJobInput {
   promptProfileName?: string | null;
   timeZone?: string | null;
   allowSend?: boolean;
+  scheduleRunId?: string | null;
   messageCount: number;
   sampledMessageCount: number;
   truncated: boolean;
@@ -80,6 +85,7 @@ export interface AiAnalysisJobIdentity {
   promptProfileVersion?: number | null;
   timeZone?: string | null;
   allowSend?: boolean;
+  scheduleRunId?: string | null;
 }
 
 export type CreateAiAnalysisJobResult =
@@ -113,6 +119,8 @@ function fromRow(row: typeof aiAnalysisJobs.$inferSelect): AiAnalysisJob {
     status: row.status as AiAnalysisJobStatus,
     claimToken: row.claimToken,
     runAttempts: row.runAttempts,
+    writeStartedAt: row.writeStartedAt,
+    scheduleRunId: row.scheduleRunId,
     messageCount: row.messageCount,
     sampledMessageCount: row.sampledMessageCount,
     processedChunks: row.processedChunks,
@@ -150,6 +158,8 @@ export class AiAnalysisJobsRepo {
       status: 'queued' as const,
       claimToken: null,
       runAttempts: 0,
+      writeStartedAt: null,
+      scheduleRunId: input.scheduleRunId ?? null,
       processedChunks: 0,
       totalChunks: 0,
       usedMessageCount: 0,
@@ -178,6 +188,7 @@ export class AiAnalysisJobsRepo {
       input.promptProfileVersion == null ? isNull(aiAnalysisJobs.promptProfileVersion) : eq(aiAnalysisJobs.promptProfileVersion, input.promptProfileVersion),
       input.timeZone == null ? isNull(aiAnalysisJobs.timeZone) : eq(aiAnalysisJobs.timeZone, input.timeZone),
       eq(aiAnalysisJobs.allowSend, input.allowSend === false ? 0 : 1),
+      input.scheduleRunId == null ? isNull(aiAnalysisJobs.scheduleRunId) : eq(aiAnalysisJobs.scheduleRunId, input.scheduleRunId),
       inArray(aiAnalysisJobs.status, ['queued', 'running']),
     ];
   }
@@ -188,6 +199,13 @@ export class AiAnalysisJobsRepo {
       .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
       .limit(1);
     return rows[0] ? fromRow(rows[0]) : undefined;
+  }
+
+  async findForScheduleRun(scheduleRunId: string, ownerUserId: string): Promise<AiAnalysisJob | undefined> {
+    const [row] = await this.db.select().from(aiAnalysisJobs).where(and(
+      eq(aiAnalysisJobs.scheduleRunId, scheduleRunId), eq(aiAnalysisJobs.ownerUserId, ownerUserId),
+    )).limit(1);
+    return row ? fromRow(row) : undefined;
   }
 
   /** Fast preflight used before range/message counting; createOrReuse remains the atomic guard. */
@@ -221,8 +239,20 @@ export class AiAnalysisJobsRepo {
     };
     return this.db.transaction(async (tx): Promise<CreateAiAnalysisJobResult> => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`weibogroup:ai-analysis:${input.ownerUserId}`}))`);
+      if (input.scheduleRunId) {
+        const [run] = await tx.select({ summaryDate: aiSummaryScheduleRuns.summaryDate })
+          .from(aiSummaryScheduleRuns).innerJoin(aiSummarySchedules, eq(aiSummaryScheduleRuns.scheduleId, aiSummarySchedules.id))
+          .where(and(eq(aiSummaryScheduleRuns.id, input.scheduleRunId),
+            eq(aiSummarySchedules.ownerUserId, input.ownerUserId),
+            eq(aiSummarySchedules.accountId, input.accountId), eq(aiSummarySchedules.groupId, input.groupId))).limit(1);
+        if (!run || input.kind !== 'summary' || input.fromDate !== run.summaryDate || input.toDate !== run.summaryDate) {
+          throw new Error('Scheduled AI job does not match an owned schedule run');
+        }
+      }
       const existingRows = await tx.select().from(aiAnalysisJobs)
-        .where(and(...this.identityConditions(identity)))
+        .where(input.scheduleRunId
+          ? and(eq(aiAnalysisJobs.ownerUserId, input.ownerUserId), eq(aiAnalysisJobs.scheduleRunId, input.scheduleRunId))
+          : and(...this.identityConditions(identity)))
         .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
         .limit(1);
       const existing = existingRows[0];
@@ -252,6 +282,8 @@ export class AiAnalysisJobsRepo {
         status: 'queued' as const,
         claimToken: null,
         runAttempts: 0,
+        writeStartedAt: null,
+        scheduleRunId: input.scheduleRunId ?? null,
         processedChunks: 0,
         totalChunks: 0,
         usedMessageCount: 0,
@@ -369,6 +401,33 @@ export class AiAnalysisJobsRepo {
       )).execute();
   }
 
+  /** Fence the external effect before making the network request. */
+  async markWriteStarted(id: string, claimToken: string): Promise<boolean> {
+    const now = nowSeconds();
+    const rows = await this.db.update(aiAnalysisJobs).set({
+      writeStartedAt: sql`coalesce(${aiAnalysisJobs.writeStartedAt}, ${now})`, updatedAt: now,
+    }).where(and(
+      eq(aiAnalysisJobs.id, id), eq(aiAnalysisJobs.status, 'running'),
+      eq(aiAnalysisJobs.claimToken, claimToken), eq(aiAnalysisJobs.allowSend, 1),
+      eq(aiAnalysisJobs.kind, 'ask'),
+    )).returning({ id: aiAnalysisJobs.id });
+    return rows.length > 0;
+  }
+
+  private staleRecoveryValues() {
+    const now = nowSeconds();
+    const safe = sql`${aiAnalysisJobs.writeStartedAt} IS NULL`;
+    return {
+      status: sql`CASE WHEN ${safe} THEN 'queued' ELSE 'failed' END`,
+      claimToken: null,
+      startedAt: sql`CASE WHEN ${safe} THEN NULL ELSE ${aiAnalysisJobs.startedAt} END`,
+      finishedAt: sql`CASE WHEN ${safe} THEN NULL ELSE ${now}::integer END`,
+      updatedAt: now,
+      errorCode: sql`CASE WHEN ${safe} THEN NULL ELSE ${AI_WRITE_RESULT_UNCERTAIN} END`,
+      error: sql`CASE WHEN ${safe} THEN NULL ELSE ${AI_WRITE_RESULT_UNCERTAIN_MESSAGE} END`,
+    };
+  }
+
   async listQueued(limit: number, canRunWriteJobs = true): Promise<AiAnalysisJob[]> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
     const rows = await this.db.select().from(aiAnalysisJobs)
@@ -384,7 +443,7 @@ export class AiAnalysisJobsRepo {
   async requeueStaleJobs(staleBefore: number, limit: number): Promise<number> {
     const safeLimit: number = Math.max(1, Math.min(Math.floor(limit), 100));
     const rows = await this.db.update(aiAnalysisJobs)
-      .set({ status: 'queued', claimToken: null, startedAt: null, updatedAt: nowSeconds(), errorCode: null, error: null })
+      .set(this.staleRecoveryValues())
       .where(sql`${aiAnalysisJobs.id} IN (
         SELECT id FROM ${aiAnalysisJobs}
         WHERE status = 'running' AND updated_at < ${staleBefore}
@@ -392,8 +451,8 @@ export class AiAnalysisJobsRepo {
         LIMIT ${safeLimit}
         FOR UPDATE SKIP LOCKED
       )`)
-      .returning({ id: aiAnalysisJobs.id });
-    return rows.length;
+      .returning({ status: aiAnalysisJobs.status });
+    return rows.filter(row => row.status === 'queued').length;
   }
 
   async requeueInterrupted(id: string, ownerUserId: string, claimToken: string): Promise<AiAnalysisJob | undefined> {
@@ -404,6 +463,7 @@ export class AiAnalysisJobsRepo {
         eq(aiAnalysisJobs.ownerUserId, ownerUserId),
         eq(aiAnalysisJobs.status, 'running'),
         eq(aiAnalysisJobs.claimToken, claimToken),
+        isNull(aiAnalysisJobs.writeStartedAt),
       ))
       .returning();
     return rows[0] ? fromRow(rows[0]) : undefined;
@@ -411,7 +471,7 @@ export class AiAnalysisJobsRepo {
 
   async requeueStale(id: string, ownerUserId: string, staleBefore: number): Promise<AiAnalysisJob | undefined> {
     const rows = await this.db.update(aiAnalysisJobs)
-      .set({ status: 'queued', claimToken: null, startedAt: null, updatedAt: nowSeconds(), errorCode: null, error: null })
+      .set(this.staleRecoveryValues())
       .where(and(
         eq(aiAnalysisJobs.id, id),
         eq(aiAnalysisJobs.ownerUserId, ownerUserId),
@@ -419,7 +479,7 @@ export class AiAnalysisJobsRepo {
         sql`${aiAnalysisJobs.updatedAt} < ${staleBefore}`,
       ))
       .returning();
-    return rows[0] ? fromRow(rows[0]) : undefined;
+    return rows[0]?.status === 'queued' ? fromRow(rows[0]) : undefined;
   }
 
   async reportProgress(id: string, claimToken: string, processedChunks: number, totalChunks: number): Promise<void> {

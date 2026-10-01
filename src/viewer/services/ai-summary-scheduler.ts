@@ -17,7 +17,7 @@ export type ScheduledSummarySubmissionResult =
 
 export interface AiSummaryScheduleSchedulerOptions {
   db: ChatDatabase;
-  submit: (schedule: AiSummarySchedule, summaryDate: string) => Promise<ScheduledSummarySubmissionResult>;
+  submit: (schedule: AiSummarySchedule, summaryDate: string, scheduleRunId: string) => Promise<ScheduledSummarySubmissionResult>;
   /** Restarts an AI job that survived schedule submission but lost its runner. */
   resumeSubmittedJob?: (jobId: string, ownerUserId: string, now: number) => Promise<void>;
 }
@@ -104,7 +104,7 @@ export class AiSummaryScheduleScheduler {
     const claimed = await this.options.db.aiSummarySchedules.claimRunnableRun(candidate.run.id, now);
     if (!claimed) return;
     try {
-      const result = await this.options.submit(candidate.schedule, claimed.summaryDate);
+      const result = await this.options.submit(candidate.schedule, claimed.summaryDate, claimed.id);
       if (result.kind === 'submitted') {
         await this.options.db.aiSummarySchedules.markRunSubmitted(claimed.id, result.jobId, now);
         return;

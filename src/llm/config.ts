@@ -149,6 +149,14 @@ export interface LlmModelBudgetPreset extends LlmModelBudget {
 
 /** Canonical model budgets with the wire protocol documented for each family. */
 export const LLM_MODEL_BUDGET_PRESETS = {
+  'gpt-4o-mini': {
+    totalContext: 128_000,
+    // Character accounting is deliberately below the token context limit,
+    // leaving room for Chinese text, framing, and the maximum output.
+    maxInputCharacters: 64_000,
+    maxOutputTokens: 16_384,
+    protocol: 'responses',
+  },
   'deepseek-v4': {
     totalContext: 1_000_000,
     maxInputCharacters: 1_000_000,
@@ -197,6 +205,7 @@ export function normalizeLlmModelId(model: string): string {
 /** Resolve a model ID to a canonical budget-family key, or undefined when unknown. */
 export function parseLlmModelId(model: string): LlmModelPresetId | undefined {
   const normalized: string = normalizeLlmModelId(model);
+  if (/^gpt-4o-mini(?:-\d{4}-\d{2}-\d{2})?$/u.test(normalized)) return 'gpt-4o-mini';
   if (/^deepseek-v4-flash(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4-flash';
   if (/^deepseek-v4-pro(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4-pro';
   if (/^deepseek-v4(?:[-_.]|$)/u.test(normalized)) return 'deepseek-v4';

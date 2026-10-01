@@ -1,5 +1,5 @@
 import type { LlmConfig } from '../../llm/config.js';
-import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
+import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE, type AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
   isConversationSenderQuestion,
@@ -9,7 +9,7 @@ import {
   type ConversationAiResult,
   type ConversationAiTool,
 } from '../../llm/conversation.js';
-import { LlmProviderError, OpenAiChatClient } from '../../llm/chat-client.js';
+import { LlmProviderError, LlmToolAbortError, OpenAiChatClient } from '../../llm/chat-client.js';
 import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../../llm/config.js';
 import { rootLogger } from '../../logger.js';
 import type { AiConversationBody, AiAnalysisJobKind } from '../contracts/ai.js';
@@ -30,7 +30,7 @@ import {
   createConversationSearchTool,
   type ConversationSearchToolOptions,
 } from './ai-search-tool.js';
-import { createConversationSendTool } from './ai-send-tool.js';
+import { createConversationSendTool, type ConversationMessageSender } from './ai-send-tool.js';
 import { createMarketQuoteTool } from './market-data-tool.js';
 
 export interface ResolvedLlmConfig extends LlmConfig {
@@ -126,7 +126,7 @@ function createConversationAiService(
 }
 
 function providerFailure(error: unknown): AiConversationError {
-  const providerError = error instanceof LlmProviderError ? error : undefined;
+  const providerError = error instanceof LlmProviderError || error instanceof LlmToolAbortError ? error : undefined;
   const code = providerError?.code ?? 'LLM_PROVIDER_ERROR';
   const detail = providerError?.message ?? 'The LLM provider did not return a usable answer';
   return { statusCode: code === 'LLM_PROVIDER_TIMEOUT' ? 504 : 502, body: createApiError(code, detail) };
@@ -150,6 +150,8 @@ async function executeConversationAnalysis(options: {
   kind: AiAnalysisJobKind;
   timeZone: string;
   allowSend: boolean;
+  beforeSend: () => Promise<boolean>;
+  sendMessage?: ConversationMessageSender;
   operation: ConversationOperation;
   reportProgress?: (progress: ConversationAiProgress) => Promise<void>;
 }): Promise<ConversationAnalysisOutcome> {
@@ -199,7 +201,7 @@ async function executeConversationAnalysis(options: {
       tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
       if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
       if (options.allowSend && options.sendToolContext) {
-        tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope));
+        tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope, options.beforeSend, options.sendMessage));
       }
     }
     const result = await options.operation(
@@ -216,6 +218,8 @@ async function executeConversationAnalysis(options: {
 export interface ConversationAnalysisRuntimeOptions {
   /** Present only in the Viewer process; background/Bot jobs remain read-only. */
   sendToolContext?: ViewerContext;
+  /** Outbound Weibo transport boundary; production uses sendGroupTextMessage. */
+  sendMessage?: ConversationMessageSender;
   onSucceeded?: (job: AiAnalysisJob) => Promise<void>;
 }
 
@@ -290,8 +294,7 @@ export class ConversationAnalysisRuntime {
   }
 
   private shouldSoftRetry(errorCode: string): boolean {
-    return errorCode === 'LLM_PROVIDER_ERROR'
-      || errorCode === 'LLM_PROVIDER_TIMEOUT'
+    return errorCode === 'LLM_PROVIDER_TIMEOUT'
       || errorCode === 'LLM_PROVIDER_REQUEST_FAILED'
       || errorCode === 'LLM_PROVIDER_RESPONSE_READ_FAILED';
   }
@@ -318,7 +321,10 @@ export class ConversationAnalysisRuntime {
       await this.executeClaimed(job, llmConfig);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'The analysis job failed unexpectedly';
-      await this.context.db.aiAnalysisJobs.fail(job.id, claimToken, 'LLM_PROVIDER_ERROR', message);
+      const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+      await this.context.db.aiAnalysisJobs.fail(job.id, claimToken,
+        current?.writeStartedAt != null ? AI_WRITE_RESULT_UNCERTAIN : 'LLM_PROVIDER_ERROR',
+        current?.writeStartedAt != null ? AI_WRITE_RESULT_UNCERTAIN_MESSAGE : message);
     } finally {
       clearInterval(heartbeat);
     }
@@ -356,6 +362,8 @@ export class ConversationAnalysisRuntime {
       kind: job.kind,
       timeZone: analysisTimeZone,
       allowSend: job.allowSend,
+      beforeSend: () => this.context.db.aiAnalysisJobs.markWriteStarted(job.id, claimToken),
+      sendMessage: this.options.sendMessage,
       operation,
       reportProgress: async (progress): Promise<void> => {
         await this.context.db.aiAnalysisJobs.reportProgress(
@@ -367,6 +375,11 @@ export class ConversationAnalysisRuntime {
       },
     });
     if (!outcome.ok) {
+      const current = await this.context.db.aiAnalysisJobs.getForOwner(job.id, job.ownerUserId);
+      if (current?.writeStartedAt != null) {
+        await this.context.db.aiAnalysisJobs.fail(job.id, claimToken, AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE);
+        return;
+      }
       if (this.shouldSoftRetry(outcome.error.body.code) && job.runAttempts < 2) {
         const requeued = await this.context.db.aiAnalysisJobs.requeueInterrupted(
           job.id,

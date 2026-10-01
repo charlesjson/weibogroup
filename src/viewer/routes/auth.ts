@@ -10,10 +10,14 @@ import {
   changePasswordContract,
   currentUserContract,
   loginContract,
+  lazycatLoginContract,
+  lazycatCallbackContract,
   logoutContract,
   registerContract,
   type ChangePasswordBody,
   type LoginBody,
+  type LazycatLoginQuery,
+  type LazycatCallbackQuery,
   type RegisterBody,
 } from '../contracts/auth.js';
 import {
@@ -109,7 +113,7 @@ async function establishLoginSession(
 export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext): void {
   const oidc = context.lazycatOidc;
   if (oidc) {
-    app.get<{ Querystring: { callback?: string } }>('/auth/lazycat/login', { schema: { hide: true } }, async (request, reply) => {
+    registerContractRoute<{ Querystring: LazycatLoginQuery }>(app, lazycatLoginContract, {}, async (request, reply) => {
       try {
         const flow = await oidc.start(request.query.callback);
         return reply.header('cache-control', 'no-store').header('set-cookie', flow.cookie).redirect(flow.location);
@@ -117,7 +121,7 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
         return reply.code(503).send({ error: 'LazyCat sign-in is temporarily unavailable' });
       }
     });
-    app.get<{ Querystring: { code?: string; state?: string } }>('/auth/lazycat/callback', { schema: { hide: true } }, async (request, reply) => {
+    registerContractRoute<{ Querystring: LazycatCallbackQuery }>(app, lazycatCallbackContract, {}, async (request, reply) => {
       reply.header('cache-control', 'no-store');
       try {
         const result = await oidc.complete(request.query.code, request.query.state, request.headers.cookie);

@@ -31,7 +31,7 @@ test('Telegram AI commands select profiles and snapshot a read-only daily submis
     fromDate: '2026-08-13', toDate: '2026-08-13', kind: 'summary', question: null,
     summaryPrompt: null, promptTemplateId: 'conversation.summary.v1', promptTemplateVersion: 1,
     promptProfileId: null, promptProfileVersion: null, promptProfileName: null,
-    timeZone: 'UTC', allowSend: false, status: 'queued', claimToken: null, runAttempts: 0,
+    timeZone: 'UTC', allowSend: false, status: 'queued', claimToken: null, runAttempts: 0, writeStartedAt: null, scheduleRunId: null,
     messageCount: 1, sampledMessageCount: 1, processedChunks: 0, totalChunks: 0,
     usedMessageCount: 0, truncated: false, model: null, content: null, errorCode: null,
     error: null, createdAt: 0, startedAt: null, finishedAt: null, updatedAt: 0,

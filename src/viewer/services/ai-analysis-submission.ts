@@ -47,6 +47,8 @@ export interface SubmitAiAnalysisJobOptions {
   timeZone?: string;
   /** Defaults to true for the web UI; notification adapters must set false. */
   allowSend?: boolean;
+  /** Durable schedule-run identity; supplied only by the server scheduler. */
+  scheduleRunId?: string;
   context: AiAnalysisContext;
   llmConfig: AiSubmissionLlmConfig;
   startJob: (job: AiAnalysisJob) => void;
@@ -109,10 +111,13 @@ export async function submitAiAnalysisJob(
     promptProfileName: kind === 'summary' ? options.promptProfileName ?? null : null,
     timeZone: summaryTimeZone ?? null,
     allowSend: options.allowSend !== false,
+    scheduleRunId: options.scheduleRunId ?? null,
     promptTemplateId: template.id,
     promptTemplateVersion: template.version,
   } as const;
-  const existing: AiAnalysisJob | undefined = await context.db.aiAnalysisJobs.findActive(identity);
+  const existing: AiAnalysisJob | undefined = options.scheduleRunId
+    ? await context.db.aiAnalysisJobs.findForScheduleRun(options.scheduleRunId, ownerUserId)
+    : await context.db.aiAnalysisJobs.findActive(identity);
   if (existing) {
     options.startJob(existing);
     return { ok: true, job: existing, reused: true };

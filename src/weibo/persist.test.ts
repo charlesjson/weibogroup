@@ -397,7 +397,7 @@ describe('persistBatch quote linking', () => {
       assert.ok(names.has('idx_messages_quote_content_depth_0_search'));
       assert.ok(names.has('idx_messages_quote_text_search'));
       assert.ok(names.has('idx_messages_content_search'));
-      assert.ok(names.has('idx_messages_legacy_quote_text_search'));
+      assert.ok(names.has('idx_messages_legacy_quote_tail_search'));
       for (let depth = 1; depth <= 10; depth += 1) {
         assert.ok(names.has(`idx_messages_quote_content_depth_${depth}_search`));
       }

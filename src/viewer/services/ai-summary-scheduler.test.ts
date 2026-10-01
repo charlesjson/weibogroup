@@ -3,8 +3,86 @@ import { describe, test } from 'node:test';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { AiSummaryScheduleScheduler } from './ai-summary-scheduler.js';
+import { submitAiAnalysisJob, type AiSubmissionLlmConfig } from './ai-analysis-submission.js';
+import type { AiAnalysisContext } from './ai-analysis-context.js';
 
 describe('AiSummaryScheduleScheduler', () => {
+  for (const terminalStatus of ['succeeded', 'failed'] as const) {
+    test(terminalStatus === 'succeeded'
+      ? 'reuses a completed job after schedule submission was interrupted before run bookkeeping'
+      : 'reuses a failed job on automatic recovery but creates a new job after explicit manual retry', async () => {
+      const db = await createTestDatabase();
+      try {
+        await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'interrupted-account', profileDir: '/tmp/interrupted-account' });
+        await db.groups.upsertGroup('interrupted-account', 'interrupted-group', 'Interrupted group');
+        await db.messages.upsertMessage({ accountId: 'interrupted-account', groupId: 'interrupted-group',
+          messageId: 'evidence-1', messageTime: Date.parse('2026-08-01T12:00:00Z') / 1000,
+          content: 'A message for the daily digest', rawJson: {} });
+        const schedule = await db.aiSummarySchedules.create({ ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'interrupted-account', groupId: 'interrupted-group', timeZone: 'UTC',
+          scheduledTime: '00:10', nextRunDate: '2026-08-02' });
+        const llm: AiSubmissionLlmConfig = {
+          enabled: true, configured: true, provider: 'custom', protocol: 'chat-completions',
+          baseUrl: 'https://mock.invalid/v1', model: 'mock-model', apiKey: 'mock-key',
+          maxMessages: 10, maxInputCharacters: 10000, maxOutputTokens: 1000,
+          requestsPerWindow: 10, rateLimitWindowSeconds: 60, maxConcurrentRequests: 2,
+          requestTimeoutMs: 60000, maxResponseBytes: 10000, maxQueuedJobsPerUser: 8,
+        };
+        const context = { db, config: { timezone: 'UTC', llm } } as unknown as AiAnalysisContext;
+        const submittedIds: string[] = [];
+        const scheduler = new AiSummaryScheduleScheduler({ db,
+          submit: async (candidate, summaryDate, scheduleRunId) => {
+            const result = await submitAiAnalysisJob({ body: { accountId: candidate.accountId,
+              groupId: candidate.groupId, from: summaryDate, to: summaryDate },
+              ownerUserId: candidate.ownerUserId, kind: 'summary', timeZone: candidate.timeZone,
+              scheduleRunId, allowSend: false, context, llmConfig: llm, startJob: () => undefined });
+            assert.equal(result.ok, true);
+            if (!result.ok) throw new Error('submission failed');
+            submittedIds.push(result.job.id);
+            if (submittedIds.length === 1) throw new Error('interrupted after the job commit');
+            return { kind: 'submitted', jobId: result.job.id };
+          },
+        });
+        const atDue = Date.parse('2026-08-02T00:10:00Z') / 1000;
+        await scheduler.tick(atDue);
+        const running = await db.aiAnalysisJobs.claim(submittedIds[0]!);
+        assert.ok(running?.claimToken);
+        if (terminalStatus === 'succeeded') {
+          await db.aiAnalysisJobs.succeed(running.id, running.claimToken, { content: 'Finished daily digest',
+            model: 'mock-model', messageCount: 1, sampledMessageCount: 1, usedMessageCount: 1,
+            truncated: false, totalChunks: 1 });
+        } else {
+          await db.aiAnalysisJobs.fail(running.id, running.claimToken, 'LLM_PROVIDER_ERROR', 'simulated provider failure');
+        }
+        await scheduler.tick(atDue + 301);
+        const jobs = await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID);
+        const runs = await db.aiSummarySchedules.listRunsForOwner(schedule.id, BOOTSTRAP_OWNER_ID, 10);
+        assert.equal(jobs.total, 1);
+        assert.deepEqual(submittedIds, [running.id, running.id]);
+        assert.equal(runs.length, 1);
+        assert.equal(runs[0]?.jobId, running.id);
+        assert.equal(runs[0]?.status, 'submitted');
+        assert.equal(jobs.jobs[0]?.status, terminalStatus);
+        if (terminalStatus === 'failed') {
+          const retry = await db.aiSummarySchedules.triggerForOwner(schedule.id, BOOTSTRAP_OWNER_ID, atDue + 302);
+          assert.equal(retry?.id, runs[0]?.id);
+          assert.equal(retry?.status, 'pending');
+          await scheduler.tick(atDue + 303);
+          assert.equal(submittedIds.length, 3);
+          assert.notEqual(submittedIds[2], running.id);
+          assert.equal((await db.aiAnalysisJobs.listForOwner(BOOTSTRAP_OWNER_ID)).total, 2);
+          const failedJob = await db.aiAnalysisJobs.getForOwner(running.id, BOOTSTRAP_OWNER_ID);
+          assert.equal(failedJob?.status, 'failed');
+          assert.equal(failedJob?.scheduleRunId, null);
+          const retriedJob = await db.aiAnalysisJobs.findForScheduleRun(retry!.id, BOOTSTRAP_OWNER_ID);
+          assert.equal(retriedJob?.id, submittedIds[2]);
+          assert.equal(retriedJob?.status, 'queued');
+        }
+      } finally { await db.close(); }
+    });
+  }
+
   test('submits exactly one previous-day summary when a daily schedule becomes due', async () => {
     const db = await createTestDatabase();
     try {

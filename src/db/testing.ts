@@ -5,7 +5,7 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { ChatDatabase } from './index.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 
-function resolveTestDatabaseUrl(): string {
+export function resolveTestDatabaseUrl(): string {
   return process.env.WEIBO_CHAT_TEST_DATABASE_URL
     || process.env.TEST_DATABASE_URL
     || process.env.WEIBO_CHAT_DB_URL
@@ -36,7 +36,23 @@ export async function createTestDatabase(options: { poolMax?: number } = {}): Pr
   adminPool.on('error', () => { /* short-lived pool — errors are benign */ });
 
   try {
-    await adminPool.query(`create schema "${schema}"`);
+    // Extensions are database-wide. Creating one in the first temporary
+    // schema makes it invisible to other concurrent schemas (and cleanup
+    // would drop it). Serialize initialization and keep shared types in public.
+    const client = await adminPool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SELECT pg_advisory_xact_lock(20261001)');
+      await client.query('CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public');
+      await client.query('CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public');
+      await client.query(`create schema "${schema}"`);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   } finally {
     await adminPool.end().catch(() => undefined);
   }

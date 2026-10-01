@@ -232,7 +232,8 @@ semanticSearch:
 # Service-level ceilings for time-range chat analysis. Provider, model, enabled
 # state, and API keys are configured at runtime in Admin → 大模型配置. The
 # active DeepSeek V4 profile resolves to 1,000,000 input characters/384,000
-# output tokens; GPT-5.6 Luna/Terra/Sol resolves to 922,000/128,000. Unknown
+# output tokens; GPT-5.6 Luna/Terra/Sol resolves to 922,000/128,000, and
+# GPT-4o mini resolves to 64,000/16,384. Unknown
 # models use these configured ceilings. Presets are authoritative when a
 # recognized model is active; these fields remain the custom-model fallback.
 llm:
@@ -300,8 +301,8 @@ from the admin UI and enable group tracking there; `accounts` and
 | `llm.model` | `gpt-4o-mini` | Legacy/bootstrap default only; live models are edited without restarting the container. |
 | `llm.effort` | — | Optional `low`/`medium`/`high` reasoning intensity. Sent as Responses API `reasoning.effort` for compatible models such as OpenAI, DeepSeek V4 Flash/Pro, and OpenCode Go `gpt-5.6-luna`; other transports omit it. `LLM_EFFORT` overrides YAML. |
 | `llm.maxMessages` | `2000` | Maximum stored messages loaded from one selected range; oversized ranges use a chronological head/tail sample and are reported as truncated. |
-| `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 1,000,000 and GPT-5.6 Luna/Terra/Sol use 922,000; recognized presets are authoritative. Unknown models use this configured value. |
-| `llm.maxOutputTokens` | `384000` | Generation fallback ceiling. DeepSeek V4 presets allow 384,000 tokens and GPT-5.6 Luna/Terra/Sol allow 128,000; recognized presets are authoritative. Unknown models use this configured value. Provider length cutoffs are rejected instead of persisting a partial answer as successful. |
+| `llm.maxInputCharacters` | `1050000` | Conservative fallback for serialized evidence and cumulative tool-result characters (a character budget, not an exact tokenizer count). DeepSeek V4 presets use 1,000,000, GPT-5.6 Luna/Terra/Sol use 922,000, and GPT-4o mini uses 64,000; recognized presets are authoritative. Unknown models use this configured value. |
+| `llm.maxOutputTokens` | `384000` | Generation fallback ceiling. DeepSeek V4 presets allow 384,000 tokens, GPT-5.6 Luna/Terra/Sol allow 128,000, and GPT-4o mini allows 16,384; recognized presets are authoritative. Unknown models use this configured value. Provider length cutoffs are rejected instead of persisting a partial analysis as successful. |
 | `llm.requestsPerWindow` | `10` | Maximum AI analysis requests per signed-in user within the rate window. |
 | `llm.rateLimitWindowSeconds` | `60` | AI analysis rate-limit window in seconds. |
 | `llm.maxConcurrentRequests` | `2` | Cluster-wide maximum running AI analyses. PostgreSQL serializes admission; workers heartbeat running jobs and recover stale work. |
@@ -331,9 +332,19 @@ and Telegram. Job claims enforce the configured concurrency across processes;
 Telegram-created jobs persist a read-only capability and never receive the
 write-capable Weibo send tool.
 
-The final step may execute at most two read-only `search_chat_messages` calls.
-A summary's tool is server-locked to the selected range and does not expose
-`from`/`to`; a question may search another date in the same owned group when
+Before sending a Weibo message, a job persists a claim-fenced write checkpoint.
+Once sending has started, a failed or interrupted analysis cannot automatically
+replay the job. A lost send acknowledgement also stops the current tool loop,
+including remaining calls in the same response. The job reports
+`AI_WRITE_RESULT_UNCERTAIN`; check the group before submitting another request.
+The checkpoint upgrade also fails previously started, unfinished write-capable
+question jobs from older workers, whose send outcomes were never recorded.
+Untouched queued jobs, read-only jobs, summaries, and terminal results are kept.
+
+Interactive questions can page through the read-only `search_chat_messages`
+tool while the tool-loop time and cumulative output budgets allow it. There is
+no fixed two-search limit. Summaries use the selected-range transcript; a
+question may search another date in the same owned group when
 its natural-language request asks for another time. The server deterministically
 resolves unambiguous expressions such as `昨天`/`前天` and common explicit date
 forms against the selected range end, then constrains the tool to that approved
@@ -342,14 +353,14 @@ An undated request that explicitly asks to analyze or summarize a topic from
 `群里`/`群内` is classified separately: the model must extract a concise `query`,
 and omitting `from`/`to` searches the current owned group's archived history
 rather than the Viewer-selected day. This changes only the time default; the
-owner, account, group, result, call, and output bounds remain server-enforced.
+owner, account, group, result, time, and output bounds remain server-enforced.
 Other clear model-resolved dates must still be paired, while ambiguous wording
 such as `最近几天` stays in the selected range until the user supplies a concrete
 date. Tool results include the
 effective scope, filters, timezone, localized message time, pagination status,
 and bounded content. Account ownership, group, range mode, page size, cursor
-scope, total tool calls (including parallel batches), output budget (including
-errors), and message-content limits are enforced by the server; the model cannot
+scope, tool-loop duration, cumulative output budget (including errors), and
+message-content limits are enforced by the server; the model cannot
 cross into another group. This built-in tool provides MCP-equivalent history
 search directly inside Viewer; it does not spawn the stdio adapter. The
 standalone MCP adapter continues to expose owner-scoped `searchMessages` for
@@ -363,6 +374,9 @@ input.
 Set API keys in **Admin → 大模型配置**; they are stored in the database, while
 the settings API returns only a masked hint. Leave the field blank to reuse the
 server-side key when fetching models, testing, or saving another model choice.
+Reuse requires the same Base URL and, when selected, the same provider; empty
+presets are skipped. Changing the provider on a saved profile uses the newly
+selected provider's key rather than the old profile's key.
 For a one-time database bootstrap, the
 matching legacy environment variable can initialize an empty database row
 (`OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `ARK_API_KEY`, or
@@ -370,7 +384,9 @@ matching legacy environment variable can initialize an empty database row
 never reaches the browser. After that, save multiple named configurations,
 switch the active configuration, fetch its provider model list, or
 run a minimal connection test from the admin page without restarting the
-container. For example, the supplied test provider
+container. A valid provider response that exhausts the probe's small output
+budget counts as a successful connection, including reasoning-only responses.
+Actual analyses still reject truncated outputs. For example, the supplied test provider
 can be used for the initial bootstrap without putting its key in a config file:
 
 ```bash
@@ -413,11 +429,14 @@ The same panel can create durable daily AI digest tasks per group. A new task
 defaults to **00:10** in the application time zone and summarizes the preceding
 complete local calendar day. Each task may use another IANA time zone, its own
 daily time, and an optional focus prompt. The Viewer stores logical run dates
-in PostgreSQL, so a restart safely catches up and concurrent Viewer instances
-cannot create duplicate summaries for one task/day. Recent submitted and
+in PostgreSQL and binds each run to a durable job identity. A restart safely
+catches up and reuses that job, even if it completed before the scheduler could
+save its bookkeeping. Recent submitted and
 skipped runs remain visible alongside the task. An enabled task can also run
 the previous day's digest immediately; repeated manual triggers on the same
-local day reuse the same durable run.
+local day reuse the same durable run. If its submitted summary failed, an
+explicit manual trigger detaches that failed job and creates a fresh job for
+the same run. Automatic recovery continues to reuse terminal jobs.
 
 When a Telegram Bot has an **Admin inbox** (`defaultTarget`), scheduled daily
 summaries are also queued to that private chat. An owner-level `/bind` performed

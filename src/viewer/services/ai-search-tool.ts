@@ -446,7 +446,9 @@ export function createConversationSearchTool(
       const hasKeyword: boolean = Boolean(args.query && args.query.trim());
       const searchMode: MessageSearchMode = hasKeyword ? 'hybrid' : 'lexical';
       const dateRange: { fromTs?: number; toTs?: number } = dateRangeForTool(args, scope, rangePolicy);
-      const cursorScope: ConversationSearchScope = { ...scope, ...dateRange };
+      const cursorScope: ConversationSearchScope = {
+        ...scope, fromTs: dateRange.fromTs, toTs: dateRange.toTs,
+      };
       const cursor: MessagePageCursor | undefined = decodeSearchChatToolCursor(
         args.cursor,
         cursorScope,
