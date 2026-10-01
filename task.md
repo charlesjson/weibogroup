@@ -6170,6 +6170,64 @@ No LPK store publication, source-service stop, or final production-data import
 is part of this installation step. Real-device compatibility fixes needed for
 successful installation are included in the authorized work.
 
+# Final data cutover to chestnut (2026-10-01)
+
+The user requested continuing after the installed application was verified in
+migration mode. Continue the previously described final stop/export/import,
+validation, and activation workflow. Target: `chestnut.app.weibogroup` on the
+default box `chestnut`; source: this repository's Docker Compose project.
+
+Background: `scripts/lazycat/backup.mjs` already supports a quiesced final
+snapshot; `scripts/lazycat/restore.mjs` currently transports through local
+Docker or host SSH. The authenticated device connection available here is
+lzc-cli, so add that transport while retaining its empty-database, checksum,
+row-count, and migration-gate safeguards.
+
+- [x] Check target free space, empty database, persistent mounts, and gates.
+- [x] Add and verify lzc-cli streaming transport for the restore script.
+- [x] Stop source business services and create the final complete backup.
+
+Final snapshot: `backups/lazycat/final-20261001-1948`, 503,550 messages,
+approximately 3.6 GiB including database, data files, and browser profiles.
+All five source business services were gracefully stopped before export.
+- [x] Restore PostgreSQL; verify snapshot counts and extension versions.
+
+PostgreSQL import committed successfully. All 46 table counts and extension
+versions matched the final snapshot before application startup. File transfer
+uses gzip over lzc-cli. A local checksum manifest covers 245,221 regular files,
+including both configurations, for verification before worker activation.
+- [x] Restore configuration, local data, and browser profiles; verify files.
+- [x] Release the viewer and validate readiness, imported ownership/data,
+  static resources, OAuth discovery and callback redirect.
+
+File verification checked 245,221 regular files (3,178,123,842 bytes), with zero
+mismatches. Report: `backups/lazycat/final-20261001-1948/target-file-verification.json`.
+Viewer readiness returns HTTP 200; imported administrator setup is preserved,
+SSO is enabled, and the authorization redirect uses the correct application
+callback and PKCE S256. Source business containers remain stopped before
+creating the target workers-ready marker.
+- [x] Release workers with source services still stopped; verify browser
+  startup, account sessions, heartbeats, and notification processing.
+
+Real profile startup exposed a missing runtime HOME override after the root
+initializer drops to uid 1000. Set HOME=/home/node for application services
+and extend image verification to reproduce the root-to-node transition. The
+corrected environment successfully launches Chrome on the target; apply this
+configuration without replacing any persistent data.
+- [x] Record backup location and results. Retain the source volumes and final
+  backup for rollback; do not delete existing source data.
+
+Cutover results: both migrated Weibo accounts logged in successfully with the
+restored profiles, session state returned to active, and new messages were
+ingested (503,554 observed after the 503,550-message snapshot). Telegram's
+poller started and reports an active/closed heartbeat. Matcher and Discord
+worker processes are running. Viewer health, login HTML, and branding assets
+return HTTP 200. All 19 application users (one administrator, 18 ordinary
+users) and all four groups were preserved. The original five business
+containers remain stopped; source PostgreSQL, Redis, volumes, and final backup
+are retained. Real-user SSO account linking still uses the documented first
+login with the original password; no identities or passwords were reassigned.
+
 # Follow-up: repair inherited malformed nested reply chains (2026-09-08)
 
 ## Goal

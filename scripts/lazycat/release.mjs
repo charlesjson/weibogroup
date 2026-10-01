@@ -53,6 +53,7 @@ async function main() {
   };
   const packageId = yaml.load(await readFile(join(root, 'package.yml'), 'utf8')).package;
   const commonEnvironment = [
+    'HOME=/home/node',
     `PGHOST=postgres.${packageId}.lzcapp`,
     'PGPASSWORD={{ stable_secret "postgres" }}',
     `REDIS_URL=redis://redis.${packageId}.lzcapp:6379`,

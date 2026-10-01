@@ -43,6 +43,7 @@ services:
       - postgres
       - redis
     environment:
+      - HOME=/home/node
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
@@ -63,6 +64,7 @@ services:
       - postgres
       - redis
     environment:
+      - HOME=/home/node
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
@@ -81,6 +83,7 @@ services:
       - postgres
       - redis
     environment:
+      - HOME=/home/node
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
@@ -98,6 +101,7 @@ services:
       - postgres
       - redis
     environment:
+      - HOME=/home/node
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
@@ -115,6 +119,7 @@ services:
       - postgres
       - redis
     environment:
+      - HOME=/home/node
       - PGHOST=postgres.chestnut.app.weibogroup.lzcapp
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379

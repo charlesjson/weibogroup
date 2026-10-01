@@ -3,6 +3,10 @@ import { execFileSync } from 'node:child_process';
 const image = process.argv[2];
 if (!image) throw new Error('Specify the built runtime image');
 const check = String.raw`
+// Match the initializer's root-to-node transition. A numeric Docker --user
+// alone supplies the correct home automatically and misses this failure mode.
+process.setgid(1000);
+process.setuid(1000);
 const fs = require('node:fs');
 const assert = require('node:assert/strict');
 for (const directory of ['src','frontend','scripts','tests','.git','backups']) {
@@ -41,4 +45,4 @@ require('pg'); require('@fastify/static'); require('telegraf'); require('discord
   console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, fonts, certificate, and Chrome');
 })().catch(error => { console.error(error); process.exitCode=1; });
 `;
-execFileSync('docker', ['run', '--rm', '--network', 'none', '--user', '1000:1000', '--entrypoint', 'node', image, '-e', check], { stdio: 'inherit' });
+execFileSync('docker', ['run', '--rm', '--network', 'none', '--user', '0:0', '--env', 'HOME=/home/node', '--entrypoint', 'node', image, '-e', check], { stdio: 'inherit' });
