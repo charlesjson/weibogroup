@@ -6430,3 +6430,61 @@ counts matched with only the migration journal increasing by two. Preserved
 file hashes. HTTP readiness/login, OIDC PKCE redirect, active account sessions,
 collector/Telegram heartbeats, matcher and Discord startup passed. Ongoing
 collection increased the message count to 503,616. Source Compose stays stopped.
+
+# Diagnose intermittent LazyCat login database errors (2026-10-02)
+
+## Goal and boundaries
+
+The user reports that clicking “使用懒猫微服账号登录” sometimes displays
+“Internal Server Error / Database error.” Diagnose the actual failing hop,
+repair the confirmed cause within the authorized application/deployment scope,
+and verify the same login flow. Current code/release: `267d714`, LPK 1.0.1.
+
+The relevant public boundaries are `/auth/lazycat/login` and
+`/auth/lazycat/callback` (`src/viewer/routes/auth.ts:114`), the OIDC client
+(`src/auth/lazycat-oidc.ts`), and the platform issuer
+`https://chestnut.heiyu.space/sys/oauth`. The quoted error string does not
+occur in this project's source. Establish its origin before changing code.
+
+## Investigation and implementation
+
+- [x] Correlate the failing URL with narrowly scoped application, database,
+      and platform authentication logs; keep credentials/cookies out of output.
+- [x] Build and run a bounded repeatable HTTP/login probe that detects the
+      exact error; use an isolated fixture for any stateful application repro.
+- [x] Rank falsifiable hypotheses from the captured failure and distinguish
+      application/PostgreSQL errors from issuer/platform errors.
+- [x] Apply the smallest evidence-backed fix, with a failing regression where
+      a real application seam exists; preserve all user identities and data.
+- [x] Run targeted verification and relevant checks, deploy a compiled-only
+      patch if needed, then rerun the original feedback loop.
+- [x] Record the cause, validation, remaining limits and commit any code changes.
+
+Keep the original Compose stack stopped. Do not reset identity mappings,
+sessions, databases or platform credentials to mask an intermittent error.
+Do not disable OAuth state, nonce, PKCE or token validation. Production probes
+must be bounded and must never send model requests or test chat messages.
+
+Outcome: the supplied platform approval URL consistently returned HTTP 500
+with both exact reported error strings. Reproduction used a bounded curl GET
+of that URL and a response summarizer (authorization query values deliberately
+omitted here): `{status:"500",databaseError:true,internalServerError:true}`,
+exit 1. A read-only journal probe tied the matching failures to
+`CONTAINER_NAME=lzc-runtime-dex`, `failed to get auth request`, `err="not found"`.
+Thus the failed hop is the platform's lookup of missing temporary authorization
+state. Logs alone do not distinguish expiry, previous consumption, or a reset.
+
+Three hypotheses were ranked and checked: stale/consumed request, repeated
+approval, and storage latency. The user confirmed a freshly initiated login
+works. Six fresh authorization-start probes returned 302 in 2–105 ms, and
+application readiness returned 200. Renewal of the login flow resolves this
+reported incident; the old consumed/expired request must remain invalid.
+Application code cannot repair the platform's generic error page. No code
+change, regression at a false seam, database reset, or new LPK is warranted.
+
+Separately observed PostgreSQL checkpoint sync delays and host I/O pressure
+(about 41% full I/O stall over 10 seconds, with about 16 GiB memory available).
+These are performance observations, not evidence that this OAuth `not found`
+was caused by a database timeout. No unrelated services were changed.
+Read-only journal containers used --rm; no production instrumentation was
+installed. The recovery procedure is documented in docs/LAZYCAT.md.
