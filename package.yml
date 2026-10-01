@@ -5,9 +5,6 @@ description: 微博群聊归档、搜索与通知
 author: chestnut
 license: ISC
 min_os_version: 1.5.0
-unsupported_platforms:
-  - linux/arm64
-  - linux/386
 permissions:
   required:
     - net.internet

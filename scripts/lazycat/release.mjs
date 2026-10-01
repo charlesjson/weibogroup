@@ -57,7 +57,7 @@ async function main() {
     'PGPASSWORD={{ stable_secret "postgres" }}',
     `REDIS_URL=redis://redis.${packageId}.lzcapp:6379`,
     'WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/',
-    'WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}',
+    'WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}',
   ];
   const services = {
     postgres: {
@@ -69,7 +69,7 @@ async function main() {
     },
     redis: {
       image: images.redis,
-      command: ['redis-server', '--appendonly', 'yes', '--appendfsync', 'everysec', '--save', '300', '100', '--save', '60', '10000'],
+      command: 'redis-server --appendonly yes --appendfsync everysec --save 300 100 --save 60 10000',
       binds: ['/lzcapp/var/redis:/data'],
       healthcheck: { test: ['CMD', 'redis-cli', 'ping'], interval: '5s', timeout: '3s', retries: 10 },
     },
@@ -77,7 +77,7 @@ async function main() {
   for (const service of ['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']) {
     services[service] = {
       image: images.runtime,
-      command: [service],
+      command: service,
       depends_on: ['postgres', 'redis'],
       environment: [...commonEnvironment, ...(service === 'viewer' ? [
         'OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}',

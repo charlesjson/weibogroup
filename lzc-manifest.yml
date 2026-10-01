@@ -25,18 +25,7 @@ services:
       retries: 20
   redis:
     image: registry.lazycat.cloud/u85917247/library/redis:c1d0e033c114b27c
-    command:
-      - redis-server
-      - '--appendonly'
-      - 'yes'
-      - '--appendfsync'
-      - everysec
-      - '--save'
-      - '300'
-      - '100'
-      - '--save'
-      - '60'
-      - '10000'
+    command: redis-server --appendonly yes --appendfsync everysec --save 300 100 --save 60 10000
     binds:
       - /lzcapp/var/redis:/data
     healthcheck:
@@ -49,8 +38,7 @@ services:
       retries: 10
   viewer:
     image: registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c
-    command:
-      - viewer
+    command: viewer
     depends_on:
       - postgres
       - redis
@@ -59,7 +47,7 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}
+      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
       - OIDC_CLIENT_ID=${LAZYCAT_AUTH_OIDC_CLIENT_ID}
       - OIDC_CLIENT_SECRET=${LAZYCAT_AUTH_OIDC_CLIENT_SECRET}
       - OIDC_ISSUER_URI=https://{{ .S.BoxDomain }}/sys/oauth
@@ -70,8 +58,7 @@ services:
       - /lzcapp/var/logs:/app/logs
   collector:
     image: registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c
-    command:
-      - collector
+    command: collector
     depends_on:
       - postgres
       - redis
@@ -80,7 +67,7 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}
+      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -89,8 +76,7 @@ services:
     shm_size: 512m
   matcher:
     image: registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c
-    command:
-      - matcher
+    command: matcher
     depends_on:
       - postgres
       - redis
@@ -99,7 +85,7 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}
+      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -107,8 +93,7 @@ services:
       - /lzcapp/var/logs:/app/logs
   telegram-worker:
     image: registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c
-    command:
-      - telegram-worker
+    command: telegram-worker
     depends_on:
       - postgres
       - redis
@@ -117,7 +102,7 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}
+      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data
@@ -125,8 +110,7 @@ services:
       - /lzcapp/var/logs:/app/logs
   discord-worker:
     image: registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c
-    command:
-      - discord-worker
+    command: discord-worker
     depends_on:
       - postgres
       - redis
@@ -135,7 +119,7 @@ services:
       - PGPASSWORD={{ stable_secret "postgres" }}
       - REDIS_URL=redis://redis.chestnut.app.weibogroup.lzcapp:6379
       - WEIBOGROUP_PUBLIC_BASE_URL=https://{{ .S.AppDomain }}/
-      - WEIBOGROUP_MIGRATION_MODE={{ .U.migration_mode }}
+      - WEIBOGROUP_MIGRATION_MODE={{ if .U.migration_mode }}true{{ else }}false{{ end }}
     binds:
       - /lzcapp/var/config:/app/config
       - /lzcapp/var/data:/app/data

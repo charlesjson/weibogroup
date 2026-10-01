@@ -5,6 +5,10 @@
 1.5.0，目前支持 amd64 微服。采集器使用 Google Chrome Stable，因此不
 声明 arm64 支持。
 
+`unsupported_platforms` 在实际微服中控制 iOS、Android、Linux 等客户端
+操作系统的可用性，不用于填写 Docker CPU 架构。本包未限制这些客户端；
+运行镜像仍为 amd64。服务 `command` 按微服规范使用字符串。
+
 ## 安装
 
 在微服应用管理中手动安装 `release/weibogroup-1.0.0.lpk`。
@@ -20,6 +24,11 @@
 
 迁移安装导入后继续保持该选项开启，持久目录中的验证标记控制后续启动。
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
+
+通过 CLI 安装历史迁移实例时，可使用单独的
+`release/weibogroup-1.0.0-migration.lpk`：其五个业务服务明确设置
+`WEIBOGROUP_MIGRATION_MODE=true`，避免旧版系统未填入可选参数默认值。
+通用分发包仍保留全新安装默认值。
 
 ## 单点登录
 

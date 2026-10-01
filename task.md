@@ -6129,6 +6129,47 @@ or import an old live PostgreSQL data directory into a new server. Use logical
 snapshot, and retain the source deployment as a rollback option. Final stop,
 transfer, restore, and target activation follow the user's later authorization.
 
+# Install the verified LPK on chestnut (2026-10-01)
+
+The user authorized installation through lzc-cli. The connected default box
+is `chestnut`, using administrator account `chestnut`; project info confirmed
+the app is not installed. Keep the original source deployment running and
+wait for data import on the target.
+
+- [x] Inspect the connected box, developer-tool access, and current app state.
+- [x] Prepare a local installation variant with migration mode enabled by
+  default and optional parameters, preserving the distributable package's
+  fresh-install defaults (`lzc-deploy-params.yml:1`).
+- [x] Correct `services.command` to strings after the real platform rejected
+  command arrays that the local lint accepted.
+- [x] Verify the actual target architecture directly: Docker reports x86_64,
+  kernel uname reports x86_64, and developer tools report linux/amd64. The
+  `invalid platform: linux/arm64` error concerns package metadata parsing,
+  not the target CPU. Retain the existing verified amd64 runtime.
+- [x] Remove unsupported_platforms CPU strings. The real platform uses this
+  field for client operating systems (ios/android/linux/windows/macos/tvos),
+  not container CPU architectures, as confirmed by the platform guide.
+  Rebuild both distributable and migration packages using the amd64 images.
+- [x] Account for the real platform's missing optional parameter defaults:
+  the generic manifest renders an explicit true/false, and this historical
+  migration installation pins the five business services to true.
+- [x] Install locally with `lzc-cli app install --apk n`.
+- [x] Verify application status, service images, migration mode, the empty
+  target database, persistent mounts, and the waiting page.
+- [x] Report the application address and migration-ready state.
+
+The target reports `Installed` / `Status_Running`, PostgreSQL and Redis are
+healthy, and all five business services run the waiting initializer. Device
+verification confirmed x64, `WEIBOGROUP_MIGRATION_MODE=true`, an HTTP 200
+waiting page, zero public database tables, no source directory, and neither
+readiness marker present. OAuth client variables are populated and discovery
+returns HTTP 200 with issuer `https://chestnut.heiyu.space/sys/oauth`.
+Application URL: `https://weibogroup.chestnut.heiyu.space`.
+
+No LPK store publication, source-service stop, or final production-data import
+is part of this installation step. Real-device compatibility fixes needed for
+successful installation are included in the authorized work.
+
 # Follow-up: repair inherited malformed nested reply chains (2026-09-08)
 
 ## Goal
