@@ -1,0 +1,7 @@
+params:
+  - id: migration_mode
+    type: bool
+    name: 先导入已有数据
+    description: 全新安装保持关闭，通过懒猫账号直接初始化。迁移旧数据时开启，应用等待导入并验证完成后再开始采集和通知。
+    default_value: "false"
+    optional: false

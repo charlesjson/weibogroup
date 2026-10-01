@@ -1,0 +1,44 @@
+#!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
+const image = process.argv[2];
+if (!image) throw new Error('Specify the built runtime image');
+const check = String.raw`
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+for (const directory of ['src','frontend','scripts','tests','.git','backups']) {
+  assert.equal(fs.existsSync('/app/' + directory), false, directory + ' must not be in runtime');
+}
+for (const name of ['package-lock.json','tsconfig.json','vite.config.ts','README.md','config.yaml']) {
+  assert.equal(fs.existsSync('/app/' + name), false, name + ' must not be in runtime');
+}
+for (const directory of ['dist','public','resources','config']) {
+  for (const entry of fs.readdirSync('/app/' + directory, { recursive: true })) {
+    assert.ok(!/\.(ts|tsx|vue|map)$/.test(entry), 'Unexpected application source/map: ' + entry);
+  }
+}
+assert.deepEqual(fs.readdirSync('/app/config'), []);
+for (const name of ['typescript','tsx','vite','esbuild']) {
+  assert.equal(fs.existsSync('/app/node_modules/' + name), false, 'Development dependency: ' + name);
+}
+for (const service of ['viewer','collector','matcher','telegram-worker','discord-worker','lazycat-init']) {
+  const bundle = '/app/dist/app/' + service + '.js';
+  assert.ok(fs.statSync(bundle).size > 0, 'Missing compiled ' + service);
+  assert.ok(!fs.readFileSync(bundle, 'utf8').includes('sourceMappingURL='), 'Source-map reference: ' + service);
+}
+assert.ok(fs.existsSync(process.env.WEIBO_WEBIM_CA_PATH));
+assert.ok(fs.existsSync('/app/public/fonts/NotoSansSC-Regular.ttf'));
+assert.ok(fs.existsSync('/app/public/fonts/NotoSansSC-Bold.ttf'));
+assert.ok(fs.existsSync('/app/drizzle-pg/meta/_journal.json'));
+require('pg'); require('@fastify/static'); require('telegraf'); require('discord.js');
+(async () => {
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch({ executablePath: process.env.WEIBO_CHROME_EXECUTABLE,
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  const page = await browser.newPage();
+  await page.setContent('<h1>Compiled runtime</h1>');
+  assert.equal(await page.locator('h1').textContent(), 'Compiled runtime');
+  await browser.close();
+  console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, fonts, certificate, and Chrome');
+})().catch(error => { console.error(error); process.exitCode=1; });
+`;
+execFileSync('docker', ['run', '--rm', '--network', 'none', '--user', '1000:1000', '--entrypoint', 'node', image, '-e', check], { stdio: 'inherit' });

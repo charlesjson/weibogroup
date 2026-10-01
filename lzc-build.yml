@@ -1,0 +1,3 @@
+manifest: ./lzc-manifest.yml
+pkgout: ./release
+icon: ./frontend/public/brand/logo-512.png

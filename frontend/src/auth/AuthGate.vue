@@ -16,6 +16,7 @@ const error = ref('');
 const registerMode = ref(false);
 
 const setupRequired = computed(() => session.status.value?.setupRequired === true);
+const lazycatSetupRequired = computed(() => session.status.value?.lazycatSetupRequired === true);
 const canRegister = computed(() => session.status.value?.registrationEnabled === true);
 const actionIsRegister = computed(() => setupRequired.value || registerMode.value);
 
@@ -103,7 +104,14 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
         </div>
         <LocaleSwitcher />
       </header>
-      <p>{{ setupRequired ? t('auth.setupHelp') : actionIsRegister ? t('auth.registerHelp') : t('auth.loginHelp') }}</p>
+      <p>{{ lazycatSetupRequired ? t('auth.lazycatSetupHelp') : setupRequired ? t('auth.setupHelp') : actionIsRegister ? t('auth.registerHelp') : t('auth.loginHelp') }}</p>
+      <a
+        v-if="session.status.value?.lazycatSsoEnabled && !session.status.value?.lazycatLinkPending"
+        class="auth-submit auth-sso"
+        :href="`/auth/lazycat/login?callback=${encodeURIComponent(loginCallback())}`"
+      >{{ t('auth.lazycatLogin') }}</a>
+      <p v-if="session.status.value?.lazycatLinkPending">{{ t('auth.lazycatLinkHelp') }}</p>
+      <template v-if="!lazycatSetupRequired">
       <label>
         <span>{{ t('auth.username') }}</span>
         <input v-model="username" name="username" autocomplete="username" minlength="3" maxlength="32" required />
@@ -120,6 +128,7 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
       <button class="auth-submit" type="submit" :disabled="busy">
         {{ busy ? t('auth.working') : setupRequired ? t('auth.setup') : actionIsRegister ? t('auth.register') : t('auth.login') }}
       </button>
+      </template>
       <button
         v-if="!setupRequired && canRegister"
         class="auth-switch"
@@ -147,6 +156,7 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
 .auth-error { color: var(--color-danger); font-size: 12px; }
 .auth-submit { border: 0; border-radius: 7px; padding: 11px 16px; background: var(--color-accent); color: white; font: inherit; font-weight: 700; cursor: pointer; }
 .auth-submit:disabled { cursor: wait; opacity: .65; }
+.auth-sso { text-align: center; text-decoration: none; }
 .auth-switch { border: 0; background: transparent; color: var(--color-accent); cursor: pointer; }
 .auth-session-badge { position: fixed; z-index: 1000; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 8px; padding: 7px 9px; border: 1px solid var(--color-line); border-radius: 8px; background: color-mix(in srgb, var(--color-panel) 94%, transparent); box-shadow: 0 5px 20px rgb(0 0 0 / 10%); font-size: 11px; }
 .auth-session-badge small { color: var(--color-muted); }

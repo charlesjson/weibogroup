@@ -9,7 +9,8 @@ import {
 } from '../../../weibo/webim.js';
 
 const WEBIM_INTERMEDIATE_CA = readFileSync(
-  resolve(process.cwd(), 'src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem'),
+  process.env.WEIBO_WEBIM_CA_PATH
+    || resolve(process.cwd(), 'src/weibo/certs/geotrust-g2-tls-cn-rsa4096-sha256-2022-ca1.pem'),
   'utf8',
 );
 

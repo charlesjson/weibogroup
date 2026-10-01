@@ -17,6 +17,7 @@ import { connectionLogTarget, databaseLogTarget } from '../utils/connection-stri
 import { SemanticSearchService } from '../semantic-search/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 import { MarketDataService } from '../market-data/service.js';
+import { createLazycatOidc } from '../auth/lazycat-oidc.js';
 
 export async function startViewer(): Promise<void> {
   const config = loadConfig();
@@ -70,6 +71,7 @@ export async function startViewer(): Promise<void> {
     semanticSearch,
     marketData,
     authRateLimiter,
+    lazycatOidc: createLazycatOidc(config.publicBaseUrl),
     publicDir: join(process.cwd(), 'public'),
     websocketClients: new Set(),
   };

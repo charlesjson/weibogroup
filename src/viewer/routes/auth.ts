@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { registerContractRoute } from '../contracts/common.js';
 import type { ViewerContext } from '../context.js';
 import {
@@ -25,9 +26,12 @@ import {
   cookieValue,
 } from '../../auth/session.js';
 import {
+  ExternalIdentityConflictError, PlatformAdministratorRequiredError,
   RegistrationDisabledError, UsernameTakenError, type AppUserRecord, type AuthenticatedUser,
 } from '../../db/repo/auth.js';
 import { requirePrincipal } from '../user-auth.js';
+import { OIDC_FLOW_COOKIE, OIDC_LINK_COOKIE } from '../../auth/lazycat-oidc.js';
+import { loginLocation } from '../../auth/continuation.js';
 
 const DUMMY_PASSWORD_HASH = 'scrypt$16384$8$1$d2VpYm9ncm91cC1kdW1teQ$naW9Hv9bnEvF_MhABNRdqQVSFtV2uquKCsj2qW-kL1DzuGWgw5lN9spH2FQxZxZdMbww73KW6S8_NhmDm_emGw';
 const LOGIN_WINDOW_SECONDS = 15 * 60;
@@ -103,11 +107,84 @@ async function establishLoginSession(
 }
 
 export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext): void {
-  registerContractRoute(app, authStatusContract, {}, async () => {
+  const oidc = context.lazycatOidc;
+  if (oidc) {
+    app.get<{ Querystring: { callback?: string } }>('/auth/lazycat/login', { schema: { hide: true } }, async (request, reply) => {
+      try {
+        const flow = await oidc.start(request.query.callback);
+        return reply.header('cache-control', 'no-store').header('set-cookie', flow.cookie).redirect(flow.location);
+      } catch {
+        return reply.code(503).send({ error: 'LazyCat sign-in is temporarily unavailable' });
+      }
+    });
+    app.get<{ Querystring: { code?: string; state?: string } }>('/auth/lazycat/callback', { schema: { hide: true } }, async (request, reply) => {
+      reply.header('cache-control', 'no-store');
+      try {
+        const result = await oidc.complete(request.query.code, request.query.state, request.headers.cookie);
+        let userId = await context.db.auth.externalIdentityUserId(result.identity.issuer, result.identity.subject);
+        if (!userId && oidc.provisionNewUsers) {
+          const status = await context.db.auth.registrationStatus();
+          if (status.setupRequired && !result.identity.administrator) {
+            return reply.code(403).send({ error: 'A LazyCat administrator must initialize this application first' });
+          }
+          // The first verified platform administrator activates the bootstrap
+          // owner. Subsequent new identities receive ordinary app-user roles.
+          // Names never link an identity to an imported account.
+          const user = await context.db.auth.provisionExternalUser({ issuer: result.identity.issuer,
+            subject: result.identity.subject, platformAdministrator: result.identity.administrator === true,
+            username: result.identity.username,
+            passwordHash: await hashPassword(randomBytes(48).toString('base64url')),
+            registrationEnabled: context.config.registrationEnabled });
+          userId = user.id;
+          await context.db.auth.recordSecurityEvent({ actorUserId: userId, targetUserId: userId,
+            action: 'user.register.lazycat', ...requestMetadata(request) });
+        }
+        if (!userId) {
+          reply.header('set-cookie', [oidc.cookie(OIDC_FLOW_COOKIE, '', 0), result.linkCookie]);
+          return reply.redirect(loginLocation(result.callback));
+        }
+        const credentials = await context.db.auth.findCredentialsById(userId);
+        if (!credentials) return reply.code(403).send({ error: 'Linked application account is unavailable' });
+        const user = await establishLoginSession(request, reply, context, credentials);
+        if (!user) return reply.code(403).send({ error: 'Linked application account is unavailable' });
+        reply.header('set-cookie', [String(reply.getHeader('set-cookie')),
+          oidc.cookie(OIDC_FLOW_COOKIE, '', 0), oidc.cookie(OIDC_LINK_COOKIE, '', 0)]);
+        await context.db.auth.recordSecurityEvent({ actorUserId: user.id, targetUserId: user.id,
+          action: 'user.login.lazycat', ...requestMetadata(request) });
+        return reply.redirect(result.callback);
+      } catch (error) {
+        reply.header('set-cookie', oidc.cookie(OIDC_FLOW_COOKIE, '', 0));
+        if (error instanceof RegistrationDisabledError || error instanceof PlatformAdministratorRequiredError) {
+          return reply.code(403).send({ error: 'Account registration is unavailable for this identity' });
+        }
+        return reply.code(401).send({ error: 'LazyCat sign-in failed; start sign-in again' });
+      }
+    });
+  }
+  const bindIdentity = async (request: FastifyRequest, user: AuthenticatedUser): Promise<void> => {
+    const identity = oidc?.pendingIdentity(request.headers.cookie);
+    if (!identity) return;
+    // A successful password login proves ownership of the imported account;
+    // an authenticated OAuth callback proves ownership of the platform UID.
+    // Require the login form's same-origin request before joining identities.
+    if (request.headers.origin !== new URL(context.config.publicBaseUrl).origin) {
+      throw new Error('OIDC account linking requires a same-origin login');
+    }
+    if (!await context.db.auth.linkExternalIdentity({ issuer: identity.issuer, subject: identity.subject,
+      userId: user.id, expectedPasswordHash: user.passwordHash })) throw new Error('Account credentials changed');
+    await context.db.auth.recordSecurityEvent({ actorUserId: user.id, targetUserId: user.id,
+      action: 'user.link.lazycat', ...requestMetadata(request) });
+  };
+  const clearPendingIdentity = (reply: FastifyReply): void => {
+    if (oidc) reply.header('set-cookie', [String(reply.getHeader('set-cookie')), oidc.cookie(OIDC_LINK_COOKIE, '', 0)]);
+  };
+  registerContractRoute(app, authStatusContract, {}, async (request) => {
     const status = await context.db.auth.registrationStatus();
     return {
       setupRequired: status.setupRequired,
       registrationEnabled: status.setupRequired || context.config.registrationEnabled,
+      ...(oidc ? { lazycatSsoEnabled: true, lazycatLinkPending: Boolean(oidc.pendingIdentity(request.headers.cookie)),
+        lazycatSetupRequired: oidc.provisionNewUsers && status.setupRequired } : {}),
     };
   });
 
@@ -120,6 +197,9 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
       return reply.code(400).send({ code: 'INVALID_PASSWORD', error: 'Password length is invalid' });
     }
     const status = await context.db.auth.registrationStatus();
+    if (oidc?.provisionNewUsers && status.setupRequired) {
+      return reply.code(403).send({ error: 'Initialize this application by signing in as a LazyCat administrator' });
+    }
     // Once setup is complete, a closed registration endpoint should reject
     // before running the deliberately expensive scrypt password hash. The
     // repository repeats this check transactionally to cover a concurrent
@@ -131,12 +211,15 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
       request, reply, context, `register:ip:${request.ip}`, REGISTER_IP_LIMIT, REGISTER_WINDOW_SECONDS,
     )) return reply;
     try {
+      const passwordHash = await hashPassword(request.body.password);
       const user = await context.db.auth.register({
         username,
-        passwordHash: await hashPassword(request.body.password),
+        passwordHash,
         registrationEnabled: context.config.registrationEnabled,
       });
+      await bindIdentity(request, { ...user, passwordHash });
       await establishSession(request, reply, context, user);
+      clearPendingIdentity(reply);
       await context.db.auth.recordSecurityEvent({
         actorUserId: user.id,
         targetUserId: user.id,
@@ -188,6 +271,19 @@ export function registerAuthRoutes(app: FastifyInstance, context: ViewerContext)
       });
       return reply.code(401).send({ code: 'INVALID_CREDENTIALS', error: 'Username or password is incorrect' });
     }
+    try {
+      await bindIdentity(request, { ...currentUser, passwordHash: user.passwordHash });
+    } catch (error) {
+      // A local login already succeeded, but do not leave that newly issued
+      // session active when account linking fails.
+      const issuedCookie = String(reply.getHeader('set-cookie'));
+      const issuedToken = cookieValue(issuedCookie, USER_SESSION_COOKIE);
+      if (issuedToken) await context.db.auth.revokeSession(hashSessionToken(issuedToken));
+      reply.header('set-cookie', serializeExpiredUserSessionCookie({ secure: secureRequest(request) }));
+      return reply.code(error instanceof ExternalIdentityConflictError ? 409 : 403)
+        .send({ error: 'Unable to link LazyCat identity to this account' });
+    }
+    clearPendingIdentity(reply);
     await context.authRateLimiter?.reset(userLimitKey).catch(() => undefined);
     await context.db.auth.recordSecurityEvent({
       actorUserId: currentUser.id,

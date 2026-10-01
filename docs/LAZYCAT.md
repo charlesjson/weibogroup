@@ -1,0 +1,144 @@
+# WeiboGroup 懒猫微服安装与迁移
+
+此包支持分发给全新用户，也支持导入已有 WeiboGroup 数据。应用 ID 为
+`chestnut.app.weibogroup`，入口子域名为 `weibogroup`，最低系统版本为
+1.5.0，目前支持 amd64 微服。采集器使用 Google Chrome Stable，因此不
+声明 arm64 支持。
+
+## 安装
+
+在微服应用管理中手动安装 `release/weibogroup-1.0.0.lpk`。
+
+| 安装场景 | “先导入已有数据” | 首次使用 |
+| --- | --- | --- |
+| 全新安装、分发给其他人 | 关闭（默认） | 微服管理员点击“使用懒猫微服账号登录”，自动初始化应用管理员，无需另设应用密码 |
+| 导入现有数据库及登录状态 | 开启 | 显示等待导入页面；导入验证后，用原 WeiboGroup 账号完成一次关联 |
+
+全新安装完成初始化后，其他微服用户可以通过懒猫登录创建普通应用账号。
+应用原有的关闭注册设置仍然生效。新用户优先使用尚未占用的微服用户名，
+重名时生成独立名称，避免接管同名的本地账号。
+
+迁移安装导入后继续保持该选项开启，持久目录中的验证标记控制后续启动。
+不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
+
+## 单点登录
+
+应用配置了 `/auth/lazycat/callback` 回调。微服为每次部署注入 OAuth
+客户端 ID 和密钥，应用使用本机 `/sys/oauth` 提供的 OIDC。包中没有固定
+OAuth 密钥、数据库密码、用户或历史数据。
+
+登录使用 Authorization Code + PKCE（S256），校验 state、nonce、JWT
+签名、issuer、audience、有效期及 authorized party。OAuth 身份通过
+`external_identities` 表以 issuer + subject 关联原应用用户。
+
+全新安装只允许经过验证的微服 `ADMIN` 初始化首个管理员；普通微服用户
+不能通过密码注册接口抢先初始化。初始化后创建的新用户为普通应用用户，
+已有角色由应用管理员管理。迁移模式要求先证明原账号密码，关联过程保留
+原用户 ID、角色和数据归属。已禁用的应用账号不能通过 OAuth 重新登录。
+切换懒猫账户时也应退出当前 WeiboGroup 会话。
+
+本地模拟 OIDC 服务已验证登录流程；真实微服的回调和部署变量需要在安装
+后联调。所有网页保留微服入口认证，未配置 `public_path` 或 TCP 端口暴露。
+
+## 持久数据
+
+| 微服目录 | 容器路径 | 内容 |
+| --- | --- | --- |
+| `/lzcapp/var/postgres` | `/var/lib/postgresql/data` | PostgreSQL 16 + pgvector 0.8.5 |
+| `/lzcapp/var/redis` | `/data` | Redis AOF/RDB，可重建 |
+| `/lzcapp/var/config` | `/app/config` | settings.json、运行配置和迁移的服务环境设置 |
+| `/lzcapp/var/data` | `/app/data` | 本地数据、采集文件、验证标记 |
+| `/lzcapp/var/profiles` | `/app/profiles` | 每个微博账号的 Chrome 登录状态 |
+| `/lzcapp/var/logs` | `/app/logs` | 各服务日志 |
+
+配置、数据库和浏览器状态都需要一并迁移。不要直接搬运正在运行的
+PostgreSQL 数据目录；使用逻辑备份。Redis 从空缓存重建，不需要复制旧实例。
+
+## 在线备份与恢复演练
+
+在当前项目执行：
+
+```bash
+node scripts/lazycat/backup.mjs --output backups/lazycat/rehearsal
+```
+
+脚本精确定位本项目的 Compose 容器，使用同一个只读 PostgreSQL snapshot
+导出数据库并记录全部业务表的精确行数。它排除 `test_*` 测试 schema，
+保留扩展、迁移记录、账号、登录 Cookie、通知规则、任务和消息。配置与
+环境中的 API 密钥保存在权限为 0600 的备份文件中，目录权限为 0700。
+
+备份包含 `database.dump`、`settings.json`、`runtime-env.json` 和
+`snapshot.json`。最后生成的 snapshot.json 记录行数、扩展版本和 SHA-256。
+缺少此文件的备份未完成。在线备份仅用于演练，不能作为零遗漏切换的最终备份。
+
+2026-10-01 的演练成功恢复 503,506 条消息，核对 46 张业务表行数和所有
+扩展版本。源业务服务保持运行。演练备份在本机 `backups/lazycat/`，不在
+LPK 或镜像中。
+
+编译镜像的浏览器、证书和字体检查通过，迁移等待/网页开放流程通过，
+五个业务服务在全新空库中启动通过。认证与构建的 16 个定向测试、类型检查、
+迁移元数据检查及懒猫 manifest lint 通过。
+
+## 正式切换（安装并授权访问微服后）
+
+1. 在目标微服安装 LPK，开启“先导入已有数据”，确认页面显示等待导入。
+2. 确认目标磁盘空间充足，目标 PostgreSQL 数据库为空，五个业务服务均
+   等待导入。确认目标容器 ID；不能按名称模糊匹配所有 postgres 容器。
+3. 在源端执行最终导出：
+
+   ```bash
+   node scripts/lazycat/backup.mjs --quiesce --include-files \
+     --output backups/lazycat/final-cutover
+   ```
+
+   这会用 35 秒停止窗口停止源端五个业务服务，保持数据库运行，导出
+   数据库及 `/app/data`、实际命名卷中的 `/app/profiles`。源业务服务保持
+   停止，避免备份完成后产生未迁移的新消息或重复通知。
+4. 使用目标微服的 SSH 授权导入（参数为精确容器 ID）：
+
+   ```bash
+   node scripts/lazycat/restore.mjs \
+     --backup backups/lazycat/final-cutover \
+     --ssh your-lazycat-host \
+     --postgres TARGET_POSTGRES_CONTAINER \
+     --app TARGET_VIEWER_CONTAINER
+   ```
+
+   脚本校验全部校验和，只允许空库，使用 `pg_restore --single-transaction
+   --exit-on-error --no-owner --no-acl`，从不使用 `--clean` 覆盖已有库。然后
+   验证逐表行数及扩展版本，恢复配置、本地文件、浏览器状态，并恢复 uid
+   1000 所需权限。Chrome 的过期 Singleton 和调试端口文件不导入。
+5. 脚本只创建 `.viewer-ready`，先开放网页。确认原管理员可登录并关联
+   懒猫账号，检查群组、历史消息、附件、规则、AI 配置及消息链接域名。
+   浏览器状态的有效性在目标端确认，必要时重新登录对应微博账号。
+6. 保持源端业务服务停止，在目标 viewer 容器中创建
+   `/app/data/.workers-ready`，再启用采集、匹配和 Telegram/Discord 通知。
+   PostgreSQL 中的任务及租约记录完整保留；迁移后按其现有过期和重试机制
+   恢复，不批量删除任务或重置发送状态。
+7. 检查新消息采集、通知去重、服务健康及 PostgreSQL 持久目录。保留源端
+   部署和最终备份，确认稳定后再安排清理。
+
+没有 SSH 时，也可先在授权后的微服环境使用对应 `lzc-cli project exec`
+和 `project cp` 完成同一流程；需先识别实例和容器，避免导入到错误应用。
+
+回滚时先停止目标业务服务，再启动源端原服务；如果目标已产生新数据，
+先备份目标并评估差异，不能直接丢弃或把两端同时启动。源端恢复命令：
+
+```bash
+docker compose start viewer collector matcher telegram-worker discord-worker
+```
+
+## 重建 LPK
+
+```bash
+node scripts/lazycat/release.mjs --image YOUR_NAMESPACE/weibogroup:YOUR_TAG
+```
+
+脚本构建 amd64 多阶段镜像，校验运行文件和 Chrome，推送 Docker Hub，
+将三个镜像复制到懒猫镜像仓库，写入实际返回的镜像地址，执行 lint、release
+和 lpk info。生成镜像引用记录 `lazycat-images.json` 和 LPK。
+
+运行镜像包含 minify 后的服务器 JavaScript、Vite 构建资源、生产依赖、
+证书和 SQL 迁移；没有项目 `src`、前端源码、开发脚本、源码映射或生产
+配置。LPK 只含元数据、运行清单、安装参数和图标，安装时拉取镜像。
+这一流程只上传运行镜像；LPK 在本地生成，由用户手动安装，不发布到商店。

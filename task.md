@@ -6047,6 +6047,88 @@ the nested quoted author.
       composer reply target as `Ars_404`, not `陈陈想吃西瓜`. No message was
       sent during verification.
 
+# LazyCat LPK packaging and staged data migration (2026-10-01)
+
+## Goal
+
+Produce a locally installable `chestnut.app.weibogroup` LPK v2. Runtime
+containers carry compiled application bundles and runtime assets only. The
+user installs the LPK manually, then authorizes access for the final migration;
+do not publish the LPK to the application store.
+
+## Background and decisions
+
+- `docker-compose.yml:1`: PostgreSQL 16 + pgvector 0.8.5, Redis 7, and five
+  application services. LazyCat supplies the HTTPS reverse proxy, so nginx is
+  unnecessary there.
+- `scripts/build-server.mjs:48`: esbuild already bundles server entry points;
+  release builds must disable source maps and minify the generated code.
+- `docker/viewer.Dockerfile:20`: the certificate currently creates a runtime
+  `src` directory. Load this asset from a configurable runtime resource path.
+- `src/db/index.ts:139`: startup runs database migrations, so imported data
+  must be restored before business services start.
+- Read-only production inspection found a 4.1 GB PostgreSQL database and
+  3.4 GB of browser profiles in the collector's named volume. PostgreSQL,
+  local data, credentials/configuration, and profiles require migration;
+  Redis is a rebuildable cache and starts empty on the target.
+- Use a single compiled runtime image for the five services, with Chrome and
+  ffmpeg available. Preserve `/app/profiles` paths referenced by the database.
+- Keep all durable data under `/lzcapp/var`. Default to a fresh installation;
+  enable the migration deployment option only when importing an existing app.
+  Separate readiness markers allow reviewing the viewer before activating
+  collectors and notification workers.
+
+## Implementation
+
+- [x] Add a release build option and a compiled LazyCat initializer.
+- [x] Add validated LazyCat OAuth/OIDC sign-in. Fresh installs initialize with
+  a verified platform administrator; migration installs link existing app
+  users after a one-time password proof, preserving IDs, roles, and ownership.
+- [x] Build a runtime image without application sources, maps, or credentials.
+- [x] Copy runtime images to the LazyCat registry and generate v2 package,
+  runtime manifest, build configuration, and installation parameters.
+- [x] Add snapshot-consistent database backup and guarded restore tooling;
+  preserve browser profiles/configuration/local data for the final cutover.
+- [x] Make an online rehearsal backup without stopping the existing app.
+- [x] Restore into an isolated database and compare snapshot row counts.
+- [x] Verify compiled viewer readiness, static assets, browser launch, and
+  migration gates using isolated containers.
+- [x] Build the LPK, inspect it with `lzc-cli lpk info`, and report its path.
+- [x] Document installation, final freeze/export/import, validation, rollback,
+  and the later authorization boundary.
+- [x] Commit the verified packaging, OAuth, and migration implementation.
+
+## Results
+
+- `npm run typecheck` and `npm run db:check` passed.
+- 16 focused authentication/build tests passed against an isolated PostgreSQL
+  database and a local OIDC provider, including fresh administrator setup,
+  ordinary users, concurrent provisioning, imported account linking, disabled
+  users, signature/claims/state/nonce/PKCE verification, and existing logins.
+- Restored rehearsal snapshot `backups/lazycat/rehearsal-20261001-r4` with
+  503,506 messages; exact counts matched all 46 tables and extension versions.
+- Runtime image inspection passed: no application sources/maps/credentials or
+  development tools; browser launch, PDF fonts, and certificate assets worked.
+- Container rehearsal passed for migration waiting, viewer activation,
+  unchanged imported message counts, and a still-gated collector. All five
+  compiled business services also started against a fresh database.
+- `lzc-cli project lint` reported no warnings. LPK v2 verified with `lpk info`:
+  `release/weibogroup-1.0.0.lpk` (20,480 bytes), no embedded private content.
+- `lazycat-images.json` records the Docker Hub source and all three returned
+  LazyCat registry references. The LPK was built locally and was not published.
+- Real-device OAuth callback/deployment environment validation and final
+  offline data/profile import remain for the user's installation and access
+  authorization. The original source deployment remains running.
+
+## Guardrails and verification
+
+Keep the source system running during packaging and rehearsal. Never restore
+over its database, ship credentials in an image/LPK, enable duplicate workers,
+or import an old live PostgreSQL data directory into a new server. Use logical
+`pg_dump`/`pg_restore`, verify checksums and exact row counts from the same
+snapshot, and retain the source deployment as a rollback option. Final stop,
+transfer, restore, and target activation follow the user's later authorization.
+
 # Follow-up: repair inherited malformed nested reply chains (2026-09-08)
 
 ## Goal

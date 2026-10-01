@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { appUsers, securityAuditEvents, userSessions } from '../schema.js';
+import { appUsers, externalIdentities, securityAuditEvents, userSessions } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 import { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 import { summarizeError } from '../../utils/error-summary.js';
 import { rootLogger } from '../../logger.js';
+import { isValidUsername, normalizeUsername } from '../../auth/password.js';
 
 export { BOOTSTRAP_OWNER_ID } from '../ownership.js';
 
@@ -54,6 +55,8 @@ export class ManagedUserNotFoundError extends Error {}
 export class SelfUserManagementError extends Error {}
 export class AdministratorRequiredError extends Error {}
 export class LastAdministratorError extends Error {}
+export class PlatformAdministratorRequiredError extends Error {}
+export class ExternalIdentityConflictError extends Error {}
 
 // Serializes administrator mutations that can change who is allowed to manage
 // users. Row locks alone are insufficient when two administrators target each
@@ -171,6 +174,65 @@ export class AuthRepo {
     )).limit(1);
     if (!row?.passwordHash) return undefined;
     return { ...publicUser(row), passwordHash: row.passwordHash };
+  }
+
+  async externalIdentityUserId(issuer: string, subject: string): Promise<string | undefined> {
+    const [row] = await this.db.select({ userId: externalIdentities.userId }).from(externalIdentities)
+      .where(and(eq(externalIdentities.issuer, issuer), eq(externalIdentities.subject, subject))).limit(1);
+    return row?.userId;
+  }
+
+  async linkExternalIdentity(input: {
+    issuer: string; subject: string; userId: string; expectedPasswordHash: string;
+  }): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
+      const [user] = await tx.select().from(appUsers).where(eq(appUsers.id, input.userId)).for('update');
+      if (user?.status !== 'active' || user.passwordHash !== input.expectedPasswordHash) return false;
+      await tx.insert(externalIdentities).values({ issuer: input.issuer, subject: input.subject,
+        userId: user.id, createdAt: nowEpochSql }).onConflictDoNothing();
+      const [identity] = await tx.select().from(externalIdentities).where(and(
+        eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject),
+      ));
+      if (identity.userId !== user.id) throw new ExternalIdentityConflictError('Identity is already linked');
+      return true;
+    });
+  }
+
+  async provisionExternalUser(input: {
+    issuer: string; subject: string; platformAdministrator: boolean;
+    passwordHash: string; registrationEnabled: boolean; username?: string;
+  }): Promise<AppUserRecord> {
+    return this.db.transaction(async (tx) => {
+      // Share the bootstrap lock with local registration. Identity creation
+      // and account activation commit together, including the first admin.
+      await tx.execute(sql`SELECT id FROM app_users WHERE id = ${BOOTSTRAP_OWNER_ID} FOR UPDATE`);
+      const [existing] = await tx.select({ user: appUsers }).from(externalIdentities)
+        .innerJoin(appUsers, eq(externalIdentities.userId, appUsers.id)).where(and(
+          eq(externalIdentities.issuer, input.issuer), eq(externalIdentities.subject, input.subject),
+        ));
+      if (existing) return publicUser(existing.user);
+      const rows = await tx.execute(sql<{ pending: boolean; active: number }>`SELECT
+        bool_or(id = ${BOOTSTRAP_OWNER_ID} AND status = 'pending') AS pending,
+        count(*) FILTER (WHERE status = 'active')::int AS active FROM app_users`);
+      const bootstrap = Boolean(rows.rows[0]?.pending) && Number(rows.rows[0]?.active ?? 0) === 0;
+      if (bootstrap && !input.platformAdministrator) throw new PlatformAdministratorRequiredError();
+      if (!bootstrap && !input.registrationEnabled) throw new RegistrationDisabledError();
+      // Prefer an unused platform username; a collision receives a new name
+      // instead of linking to that password account. Issuer+subject is identity.
+      const preferred = normalizeUsername(input.username || '');
+      const nameInUse = isValidUsername(preferred)
+        ? (await tx.select({ id: appUsers.id }).from(appUsers).where(eq(appUsers.username, preferred)).limit(1))[0]
+        : true;
+      const username = !nameInUse ? preferred : `lc.${randomUUID().replaceAll('-', '').slice(0, 24)}`;
+      const [user] = bootstrap
+        ? await tx.update(appUsers).set({ username, passwordHash: input.passwordHash,
+          role: 'admin', status: 'active', updatedAt: nowEpochSql }).where(eq(appUsers.id, BOOTSTRAP_OWNER_ID)).returning()
+        : await tx.insert(appUsers).values({ id: randomUUID(), username, passwordHash: input.passwordHash,
+          role: 'user', status: 'active', createdAt: nowEpochSql, updatedAt: nowEpochSql }).returning();
+      await tx.insert(externalIdentities).values({ issuer: input.issuer, subject: input.subject,
+        userId: user.id, createdAt: nowEpochSql });
+      return publicUser(user);
+    });
   }
 
   async createSession(input: {

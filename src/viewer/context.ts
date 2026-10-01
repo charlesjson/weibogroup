@@ -6,6 +6,7 @@ import type { AssetCache } from './services/asset-cache.js';
 import type { SemanticSearchService } from '../semantic-search/service.js';
 import type { AuthRateLimiter } from '../auth/rate-limiter.js';
 import type { MarketQuoteProvider } from '../market-data/service.js';
+import type { LazycatOidc } from '../auth/lazycat-oidc.js';
 
 export interface ViewerContext {
   app: FastifyInstance;
@@ -14,6 +15,7 @@ export interface ViewerContext {
   assetCache: AssetCache;
   semanticSearch: SemanticSearchService;
   authRateLimiter?: AuthRateLimiter;
+  lazycatOidc?: LazycatOidc;
   marketData?: MarketQuoteProvider;
   publicDir: string;
   websocketClients: Set<WebSocket>;

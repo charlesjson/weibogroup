@@ -14,11 +14,16 @@ dist
 test-results
 config/config.json
 config/config.yaml
+backups
+.aws
+.env*
+release
+*.lpk
 *.log
 open-weibo.js
 
-# Runtime service images execute src/app/*; tests, test fixtures, and ad-hoc
-# maintenance tools should not be copied by the broad `COPY src ./src` rules.
+# Only builders read application sources; runtime stages copy compiled bundles.
+# Keep tests, fixtures, and maintenance tools out of the build context.
 **/*.test.ts
 src/db/testing.ts
 src/testing

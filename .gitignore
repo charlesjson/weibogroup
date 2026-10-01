@@ -6,6 +6,9 @@ captures/
 logs/
 # Runtime config (contains credentials — use config.example.json as template)
 config/config.json
+config/config.yaml
+release/
+*.lpk
 
 # Claude Code
 .claude/

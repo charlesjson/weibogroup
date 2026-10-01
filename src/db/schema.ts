@@ -47,6 +47,20 @@ export const appUsers = pgTable(
   ],
 );
 
+export const externalIdentities = pgTable(
+  'external_identities',
+  {
+    issuer: text('issuer').notNull(),
+    subject: text('subject').notNull(),
+    userId: text('user_id').notNull().references(() => appUsers.id, { onDelete: 'cascade' }),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.issuer, t.subject] }),
+    index('idx_external_identities_user').on(t.userId),
+  ],
+);
+
 export interface LlmProviderProfileRecord {
   baseUrl: string;
   model: string;
