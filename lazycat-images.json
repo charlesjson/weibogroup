@@ -1,6 +1,6 @@
 {
-  "source": "cqys/weibogroup:1.0.0-lzc-20261001",
-  "runtime": "registry.lazycat.cloud/u85917247/cqys/weibogroup:203c082723bfd99c",
+  "source": "cqys/weibogroup:1.0.1-lzc-1ac3ea7",
+  "runtime": "registry.lazycat.cloud/u85917247/cqys/weibogroup:21afda8069555afd",
   "postgres": "registry.lazycat.cloud/u85917247/pgvector/pgvector:15e3545826e014d4",
   "redis": "registry.lazycat.cloud/u85917247/library/redis:c1d0e033c114b27c"
 }

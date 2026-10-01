@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.0.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.1.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,8 +26,11 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.0-migration.lpk`：其五个业务服务明确设置
+`release/weibogroup-1.0.1-migration.lpk`：其五个业务服务明确设置
 `WEIBOGROUP_MIGRATION_MODE=true`，避免旧版系统未填入可选参数默认值。
+迁移专用包的 `migration_mode` 参数必须设置 `default_value: "true"` 和
+`optional: true`，与已迁移实例保持一致；否则 CLI 升级后微服会等待用户填写
+参数，无法直接恢复应用。
 通用分发包仍保留全新安装默认值。
 
 ## 单点登录
@@ -155,7 +158,8 @@ node scripts/lazycat/release.mjs --image YOUR_NAMESPACE/weibogroup:YOUR_TAG
 运行镜像包含 minify 后的服务器 JavaScript、Vite 构建资源、生产依赖、
 证书和 SQL 迁移；没有项目 `src`、前端源码、开发脚本、源码映射或生产
 配置。LPK 只含元数据、运行清单、安装参数和图标，安装时拉取镜像。
-这一流程只上传运行镜像；LPK 在本地生成，由用户手动安装，不发布到商店。
+这一流程只上传运行镜像；LPK 在本地生成，可手动安装或用
+`lzc-cli app install --apk n <文件路径>` 直接安装到已授权微服，不发布到商店。
 
 应用服务显式设置 `HOME=/home/node`，保证初始化进程降低为 uid 1000 后
 Chrome 使用可写的用户目录。镜像验证也覆盖这一 root → node 启动过程。
@@ -173,3 +177,36 @@ Chrome 使用可写的用户目录。镜像验证也覆盖这一 root → node �
 - 源端五个业务服务保持停止，原数据库、卷和最终备份保留用于回滚。
 
 首次使用“懒猫账号登录”时，使用原 WeiboGroup 账号密码完成一次关联。
+
+## 1.0.1 原地升级记录（2026-10-02）
+
+已通过 `lzc-cli` 将 `chestnut` 上的应用升级到 1.0.1（amd64），包含提交
+`1ac3ea7` 的 AI 修复。LPK 未发布到商店，原数据库、Redis 镜像与持久目录
+保持原配置。运行镜像经检查仅含项目编译产物，没有项目源码、源码映射或私有配置。
+
+- 通用分发包：`release/weibogroup-1.0.1.lpk`，SHA-256：
+  `dcb85f06843f1e62f7b1c10ba78963141218b5b6f9b042409e05a60f985d0d48`。
+- 本次安装的迁移升级包：`release/weibogroup-1.0.1-migration.lpk`，SHA-256：
+  `1b20385a9634d8a109619b5ce99264ab0271c0942ba06fba360aa5f5290bd8aa`。
+- Docker Hub：`cqys/weibogroup:1.0.1-lzc-1ac3ea7`。
+- 懒猫运行镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:21afda8069555afd`。
+
+升级前暂停了五个业务服务并暂存就绪标记，完成数据库导出与完整归档读取校验，
+同时备份配置、应用文件和 Chrome 用户目录。备份位置：
+
+- 本机：`backups/lazycat/upgrade-1.0.1-2026-10-01T15-58-42-227Z`，包含数据库、
+  配置、校验和、逐表行数及升级核对报告。
+- 微服：`/lzcapp/var/upgrade-backups/upgrade-1.0.1-2026-10-01T15-58-42-227Z`，
+  包含 `database.dump` 和完整的 `persistent-files.tar.gz`。目录权限为 0700，
+  归档文件为 0600。归档中的两个就绪标记带 `.upgrade-1.0.1` 后缀；若进行
+  灾难恢复，应在数据验证完成后恢复标记原名，再开放业务。
+
+安装后先保持业务等待，应用 0065/0066 两条迁移并核对 SQL 哈希。
+46 张表的记录数量与备份一致（仅迁移记录增加 2 条），保留 503,606 条消息、
+19 个应用用户、2 个微博账号、4 个群组、116 个历史 AI 任务与 3 个 AI 配置。
+settings.json 和 runtime-env.json 的 SHA-256 不变。
+
+验证后先恢复 Viewer，再恢复后台服务。网页就绪检查和登录页均为 HTTP 200；
+OIDC 跳转使用正确回调与 PKCE S256。两个微博账号均为 active，采集器和
+Telegram 心跳更新正常，matcher 与 Discord worker 正常启动。采集恢复后已
+观察到消息数增加至 503,616。源端 8 个 Compose 容器保持停止，旧数据与备份保留。

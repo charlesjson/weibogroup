@@ -6373,3 +6373,60 @@ only suspicious/missing nested sender prefixes.
 - [ ] Typecheck and production build/deployment pass.
 - [ ] Read-only production verification no longer preserves the wrong inherited
       attribution; no message is sent.
+
+# Release and deploy AI fixes to LazyCat (2026-10-01)
+
+## Goal and context
+
+The user authorized building a new LPK and deploying it to the existing
+`chestnut.app.weibogroup` application on box `chestnut`. Release version 1.0.1
+contains the verified AI fixes from commit `1ac3ea7` (1,029 passing tests).
+The current deployment is version 1.0.0 with imported historical data.
+
+Packaging seams: `docker/lazycat.Dockerfile:1` builds only compiled runtime
+bundles into the final image; `scripts/lazycat/verify-image.mjs:1` verifies
+source exclusion and browser startup; `lzc-manifest.yml:10` owns persistent
+binds and service images; `docs/LAZYCAT.md:24` requires migrated installations
+to retain migration mode and readiness markers. New migrations are 0065/0066.
+
+## Execution and decisions
+
+- [x] Confirm the connected box, installed app, amd64 CPU, current containers,
+      persistent paths, and migration mode without exposing credentials.
+- [x] Bump package version, build an amd64 runtime, verify no application
+      sources/maps/private data, push the runtime and copy it to LazyCat.
+      Keep the existing PostgreSQL/Redis image references and app identity.
+- [x] Produce and inspect a distributable 1.0.1 LPK and, if needed, a migration
+      variant preserving this installation's existing authentication mode.
+- [x] Save a pre-upgrade target database backup and configuration, with
+      checksums and restricted permissions; quiesce application workers before
+      final snapshot/migrations, retaining all persistent directories.
+- [x] Upgrade in place through lzc-cli, preserving historical records and
+      existing settings. Use the saved previous image/package for rollback
+      if startup verification fails; never restore over live newer data.
+- [x] Verify migrations, row counts, compiled running images, HTTP/OIDC,
+      browser/account state and worker health without synthetic messages or
+      paid AI calls; confirm the source Compose stack remains stopped.
+- [x] Record package hash, deployed version, backup location and results;
+      commit release metadata and documentation, and close all terminals.
+
+The LPK remains a local artifact installed directly on the authorized box;
+do not publish it to the application store. Preserve the source Compose data
+and all previous cutover backups. This upgrade does not re-import the old
+source database, which would overwrite newer production data.
+
+Completed on 2026-10-02 (Asia/Shanghai). Installed version 1.0.1 with runtime
+`registry.lazycat.cloud/u85917247/cqys/weibogroup:21afda8069555afd`. Generic and
+migration LPKs are recorded with checksums in docs/LAZYCAT.md. The target's
+older Docker CLI requires `stop -t`; the migration variant retains optional
+deployment parameters with a true default. After correcting those two CLI
+compatibility details, installation and startup succeeded.
+
+Backup: `backups/lazycat/upgrade-1.0.1-2026-10-01T15-58-42-227Z`, with complete
+persistent-files archive under the same directory name in target
+`/lzcapp/var/upgrade-backups`. Both migration hashes matched; all 46 table
+counts matched with only the migration journal increasing by two. Preserved
+503,606 messages, 19 application users, two accounts, four groups and settings
+file hashes. HTTP readiness/login, OIDC PKCE redirect, active account sessions,
+collector/Telegram heartbeats, matcher and Discord startup passed. Ongoing
+collection increased the message count to 503,616. Source Compose stays stopped.
