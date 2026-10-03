@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.2.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.3.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,11 +26,9 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.2-migration.lpk`：其五个业务服务明确设置
-`WEIBOGROUP_MIGRATION_MODE=true`，避免旧版系统未填入可选参数默认值。
-迁移专用包的 `migration_mode` 参数必须设置 `default_value: "true"` 和
-`optional: true`，与已迁移实例保持一致；否则 CLI 升级后微服会等待用户填写
-参数，无法直接恢复应用。
+`release/weibogroup-1.0.3-migration.lpk`：其五个业务服务明确设置
+`WEIBOGROUP_MIGRATION_MODE=true`，且不包含安装参数表。这样 CLI 升级后
+可直接恢复已迁移实例，无需重新填写参数。
 通用分发包仍保留全新安装默认值。
 
 ## 单点登录
@@ -279,3 +277,37 @@ Chrome 的 `Default/Cache` 读取明显拖慢归档，因此文件归档仅排�
 微服中的 XLSX（1001 行）、PDF、ZIP worker 均成功生成产物。两个微博账号
 为 active 且心跳恢复，Matcher、Telegram、Discord 正常启动，已观察到消息数
 增加到 504,020。网页用户刷新页面即可载入新资源。
+
+## 1.0.3 原地升级记录（2026-10-04）
+
+已将 `chestnut` 的 `chestnut.app.weibogroup` 升级到 1.0.3，运行代码来自
+`3ab842d`。版本号现在显示在消息页、管理页和登录页。此次没有数据库迁移，
+仍使用原有 PostgreSQL、Redis、持久目录、OIDC 配置和迁移模式。
+
+- 通用分发包：`release/weibogroup-1.0.3.lpk`，SHA-256：
+  `63b5f6ac4e4eebe135c5677f0f0d0813a67d1c7e26d060b517c0c01a3c75048f`。
+- 实际安装的迁移升级包：`release/weibogroup-1.0.3-migration.lpk`，SHA-256：
+  `c6d73fbfc40756a7bd505d65ad5ceaa08ac9653852cd24d2bedebe7d59cae75c`。
+  该包不含 `deploy_params.yml`，五个业务服务固定为迁移模式。
+- Docker Hub：`cqys/weibogroup:1.0.3-lzc-3ab842d`。
+- 懒猫运行镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:4990db333b8c9273`，
+  digest 为 `sha256:4990db333b8c9273d96531acca9cfb702b79e1ebb9d4ced0bc25024170a698c3`。
+
+升级前测试：后端 1046 项、前端 124 项全部通过，类型检查和构建通过；
+生产镜像内的编译文件、字体、证书、XLSX/PDF worker 和 Chrome 检查通过。
+LPK 均经 `lzc-cli lpk info` 验证，升级包清单与 1.0.2 除业务镜像外一致。
+
+设备本地备份在 `/lzcapp/var/upgrade-backups/upgrade-1.0.3-2026-10-04`。
+`database.dump` 为 763,123,987 字节，SHA-256 为
+`f61a8ca5bd5da407a5b69e0d257283f258c9e3037ef3df1f58a09f362bfa96c1`，
+已用 `pg_restore -l` 检查；`config.tar.gz` 的 SHA-256 为
+`57d7c30bbb21985cef78582f054dbf1b1f3de2fb2fc2502fbd9f32e76b280355`。
+备份目录为 0700，备份文件为 0600。
+
+升级时先暂停五个业务服务并暂存就绪标记。首次生成的升级包仍带安装参数表，
+懒猫因此要求重新设置部署参数，实例保持暂停；未恢复业务服务。
+移除升级专用包中的安装参数表并重新安装后，`lzc-cli project start --release`
+成功启动实例。确认版本为 1.0.3、消息数仍为 504,374、配置文件哈希不变后，
+依次恢复 Viewer 和后台服务。健康检查与登录页均返回 200，实际提供的主脚本
+包含 `1.0.3`；五个业务容器使用新镜像，PostgreSQL 和 Redis 健康。
+随后消息数增长到 504,375，三个 worker 心跳均在 120 秒内更新。
