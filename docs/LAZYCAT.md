@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.1.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.2.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.1-migration.lpk`：其五个业务服务明确设置
+`release/weibogroup-1.0.2-migration.lpk`：其五个业务服务明确设置
 `WEIBOGROUP_MIGRATION_MODE=true`，避免旧版系统未填入可选参数默认值。
 迁移专用包的 `migration_mode` 参数必须设置 `default_value: "true"` 和
 `optional: true`，与已迁移实例保持一致；否则 CLI 升级后微服会等待用户填写
@@ -228,3 +228,54 @@ settings.json 和 runtime-env.json 的 SHA-256 不变。
 OIDC 跳转使用正确回调与 PKCE S256。两个微博账号均为 active，采集器和
 Telegram 心跳更新正常，matcher 与 Discord worker 正常启动。采集恢复后已
 观察到消息数增加至 503,616。源端 8 个 Compose 容器保持停止，旧数据与备份保留。
+
+
+## 1.0.2 原地升级记录（2026-10-03）
+
+已将 `chestnut` 的 `chestnut.app.weibogroup` 升级到 1.0.2，运行代码来自
+`d996d13`。应用地址仍为 `https://weibogroup.chestnut.heiyu.space`。
+本次只更新业务运行镜像，保留 PostgreSQL、Redis 镜像、持久目录和迁移模式，
+未发布到应用商店。
+
+- 通用分发包：`release/weibogroup-1.0.2.lpk`，SHA-256：
+  `01f3bf949e9c026e2733c7ecafb46fc7331bd735bfbeaef26b15bab0c55da995`。
+- 实际安装的迁移升级包：`release/weibogroup-1.0.2-migration.lpk`，SHA-256：
+  `8ae304f29e0f1387301ab625a0452e33ac1e3b39350b0205ebc42463e1bb59ac`。
+- Docker Hub：`cqys/weibogroup:1.0.2-lzc-d996d13`。
+- 懒猫镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:271de3f56759771d`。
+- 懒猫镜像 digest：
+  `sha256:271de3f56759771dcf4c48efebb2dcf367d5341be2572e27c1ee5c79bc44b474`。
+
+发布验证：最终后端 1046 项、前端 124 项测试通过；生产镜像内的编译产物、
+字体、证书、Chrome 和 XLSX/PDF worker 验证通过。在隔离网络中恢复上一版
+数据库，验证升级后消息和身份关联记录不减少；全新数据库的五个业务服务
+也能正常启动。镜像保留编译产物，不包含项目源码、开发依赖或私有配置。
+
+升级前暂停五个业务服务并暂存两个就绪标记，生成并完整读取校验数据库归档。
+备份位置：
+
+- 本机：`backups/lazycat/upgrade-1.0.2-2026-10-03T04-40-27-417Z`，包含
+  `database.dump`、`config.tar.gz`、`snapshot.json`、升级前后计数与生产验证记录。
+- 微服：`/lzcapp/var/upgrade-backups/upgrade-1.0.2-2026-10-03T04-40-27-417Z`，
+  包含完整数据库归档、配置归档及应用文件/浏览器状态归档。
+- 数据库归档为 748,508,906 字节；本机和微服的 SHA-256 均为
+  `58a4eb81691d2881d3246f0721761a8134fa39e2162e2d87b967a31eb802c1ff`。
+
+Chrome 的 `Default/Cache` 读取明显拖慢归档，因此文件归档仅排除了可重建的
+`Default/Cache`、`Default/Code Cache`、`Default/GPUCache`、`ShaderCache`、
+`GrShaderCache`；保留 Cookie、Local Storage、IndexedDB、Preferences、会话
+状态和应用数据。未删除或修改运行中的浏览器缓存。归档目录权限为 0700，
+备份文件为 0600。备份中的就绪标记带 `.upgrade-1.0.2` 后缀；恢复时仍需在
+验证数据后恢复标记原名。跨设备复制较慢，先验证微服持久备份，再升级并恢复
+服务，随后续传本机数据库副本并核对完整校验和，避免为复制延长停机时间。
+
+安装后保持业务等待，手动应用并核对 0067/0068 迁移的 SQL 哈希：新增可见
+群消息计数和消息时间/排序索引。原有表记录数不变，保留 504,019 条消息、
+19 个应用用户、2 个微博账号、4 个群组；新增群计数与原始可见消息逐群核对
+一致。迁移记录增加 2 条，settings.json 和 runtime-env.json 校验和不变。
+
+验证后先恢复 Viewer，再恢复后台业务。健康检查、登录页及静态资源为 HTTP
+200；OIDC 跳转使用正确回调和 PKCE S256；未登录导出请求返回 401。
+微服中的 XLSX（1001 行）、PDF、ZIP worker 均成功生成产物。两个微博账号
+为 active 且心跳恢复，Matcher、Telegram、Discord 正常启动，已观察到消息数
+增加到 504,020。网页用户刷新页面即可载入新资源。

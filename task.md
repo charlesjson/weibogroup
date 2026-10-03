@@ -6555,3 +6555,36 @@ Verification results:
   not a promise that total file generation becomes faster or production p95.
 - Migration backfill/index creation cost scales with history size. No live
   database migration or deployment was performed.
+
+## 2026-10-03 — Release and deploy 1.0.2 to LazyCat
+
+User explicitly requested final testing, a new LPK, and deployment to the
+existing microserver. Target confirmed via lzc-cli: `chestnut`, package
+`chestnut.app.weibogroup`, currently running the 1.0.1 runtime. Runtime source
+is commit `d996d13`; use `cqys/weibogroup:1.0.2-lzc-d996d13`.
+
+- [x] Rerun final backend/browser tests and verify the actual production image (1046 backend, 124 browser tests; XLSX/PDF workers and Chrome pass).
+- [x] Rehearse upgrade with the previous database backup on an isolated network (old messages and external identities preserved; all five fresh services start).
+- [x] Publish runtime image and copy it to LazyCat registry; preserve the current
+  PostgreSQL and Redis images, mounts, OAuth wiring and migrated-instance mode.
+- [x] Build/inspect generic and migration-mode 1.0.2 LPKs.
+- [x] Pause only this application's business services, preserve readiness markers,
+  back up the live database/configuration/files, and validate the backup.
+- [x] Install migration-mode LPK, apply and validate migrations while workers wait.
+- [x] Verify counts, indexes and export workers, open Viewer, then resume workers.
+- [x] Record package/image hashes, backup location, and post-upgrade health.
+
+Rollback: before enabling writers, retain the previous LPK/runtime and exact
+pre-upgrade backup. Do not start the old local Compose services or run old/new
+collectors simultaneously. Never log runtime credentials or OAuth query values.
+
+
+Release result: 1.0.2 installed on chestnut using the migration-mode LPK.
+Migrations 0067/0068 and their hashes verified; all pre-existing table counts
+preserved (504,019 messages). Group counts and persistent config hashes match.
+Viewer, static assets, OIDC PKCE, unauthenticated export protection, and live
+XLSX/PDF/ZIP workers verified. Both collectors have fresh active heartbeats;
+new messages observed. Database backup SHA-256 matches locally and remotely.
+Chrome rebuildable caches were excluded from the file archive after diagnosing
+slow cache-file reads; authenticated browser state remains included. Details,
+artifact hashes and recovery paths are recorded in docs/LAZYCAT.md.

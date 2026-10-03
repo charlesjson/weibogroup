@@ -17,6 +17,7 @@ const names = { viewer: `${network}-viewer`, collector: `${network}-collector`, 
 const freshPostgres = `${network}-postgres`;
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 4 * 1024 * 1024 }).trim();
 const baselineCount = docker('exec', database, 'psql', '-X', '-U', 'postgres', '-d', 'weibogroup', '-At', '-c', 'SELECT count(*) FROM messages');
+const baselineIdentities = docker('exec', database, 'psql', '-X', '-U', 'postgres', '-d', 'weibogroup', '-At', '-c', 'SELECT count(*) FROM external_identities');
 const root = await mkdtemp(join(tmpdir(), 'weibogroup-lpk-smoke-'));
 const started = [];
 let connected = false;
@@ -71,7 +72,7 @@ try {
   const count = docker('exec', database, 'psql', '-X', '-U', 'postgres', '-d', 'weibogroup', '-At', '-c',
     'SELECT count(*) FROM messages; SELECT count(*) FROM external_identities;');
   assert.equal(count.split('\n')[0], baselineCount);
-  assert.equal(count.split('\n')[1], '0');
+  assert.equal(count.split('\n')[1], baselineIdentities);
   assert.equal(docker('inspect', '--format', '{{.State.Running}}', names.collector), 'true');
   assert.match(docker('logs', names.collector), /Waiting for validated data migration/);
   assert.doesNotMatch(docker('logs', names.collector), /collector starting/);
