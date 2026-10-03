@@ -1,7 +1,7 @@
 import { LlmToolAbortError, type LlmToolDefinition } from '../../llm/chat-client.js';
 import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE } from '../../db/repo/ai-analysis-jobs.js';
 import type { ConversationAiTool } from '../../llm/conversation.js';
-import type { ViewerContext } from '../../viewer/context.js';
+import type { WeiboClientContext } from './weibo/client.js';
 import { sendGroupTextMessage } from '../../viewer/services/weibo/client.js';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../../types.js';
 
@@ -17,7 +17,7 @@ function toolResultText(json: unknown): string {
  * so the model can never target another group.
  */
 export function createConversationSendTool(
-  context: ViewerContext,
+  context: WeiboClientContext,
   scope: { accountId: string; groupId: string; ownerUserId: string },
   beforeSend: () => Promise<boolean>,
   sendMessage: ConversationMessageSender = sendGroupTextMessage,

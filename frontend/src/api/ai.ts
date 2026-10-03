@@ -60,6 +60,7 @@ export interface AiAnalysisJob extends Omit<AiCompletionResponse, 'content' | 'm
 }
 
 export interface AiAnalysisJobLogRow extends AiAnalysisJob {
+  contentIsPreview?: boolean;
   accountId: string;
   groupId: string;
   fromDate: string;

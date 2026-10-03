@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onUnmounted } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { statsKeyword } from '../api/admin';
 import type { Account, Group } from '../types';
@@ -26,24 +27,24 @@ const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-async function load() {
-  if (!keyword.value.trim()) { buckets.value = []; return; }
-  loading.value = true;
-  errorMsg.value = '';
-  try {
+const request = createLatestTask<TimeSeriesBucket[]>({
+  load: async (signal) => {
+    if (!keyword.value.trim()) return [];
     const params = new URLSearchParams({ keyword: keyword.value.trim(), period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
-    buckets.value = await statsKeyword<TimeSeriesBucket>(params);
-  } catch (err) {
-    buckets.value = [];
-    errorMsg.value = localizedError(err, 'admin.ui.keywordStatsLoadFailed');
-  } finally {
-    loading.value = false;
-  }
-}
+    return statsKeyword<TimeSeriesBucket>(params, signal);
+  },
+  commit: (value) => { buckets.value = value; },
+  error: (err) => { buckets.value = []; errorMsg.value = localizedError(err, 'admin.ui.keywordStatsLoadFailed'); },
+  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+});
+const load = request.run;
+onUnmounted(request.cancel);
 
 function onKeywordInput() {
+  request.cancel();
+  buckets.value = [];
   if (debounceTimer !== null) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(load, 400);
 }

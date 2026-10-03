@@ -45,7 +45,8 @@ const session = ref<Session | null>(null);
 const errorMsg = ref('');
 const busy = ref(false);
 const verificationDrag = ref<{ pointerId: number; points: VerificationPoint[]; moved: boolean } | null>(null);
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let pollController: AbortController | undefined;
 
 const statusText = computed((): Record<string, string> => ({
   pending: t('admin.ui.onboarding.pending'), launching: t('admin.ui.onboarding.launching'),
@@ -68,7 +69,9 @@ const resendLabel = computed(() => (
 ));
 
 function stopPolling(): void {
-  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+  pollController?.abort();
+  pollController = undefined;
 }
 
 function reset(): void {
@@ -85,9 +88,12 @@ function reset(): void {
 
 async function startPolling(id: number): Promise<void> {
   stopPolling();
-  pollTimer = setInterval(async () => {
+  const controller = new AbortController();
+  pollController = controller;
+  const poll = async (): Promise<void> => {
     try {
-      const data = await getOnboardingSession<{ session: Session }>(id);
+      const data = await getOnboardingSession<{ session: Session }>(id, controller.signal);
+      if (controller.signal.aborted || !props.open) return;
       session.value = data.session;
       if (data.session.status === 'success' && data.session.accountId) {
         stopPolling();
@@ -97,9 +103,12 @@ async function startPolling(id: number): Promise<void> {
         errorMsg.value = statusText.value[data.session.status] || t('admin.ui.onboarding.failed');
       }
     } catch (err) {
-      errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
+      if (!controller.signal.aborted) errorMsg.value = localizedError(err, 'admin.ui.onboarding.failed');
+    } finally {
+      if (!controller.signal.aborted && props.open) pollTimer = setTimeout(poll, 2000);
     }
-  }, 2000);
+  };
+  pollTimer = setTimeout(poll, 2000);
 }
 
 async function beginQr(): Promise<void> {
@@ -249,6 +258,7 @@ function showCodeValidationError(event: Event): void {
 }
 
 async function close(): Promise<void> {
+  stopPolling();
   await cancelActiveSession();
   reset();
   emit('close');

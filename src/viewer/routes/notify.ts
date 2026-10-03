@@ -1,3 +1,4 @@
+import { validateImportRows } from '../../notify/rule-import.js';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { registerContractRoute } from '../contracts/common.js';
 import type { TargetPatch } from '../../db/repo/targets.js';
@@ -122,86 +123,6 @@ function ruleDestinationWriteFields(body: RuleWriteBody): RuleDestinationWriteFi
     targetIds: body.targetIds?.map(Number),
     destinations: normalizeRuleDestinations(body.destinations),
   };
-}
-
-interface RuleImportValidation {
-  index: number;
-  ok: boolean;
-  platform: string;
-  channelConfigId: number;
-  chatId: string;
-  targetId?: number;
-  name: string;
-  keywords: string[];
-  matchType: RuleMatchType;
-  sourceAccounts: string[];
-  sourceGroups: string[];
-  sourceSenderUids: string[];
-  sourceSenderNames: string[];
-  ingestSources: IngestSource[];
-  template: string;
-  pushStrategy: Record<string, unknown>;
-  enabled: boolean;
-  error?: string;
-}
-
-async function validateImportRows(
-  context: ViewerContext,
-  rows: RuleImportRowInput[],
-  ownerUserId: string,
-): Promise<RuleImportValidation[]> {
-  const results: RuleImportValidation[] = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index] || {};
-    const platform = String(row.platform || 'telegram');
-    const channelConfigId = Number(row.channelConfigId ?? row.channelId ?? 0);
-    const requestedTargetId = Number(row.targetId ?? 0);
-    const chatId = String(row.chatId || '').trim();
-    // Field validation is the intake module's job; this function only owns row
-    // addressing (platform / channel / target resolution). Invalid rows still
-    // render a lenient draft so the preview table has values to show.
-    const parsed = parseRuleDraft(row as Record<string, unknown>, { requireKeywords: true });
-    const draft = parsed.ok ? parsed.value : normalizeRuleDraft(row as Record<string, unknown>);
-    const result: RuleImportValidation = {
-      index,
-      ok: false,
-      platform,
-      channelConfigId,
-      chatId,
-      targetId: requestedTargetId > 0 ? requestedTargetId : undefined,
-      name: draft.name,
-      keywords: draft.keywords,
-      matchType: draft.matchType,
-      sourceAccounts: draft.sourceAccounts,
-      sourceGroups: draft.sourceGroups,
-      sourceSenderUids: draft.sourceSenderUids,
-      sourceSenderNames: draft.sourceSenderNames,
-      ingestSources: draft.ingestSources,
-      template: draft.template,
-      pushStrategy: draft.pushStrategy,
-      enabled: draft.enabled,
-      error: undefined as string | undefined,
-    };
-    if (!['telegram', 'discord'].includes(platform)) result.error = '不支持的平台';
-    else if (!Number.isInteger(channelConfigId) || channelConfigId <= 0) result.error = '缺少 channelConfigId';
-    else if (!requestedTargetId && !chatId) result.error = '缺少 targetId 或 chatId';
-    else if (!parsed.ok) result.error = parsed.error;
-    if (!result.error && result.targetId) {
-      const target = await context.db.targets.getTarget(result.targetId, ownerUserId);
-      if (!target || target.platform !== platform || target.channelConfigId !== channelConfigId) {
-        result.error = '推送目标不属于指定的平台和渠道';
-      }
-    }
-    if (!result.error && !result.targetId) {
-      const targets = await context.db.targets.listTargets({ ownerUserId, platform, channelConfigId, q: chatId });
-      const target = targets.find((entry) => entry.chatId === chatId);
-      if (!target) result.error = '未找到匹配的推送目标';
-      else result.targetId = target.id;
-    }
-    result.ok = !result.error;
-    results.push(result);
-  }
-  return results;
 }
 
 async function hasOwnedChannel(
@@ -712,13 +633,11 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
     const body = request.body;
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const ownerUserId = requirePrincipal(request).userId;
-    const results = await validateImportRows(context, rows, ownerUserId);
+    const results = await validateImportRows(context.db, rows.map((row) => ({ ...row })), ownerUserId);
     if (body.apply) {
       const invalid = results.find((row) => !row.ok || !row.targetId);
       if (invalid) return reply.code(400).send({ ok: false, error: '导入预检失败', results });
-      const write = await runRuleWrite(reply, async () => {
-        for (const row of results) {
-          await context.db.rules.createRule({
+      const write = await runRuleWrite(reply, () => context.db.rules.createRules(results.map((row) => ({
             ownerUserId,
             platform: row.platform,
             channelConfigId: row.channelConfigId,
@@ -735,9 +654,7 @@ export function registerNotifyRoutes(app: FastifyInstance, context: ViewerContex
             pushStrategy: row.pushStrategy,
             enabled: row.enabled,
             createdBy: 'admin',
-          });
-        }
-      });
+      }))));
       if (!write.ok) return write.response;
     }
     return { ok: true, applied: Boolean(body.apply), results };

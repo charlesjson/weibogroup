@@ -470,6 +470,20 @@
       "when": 1790866989190,
       "tag": "0066_absurd_captain_marvel",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1790999419754,
+      "tag": "0067_purple_maestro",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1791001049908,
+      "tag": "0068_curved_mikhail_rasputin",
+      "breakpoints": true
     }
   ]
 }

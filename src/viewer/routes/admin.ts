@@ -3,8 +3,11 @@ import { registerContractRoute } from '../contracts/common.js';
 import { rootLogger } from '../../logger.js';
 import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
-import { exportFilenameBase, sendMessageExport } from '../services/export.js';
-import { buildUserMessagesExport, sendUserMessagesExport } from '../services/user-export.js';
+import { sendMessageExport } from '../services/export.js';
+import { exportFilenameBase } from '../../exports/message-format.js';
+import { withExportAdmission } from '../services/export-admission.js';
+import { buildUserMessagesExport } from '../../exports/user-export.js';
+import { sendUserMessagesExport } from '../services/user-export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { createAiSummaryPdfStream } from '../services/pdf-export.js';
 import { join } from 'node:path';
@@ -158,7 +161,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   });
 
   // Export
-  registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => {
+  registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => withExportAdmission(reply, async (signal) => {
     const { accountId, groupId, from, to, keyword, format = 'csv', limit, locale = 'zh-CN' } = request.query;
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
@@ -176,18 +179,18 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     rootLogger.info({ accountId, groupId, from, to, keyword, format, rows: exported.rows.length }, 'export');
 
     return sendMessageExport(
-      reply, exported, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale,
+      reply, exported, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale, signal,
     );
-  });
+  }));
 
   // Per-user export: all messages of one sender as PDF or a Markdown+images zip.
-  registerContractRoute<{ Querystring: AdminUserExportQuery }>(app, exportUserMessagesContract, {}, async (request, reply) => {
+  registerContractRoute<{ Querystring: AdminUserExportQuery }>(app, exportUserMessagesContract, {}, async (request, reply) => withExportAdmission(reply, async (signal) => {
     const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.query;
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     const result = await buildUserMessagesExport(context, {
       accountId, groupId, senderUid, from, to, format, locale,
-      fromTs: range.fromTs, toTs: range.toTs,
+      fromTs: range.fromTs, toTs: range.toTs, signal,
     }, requirePrincipal(request).userId);
     if (!result) {
       return reply.code(404).send({ code: 'NO_MESSAGES', error: 'No messages found for this sender in the selected scope' });
@@ -199,7 +202,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       truncated: result.truncated,
     }, 'user export');
     return sendUserMessagesExport(reply, result);
-  });
+  }));
 
   registerContractRoute<{ Querystring: AdminHistoryJobsQuery }>(app, listAdminHistoryJobsContract, {}, async (request) => {
     const { accountId, status, limit = 50, offset = 0 } = request.query;
@@ -226,10 +229,10 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   });
 
   registerContractRoute<{ Querystring: AdminAiAnalysisJobsQuery }>(app, listAdminAiAnalysisJobsContract, {}, async (request) => {
-    const result = await context.db.aiAnalysisJobs.listForOwner(requirePrincipal(request).userId, request.query);
+    const result = await context.db.aiAnalysisJobs.listForOwner(requirePrincipal(request).userId, { ...request.query, previewContent: true });
     return {
       total: result.total,
-      jobs: result.jobs.map(publicAdminAiAnalysisJob),
+      jobs: result.jobs.map((job) => ({ ...publicAdminAiAnalysisJob(job), contentIsPreview: true })),
     };
   });
 

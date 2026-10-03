@@ -4,6 +4,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+import { messageIdOrderExpr } from './message-order.js';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
 import type { ApiTokenScope } from '../api-token.js';
 import type { LlmProvider } from '../llm/config.js';
@@ -543,6 +544,17 @@ export const groups = pgTable(
   ],
 );
 
+/** Exact visible-message count, maintained transactionally by a message trigger. */
+export const groupMessageCounts = pgTable('group_message_counts', {
+  accountId: text('account_id').notNull(),
+  groupId: text('group_id').notNull(),
+  messageCount: integer('message_count').notNull().default(0),
+}, (t) => [
+  primaryKey({ columns: [t.accountId, t.groupId] }),
+  foreignKey({ columns: [t.accountId, t.groupId], foreignColumns: [groups.accountId, groups.groupId], name: 'group_message_counts_group_fk' }).onDelete('cascade').onUpdate('cascade'),
+]);
+
+
 export const users = pgTable(
   'users',
   {
@@ -624,6 +636,12 @@ export const messages = pgTable(
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
+    // Match realtime/cursor ordering exactly, including NULL times and numeric IDs.
+    index('idx_messages_visible_order').on(t.accountId, t.groupId,
+      sql`coalesce(${t.messageTime}, 0) DESC`, sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_time').on(t.accountId, t.groupId, t.messageTime)
+      .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),

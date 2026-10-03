@@ -40,13 +40,13 @@ export async function requestProfileSync(accountId: string, groupId: string): Pr
   );
 }
 
-export async function listAccountGroups(accountId: string): Promise<Group[]> {
+export async function listAccountGroups(accountId: string, signal?: AbortSignal): Promise<Group[]> {
   const groups: Group[] = [];
   let cursor: string | null = null;
   do {
     const params = new URLSearchParams({ accountId, limit: '1000' });
     if (cursor) params.set('cursor', cursor);
-    const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(`/api/ui/groups?${params}`);
+    const page = await fetchJson<{ groups?: Group[]; nextCursor?: string | null }>(`/api/ui/groups?${params}`, { signal });
     groups.push(...(page.groups ?? []));
     cursor = page.nextCursor ?? null;
   } while (cursor);
@@ -103,14 +103,15 @@ export async function listGroupMembers(
   accountId: string,
   groupId: string,
   params: URLSearchParams,
+  signal?: AbortSignal,
 ): Promise<{ members: UserProfile[]; total: number }> {
   const data = await fetchJson<{ members?: UserProfile[]; total?: number }>(
-    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`,
+    `/api/ui/accounts/${encodeURIComponent(accountId)}/groups/${encodeURIComponent(groupId)}/members?${params}`, { signal },
   );
   return { members: data.members ?? [], total: data.total ?? 0 };
 }
 
-export async function listUserProfiles(params: URLSearchParams): Promise<{ users: UserProfile[]; total: number }> {
-  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/ui/users?${params}`);
+export async function listUserProfiles(params: URLSearchParams, signal?: AbortSignal): Promise<{ users: UserProfile[]; total: number }> {
+  const data = await fetchJson<{ users?: UserProfile[]; total?: number }>(`/api/ui/users?${params}`, { signal });
   return { users: data.users ?? [], total: data.total ?? data.users?.length ?? 0 };
 }

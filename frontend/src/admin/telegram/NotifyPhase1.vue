@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ModalDialog from '../ModalDialog.vue';
+import { createLatestTask } from '../../utils/latest-task';
 import { localizedError } from '../../utils/api';
 import * as notifyApi from '../../api/notify';
 import type { AppLocale } from '../../i18n';
@@ -191,12 +192,14 @@ function grantChatDisplay(grant: GrantRow): string {
 }
 
 /** Run a mutation: busy-gate the UI, surface failure in the feedback line. */
+let refreshFailed = false;
 async function run(action: () => Promise<void>, success = ''): Promise<boolean> {
   busy.value = true;
+  refreshFailed = false;
   try {
     await action();
-    feedback.value = success;
-    feedbackTone.value = 'ok';
+    feedback.value = refreshFailed ? t('admin.ui.savedRefreshFailed') : success;
+    feedbackTone.value = refreshFailed ? 'error' : 'ok';
     return true;
   } catch (error) {
     feedback.value = localizedError(error);
@@ -333,63 +336,71 @@ async function loadChannels(): Promise<void> {
   }
 }
 
-async function loadScopedData(): Promise<void> {
-  const channel = selectedChannel.value;
-  if (!channel) {
-    targets.value = [];
-    allTargets.value = [];
-    grants.value = [];
-    rules.value = [];
-    selectedRuleIds.value = [];
-    return;
-  }
-  const [targetData, allTargetData, grantData, ruleData, authCodeData, logData] = await Promise.all([
-    notifyApi.listTargets(selectedPlatform.value, channel.id),
-    notifyApi.listAllTargets(selectedPlatform.value),
-    notifyApi.listGrants(selectedPlatform.value, channel.id),
-    notifyApi.listRules(selectedPlatform.value, channel.id),
-    notifyApi.listAuthCodes(),
-    notifyApi.listActivityLogs({ platform: selectedPlatform.value, limit: 50 }),
-  ]);
-  targets.value = targetData;
-  allTargets.value = allTargetData;
-  grants.value = grantData;
-  rules.value = ruleData;
-  const visibleRuleIds = new Set(rules.value.map((rule) => rule.id));
-  selectedRuleIds.value = selectedRuleIds.value.filter((id) => visibleRuleIds.has(id));
-  authCodes.value = authCodeData;
-  logs.value = logData.filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
+function scopedRead<T>(load: (platform: Platform, channelId: number, signal: AbortSignal) => Promise<T>, commit: (value: T) => void) {
+  return createLatestTask({
+    load: (signal) => load(selectedPlatform.value, selectedChannelId.value, signal), commit,
+    error: (error) => { refreshFailed = true; feedback.value = localizedError(error); feedbackTone.value = 'error'; },
+  });
 }
-
-async function loadStats(): Promise<void> {
-  const channel = selectedChannel.value;
-  if (!channel) return;
-  const [overview, chats, rulesData, keywords, activity] = await Promise.all([
-    notifyApi.getStatsOverview(selectedPlatform.value, channel.id),
-    notifyApi.getStatsBuckets('chat', selectedPlatform.value, channel.id),
-    notifyApi.getStatsBuckets('rule', selectedPlatform.value, channel.id),
-    notifyApi.getStatsBuckets('keyword', selectedPlatform.value, channel.id),
-    notifyApi.listActivityLogs({ limit: 100 }),
-  ]);
-  overviewTotals.value = overview.totals;
-  channelOverview.value = overview.channels;
-  chatStats.value = chats;
-  ruleStats.value = rulesData;
-  keywordStats.value = keywords;
-  failures.value = overview.failures;
-  logs.value = activity.filter((row) => row.platform === selectedPlatform.value && row.channelConfigId === channel.id);
+const scopedReads = {
+  targets: scopedRead(notifyApi.listTargets, (value) => { targets.value = value; }),
+  allTargets: scopedRead((platform, _id, signal) => notifyApi.listAllTargets(platform, signal), (value) => { allTargets.value = value; }),
+  grants: scopedRead(notifyApi.listGrants, (value) => { grants.value = value; }),
+  rules: scopedRead(notifyApi.listRules, (value) => {
+    rules.value = value;
+    const ids = new Set(value.map((row) => row.id));
+    selectedRuleIds.value = selectedRuleIds.value.filter((id) => ids.has(id));
+  }),
+  codes: scopedRead((_platform, _id, signal) => notifyApi.listAuthCodes(signal), (value) => { authCodes.value = value; }),
+};
+type ScopedRead = keyof typeof scopedReads;
+const sectionReads: Record<SectionId, ScopedRead[]> = {
+  channels: [], targets: ['targets'], whitelist: ['targets', 'grants', 'rules', 'codes'],
+  rules: ['targets', 'allTargets', 'rules'], stats: [],
+};
+async function loadScopedData(parts = sectionReads[activeSection.value]): Promise<void> {
+  if (!selectedChannel.value) return;
+  await Promise.all(parts.map((part) => scopedReads[part].run()));
 }
+const statsRequest = scopedRead(async (platform, channelId, signal) => {
+  const [overview, chats, ruleData, keywords, activity] = await Promise.all([
+    notifyApi.getStatsOverview(platform, channelId, signal),
+    notifyApi.getStatsBuckets('chat', platform, channelId, signal),
+    notifyApi.getStatsBuckets('rule', platform, channelId, signal),
+    notifyApi.getStatsBuckets('keyword', platform, channelId, signal),
+    notifyApi.listActivityLogs({ platform, limit: 100 }, signal),
+  ]);
+  return { overview, chats, ruleData, keywords, activity: activity.filter((row) => row.platform === platform && row.channelConfigId === channelId) };
+}, ({ overview, chats, ruleData, keywords, activity }) => {
+  overviewTotals.value = overview.totals; channelOverview.value = overview.channels;
+  chatStats.value = chats; ruleStats.value = ruleData; keywordStats.value = keywords;
+  failures.value = overview.failures; logs.value = activity;
+});
+async function loadStats(): Promise<void> { if (selectedChannel.value) await statsRequest.run(); }
+function cancelScopedReads(): void {
+  for (const request of Object.values(scopedReads)) request.cancel();
+  statsRequest.cancel();
+}
+watch([selectedPlatform, selectedChannelId], () => {
+  cancelScopedReads();
+  targets.value = []; allTargets.value = []; grants.value = []; rules.value = [];
+  authCodes.value = []; logs.value = []; selectedRuleIds.value = [];
+}, { flush: 'sync' });
+onUnmounted(cancelScopedReads);
 
+let loadGeneration = 0;
 async function guardedLoad(loader: () => Promise<void>): Promise<void> {
+  const generation = ++loadGeneration;
   loading.value = true;
   feedback.value = '';
   try {
     await loader();
   } catch (error) {
+    if (generation !== loadGeneration) return;
     feedback.value = localizedError(error);
     feedbackTone.value = 'error';
   } finally {
-    loading.value = false;
+    if (generation === loadGeneration) loading.value = false;
   }
 }
 
@@ -494,7 +505,7 @@ async function addTargetsFromInput(): Promise<void> {
     for (const chatId of parsed) {
       await notifyApi.createTarget({ platform: selectedPlatform.value, channelConfigId: channel.id, chatId, source: 'manual' });
     }
-    await loadScopedData();
+    await loadScopedData(['targets', 'allTargets']);
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
     targetModalOpen.value = false;
@@ -505,7 +516,7 @@ async function addTargetsFromInput(): Promise<void> {
 async function toggleTarget(target: TargetRow): Promise<void> {
   await run(async () => {
     await notifyApi.updateTarget(target.id, { enabled: target.enabled !== 1 });
-    await loadScopedData();
+    await loadScopedData(['targets', 'allTargets']);
   });
 }
 
@@ -513,7 +524,7 @@ async function deleteTarget(target: TargetRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteTarget', { chat: target.chatId }))) return;
   await run(async () => {
     await notifyApi.deleteTarget(target.id);
-    await loadScopedData();
+    await loadScopedData(['targets', 'allTargets', 'rules']);
   });
 }
 
@@ -528,7 +539,7 @@ async function addGrant(): Promise<void> {
         userId: grantUserId.value.trim(),
         level: grantLevel.value,
     });
-    await loadScopedData();
+    await loadScopedData(['grants']);
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
     grantModalOpen.value = false;
@@ -552,7 +563,7 @@ async function updateGrantLevel(grant: GrantRow, level: string): Promise<void> {
 async function toggleGrant(grant: GrantRow): Promise<void> {
   await run(async () => {
     await notifyApi.updateGrant(grant.id, { enabled: grant.enabled !== 1 });
-    await loadScopedData();
+    await loadScopedData(['grants']);
   });
 }
 
@@ -560,7 +571,7 @@ async function deleteGrant(grant: GrantRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteGrant', { chat: grantChatDisplay(grant) }))) return;
   await run(async () => {
     await notifyApi.deleteGrant(grant.id);
-    await loadScopedData();
+    await loadScopedData(['grants']);
   });
 }
 
@@ -588,7 +599,7 @@ async function revokeAuthCode(code: AuthCodeRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmRevokeCode', { id: code.id }))) return;
   await run(async () => {
     await notifyApi.revokeAuthCode(code.id);
-    await loadScopedData();
+    await loadScopedData(['codes']);
   });
 }
 
@@ -597,7 +608,7 @@ async function saveRule(): Promise<void> {
   if (!payload.destinations?.length) return;
   const ok = await run(async () => {
     await notifyApi.saveRule(editingRuleId.value, payload);
-    await loadScopedData();
+    await loadScopedData(['rules']);
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
     ruleModalOpen.value = false;
@@ -637,7 +648,7 @@ function openEditRule(rule: RuleRow): void {
 async function toggleRule(rule: RuleRow): Promise<void> {
   await run(async () => {
     await notifyApi.updateRule(rule.id, { enabled: rule.enabled !== 1 });
-    await loadScopedData();
+    await loadScopedData(['rules']);
   });
 }
 
@@ -646,7 +657,7 @@ async function deleteRule(rule: RuleRow): Promise<void> {
   if (!confirm(t('admin.ui.telegram.phase1.confirmDeleteRule', { name }))) return;
   await run(async () => {
     await notifyApi.deleteRule(rule.id);
-    await loadScopedData();
+    await loadScopedData(['rules']);
   });
 }
 
@@ -656,7 +667,7 @@ async function batchRules(action: 'enable' | 'disable' | 'delete'): Promise<void
     && !confirm(t('admin.ui.telegram.phase1.confirmBatchDelete', { count: selectedRuleIds.value.length }))) return;
   const ok = await run(async () => {
     await notifyApi.batchRules(action, selectedRuleIds.value);
-    await loadScopedData();
+    await loadScopedData(['rules']);
   });
   if (ok) selectedRuleIds.value = [];
 }
@@ -697,7 +708,7 @@ async function applyImport(): Promise<void> {
   const ok = await run(async () => {
     const rows = buildImportRows();
     importPreview.value = (await notifyApi.importRules(rows, true)).results ?? [];
-    await loadScopedData();
+    await loadScopedData(['rules']);
   }, t('admin.ui.telegram.phase1.saved'));
   if (ok) {
     importModalOpen.value = false;
@@ -721,7 +732,7 @@ watch(selectedPlatform, async () => {
 });
 
 watch(activeSection, async (section) => {
-  if (section === 'stats') await guardedLoad(loadStats);
+  await guardedLoad(section === 'stats' ? loadStats : loadScopedData);
 });
 
 onMounted(refreshAll);

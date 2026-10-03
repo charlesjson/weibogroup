@@ -1,3 +1,5 @@
+import { messageIdOrderExpr } from './message-order.js';
+export { messageIdOrderExpr } from './message-order.js';
 import { and, asc, desc, eq, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { alias } from 'drizzle-orm/pg-core';
@@ -371,15 +373,6 @@ export function escapeLikePattern(value: string): string {
 
 export function messageKey(row: Record<string, unknown>): string {
   return `${row.accountId}\0${row.groupId}\0${row.messageId}`;
-}
-
-export function messageIdOrderExpr(value: SQLWrapper | string): SQL<unknown> {
-  const normalizedNumeric = sql`coalesce(nullif(ltrim(${value}::text, '0'), ''), '0')`;
-  return sql`CASE
-    WHEN ${value}::text <> '' AND translate(${value}::text, '0123456789', '') = ''
-    THEN '0:' || lpad(length(${normalizedNumeric})::text, 10, '0') || ':' || ${normalizedNumeric}
-    ELSE '1:' || ${value}::text
-  END`;
 }
 
 // Sort/paginate key for message time: NULL times collapse to 0 (oldest) so the

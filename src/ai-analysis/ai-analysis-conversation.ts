@@ -1,14 +1,14 @@
-import type { ExportMessageRow } from '../../db/repo/messages.js';
+import type { ExportMessageRow } from '../db/repo/messages.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import {
   type ConversationAiInput,
   type ConversationSampling,
-} from '../../llm/conversation.js';
-import type { AiConversationBody } from '../contracts/ai.js';
-import { createApiError } from '../contracts/common.js';
-import { parseDayRange } from './common.js';
-import type { ConversationSearchScope } from './ai-search-tool.js';
-import { localScheduleClock } from '../../ai-summary-schedules/time.js';
+} from '../llm/conversation.js';
+import type { AiConversationBody } from '../viewer/contracts/ai.js';
+import { createApiError } from '../viewer/contracts/common.js';
+import { parseDayRange } from '../time.js';
+import type { ConversationSearchScope } from '../viewer/services/ai-search-tool.js';
+import { localScheduleClock } from '../ai-summary-schedules/time.js';
 
 export const HISTORICAL_SUMMARY_MESSAGE_LIMIT: number = 100_000;
 

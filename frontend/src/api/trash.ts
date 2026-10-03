@@ -22,11 +22,11 @@ export async function listTrash(options: {
   groupId?: string;
   limit: number;
   offset: number;
-}): Promise<{ messages: TrashMessage[]; total: number }> {
+}, signal?: AbortSignal): Promise<{ messages: TrashMessage[]; total: number }> {
   const params = new URLSearchParams({ limit: String(options.limit), offset: String(options.offset) });
   if (options.accountId) params.set('accountId', options.accountId);
   if (options.groupId) params.set('groupId', options.groupId);
-  const response = await fetchJson<{ messages?: TrashMessage[]; total?: number }>(`/api/admin/messages/trash?${params}`);
+  const response = await fetchJson<{ messages?: TrashMessage[]; total?: number }>(`/api/admin/messages/trash?${params}`, { signal });
   return { messages: response.messages ?? [], total: response.total ?? 0 };
 }
 

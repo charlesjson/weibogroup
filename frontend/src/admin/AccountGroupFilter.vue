@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, inject, ref, watch } from 'vue';
+import { groupDirectoryKey } from '../composables/group-directory';
+import { localizedError } from '../utils/api';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 
@@ -41,6 +43,15 @@ const emit = defineEmits<{
 
 const { t } = useI18n({ useScope: 'global' });
 
+const directory = inject(groupDirectoryKey, undefined);
+const groupError = ref('');
+watch(() => props.accountId, async (id) => {
+  groupError.value = '';
+  if (!id || !directory) return;
+  try { await directory.ensure(id); }
+  catch (error) { if (props.accountId === id) groupError.value = localizedError(error); }
+}, { immediate: true });
+
 const groups = computed<Group[]>(() => (
   props.accountId ? (props.groupsByAccount.get(props.accountId) ?? []) : []
 ));
@@ -67,6 +78,7 @@ function onGroupChange(event: Event): void {
 
 <template>
   <div class="account-group-filter">
+    <span v-if="groupError" role="alert">{{ groupError }}</span>
     <label :class="fieldClass">
       <span :class="labelClass">{{ t(`admin.ui.${accountFieldLabel}`) }}</span>
       <select

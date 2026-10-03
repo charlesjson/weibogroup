@@ -3,7 +3,7 @@ import { describe, test } from 'node:test';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ViewerContext } from '../context.js';
-import { loadAiConversation } from './ai-analysis-conversation.js';
+import { loadAiConversation } from '../../ai-analysis/ai-analysis-conversation.js';
 
 describe('loadAiConversation', () => {
   test('uses a scheduled task time zone for day boundaries and search scope', async () => {

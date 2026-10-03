@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, getTableColumns, inArray, isNull, sql, type SQL } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiAnalysisJobs, aiSummaryScheduleRuns, aiSummarySchedules } from '../schema.js';
@@ -305,11 +305,23 @@ export class AiAnalysisJobsRepo {
     return rows[0] ? fromRow(rows[0]) : undefined;
   }
 
+  async getManyForOwner(ids: string[], ownerUserId: string): Promise<AiAnalysisJob[]> {
+    const rows: AiAnalysisJob[] = [];
+    const unique = [...new Set(ids)];
+    for (let start = 0; start < unique.length; start += 500) {
+      rows.push(...(await this.db.select().from(aiAnalysisJobs).where(and(
+        eq(aiAnalysisJobs.ownerUserId, ownerUserId), inArray(aiAnalysisJobs.id, unique.slice(start, start + 500)),
+      ))).map(fromRow));
+    }
+    return rows;
+  }
+
   async listForOwner(ownerUserId: string, options: {
     kind?: AiAnalysisKind;
     status?: AiAnalysisJobStatus;
     limit?: number;
     offset?: number;
+    previewContent?: boolean;
   } = {}): Promise<{ jobs: AiAnalysisJob[]; total: number }> {
     const limit: number = Math.max(1, Math.min(Math.floor(options.limit ?? 50), 200));
     const offset: number = Math.max(0, Math.floor(options.offset ?? 0));
@@ -321,7 +333,9 @@ export class AiAnalysisJobsRepo {
       this.db.select({ count: sql<number>`count(*)::int` })
         .from(aiAnalysisJobs)
         .where(where),
-      this.db.select().from(aiAnalysisJobs)
+      this.db.select({ ...getTableColumns(aiAnalysisJobs),
+        content: options.previewContent ? sql<string | null>`left(${aiAnalysisJobs.content}, 160)` : aiAnalysisJobs.content,
+      }).from(aiAnalysisJobs)
         .where(where)
         .orderBy(desc(aiAnalysisJobs.createdAt), desc(aiAnalysisJobs.id))
         .limit(limit)

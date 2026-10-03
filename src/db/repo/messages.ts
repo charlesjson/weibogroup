@@ -277,26 +277,6 @@ const incomingUserRawIsMeaningfullyDifferent: SQL = sql`
 export class MessagesRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
-  private userMessageStatsSenderNames(accountId: string, groupId?: string) {
-    const conditions = [
-      eq(messages.accountId, accountId),
-      eq(messages.isDeleted, 0),
-      eq(messages.isSystem, 0),
-      ...(groupId ? [eq(messages.groupId, groupId)] : []),
-    ];
-    return this.db
-      .select({
-        accountId: messages.accountId,
-        groupId: messages.groupId,
-        senderUid: messages.senderUid,
-        senderName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('sender_name'),
-      })
-      .from(messages)
-      .where(and(...conditions))
-      .groupBy(messages.accountId, messages.groupId, messages.senderUid)
-      .as('user_message_sender_names');
-  }
-
   async upsertUser(user: StoredUser): Promise<void> {
     await this.db
       .insert(users)
@@ -1185,6 +1165,13 @@ export class MessagesRepo {
 
   /** Read a bounded set of messages in the caller's order without N+1 queries. */
   async getMessagesByKeys(keys: MessageResourceKey[], ownerUserId?: string): Promise<Array<Record<string, unknown>>> {
+    if (keys.length > 500) {
+      const result: Array<Record<string, unknown>> = [];
+      for (let start = 0; start < keys.length; start += 500) {
+        result.push(...await this.getMessagesByKeys(keys.slice(start, start + 500), ownerUserId));
+      }
+      return result;
+    }
     if (keys.length === 0) return [];
     const tuples = sql.join(
       keys.map((key) => sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`),
@@ -1205,6 +1192,24 @@ export class MessagesRepo {
       const row = byKey.get(`${key.accountId}\0${key.groupId}\0${key.messageId}`);
       return row ? [row] : [];
     });
+  }
+
+  /** Lightweight quote metadata; never hydrate text, raw payloads or attachments. */
+  async getMessageSendersByKeys(keys: MessageResourceKey[], ownerUserId: string): Promise<Array<{
+    messageId: string; senderUid: string | null; senderName: string | null;
+  }>> {
+    const result: Array<{ messageId: string; senderUid: string | null; senderName: string | null }> = [];
+    for (let start = 0; start < keys.length; start += 500) {
+      const tuples = sql.join(keys.slice(start, start + 500).map((key) =>
+        sql`(${key.accountId}, ${key.groupId}, ${key.messageId})`), sql`, `);
+      result.push(...await this.db.select({
+        messageId: messages.messageId, senderUid: messages.senderUid,
+        senderName: sql<string | null>`coalesce(nullif(${messages.senderName}, ''), nullif(${users.screenName}, ''))`,
+      }).from(messages).leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
+        .where(and(...messageReadScopeConditions(this.db, messages, { ownerUserId }),
+          sql`(${messages.accountId}, ${messages.groupId}, ${messages.messageId}) IN (${tuples})`)));
+    }
+    return result;
   }
 
   /** Read a bounded set of assets in one query, preserving the caller's order. */
@@ -1768,17 +1773,9 @@ export class MessagesRepo {
       ownerCondition,
       ...(groupId ? [eq(userMessageStats.groupId, groupId)] : []),
     );
-    const senderNames = this.userMessageStatsSenderNames(accountId, groupId);
-    const senderJoin = and(
-      eq(senderNames.accountId, userMessageStats.accountId),
-      eq(senderNames.groupId, userMessageStats.groupId),
-      eq(senderNames.senderUid, userMessageStats.senderUid),
-    );
     const senderProjection = {
       uid: userMessageStats.senderUid,
-      screenName: groupId
-        ? sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${senderNames.senderName})`
-        : sql<string | null>`coalesce(nullif(${users.screenName}, ''), max(${senderNames.senderName}))`,
+      screenName: sql<string | null>`nullif(${users.screenName}, '')`,
     };
     const userJoin = and(
       eq(users.accountId, userMessageStats.accountId),
@@ -1793,7 +1790,6 @@ export class MessagesRepo {
         })
         .from(userMessageStats)
         .leftJoin(users, userJoin)
-        .leftJoin(senderNames, senderJoin)
         .where(base)
         .orderBy(desc(userMessageStats.messageCount), asc(userMessageStats.senderUid))
       : (() => {
@@ -1807,15 +1803,24 @@ export class MessagesRepo {
           })
           .from(userMessageStats)
           .leftJoin(users, userJoin)
-          .leftJoin(senderNames, senderJoin)
-          .where(base)
+            .where(base)
           .groupBy(userMessageStats.senderUid, users.screenName)
           .orderBy(desc(messageCount), asc(userMessageStats.senderUid));
       })();
-    if (page.limit === undefined) return query.execute();
-    return query
-      .limit(Math.max(1, page.limit))
-      .offset(Math.max(0, page.offset ?? 0))
-      .execute();
+    const rows = await (page.limit === undefined ? query : query
+      .limit(Math.max(1, page.limit)).offset(Math.max(0, page.offset ?? 0))).execute();
+    const missing = rows.filter((row) => !row.screenName && row.uid !== null).map((row) => row.uid!);
+    for (let start = 0; start < missing.length; start += 500) {
+      const names = await this.db.select({ uid: messages.senderUid,
+        name: sql<string | null>`max(nullif(${messages.senderName}, ''))`,
+      }).from(messages).where(and(
+        ...messageReadScopeConditions(this.db, messages, { ownerUserId: page.ownerUserId }),
+        eq(messages.accountId, accountId), groupId ? eq(messages.groupId, groupId) : undefined,
+        eq(messages.isSystem, 0), inArray(messages.senderUid, missing.slice(start, start + 500)),
+      )).groupBy(messages.senderUid);
+      const byUid = new Map(names.map((row) => [row.uid, row.name]));
+      for (const row of rows) if (!row.screenName) row.screenName = byUid.get(row.uid) ?? null;
+    }
+    return rows;
   }
 }

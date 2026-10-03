@@ -76,38 +76,38 @@ export async function listChannels(platform: Platform): Promise<ChannelRow[]> {
   return (await fetchJson<{ channels: ChannelRow[] }>(`/api/admin/channels?platform=${platform}`)).channels ?? [];
 }
 
-export async function listTargets(platform: Platform, channelId: number): Promise<TargetRow[]> {
-  return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}&channelId=${channelId}`)).targets ?? [];
+export async function listTargets(platform: Platform, channelId: number, signal?: AbortSignal): Promise<TargetRow[]> {
+  return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}&channelId=${channelId}`, { signal })).targets ?? [];
 }
 
-export async function listAllTargets(platform: Platform): Promise<TargetRow[]> {
-  return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}`)).targets ?? [];
+export async function listAllTargets(platform: Platform, signal?: AbortSignal): Promise<TargetRow[]> {
+  return (await fetchJson<{ targets: TargetRow[] }>(`/api/admin/targets?platform=${platform}`, { signal })).targets ?? [];
 }
 
-export async function listGrants(platform: Platform, channelId: number): Promise<GrantRow[]> {
-  return (await fetchJson<{ grants: GrantRow[] }>(`/api/admin/whitelist?platform=${platform}&channelId=${channelId}`)).grants ?? [];
+export async function listGrants(platform: Platform, channelId: number, signal?: AbortSignal): Promise<GrantRow[]> {
+  return (await fetchJson<{ grants: GrantRow[] }>(`/api/admin/whitelist?platform=${platform}&channelId=${channelId}`, { signal })).grants ?? [];
 }
 
-export async function listRules(platform: Platform, channelId: number): Promise<RuleRow[]> {
-  return (await fetchJson<{ rules: RuleRow[] }>(`/api/admin/rules?platform=${platform}&channelId=${channelId}`)).rules ?? [];
+export async function listRules(platform: Platform, channelId: number, signal?: AbortSignal): Promise<RuleRow[]> {
+  return (await fetchJson<{ rules: RuleRow[] }>(`/api/admin/rules?platform=${platform}&channelId=${channelId}`, { signal })).rules ?? [];
 }
 
-export async function listAuthCodes(): Promise<AuthCodeRow[]> {
-  return (await fetchJson<{ codes: AuthCodeRow[] }>('/api/admin/auth-codes')).codes ?? [];
+export async function listAuthCodes(signal?: AbortSignal): Promise<AuthCodeRow[]> {
+  return (await fetchJson<{ codes: AuthCodeRow[] }>('/api/admin/auth-codes', { signal })).codes ?? [];
 }
 
-export async function listActivityLogs(options: { platform?: Platform; limit: number }): Promise<LogRow[]> {
+export async function listActivityLogs(options: { platform?: Platform; limit: number }, signal?: AbortSignal): Promise<LogRow[]> {
   const params = new URLSearchParams({ limit: String(options.limit) });
   if (options.platform) params.set('platform', options.platform);
-  return (await fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?${params}`)).logs ?? [];
+  return (await fetchJson<{ logs: LogRow[] }>(`/api/admin/activity-logs?${params}`, { signal })).logs ?? [];
 }
 
-export async function getStatsOverview(platform: Platform, channelId: number): Promise<NotifyStatsOverview> {
-  return fetchJson<NotifyStatsOverview>(`/api/admin/stats/overview?platform=${platform}&channelId=${channelId}`);
+export async function getStatsOverview(platform: Platform, channelId: number, signal?: AbortSignal): Promise<NotifyStatsOverview> {
+  return fetchJson<NotifyStatsOverview>(`/api/admin/stats/overview?platform=${platform}&channelId=${channelId}`, { signal });
 }
 
-export async function getStatsBuckets(kind: 'chat' | 'rule' | 'keyword', platform: Platform, channelId: number): Promise<StatsRow[]> {
-  return (await fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-${kind}?platform=${platform}&channelId=${channelId}`)).buckets ?? [];
+export async function getStatsBuckets(kind: 'chat' | 'rule' | 'keyword', platform: Platform, channelId: number, signal?: AbortSignal): Promise<StatsRow[]> {
+  return (await fetchJson<{ buckets: StatsRow[] }>(`/api/admin/stats/by-${kind}?platform=${platform}&channelId=${channelId}`, { signal })).buckets ?? [];
 }
 
 export async function saveChannel(id: number | null, input: ChannelInput): Promise<void> {

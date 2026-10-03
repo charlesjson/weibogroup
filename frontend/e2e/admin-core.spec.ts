@@ -504,3 +504,22 @@ test('renders the initial API error instead of a blank admin shell', async ({ pa
   await page.goto('/admin.html');
   await expect(page.getByText(/请求失败.*HTTP 500/)).toBeVisible();
 });
+
+test('statistics keep the newest filter when an older response arrives late', async ({ page }) => {
+  await openAdminTab(page, '消息统计');
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  await page.route('**/api/admin/stats/timeseries?*', async (route) => {
+    const period = new URL(route.request().url()).searchParams.get('period');
+    if (period === 'monthly') { markStarted(); await delayed; }
+    await route.fulfill({ json: { buckets: [{ label: '2026-08-03', count: period === 'monthly' ? 12345 : 98765 }] } }).catch(() => {});
+  });
+  await page.getByRole('button', { name: '按月', exact: true }).click();
+  await started;
+  await page.getByRole('button', { name: '按周', exact: true }).click();
+  await expect(page.locator('.stats-chart')).toContainText('98,765');
+  release();
+  await expect(page.locator('.stats-chart')).not.toContainText('12,345');
+});

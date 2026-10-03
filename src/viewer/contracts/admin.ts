@@ -1,6 +1,6 @@
 import type { MessageResourceKey } from '../../db/repo/messages.js';
 import type { SupportedLocale } from '../../i18n/locale.js';
-import type { ExportFormat } from '../services/export.js';
+import type { ExportFormat } from '../../exports/message-format.js';
 import { aiAnalysisJobResponseSchema, type AiAnalysisJobKind, type AiAnalysisJobResponse, type AiAnalysisJobStatus } from './ai.js';
 import { apiErrorSchema, defineRouteContract, PG_INTEGER_MAX } from './common.js';
 import { messageResourceKeySchema, messageSchema } from './v1/resources.js';
@@ -194,6 +194,7 @@ const adminAiAnalysisJobResponseSchema: Record<string, unknown> = {
   ],
   properties: {
     ...((aiAnalysisJobResponseSchema.properties ?? {}) as Record<string, unknown>),
+    contentIsPreview: { type: 'boolean' },
     accountId: accountIdSchema,
     groupId: groupIdSchema,
     fromDate: daySchema,

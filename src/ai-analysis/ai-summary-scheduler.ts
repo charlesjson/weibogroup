@@ -1,10 +1,10 @@
-import type { ChatDatabase } from '../../db/index.js';
+import type { ChatDatabase } from '../db/index.js';
 import type {
   AiSummarySchedule,
   RunnableAiSummaryScheduleRun,
-} from '../../db/repo/ai-summary-schedules.js';
-import { rootLogger } from '../../logger.js';
-import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
+} from '../db/repo/ai-summary-schedules.js';
+import { rootLogger } from '../logger.js';
+import { addCalendarDays, localScheduleClock } from '../ai-summary-schedules/time.js';
 
 const SCHEDULER_INTERVAL_MS = 60_000;
 const STALE_RUN_SECONDS = 5 * 60;

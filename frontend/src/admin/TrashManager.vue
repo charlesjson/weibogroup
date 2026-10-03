@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import { listTrash, purgeTrash, restoreTrash, type MessageKey, type TrashMessage } from '../api/trash';
 import { formatNumber, formatTime } from '../utils/format';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import AccountGroupFilter from './AccountGroupFilter.vue';
 
@@ -31,28 +32,27 @@ function asKey(message: TrashMessage): MessageKey {
   return { accountId: message.accountId, groupId: message.groupId, messageId: message.messageId };
 }
 
-async function load(): Promise<void> {
-  loading.value = true;
-  errorMsg.value = '';
-  selected.value = new Set();
-  try {
-    const result = await listTrash({
-      accountId: accountId.value || undefined,
-      groupId: groupId.value || undefined,
-      limit: PAGE_SIZE,
-      offset: page.value * PAGE_SIZE,
-    });
+const request = createLatestTask({
+  load: (signal) => listTrash({
+    accountId: accountId.value || undefined, groupId: groupId.value || undefined,
+    limit: PAGE_SIZE, offset: page.value * PAGE_SIZE,
+  }, signal),
+  commit: (result) => {
     messages.value = result.messages;
     total.value = result.total;
     if (page.value >= totalPages.value) page.value = totalPages.value - 1;
-  } catch (error) {
-    messages.value = [];
-    total.value = 0;
+  },
+  error: (error) => {
+    messages.value = []; total.value = 0;
     errorMsg.value = localizedError(error, 'admin.ui.trash.loadFailed');
-  } finally {
-    loading.value = false;
-  }
-}
+  },
+  pending: (value) => {
+    loading.value = value;
+    if (value) { errorMsg.value = ''; selected.value = new Set(); }
+  },
+});
+const load = request.run;
+onUnmounted(request.cancel);
 
 function toggle(message: TrashMessage): void {
   const next = new Set(selected.value);

@@ -220,46 +220,59 @@ export class RulesRepo {
   }
 
   async createRule(input: RuleInput): Promise<{ id: number }> {
+    return (await this.createRules([input]))[0]!;
+  }
+
+  /** A rule import is one transaction, including final ownership validation. */
+  async createRules(inputs: RuleInput[]): Promise<Array<{ id: number }>> {
+    if (inputs.length === 0) return [];
+    return this.db.transaction(async (tx) => {
+      const writer = new RulesRepo(tx);
+      const created: Array<{ id: number }> = [];
+      for (const input of inputs) created.push(await writer.insertRule(input));
+      return created;
+    });
+  }
+
+  private async insertRule(input: RuleInput): Promise<{ id: number }> {
     assertRuleKeywords(input.keywords, input.matchType);
     assertRuleHasCondition(input.keywords ?? [], input.sourceSenderUids ?? [], input.sourceSenderNames ?? []);
     assertIngestSources(input.ingestSources);
     const destinations = this.destinationInputs(input);
     await this.assertDestinationScopes(destinations, input.platform, input.ownerUserId, input.channelConfigId);
     await this.assertSourceAccounts(input.ownerUserId, input.sourceAccounts);
-    return this.db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(monitorRules)
-        .values({
-          ownerUserId: input.ownerUserId,
-          platform: input.platform,
-          name: input.name ?? '',
-          keywords: input.keywords ?? [],
-          matchType: input.matchType ?? 'contains',
-          sourceAccounts: input.sourceAccounts ?? [],
-          sourceGroups: input.sourceGroups ?? [],
-          sourceSenderUids: input.sourceSenderUids ?? [],
-          sourceSenderNames: input.sourceSenderNames ?? [],
-          ingestSources: input.ingestSources ?? DEFAULT_RULE_INGEST_SOURCES,
-          enabled: input.enabled === false ? 0 : 1,
-          createdBy: input.createdBy ?? 'admin',
-          createdAt: nowEpochSql,
-          updatedAt: nowEpochSql,
-        })
-        .returning({ id: monitorRules.id })
-        .execute();
-      await tx.insert(monitorRuleDestinations).values(destinations.map((destination) => ({
+    const [row] = await this.db
+      .insert(monitorRules)
+      .values({
         ownerUserId: input.ownerUserId,
         platform: input.platform,
-        ruleId: row.id,
-        targetId: destination.targetId,
-        template: destination.template ?? '',
-        pushStrategy: destination.pushStrategy ?? {},
-        enabled: destination.enabled === false ? 0 : 1,
+        name: input.name ?? '',
+        keywords: input.keywords ?? [],
+        matchType: input.matchType ?? 'contains',
+        sourceAccounts: input.sourceAccounts ?? [],
+        sourceGroups: input.sourceGroups ?? [],
+        sourceSenderUids: input.sourceSenderUids ?? [],
+        sourceSenderNames: input.sourceSenderNames ?? [],
+        ingestSources: input.ingestSources ?? DEFAULT_RULE_INGEST_SOURCES,
+        enabled: input.enabled === false ? 0 : 1,
+        createdBy: input.createdBy ?? 'admin',
         createdAt: nowEpochSql,
         updatedAt: nowEpochSql,
-      }))).execute();
-      return row;
-    });
+      })
+      .returning({ id: monitorRules.id })
+      .execute();
+    await this.db.insert(monitorRuleDestinations).values(destinations.map((destination) => ({
+      ownerUserId: input.ownerUserId,
+      platform: input.platform,
+      ruleId: row.id,
+      targetId: destination.targetId,
+      template: destination.template ?? '',
+      pushStrategy: destination.pushStrategy ?? {},
+      enabled: destination.enabled === false ? 0 : 1,
+      createdAt: nowEpochSql,
+      updatedAt: nowEpochSql,
+    }))).execute();
+    return row;
   }
 
   async listRules(filters: {

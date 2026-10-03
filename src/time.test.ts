@@ -1,6 +1,26 @@
 import assert from 'node:assert/strict';
-import { describe, test } from 'node:test';
-import { dayEndEpoch, dayStartEpoch, formatZonedMinute, rangeBoundaryEpoch } from './time.js';
+import { describe, test, mock } from 'node:test';
+import { dayEndEpoch, dayStartEpoch, formatZonedMinute, formatZonedDateTime, rangeBoundaryEpoch } from './time.js';
+
+test('bulk date formatting reuses formatters while preserving timezone and DST', () => {
+  const Original = Intl.DateTimeFormat;
+  let constructions = 0;
+  const spy = mock.method(Intl, 'DateTimeFormat', function (...args: ConstructorParameters<typeof Intl.DateTimeFormat>) {
+    constructions += 1;
+    return new Original(...args);
+  });
+  try {
+    for (let i = 0; i < 100; i++) {
+      assert.equal(formatZonedDateTime(Date.UTC(2026, 0, 1) / 1000, 'America/New_York'), '2025-12-31 19:00:00');
+      assert.equal(formatZonedDateTime(Date.UTC(2026, 6, 1) / 1000, 'America/New_York'), '2026-06-30 20:00:00');
+      assert.equal(formatZonedDateTime(Date.UTC(2026, 6, 1) / 1000, 'UTC'), '2026-07-01 00:00:00');
+      formatZonedMinute(1783654242 + i, 'America/New_York');
+    }
+    assert.ok(constructions <= 3, `constructed ${constructions} formatters for 400 values`);
+  } finally {
+    spy.mock.restore();
+  }
+});
 
 const TZ = 'Asia/Shanghai'; // fixed UTC+8, no DST
 

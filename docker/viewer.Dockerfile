@@ -20,6 +20,7 @@ COPY --chown=node:node src/weibo/certs ./src/weibo/certs
 # Only the viewer entry point is executed in this image; source maps and other
 # service bundles stay in the builder stage.
 COPY --from=builder --chown=node:node /app/dist/app/viewer.js ./dist/app/viewer.js
+COPY --from=builder --chown=node:node /app/dist/exports/*.js ./dist/exports/
 COPY --from=builder --chown=node:node /app/public ./public
 COPY --chown=node:node config.example.yaml README.md ./
 RUN apt-get update \

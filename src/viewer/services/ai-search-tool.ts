@@ -6,7 +6,7 @@ import type { ConversationAiTool } from '../../llm/conversation.js';
 import type { LlmToolDefinition } from '../../llm/chat-client.js';
 import { compactMessages, parseDayRange } from './common.js';
 import { presentSearchRows } from './search-presentation.js';
-import type { AiAnalysisContext } from './ai-analysis-context.js';
+import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
 import { normalizeApiQuote } from '../../weibo/quote-tree.js';
 
 export interface ConversationSearchScope {

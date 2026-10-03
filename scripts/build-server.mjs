@@ -5,6 +5,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const ENTRY_POINTS = [
+  'src/exports/message-worker.ts',
+  'src/exports/user-worker.ts',
   'src/app/collector.ts',
   'src/app/viewer.ts',
   'src/app/matcher.ts',

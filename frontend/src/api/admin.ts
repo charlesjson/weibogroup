@@ -4,20 +4,20 @@ import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
 // ── Analytics ────────────────────────────────────────────────────────────────
 // Bucket/row shapes vary per view; the view supplies its row type.
 
-export async function statsTimeseries<T>(params: URLSearchParams): Promise<T[]> {
-  return (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/timeseries?${params}`)).buckets ?? [];
+export async function statsTimeseries<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
+  return (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/timeseries?${params}`, { signal })).buckets ?? [];
 }
 
-export async function statsKeyword<T>(params: URLSearchParams): Promise<T[]> {
-  return (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/keyword?${params}`)).buckets ?? [];
+export async function statsKeyword<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
+  return (await fetchJson<{ buckets: T[] }>(`/api/admin/stats/keyword?${params}`, { signal })).buckets ?? [];
 }
 
-export async function statsUsers<T>(params: URLSearchParams): Promise<T[]> {
-  return (await fetchJson<{ users: T[] }>(`/api/admin/stats/users?${params}`)).users ?? [];
+export async function statsUsers<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
+  return (await fetchJson<{ users: T[] }>(`/api/admin/stats/users?${params}`, { signal })).users ?? [];
 }
 
-export async function statsWordCloud<T>(params: URLSearchParams): Promise<T[]> {
-  return (await fetchJson<{ words: T[] }>(`/api/admin/stats/wordcloud?${params}`)).words ?? [];
+export async function statsWordCloud<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
+  return (await fetchJson<{ words: T[] }>(`/api/admin/stats/wordcloud?${params}`, { signal })).words ?? [];
 }
 
 export interface ExportMessagesInput {
@@ -106,8 +106,8 @@ export async function createOnboardingSession<T>(payload: Record<string, unknown
   return fetchJson<T>('/api/admin/onboarding', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(payload) });
 }
 
-export async function getOnboardingSession<T>(id: number): Promise<T> {
-  return fetchJson<T>(`/api/admin/onboarding/${id}`);
+export async function getOnboardingSession<T>(id: number, signal?: AbortSignal): Promise<T> {
+  return fetchJson<T>(`/api/admin/onboarding/${id}`, { signal });
 }
 
 export async function submitOnboardingCode(id: number, code: string): Promise<void> {

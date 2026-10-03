@@ -23,6 +23,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /root/.cache /tmp/*
 COPY --from=builder --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist/app/*.js ./dist/app/
+COPY --from=builder --chown=node:node /app/dist/exports/*.js ./dist/exports/
 COPY --from=builder --chown=node:node /app/public ./public
 # Only migration SQL and its journal are runtime data, not schema source files
 # or the large historical Drizzle schema snapshots.

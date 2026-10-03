@@ -2,6 +2,7 @@
 import { onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { statsUsers } from '../api/admin';
 import { formatNumber, formatTime, fallbackAvatar } from '../utils/format';
@@ -25,35 +26,19 @@ const loading = ref(false);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
 const REALTIME_REFRESH_DELAY_MS = 100;
-let loadGeneration = 0;
 let realtimeRefreshTimer: number | undefined;
-
-async function load(options: { silent?: boolean } = {}): Promise<void> {
-  const accountId = filterAccountId.value;
-  const groupId = filterGroupId.value;
-  const generation = ++loadGeneration;
-  if (!accountId) {
-    users.value = [];
-    errorMsg.value = '';
-    loading.value = false;
-    return;
-  }
-  if (!options.silent) loading.value = true;
-  errorMsg.value = '';
-  try {
-    const params = new URLSearchParams({ accountId });
-    if (groupId) params.set('groupId', groupId);
-    const nextUsers = await statsUsers<UserStat>(params);
-    if (generation !== loadGeneration || accountId !== filterAccountId.value || groupId !== filterGroupId.value) return;
-    users.value = nextUsers;
-  } catch (err) {
-    if (generation !== loadGeneration || accountId !== filterAccountId.value || groupId !== filterGroupId.value) return;
-    users.value = [];
-    errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed');
-  } finally {
-    if (generation === loadGeneration) loading.value = false;
-  }
-}
+const request = createLatestTask<UserStat[]>({
+  load: async (signal) => {
+    if (!filterAccountId.value) return [];
+    const params = new URLSearchParams({ accountId: filterAccountId.value });
+    if (filterGroupId.value) params.set('groupId', filterGroupId.value);
+    return statsUsers<UserStat>(params, signal);
+  },
+  commit: (value) => { users.value = value; },
+  error: (err) => { users.value = []; errorMsg.value = localizedError(err, 'admin.ui.userStatsLoadFailed'); },
+  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+});
+const load = request.run;
 
 function cancelRealtimeRefresh(): void {
   if (realtimeRefreshTimer === undefined) return;
@@ -65,7 +50,7 @@ function scheduleRealtimeRefresh(): void {
   if (realtimeRefreshTimer !== undefined) return;
   realtimeRefreshTimer = window.setTimeout(() => {
     realtimeRefreshTimer = undefined;
-    void load({ silent: true });
+    void request.refresh();
   }, REALTIME_REFRESH_DELAY_MS);
 }
 
@@ -82,7 +67,7 @@ useWebSocket((event) => {
 
 onUnmounted(() => {
   cancelRealtimeRefresh();
-  loadGeneration += 1;
+  request.cancel();
 });
 
 function label(name: string | null, uid: string | null): string {

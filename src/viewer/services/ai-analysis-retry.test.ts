@@ -4,7 +4,7 @@ import { createTestDatabase } from '../../db/testing.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import type { AppConfig } from '../../config.js';
 import type { ViewerContext } from '../context.js';
-import { ConversationAnalysisRuntime } from './ai-analysis-runtime.js';
+import { ConversationAnalysisRuntime } from '../../ai-analysis/ai-analysis-runtime.js';
 
 const scenarios = {
   'provider-after-send': 'does not send again after a successful write followed by a provider failure',

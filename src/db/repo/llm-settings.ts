@@ -172,6 +172,8 @@ export class LlmSettingsRepo {
   }
 
   async ensure(fallback: LlmConfig): Promise<LlmSettingsRecord> {
+    const current = await this.get();
+    if (current) return current;
     const profiles: LlmProviderProfiles = initialProfiles(fallback);
     const updatedAt: number = Math.floor(Date.now() / 1000);
     await this.db

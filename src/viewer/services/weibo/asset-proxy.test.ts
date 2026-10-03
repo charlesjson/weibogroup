@@ -323,3 +323,35 @@ describe('AMR transcoder boundaries', () => {
     assert.equal(started, 3);
   });
 });
+
+test('cancels a queued image fetch immediately without waiting for an upstream slot', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let started!: () => void;
+  const allStarted = new Promise<void>((resolve) => { started = resolve; });
+  let calls = 0;
+  globalThis.fetch = async () => {
+    if (++calls === 10) started();
+    await gate;
+    return new Response('image', { headers: { 'content-type': 'image/png' } });
+  };
+  const occupying = Array.from({ length: 10 }, (_, i) => proxyAsset(testContext(), 'a', `https://wx1.sinaimg.cn/${i}.png`));
+  await allStarted;
+  const controller = new AbortController();
+  const queued = proxyAsset(testContext(), 'a', 'https://wx1.sinaimg.cn/queued.png', { signal: controller.signal });
+  const rejected = assert.rejects(queued, { name: 'AbortError' }).then(() => true);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  controller.abort();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    assert.equal(await Promise.race([rejected, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 100); })]), true);
+    assert.equal(calls, 10);
+  } finally { clearTimeout(timer); release(); await Promise.all(occupying); }
+});
+
+test('applies an export image limit to cache hits as well as new downloads', async () => {
+  const context = testContext();
+  context.assetCache.get = async () => ({ data: Buffer.alloc(8192), contentType: 'image/png', expiresAt: Date.now() + 1000 });
+  await assert.rejects(proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/cached.png', { maxBytes: 4096 }),
+    (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413);
+});

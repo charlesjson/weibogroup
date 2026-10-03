@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   listAdminAiAnalysisJobs,
+  getAiAnalysisJob,
   type AiAnalysisJobKind,
   type AiAnalysisJobLogRow,
   type AiAnalysisJobStatus,
@@ -76,7 +77,15 @@ async function load(): Promise<void> {
       offset: page.value * PAGE_SIZE,
     });
     if (revision !== loadRevision) return;
+    const expanded = jobs.value.find((row) => row.id === expandedId.value);
+    if (expanded && !expanded.contentIsPreview && ['succeeded', 'failed'].includes(expanded.status)) {
+      const replacement = data.jobs.find((row) => row.id === expanded.id && row.status === expanded.status);
+      if (replacement) { replacement.content = expanded.content; replacement.contentIsPreview = false; }
+    }
     jobs.value = data.jobs;
+    const currentExpanded = jobs.value.find((row) => row.id === expandedId.value);
+    if (currentExpanded?.contentIsPreview) await ensureFullContent(currentExpanded);
+    if (revision !== loadRevision) return;
     total.value = data.total;
     if (expandedId.value && !jobs.value.some((job) => job.id === expandedId.value)) expandedId.value = null;
   } catch (error) {
@@ -95,9 +104,31 @@ function setFilter(target: 'kind' | 'status', value: string): void {
   page.value = 0;
 }
 
-function toggleExpanded(id: string): void {
-  expandedId.value = expandedId.value === id ? null : id;
+let expansionRevision = 0;
+const detailRequests = new Map<string, ReturnType<typeof getAiAnalysisJob>>();
+async function ensureFullContent(job: AiAnalysisJobLogRow): Promise<void> {
+  if (!job.contentIsPreview) return;
+  let pending = detailRequests.get(job.id);
+  if (!pending) {
+    pending = getAiAnalysisJob(job.id).finally(() => { detailRequests.delete(job.id); });
+    detailRequests.set(job.id, pending);
+  }
+  const detail = await pending;
+  job.content = detail.content; job.contentIsPreview = false;
+  const current = jobs.value.find((row) => row.id === job.id);
+  if (current) { current.content = detail.content; current.contentIsPreview = false; }
 }
+async function toggleExpanded(id: string): Promise<void> {
+  const revision = ++expansionRevision;
+  if (expandedId.value === id) { expandedId.value = null; return; }
+  const job = jobs.value.find((row) => row.id === id);
+  if (!job) return;
+  try {
+    await ensureFullContent(job);
+    if (revision === expansionRevision && jobs.value.some((row) => row.id === id)) expandedId.value = id;
+  } catch (error) { if (revision === expansionRevision) errorMsg.value = localizedError(error); }
+}
+onUnmounted(() => { expansionRevision++; });
 
 function exportDocument(job: AiAnalysisJobLogRow): AnswerExportDocument {
   return {
@@ -141,7 +172,8 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
   exportingFormat.value = extension;
   try {
     if (extension === 'md') {
-      const document: AnswerExportDocument = exportDocument(job);
+      await ensureFullContent(job);
+    const document: AnswerExportDocument = exportDocument(job);
       const labels: Partial<AnswerExportLabels> = exportLabels();
       const answer: string = renderMessageReferencesMarkdown(
         document.answer,
@@ -170,7 +202,7 @@ async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Pro
   }
 }
 
-watch([kind, status], () => { page.value = 0; void load(); });
+watch([kind, status], () => { expansionRevision++; expandedId.value = null; page.value = 0; void load(); });
 
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 function onVisibilityChange(): void {

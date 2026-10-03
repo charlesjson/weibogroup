@@ -165,9 +165,9 @@ test.describe('notification center', () => {
     const channelSelect = page.locator('.panel select').nth(1);
     const requestsBeforeRefresh = api.requestsFor('GET', '/api/admin/targets').length;
     await channelSelect.selectOption('3');
-    await expect.poll(() => api.requestsFor('GET', '/api/admin/targets').length).toBeGreaterThan(requestsBeforeRefresh);
-
+    // Channel-only views no longer fetch targets until a section needs them.
     await page.getByRole('tab', { name: '监控规则' }).click();
+    await expect.poll(() => api.requestsFor('GET', '/api/admin/targets').length).toBeGreaterThan(requestsBeforeRefresh);
     await page.getByRole('button', { name: '创建规则' }).click();
     const createDialog = page.getByRole('dialog', { name: '创建规则' });
     const disabledTarget = createDialog.getByLabel(/通知机器人.*测试目标/);

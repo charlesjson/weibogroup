@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { AppConfig } from '../../config.js';
 import type { LlmSavedProfile, LlmSettingsRecord } from '../../db/repo/llm-settings.js';
-import type { AiAnalysisContext } from './ai-analysis-context.js';
-import { promptOperationForJob, resolveLlmConfig } from './ai-analysis-runtime.js';
+import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
+import { ConversationAnalysisRuntime, promptOperationForJob, resolveLlmConfig } from '../../ai-analysis/ai-analysis-runtime.js';
 import { ASK_TEMPLATE_ID } from '../../llm/prompts/ask.js';
 import { SUMMARY_TEMPLATE_ID } from '../../llm/prompts/summary.js';
 import { LEGACY_ASK_ROUTING_TEMPLATE_ID, promptOperationForSnapshot } from '../../llm/prompts/metadata.js';
@@ -111,4 +111,23 @@ describe('persisted prompt template snapshots', () => {
     assert.throws(() => promptOperationForSnapshot('conversation.unknown.v1', 1), /Unsupported AI prompt template/u);
     assert.throws(() => promptOperationForSnapshot(ASK_TEMPLATE_ID, 2), /Unsupported AI prompt template version/u);
   });
+});
+
+
+test('a saturated recovery pass resolves configuration once and stops claiming at capacity', async (t) => {
+  const context = testContext('gpt-4o-mini', { maxInputCharacters: 120000, maxOutputTokens: 3000 });
+  context.config.llm.maxConcurrentRequests = 2;
+  let claims = 0;
+  const ensure = t.mock.method(context.db.llmSettings, 'ensure');
+  Object.defineProperty(context.db, 'aiAnalysisJobs', { value: {
+    requeueStaleJobs: async () => {},
+    listQueued: async () => Array.from({ length: 50 }, (_, i) => ({ id: String(i), status: 'queued' })),
+    claimWithinGlobalLimit: async () => { claims++; return undefined; },
+  } });
+  const runtime = new ConversationAnalysisRuntime(context);
+  runtime.start();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await runtime.close();
+  assert.equal(ensure.mock.callCount(), 1);
+  assert.equal(claims, 1);
 });

@@ -6,7 +6,7 @@ import FastifyConstructor from 'fastify';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { createAssetCache } from './asset-cache.js';
-import { buildUserMessagesExport } from './user-export.js';
+import { buildUserMessagesExport } from '../../exports/user-export.js';
 import type { ViewerContext } from '../context.js';
 import type { AppConfig } from '../../config.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
@@ -515,4 +515,75 @@ describe('GET /api/admin/export/user', () => {
     assert.match(markdown, />> @未知用户：图片/);
     assert.match(markdown, /回复正文/);
   });
+});
+
+test('a slow export image does not block free download slots', async () => {
+  for (let i = 0; i < 5; i++) {
+    await db.messages.upsertMessage({
+      accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `concurrent-${i}`,
+      messageTime: T1 + i, senderUid: 'concurrent-sender', senderName: '并发测试',
+      content: `图片 ${i}`, rawJson: {},
+    });
+    await db.messages.upsertAsset({
+      accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `concurrent-${i}`,
+      assetType: 'image', assetKey: `concurrent-${i}`,
+      url: `https://wx1.sinaimg.cn/large/concurrent-${i}.png`, rawJson: {},
+    });
+  }
+  let releaseSlow!: () => void;
+  const slow = new Promise<void>((resolve) => { releaseSlow = resolve; });
+  let notifyLast!: () => void;
+  const lastStarted = new Promise<void>((resolve) => { notifyLast = resolve; });
+  let active = 0;
+  let peak = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    active++;
+    peak = Math.max(peak, active);
+    const url = String(input);
+    if (url.includes('concurrent-0.png')) await slow;
+    if (url.includes('concurrent-4.png')) notifyLast();
+    active--;
+    return fakeImageResponse(TINY_PNG);
+  }) as typeof fetch;
+  const pending = buildUserMessagesExport(context, {
+    accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: 'concurrent-sender',
+    format: 'zip', locale: 'zh-CN',
+  }, BOOTSTRAP_OWNER_ID);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let progressed: boolean;
+  try {
+    progressed = await Promise.race([
+      lastStarted.then(() => true),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 1000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    releaseSlow();
+  }
+  const result = await pending;
+  assert.equal(progressed, true, 'fifth image should start before the slow first image completes');
+  assert.ok(peak <= 4, `download concurrency was ${peak}`);
+  assert.equal(result?.assetCount, 5);
+  assert.equal(result?.failedAssetCount, 0);
+});
+
+test('rich exports cap retained images and report skipped assets', async () => {
+  for (let i = 0; i < 5; i++) {
+    await db.messages.upsertMessage({ accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `budget-${i}`,
+      senderUid: 'budget-sender', senderName: '预算测试', content: 'image', rawJson: {} });
+    await db.messages.upsertAsset({ accountId: ACCOUNT_ID, groupId: GROUP_ID, messageId: `budget-${i}`,
+      assetType: 'image', assetKey: String(i), url: `https://wx1.sinaimg.cn/budget-${i}.png`, rawJson: {} });
+  }
+  const cached = Buffer.alloc(17 * 1024 * 1024);
+  const budgetContext = { ...context, assetCache: {
+    get: async () => ({ contentType: 'image/png', data: cached, expiresAt: Date.now() + 1000 }),
+    set: async () => {}, close: async () => {}, evictExpired: () => {},
+  } };
+  const result = await buildUserMessagesExport(budgetContext, {
+    accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: 'budget-sender', format: 'zip', locale: 'zh-CN',
+  }, BOOTSTRAP_OWNER_ID);
+  assert.ok(result);
+  assert.equal(result.messageCount, 5);
+  assert.equal(result.assetCount, 3, 'three 17 MiB images fit inside 64 MiB');
+  assert.equal(result.failedAssetCount, 2);
 });

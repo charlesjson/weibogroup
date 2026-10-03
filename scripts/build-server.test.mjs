@@ -43,3 +43,13 @@ test('externalized node-fetch and abort-controller share a compatible AbortSigna
   new Function('require', 'module', 'exports', output)(require, module, module.exports);
   assert.deepEqual(module.exports, { ok: true });
 });
+
+test('runtime images include both export worker bundles', async () => {
+  const { readFile } = await import('node:fs/promises');
+  assert.ok(ENTRY_POINTS.includes('src/exports/message-worker.ts'));
+  assert.ok(ENTRY_POINTS.includes('src/exports/user-worker.ts'));
+  for (const file of ['docker/viewer.Dockerfile', 'docker/lazycat.Dockerfile']) {
+    const source = await readFile(file, 'utf8');
+    assert.match(source, /COPY .*\/app\/dist\/exports\/\*\.js \.\/dist\/exports\//, file);
+  }
+});

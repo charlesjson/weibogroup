@@ -1,26 +1,10 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue';
+import { defineAsyncComponent, provide, ref, computed, onMounted, onUnmounted, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
-import AddAccountModal from './AddAccountModal.vue';
 import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
-import UsersView from './UsersView.vue';
-import StatsChart from './StatsChart.vue';
-import ExportPanel from './ExportPanel.vue';
-import KeywordStats from './KeywordStats.vue';
-import JobsLog from './JobsLog.vue';
-import AiSummarySchedules from './AiSummarySchedules.vue';
-import AiJobsLog from './AiJobsLog.vue';
-import WordCloud from './WordCloud.vue';
-import NotificationCenter from './NotificationCenter.vue';
-import ApiTokenManager from './ApiTokenManager.vue';
-import LlmSettings from './LlmSettings.vue';
-import MarketDataSettings from './MarketDataSettings.vue';
-import ApplicationUserManager from './ApplicationUserManager.vue';
-import AccountSecurity from './AccountSecurity.vue';
-import TrashManager from './TrashManager.vue';
-import UserStats from './UserStats.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
+import { groupDirectoryKey } from '../composables/group-directory';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
 import {
@@ -38,6 +22,24 @@ import {
   navigationItem,
   type TabId,
 } from './navigation';
+
+const AddAccountModal = defineAsyncComponent(() => import('./AddAccountModal.vue'));
+const UsersView = defineAsyncComponent(() => import('./UsersView.vue'));
+const StatsChart = defineAsyncComponent(() => import('./StatsChart.vue'));
+const ExportPanel = defineAsyncComponent(() => import('./ExportPanel.vue'));
+const KeywordStats = defineAsyncComponent(() => import('./KeywordStats.vue'));
+const JobsLog = defineAsyncComponent(() => import('./JobsLog.vue'));
+const AiSummarySchedules = defineAsyncComponent(() => import('./AiSummarySchedules.vue'));
+const AiJobsLog = defineAsyncComponent(() => import('./AiJobsLog.vue'));
+const WordCloud = defineAsyncComponent(() => import('./WordCloud.vue'));
+const NotificationCenter = defineAsyncComponent(() => import('./NotificationCenter.vue'));
+const ApiTokenManager = defineAsyncComponent(() => import('./ApiTokenManager.vue'));
+const LlmSettings = defineAsyncComponent(() => import('./LlmSettings.vue'));
+const MarketDataSettings = defineAsyncComponent(() => import('./MarketDataSettings.vue'));
+const ApplicationUserManager = defineAsyncComponent(() => import('./ApplicationUserManager.vue'));
+const AccountSecurity = defineAsyncComponent(() => import('./AccountSecurity.vue'));
+const TrashManager = defineAsyncComponent(() => import('./TrashManager.vue'));
+const UserStats = defineAsyncComponent(() => import('./UserStats.vue'));
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
@@ -64,9 +66,8 @@ const accountLifecycleBusy = ref(false);
 const accountLifecycleFeedback = ref('');
 const accountLifecycleFailed = ref(false);
 const adminDataLoaded = ref(false);
-const groupsLoaded = ref(false);
 let adminDataRequest: Promise<void> | null = null;
-let groupsRequest: Promise<void> | null = null;
+const groupRequests = new Map<string, Promise<void>>();
 
 function normalizeAdminPath(pathname: string): string {
   return pathname.replace(/\/+$/, '') || '/admin';
@@ -143,20 +144,26 @@ watch(selectedAccount, (account) => {
 }, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
-  groupsByAccount.value.set(account.accountId, await listAccountGroups(account.accountId));
+  groupsByAccount.value.delete(account.accountId);
+  await ensureGroups(account.accountId);
 }
+async function ensureGroups(accountId: string): Promise<void> {
+  if (!accountId || groupsByAccount.value.has(accountId)) return;
+  const pending = groupRequests.get(accountId);
+  if (pending) return pending;
+  const request = listAccountGroups(accountId).then((groups) => { groupsByAccount.value.set(accountId, groups); })
+    .finally(() => { groupRequests.delete(accountId); });
+  groupRequests.set(accountId, request);
+  return request;
+}
+provide(groupDirectoryKey, { groups: groupsByAccount, ensure: ensureGroups });
+watch(selectedAccountId, (id) => {
+  if (activeTab.value === 'accounts') void ensureGroups(id).catch((err) => { errorMsg.value = localizedError(err); });
+});
 
 async function loadAll(): Promise<void> {
-  const [accountData, statsData] = await Promise.all([
-    listManagedAccounts('all'),
-    getAdminStats(),
-  ]);
-  accounts.value = accountData;
-  stats.value = statsData;
-  groupsByAccount.value = new Map();
-  await Promise.all(activeAccounts.value.map(loadGroups));
-  groupsLoaded.value = true;
-  if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
+  await loadAccountsAndStats();
+  if (selectedAccount.value) await loadGroups(selectedAccount.value);
 }
 
 async function loadAccountsAndStats(): Promise<void> {
@@ -166,15 +173,6 @@ async function loadAccountsAndStats(): Promise<void> {
   if (!selectedAccount.value) selectedAccountId.value = activeAccounts.value[0]?.accountId ?? archivedAccounts.value[0]?.accountId ?? '';
 }
 
-async function loadGroupsOnce(): Promise<void> {
-  if (groupsLoaded.value) return;
-  if (groupsRequest) return groupsRequest;
-  const request = Promise.all(activeAccounts.value.map(loadGroups))
-    .then(() => { groupsLoaded.value = true; })
-    .finally(() => { if (groupsRequest === request) groupsRequest = null; });
-  groupsRequest = request;
-  return request;
-}
 
 async function loadAdminDataOnce(): Promise<void> {
   if (adminDataLoaded.value) return;
@@ -191,7 +189,7 @@ async function loadAdminDataOnce(): Promise<void> {
 async function loadAdminDataForActiveTab(): Promise<void> {
   try {
     await loadAdminDataOnce();
-    if (navigationItem(activeTab.value).needsGroups) await loadGroupsOnce();
+    if (activeTab.value === 'accounts') await ensureGroups(selectedAccountId.value);
   } catch (error) {
     if (isLazyTab(activeTab.value)) return;
     errorMsg.value = localizedError(error);
@@ -201,8 +199,8 @@ async function loadAdminDataForActiveTab(): Promise<void> {
 async function onAccountAdded(accountId: string): Promise<void> {
   showAddAccount.value = false;
   errorMsg.value = '';
-  await loadAll();
   selectedAccountId.value = accountId;
+  await loadAll();
 }
 
 async function onSetTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
@@ -224,7 +222,7 @@ async function saveSelectedAccount(): Promise<void> {
       profileDir: accountEditProfileDir.value.trim() || account.profileDir,
       enabled: accountEditEnabled.value,
     });
-    await loadAll();
+    await loadAccountsAndStats();
     selectedAccountId.value = account.accountId;
     accountEditFeedback.value = t('admin.ui.accountSaved');
   } catch (error) {
@@ -302,6 +300,8 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
     : (account?.screenName ?? account?.label ?? accountId);
   if (!confirm(t('admin.confirmDelete', { label }))) return;
   await deleteAccountMessages(accountId, groupId);
+  groupsByAccount.value.delete(accountId);
+  await ensureGroups(accountId);
   await loadAll();
 }
 
@@ -425,7 +425,7 @@ watch(activeTab, (tab) => {
                   v-for="account in activeAccounts"
                   :key="account.accountId"
                   :account="account"
-                  :groups="groupsByAccount.get(account.accountId) ?? []"
+                  :groups="groupsByAccount.get(account.accountId)"
                   :selected="account.accountId === selectedAccountId"
                   @select="selectedAccountId = account.accountId"
                 />

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { resolveQuestionHistoryRange } from './ai-question-range.js';
+import { resolveQuestionHistoryRange } from '../../ai-analysis/ai-question-range.js';
 
 describe('resolveQuestionHistoryRange', () => {
   test('resolves unambiguous Chinese relative days against the selected range end', () => {

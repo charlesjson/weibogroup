@@ -56,6 +56,18 @@ describe('notify db repos', () => {
     db = await createTestDatabase();
   });
 
+  test('batch rule creation rolls back all rows when a later source account is invalid', async () => {
+    const channelConfigId = await createChannel(db, 'telegram', 'atomic-import');
+    const target = await db.targets.upsertTarget({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      platform: 'telegram', channelConfigId, chatId: '-atomic-import' });
+    const valid: RuleInput = { ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId,
+      targetId: target.id, keywords: ['atomic'], name: 'must roll back' };
+    await assert.rejects(db.rules.createRules([valid, { ...valid, sourceAccounts: ['not-owned'] }]));
+    assert.deepEqual(await db.rules.listRules({ ownerUserId: BOOTSTRAP_OWNER_ID, channelConfigId }), []);
+    const created = await db.rules.createRules([valid, { ...valid, name: 'second' }]);
+    assert.equal(created.length, 2);
+  });
+
   test('discord config repo supports create, list, update, enabled filter and delete', async () => {
     const created = await db.discord.upsertDiscordConfig({
       ownerUserId: BOOTSTRAP_OWNER_ID,

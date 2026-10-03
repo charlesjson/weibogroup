@@ -7,7 +7,8 @@ import { pipeline } from 'node:stream/promises';
 import type { Readable } from 'node:stream';
 import { createFile, type MP4BoxBuffer } from 'mp4box';
 import type { GroupUpdateEvent } from '../../../types.js';
-import type { ViewerContext } from '../../context.js';
+import type { ChatDatabase } from '../../../db/index.js';
+export interface WeiboClientContext { db: Pick<ChatDatabase, 'accounts' | 'heartbeats' | 'commands'> }
 import {
   recallMessageUrl,
   sendMessageUrl,
@@ -93,7 +94,7 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function commandTimeoutHint(context: ViewerContext, accountId: string): Promise<string> {
+async function commandTimeoutHint(context: WeiboClientContext, accountId: string): Promise<string> {
   const account = await context.db.accounts.getAccount(accountId).catch(() => undefined);
   const workerKey = String(account?.configId || accountId);
   const heartbeat = await context.db.heartbeats.getHeartbeat(workerKey).catch(() => undefined);
@@ -104,7 +105,7 @@ async function commandTimeoutHint(context: ViewerContext, accountId: string): Pr
   return `collector heartbeat for ${workerKey} is ${age}s old; session=${heartbeat.sessionStatus}; breaker=${heartbeat.breakerState}`;
 }
 
-async function waitForCommandResult(context: ViewerContext, commandId: number, accountId: string): Promise<unknown> {
+async function waitForCommandResult(context: WeiboClientContext, commandId: number, accountId: string): Promise<unknown> {
   const deadline = Date.now() + commandWaitTimeoutMs();
   while (Date.now() < deadline) {
     const command = await context.db.commands.getCommand(commandId);
@@ -121,7 +122,7 @@ async function waitForCommandResult(context: ViewerContext, commandId: number, a
   throw new CrawlCommandTimeoutError(`crawl command timed out waiting for collector: ${await commandTimeoutHint(context, accountId)}`);
 }
 
-async function recordExternalWeiboRequest(context: ViewerContext, accountId: string): Promise<void> {
+async function recordExternalWeiboRequest(context: WeiboClientContext, accountId: string): Promise<void> {
   const account = await context.db.accounts.getAccount(accountId);
   const workerKey = String(account?.configId || accountId);
   await context.db.heartbeats.recordExternalRequest(workerKey).catch(() => undefined);
@@ -133,7 +134,7 @@ async function recordExternalWeiboRequest(context: ViewerContext, accountId: str
  * valid JSON / not OK.
  */
 export async function fetchWeiboJson(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   requestUrl: URL,
   init?: WeiboFetchInit,
@@ -177,7 +178,7 @@ export async function fetchWeiboJson(
 }
 
 async function fetchWebchatClientId(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   transport: WeiboTransport,
 ): Promise<string> {
@@ -206,7 +207,7 @@ function encodeWebForm(fields: ReadonlyArray<readonly [string, string]>): string
     .join('&');
 }
 
-export async function syncLatestGroupMessages(context: ViewerContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
+export async function syncLatestGroupMessages(context: WeiboClientContext, accountId: string, groupId: string): Promise<{ newestMessageId?: string; lastMessageTime?: number }> {
   const command = await context.db.commands.enqueueCommand({
     accountId,
     groupId,
@@ -220,7 +221,7 @@ export async function syncLatestGroupMessages(context: ViewerContext, accountId:
 type SendSyncCallback = (event: GroupUpdateEvent) => void;
 
 function syncSentMessageInBackground(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   fallbackMessageId: string | undefined,
@@ -243,7 +244,7 @@ function syncSentMessageInBackground(
 }
 
 export async function fetchOlderGroupMessages(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   count: number,
@@ -259,7 +260,7 @@ export async function fetchOlderGroupMessages(
 }
 
 export async function sendGroupTextMessage(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   content: string,
@@ -300,7 +301,7 @@ export async function sendGroupTextMessage(
 }
 
 export async function recallGroupMessage(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   messageId: string,
@@ -393,7 +394,7 @@ function validVideoMetadata(metadata: VideoMetadata): boolean {
  * fid used by sendGroupImageMessage.
  */
 export async function uploadGroupImage(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   image: Buffer,
@@ -453,7 +454,7 @@ export async function uploadGroupImage(
  * the webchat client: media_type=1, content="分享图片", fids=<fid>.
  */
 export async function sendGroupImageMessage(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   fid: string,
@@ -494,7 +495,7 @@ export async function sendGroupImageMessage(
 }
 
 export async function uploadGroupVideo(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   video: Readable,
@@ -606,7 +607,7 @@ export async function uploadGroupVideo(
 }
 
 export async function sendGroupVideoMessage(
-  context: ViewerContext,
+  context: WeiboClientContext,
   accountId: string,
   groupId: string,
   fid: string,

@@ -1,4 +1,7 @@
-import type { ViewerContext } from '../../context.js';
+import type { ChatDatabase } from '../../../db/index.js';
+import type { AssetCache } from '../asset-cache.js';
+
+export interface AssetProxyContext { db: Pick<ChatDatabase, 'accounts'>; assetCache: AssetCache }
 import { cookieHeaderFor, requiresWeiboCookie } from './cookies.js';
 import {
   MAX_AMR_INPUT_BYTES,
@@ -143,26 +146,34 @@ interface FetchWaiter {
 let activeFetches = 0;
 const fetchWaiters: FetchWaiter[] = [];
 
-async function acquireFetchSlot(): Promise<void> {
+async function acquireFetchSlot(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
   if (activeFetches < MAX_CONCURRENT_FETCHES) {
     activeFetches += 1;
     return;
   }
   await new Promise<void>((resolve, reject: (reason?: unknown) => void) => {
-    const waiter: FetchWaiter = {
-      settled: false,
-      timeout: undefined as unknown as ReturnType<typeof setTimeout>,
-      resolve,
-      reject,
+    const cleanup = (): void => {
+      clearTimeout(waiter.timeout);
+      signal?.removeEventListener('abort', abort);
     };
-    waiter.timeout = setTimeout(() => {
+    const waiter: FetchWaiter = {
+      settled: false, timeout: undefined as unknown as ReturnType<typeof setTimeout>,
+      resolve: () => { cleanup(); resolve(); },
+      reject: (error) => { cleanup(); reject(error); },
+    };
+    const remove = (error: Error): void => {
       if (waiter.settled) return;
       waiter.settled = true;
       const index = fetchWaiters.indexOf(waiter);
       if (index >= 0) fetchWaiters.splice(index, 1);
-      reject(new Error('Fetch slot acquisition timed out'));
-    }, FETCH_SLOT_TIMEOUT_MS);
+      waiter.reject(error);
+    };
+    const abort = (): void => remove(signal?.reason instanceof Error ? signal.reason : new Error('Asset request cancelled'));
+    waiter.timeout = setTimeout(() => remove(new Error('Fetch slot acquisition timed out')), FETCH_SLOT_TIMEOUT_MS);
     fetchWaiters.push(waiter);
+    signal?.addEventListener('abort', abort, { once: true });
+    if (signal?.aborted) abort();
   });
 }
 
@@ -231,14 +242,19 @@ async function fetchUpstreamAsset(
   initialUrl: URL,
   headersForUrl: (url: URL) => Record<string, string>,
   maxBytes = MAX_ASSET_BYTES,
+  signal?: AbortSignal,
 ): Promise<BufferedUpstream> {
   try {
-    await acquireFetchSlot();
+    await acquireFetchSlot(signal);
   } catch {
+    signal?.throwIfAborted();
     throw new AssetProxyError('Asset proxy is busy', 503, 'ASSET_PROXY_BUSY');
   }
 
   const controller = new AbortController();
+  const abort = (): void => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) controller.abort();
   const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     let assetUrl = initialUrl;
@@ -274,6 +290,7 @@ async function fetchUpstreamAsset(
     throw new AssetProxyError('Upstream asset request failed', 502, 'ASSET_FETCH_FAILED');
   } finally {
     clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
     releaseFetchSlot();
   }
 }
@@ -290,6 +307,8 @@ function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
 }
 
 export interface ProxyAssetOptions {
+  signal?: AbortSignal;
+  maxBytes?: number;
   ownerUserId?: string;
   rangeHeader?: string;
   transcode?: 'mp3';
@@ -322,12 +341,14 @@ function mapTranscodeError(error: unknown): AssetProxyError {
  * enforcing URL, redirect, timeout, concurrency and response-size boundaries.
  */
 export async function proxyAsset(
-  context: ViewerContext,
+  context: AssetProxyContext,
   accountId: string,
   rawUrl: string,
   options: ProxyAssetOptions = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
   const { ownerUserId, rangeHeader, transcode, sourceFilename } = options;
+  options.signal?.throwIfAborted();
+  const maxBytes = Math.min(MAX_ASSET_BYTES, options.maxBytes ?? MAX_ASSET_BYTES);
   const account = await context.db.accounts.getAccount(accountId, ownerUserId);
   if (!account) throw new AssetProxyError('Account not found', 404, 'ACCOUNT_NOT_FOUND');
 
@@ -343,6 +364,7 @@ export async function proxyAsset(
   if (cacheable) {
     const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
+      if (cached.data.byteLength > maxBytes) throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
       return {
         status: 200,
         headers: { 'content-type': cached.contentType, 'cache-control': 'private, max-age=3600' },
@@ -387,14 +409,15 @@ export async function proxyAsset(
   let upstream = await fetchUpstreamAsset(
     assetUrl,
     headersForUrl,
-    isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : (wantsMp3 ? MAX_AMR_INPUT_BYTES : MAX_ASSET_BYTES),
+    isWeiboDynamicEmojiUrl(assetUrl) ? MAX_DYNAMIC_EMOJI_BYTES : (wantsMp3 ? MAX_AMR_INPUT_BYTES : maxBytes),
+    options.signal,
   );
   // The H5 compic endpoint is an HTML wrapper around the actual animated GIF.
   // Resolve only this known shape and only to Sina's image CDN; arbitrary HTML
   // pages and arbitrary image URLs remain ordinary proxy responses/errors.
   if (isWeiboDynamicEmojiUrl(assetUrl) && upstream.response.ok && isHtmlResponse(upstream.response)) {
     const imageUrl = extractDynamicEmojiImageUrl(assetUrl, upstream.body);
-    upstream = await fetchUpstreamAsset(imageUrl, headersForUrl, MAX_DYNAMIC_EMOJI_BYTES);
+    upstream = await fetchUpstreamAsset(imageUrl, headersForUrl, Math.min(maxBytes, MAX_DYNAMIC_EMOJI_BYTES), options.signal);
   }
 
   const contentType = upstream.response.headers.get('content-type') || 'application/octet-stream';

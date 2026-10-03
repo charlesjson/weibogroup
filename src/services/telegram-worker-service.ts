@@ -30,7 +30,7 @@ import { databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
 import { MarketDataService } from '../market-data/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
-import { ConversationAnalysisRuntime } from '../viewer/services/ai-analysis-runtime.js';
+import { ConversationAnalysisRuntime } from '../ai-analysis/ai-analysis-runtime.js';
 import { createAiPublicationPump } from './ai-publication-service.js';
 import { TelegramAiCommandService } from './telegram/ai-commands.js';
 import { createCommandRegistrar, createPollerSupervisor, type PollerConfig, type PollerState } from './telegram/poller-supervisor.js';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { buildMessageExport, exportFilenameBase, type ExportRow } from './export.js';
+import { buildMessageExport, exportFilenameBase, type ExportRow } from '../../exports/message-format.js';
 
 const rows: ExportRow[] = [
   { messageId: '1', messageTime: 1700000000, senderUid: 'u1', senderName: '张三', content: 'hello, "world"', messageKind: 'user_message' },

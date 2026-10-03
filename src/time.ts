@@ -1,16 +1,30 @@
 const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 
-function partsFor(epochSeconds: number, timeZone: string): Record<string, string> {
-  const parts = new Intl.DateTimeFormat('en-US', {
+// Cache formatter configuration, never timestamps or UTC offsets (DST changes).
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const FORMATTER_CACHE_LIMIT = 64;
+
+function dateFormatter(timeZone: string, minute = false): Intl.DateTimeFormat {
+  const key = `${minute ? 'minute' : 'second'}:${timeZone}`;
+  const cached = formatters.get(key);
+  if (cached) return cached;
+  const formatter = new Intl.DateTimeFormat(minute ? 'zh-CN' : 'en-US', {
     timeZone,
-    hourCycle: 'h23',
+    ...(minute ? {} : { hourCycle: 'h23' as const }),
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(epochSeconds * 1000));
+    ...(minute ? {} : { second: '2-digit' as const }),
+  });
+  if (formatters.size >= FORMATTER_CACHE_LIMIT) formatters.delete(formatters.keys().next().value!);
+  formatters.set(key, formatter);
+  return formatter;
+}
+
+function partsFor(epochSeconds: number, timeZone: string): Record<string, string> {
+  const parts = dateFormatter(timeZone).formatToParts(new Date(epochSeconds * 1000));
   const out: Record<string, string> = {};
   for (const part of parts) {
     if (part.type !== 'literal') out[part.type] = part.value;
@@ -25,14 +39,7 @@ export function formatZonedDateTime(epochSeconds: number, timeZone = DEFAULT_TIM
 
 /** Format epoch-seconds as a zh-CN wall-clock value through minutes in `timeZone`. */
 export function formatZonedMinute(epochSeconds: number, timeZone: string): string {
-  return new Intl.DateTimeFormat('zh-CN', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(new Date(epochSeconds * 1000));
+  return dateFormatter(timeZone, true).format(new Date(epochSeconds * 1000));
 }
 
 /**
@@ -40,16 +47,7 @@ export function formatZonedMinute(epochSeconds: number, timeZone: string): strin
  * (i.e. the zone's UTC offset at that instant, DST-aware).
  */
 export function zoneOffsetSeconds(instantMs: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  }).formatToParts(new Date(instantMs));
+  const parts = dateFormatter(timeZone).formatToParts(new Date(instantMs));
   const at: Record<string, number> = {};
   for (const part of parts) if (part.type !== 'literal') at[part.type] = Number(part.value);
   const asUtc = Date.UTC(at.year, at.month - 1, at.day, at.hour, at.minute, at.second);
@@ -131,4 +129,29 @@ export function dayEndEpoch(day: string | undefined, timeZone: string): number |
 export function currentDayStartEpoch(timeZone = DEFAULT_TIMEZONE): number {
   const parts = partsFor(Math.floor(Date.now() / 1000), timeZone);
   return dayStartEpoch(`${parts.year}-${parts.month}-${parts.day}`, timeZone)!;
+}
+
+export type DayRangeResult =
+  | { ok: true; fromTs?: number; toTs?: number }
+  | { ok: false; code: 'INVALID_DATE' | 'INVALID_RANGE'; error: string };
+
+/**
+ * Resolve optional YYYY-MM-DD boundaries without silently dropping malformed
+ * values. Callers can return the structured failure directly from their HTTP
+ * seam, keeping every date-filtered route on the same semantics.
+ */
+export function parseDayRange(
+  from: string | undefined,
+  to: string | undefined,
+  timeZone: string,
+): DayRangeResult {
+  const fromTs = dayStartEpoch(from, timeZone);
+  const toTs = dayEndEpoch(to, timeZone);
+  if ((from !== undefined && fromTs === undefined) || (to !== undefined && toTs === undefined)) {
+    return { ok: false, code: 'INVALID_DATE', error: 'from and to must be valid calendar dates in YYYY-MM-DD format' };
+  }
+  if (fromTs !== undefined && toTs !== undefined && fromTs > toTs) {
+    return { ok: false, code: 'INVALID_RANGE', error: 'from must be earlier than or equal to to' };
+  }
+  return { ok: true, fromTs, toTs };
 }

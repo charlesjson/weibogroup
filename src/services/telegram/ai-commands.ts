@@ -4,11 +4,11 @@ import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import { botText } from '../../notify/bot-i18n.js';
 import type { CommandScope } from '../../notify/commands-core.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
-import type { AiAnalysisContext } from '../../viewer/services/ai-analysis-context.js';
-import { ConversationAnalysisRuntime, resolveLlmConfig } from '../../viewer/services/ai-analysis-runtime.js';
-import { submitAiAnalysisJob } from '../../viewer/services/ai-analysis-submission.js';
-import { parseDayRange } from '../../viewer/services/common.js';
-import { composePromptOverlay } from '../../viewer/services/ai-analysis-submission.js';
+import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
+import { ConversationAnalysisRuntime, resolveLlmConfig } from '../../ai-analysis/ai-analysis-runtime.js';
+import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
+import { parseDayRange } from '../../time.js';
+import { composePromptOverlay } from '../../ai-analysis/ai-analysis-submission.js';
 
 type AiCommandScope = Required<Pick<CommandScope, 'ownerUserId' | 'channelConfigId' | 'chatId'>>
   & Pick<CommandScope, 'locale'>;

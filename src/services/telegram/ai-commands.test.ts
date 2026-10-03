@@ -5,9 +5,9 @@ import { TelegramAiCommandService } from './ai-commands.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
-import type { SubmitAiAnalysisJobOptions } from '../../viewer/services/ai-analysis-submission.js';
-import type { AiAnalysisContext } from '../../viewer/services/ai-analysis-context.js';
-import { ConversationAnalysisRuntime } from '../../viewer/services/ai-analysis-runtime.js';
+import type { SubmitAiAnalysisJobOptions } from '../../ai-analysis/ai-analysis-submission.js';
+import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
+import { ConversationAnalysisRuntime } from '../../ai-analysis/ai-analysis-runtime.js';
 
 test('parses valid daily date/profile forms and rejects invalid calendar dates', () => {
   assert.deepEqual(parseDailyCommand('2026-08-13'), { date: '2026-08-13', profile: undefined });

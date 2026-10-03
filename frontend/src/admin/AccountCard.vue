@@ -5,7 +5,7 @@ import type { Account, Group } from '../types';
 import { fallbackAvatar, formatNumber } from '../utils/format';
 import { proxiedAvatarUrl } from '../utils/assets';
 
-const props = defineProps<{ account: Account; groups: Group[]; selected: boolean }>();
+const props = defineProps<{ account: Account; groups?: Group[]; selected: boolean }>();
 const emit = defineEmits<{ (e: 'select'): void }>();
 const { t } = useI18n({ useScope: 'global' });
 
@@ -17,12 +17,13 @@ const avatar = computed(
   () => proxiedAvatarUrl(props.account.accountId, props.account.avatarUrl) || fallbackAvatar(displayName.value),
 );
 
-const trackedCount = computed(() => props.groups.filter((g) => Number(g.tracked)).length);
-const activeCount = computed(() => props.groups.filter((g) => Number(g.tracked) && g.active).length);
+const trackedCount = computed(() => props.groups?.filter((g) => Number(g.tracked)).length ?? 0);
+const activeCount = computed(() => props.groups?.filter((g) => Number(g.tracked) && g.active).length ?? 0);
 
 const status = computed(() => {
   if (props.account.archivedAt != null) return { cls: 'archived', dot: '◇', text: t('admin.ui.accountArchivedShort') };
   if (Number(props.account.enabled ?? 1) === 0) return { cls: 'off', dot: '○', text: t('admin.ui.telegram.disabled') };
+  if (!props.groups) return { cls: 'idle', dot: '◌', text: t('common.unknown') };
   if (activeCount.value > 0) return { cls: 'live', dot: '●', text: t('admin.ui.activeCollecting', { count: activeCount.value }) };
   if (trackedCount.value > 0) return { cls: 'idle', dot: '◌', text: t('admin.ui.pendingCollecting', { count: trackedCount.value }) };
   return { cls: 'off', dot: '○', text: t('admin.ui.notCollecting') };
@@ -41,7 +42,7 @@ const status = computed(() => {
       <div class="card-name">{{ displayName }}</div>
       <div class="card-id">{{ account.accountId }}</div>
       <div class="card-stats">
-        <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups.length }) }}</span>
+        <span>{{ $t('admin.ui.groupStat', { groups: account.groupCount ?? groups?.length ?? '—' }) }}</span>
         <span class="dot-sep">·</span>
         <span>{{ $t('admin.ui.messageStat', { messages: formatNumber(account.messageCount ?? 0) }) }}</span>
       </div>

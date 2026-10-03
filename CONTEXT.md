@@ -116,3 +116,21 @@ soft disablement instead of deletion so owned resources and audit records keep
 valid foreign keys. Disabling a user revokes Browser Sessions immediately and
 prevents that user's AI API Tokens from authenticating. The acting administrator
 cannot mutate their own lifecycle through this control plane.
+
+## Group Message Count
+
+An exact count of visible messages in one Weibo Account and group, including
+system messages. A PostgreSQL trigger updates it in the same transaction as
+message insertion, soft deletion, restoration or removal. Group listings and
+realtime reconciliation read this summary; indexed timestamp lookups provide
+range endpoints. It is derived data, never an ownership or authorization source.
+
+## Export Execution
+
+One Viewer process admits one export at a time, before loading its messages.
+Large tabular serialization and rich document rendering run in cancellable
+workers. Image downloads retain at most 64 MiB per export, with 10 MiB per PDF
+image or 20 MiB per ZIP image; skipped images are reported in export metadata.
+Export workers receive data and rendering configuration, never database handles
+or account credentials. Closing the response or exceeding the time budget
+cancels the work. Admission is per process, not a cluster-wide job queue.

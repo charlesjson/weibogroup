@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue';
+import { ref, watch, onMounted, onUnmounted } from 'vue';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { statsTimeseries } from '../api/admin';
 import type { Account, Group } from '../types';
@@ -22,21 +23,19 @@ const buckets = ref<TimeSeriesBucket[]>([]);
 const loading = ref(false);
 const errorMsg = ref('');
 
-async function load() {
-  loading.value = true;
-  errorMsg.value = '';
-  try {
+const request = createLatestTask<TimeSeriesBucket[]>({
+  load: async (signal) => {
     const params = new URLSearchParams({ period: period.value });
     if (filterAccountId.value) params.set('accountId', filterAccountId.value);
     if (filterGroupId.value) params.set('groupId', filterGroupId.value);
-    buckets.value = await statsTimeseries<TimeSeriesBucket>(params);
-  } catch (err) {
-    buckets.value = [];
-    errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed');
-  } finally {
-    loading.value = false;
-  }
-}
+    return statsTimeseries<TimeSeriesBucket>(params, signal);
+  },
+  commit: (value) => { buckets.value = value; },
+  error: (err) => { buckets.value = []; errorMsg.value = localizedError(err, 'admin.ui.statsLoadFailed'); },
+  pending: (value) => { loading.value = value; if (value) errorMsg.value = ''; },
+});
+const load = request.run;
+onUnmounted(request.cancel);
 
 watch([period, filterAccountId, filterGroupId], load);
 onMounted(load);

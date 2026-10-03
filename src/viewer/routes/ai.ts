@@ -7,17 +7,17 @@ import {
   isDailyTime,
   isValidTimeZone,
 } from '../../ai-summary-schedules/time.js';
-import { composePromptOverlay, submitAiAnalysisJob, type AiAnalysisSubmissionResult } from '../services/ai-analysis-submission.js';
-import { AiSummaryScheduleScheduler } from '../services/ai-summary-scheduler.js';
+import { composePromptOverlay, submitAiAnalysisJob, type AiAnalysisSubmissionResult } from '../../ai-analysis/ai-analysis-submission.js';
+import { AiSummaryScheduleScheduler } from '../../ai-analysis/ai-summary-scheduler.js';
 import {
   loadAiConversation,
   type LoadedAiConversation as LoadedConversation,
-} from '../services/ai-analysis-conversation.js';
+} from '../../ai-analysis/ai-analysis-conversation.js';
 import {
   ConversationAnalysisRuntime,
   resolveLlmConfig,
   type ResolvedLlmConfig,
-} from '../services/ai-analysis-runtime.js';
+} from '../../ai-analysis/ai-analysis-runtime.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
@@ -113,9 +113,10 @@ async function publicAiSummaryScheduleRun(
     error: string | null;
     jobId: string | null;
   },
+  loadedJobs?: Map<string, AiAnalysisJob>,
 ): Promise<AiSummaryScheduleRunResponse> {
   const job: AiAnalysisJob | undefined = run.jobId
-    ? await context.db.aiAnalysisJobs.getForOwner(run.jobId, ownerUserId)
+    ? loadedJobs ? loadedJobs.get(run.jobId) : await context.db.aiAnalysisJobs.getForOwner(run.jobId, ownerUserId)
     : undefined;
   return {
     id: run.id,
@@ -393,7 +394,9 @@ export function registerAiRoutes(app: FastifyInstance, context: ViewerContext): 
       const schedule: AiSummarySchedule | undefined = await context.db.aiSummarySchedules.getForOwner(request.params.id, ownerUserId);
       if (!schedule) return reply.code(404).send(createApiError('AI_SUMMARY_SCHEDULE_NOT_FOUND', 'The summary schedule was not found'));
       const runs = await context.db.aiSummarySchedules.listRunsForOwner(request.params.id, ownerUserId, request.query.limit ?? 10);
-      return { runs: await Promise.all(runs.map((run) => publicAiSummaryScheduleRun(context, ownerUserId, run))) };
+      const jobs = await context.db.aiAnalysisJobs.getManyForOwner(runs.flatMap((run) => run.jobId ? [run.jobId] : []), ownerUserId);
+      const byId = new Map(jobs.map((job) => [job.id, job]));
+      return { runs: await Promise.all(runs.map((run) => publicAiSummaryScheduleRun(context, ownerUserId, run, byId))) };
     },
   );
 }

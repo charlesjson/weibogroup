@@ -1,22 +1,22 @@
-import type { LlmConfig } from '../../llm/config.js';
-import { isConversationSummaryQuestion } from '../../llm/conversation.js';
+import type { LlmConfig } from '../llm/config.js';
+import { isConversationSummaryQuestion } from '../llm/conversation.js';
 import type {
   AiAnalysisJob,
   AiAnalysisKind,
   CreateAiAnalysisJobInput,
-} from '../../db/repo/ai-analysis-jobs.js';
+} from '../db/repo/ai-analysis-jobs.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
-import type { AiConversationBody } from '../contracts/ai.js';
-import { createApiError } from '../contracts/common.js';
+import type { AiConversationBody } from '../viewer/contracts/ai.js';
+import { createApiError } from '../viewer/contracts/common.js';
 import {
   HISTORICAL_SUMMARY_MESSAGE_LIMIT,
   inspectAiConversation,
   type AiConversationError,
 } from './ai-analysis-conversation.js';
 import { resolveQuestionHistoryRange } from './ai-question-range.js';
-import { promptSafeJson } from '../../llm/prompts/policy.js';
+import { promptSafeJson } from '../llm/prompts/policy.js';
 import { resolveConversationPromptOperation } from './ai-operation.js';
-import { promptTemplateForOperation } from '../../llm/prompts/metadata.js';
+import { promptTemplateForOperation } from '../llm/prompts/metadata.js';
 
 export function composePromptOverlay(parts: Array<{ source: string; text: string | null | undefined }>): string | null {
   const entries = parts.filter((part): part is { source: string; text: string } => Boolean(part.text?.trim())).map((part) => ({ source: part.source, text: part.text!.trim() }));

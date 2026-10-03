@@ -6488,3 +6488,70 @@ These are performance observations, not evidence that this OAuth `not found`
 was caused by a database timeout. No unrelated services were changed.
 Read-only journal containers used --rm; no production instrumentation was
 installed. The recovery procedure is documented in docs/LAZYCAT.md.
+
+## 2026-10-03 — Admin performance and architecture implementation
+
+User-approved scope: implement the architecture review in dependency order and
+reduce future code debt. Baseline: `1ac62c247ce7f6b5fa6b95a61e89d5f2f3d16a7b`.
+The prior uncommitted time-format cache, bounded image workers and lazy admin
+imports belong to this same user task and are included.
+
+Evidence and seams:
+- `src/viewer/ws/realtime.ts`: slow DB reconciliation overlapped six times.
+- `src/db/repo/messages.ts`: 22,000 key lookup failed against PostgreSQL;
+  quote sender lookup hydrated full messages and attachments unnecessarily.
+- Admin statistics and notification scope changes allowed stale responses;
+  onboarding and UserStats refreshes accumulated in-flight reads.
+- `src/viewer/routes/notify.ts`: batch import committed each row separately.
+- AI recovery resolved configuration for every queued task when capacity was full.
+- Export serialization blocked the web thread; image retention lacked a total cap.
+
+Implementation order and decisions:
+- [x] Protect realtime reconciliation from overlap and test failure recovery.
+- [x] Add a shared latest-read/coalesced-refresh lifecycle, use it in admin views,
+  and stop onboarding polling after cancellation or completion.
+- [x] Chunk full message-key reads and add lightweight quote sender projection.
+- [x] Move rule-import preview into notification domain code and commit each
+  imported batch atomically, preserving final repository ownership checks.
+- [x] Refresh notification data by entity/section; lazily load account group data.
+- [x] Reduce ranking fallback reads, AI list payloads, schedule-run N+1 queries,
+  and saturated recovery admission/configuration calls.
+- [x] Add transactional visible group counts (including system messages), with
+  migration backfill and indexed extrema; verify delete/restore/purge semantics.
+- [x] Put large tabular serialization and rich document rendering in workers;
+  admit one export per Viewer process and add cancellation/image retention limits.
+- [x] Move shared AI modules out of Viewer and narrow actual Weibo/export contexts.
+- [x] Complete focused regression cases and full backend/frontend suites.
+- [x] Verify production bundles include runnable export workers and schema checks.
+- [x] Review both standards and accepted scope, resolve findings, and commit changes.
+
+Guardrails: maintain ADR-0001 owner scope, soft deletion visibility, PostgreSQL
+cross-process AI admission, claim fencing and no replay after external sends.
+No production migration or deployment is part of this turn. Export admission
+is deliberately process-local; a distributed durable export queue is not added.
+Group count trigger owns derived counts; no application-side duplicate cache.
+Worker-based exports still collect bounded row sets and image buffers; this is
+not a claim of constant-memory streaming. Unavailable images remain reported.
+
+Verification: existing HTTP/repository interfaces, delayed browser response
+scenarios, large key lookups, worker responsiveness/cancellation, build:all,
+db:check, typecheck, npm test, and Playwright. Use an isolated local PostgreSQL
+container on 35432; no live application data is changed.
+
+Verification results:
+- Full backend suite: 1040 passed. Full browser suite: 124 passed.
+- After review fixes: 42 focused backend tests and 50 affected browser tests
+  passed; final migration/order-query checks passed 8 tests. Typecheck passed.
+- Production XLSX and PDF workers executed successfully; both Viewer and
+  LazyCat Dockerfiles now include them, covered by packaging tests.
+- Standards review issues (AI detail races, failed-refresh feedback, unloaded
+  account state) resolved. Spec review issues (worker packaging, account-rename
+  count duplication, cancellation while waiting for asset slots) resolved.
+- Added migrations 0067 (backfilled transactional counts) and 0068 (partial
+  visible-message time/order indexes). Isolated 10,001-message EXPLAIN confirms
+  realtime reads use both new indexes and the count summary primary key.
+- Same 100,000-row Excel fixture: total generation about 1721 ms; caller timer
+  delay fell from 1456 ms to 31 ms. This measures web-thread responsiveness,
+  not a promise that total file generation becomes faster or production p95.
+- Migration backfill/index creation cost scales with history size. No live
+  database migration or deployment was performed.

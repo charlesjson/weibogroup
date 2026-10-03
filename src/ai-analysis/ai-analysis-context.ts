@@ -1,8 +1,8 @@
-import type { AppConfig } from '../../config.js';
-import type { ChatDatabase } from '../../db/index.js';
-import type { AuthRateLimiter } from '../../auth/rate-limiter.js';
-import type { MarketQuoteProvider } from '../../market-data/service.js';
-import type { SemanticSearchService } from '../../semantic-search/service.js';
+import type { AppConfig } from '../config.js';
+import type { ChatDatabase } from '../db/index.js';
+import type { AuthRateLimiter } from '../auth/rate-limiter.js';
+import type { MarketQuoteProvider } from '../market-data/service.js';
+import type { SemanticSearchService } from '../semantic-search/service.js';
 
 /**
  * Runtime dependencies shared by HTTP, schedules and notification workers.

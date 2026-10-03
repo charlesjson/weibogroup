@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { AiSummaryScheduleScheduler } from './ai-summary-scheduler.js';
-import { submitAiAnalysisJob, type AiSubmissionLlmConfig } from './ai-analysis-submission.js';
-import type { AiAnalysisContext } from './ai-analysis-context.js';
+import { AiSummaryScheduleScheduler } from '../../ai-analysis/ai-summary-scheduler.js';
+import { submitAiAnalysisJob, type AiSubmissionLlmConfig } from '../../ai-analysis/ai-analysis-submission.js';
+import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
 
 describe('AiSummaryScheduleScheduler', () => {
   for (const terminalStatus of ['succeeded', 'failed'] as const) {

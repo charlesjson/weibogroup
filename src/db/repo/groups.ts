@@ -7,6 +7,7 @@ import {
   accounts,
   crawlSessions,
   groups,
+  groupMessageCounts,
   historyJobs,
   messages,
 } from '../schema.js';
@@ -34,6 +35,14 @@ import {
 } from '../types.js';
 import { messageIdOrderExpr, messageTimeOrderExpr } from '../utils.js';
 import type { MessagesRepo } from './messages.js';
+
+// Indexed extrema avoid re-aggregating an entire group's message history.
+const firstVisibleTime = sql<number | null>`(SELECT message_time FROM messages m
+  WHERE m.account_id = ${groups.accountId} AND m.group_id = ${groups.groupId}
+    AND m.is_deleted = 0 AND m.message_time IS NOT NULL ORDER BY message_time ASC LIMIT 1)`;
+const lastVisibleTime = sql<number | null>`(SELECT message_time FROM messages m
+  WHERE m.account_id = ${groups.accountId} AND m.group_id = ${groups.groupId}
+    AND m.is_deleted = 0 AND m.message_time IS NOT NULL ORDER BY message_time DESC LIMIT 1)`;
 
 /**
  * Lease-fencing credential for a terminal history-job transition. Carries the
@@ -214,9 +223,9 @@ export class GroupsRepo {
         name: groups.name,
         tracked: groups.tracked,
         displayOrder: groups.displayOrder,
-        messageCount: sql<number>`count(${messages.messageId})::int`,
-        firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
-        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        messageCount: sql<number>`coalesce(${groupMessageCounts.messageCount}, 0)`,
+        firstMessageTime: firstVisibleTime,
+        lastMessageTime: lastVisibleTime,
         newestMid: crawlSessions.sessionNewest,
         oldestMid: crawlSessions.sessionOldest,
         lastPollAt: crawlSessions.lastPollAt,
@@ -225,8 +234,8 @@ export class GroupsRepo {
       .from(groups)
       .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
       .leftJoin(
-        messages,
-        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+        groupMessageCounts,
+        and(eq(groupMessageCounts.accountId, groups.accountId), eq(groupMessageCounts.groupId, groups.groupId)),
       )
       .leftJoin(latestSessionSq, and(
         eq(latestSessionSq.accountId, groups.accountId),
@@ -237,11 +246,6 @@ export class GroupsRepo {
         accountId ? eq(groups.accountId, accountId) : undefined,
         ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
       ))
-      .groupBy(
-        groups.accountId, groups.groupId, groups.name, groups.tracked, groups.displayOrder,
-        crawlSessions.sessionNewest, crawlSessions.sessionOldest,
-        crawlSessions.lastPollAt, crawlSessions.gapFilledAt,
-      )
       .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
       .execute() as Promise<Array<Record<string, unknown>>>;
   }
@@ -291,9 +295,9 @@ export class GroupsRepo {
         name: groups.name,
         tracked: groups.tracked,
         displayOrder: groups.displayOrder,
-        messageCount: sql<number>`count(${messages.messageId})::int`,
-        firstMessageTime: sql<number | null>`min(${messages.messageTime})`,
-        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        messageCount: sql<number>`coalesce(${groupMessageCounts.messageCount}, 0)`,
+        firstMessageTime: firstVisibleTime,
+        lastMessageTime: lastVisibleTime,
         newestMid: crawlSessions.sessionNewest,
         oldestMid: crawlSessions.sessionOldest,
         lastPollAt: crawlSessions.lastPollAt,
@@ -302,8 +306,8 @@ export class GroupsRepo {
       .from(groups)
       .innerJoin(accounts, eq(accounts.accountId, groups.accountId))
       .leftJoin(
-        messages,
-        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+        groupMessageCounts,
+        and(eq(groupMessageCounts.accountId, groups.accountId), eq(groupMessageCounts.groupId, groups.groupId)),
       )
       .leftJoin(latestSessionSq, and(
         eq(latestSessionSq.accountId, groups.accountId),
@@ -311,11 +315,6 @@ export class GroupsRepo {
       ))
       .leftJoin(crawlSessions, eq(crawlSessions.id, latestSessionSq.maxId))
       .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .groupBy(
-        groups.accountId, groups.groupId, groups.name, groups.tracked, groups.displayOrder,
-        crawlSessions.sessionNewest, crawlSessions.sessionOldest,
-        crawlSessions.lastPollAt, crawlSessions.gapFilledAt,
-      )
       .orderBy(asc(groups.accountId), sql`${groups.displayOrder} ASC NULLS LAST`, asc(groups.name), asc(groups.groupId))
       .limit(limit + 1)
       .execute();
@@ -339,8 +338,8 @@ export class GroupsRepo {
       .select({
         accountId: groups.accountId,
         groupId: groups.groupId,
-        messageCount: sql<number>`count(${messages.messageId})::int`,
-        lastMessageTime: sql<number | null>`max(${messages.messageTime})`,
+        messageCount: sql<number>`coalesce(${groupMessageCounts.messageCount}, 0)`,
+        lastMessageTime: lastVisibleTime,
         newestMessageId: sql<string | null>`(
           SELECT ${messages.messageId}
           FROM ${messages}
@@ -355,11 +354,10 @@ export class GroupsRepo {
       })
       .from(groups)
       .leftJoin(
-        messages,
-        and(eq(messages.accountId, groups.accountId), eq(messages.groupId, groups.groupId), eq(messages.isDeleted, 0)),
+        groupMessageCounts,
+        and(eq(groupMessageCounts.accountId, groups.accountId), eq(groupMessageCounts.groupId, groups.groupId)),
       )
       .where(accountId ? eq(groups.accountId, accountId) : undefined)
-      .groupBy(groups.accountId, groups.groupId)
       .orderBy(asc(groups.accountId), asc(groups.groupId))
       .execute();
     return rows.map((row) => ({

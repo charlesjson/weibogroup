@@ -1,5 +1,5 @@
-import type { LlmConfig } from '../../llm/config.js';
-import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE, type AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
+import type { LlmConfig } from '../llm/config.js';
+import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE, type AiAnalysisJob } from '../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
   isConversationSenderQuestion,
@@ -8,20 +8,20 @@ import {
   type ConversationAiProgress,
   type ConversationAiResult,
   type ConversationAiTool,
-} from '../../llm/conversation.js';
-import { LlmProviderError, LlmToolAbortError, OpenAiChatClient } from '../../llm/chat-client.js';
-import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../../llm/config.js';
-import { rootLogger } from '../../logger.js';
-import type { AiConversationBody, AiAnalysisJobKind } from '../contracts/ai.js';
-import { createApiError } from '../contracts/common.js';
-import type { ViewerContext } from '../context.js';
+} from '../llm/conversation.js';
+import { LlmProviderError, LlmToolAbortError, OpenAiChatClient } from '../llm/chat-client.js';
+import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../llm/config.js';
+import { rootLogger } from '../logger.js';
+import type { AiConversationBody, AiAnalysisJobKind } from '../viewer/contracts/ai.js';
+import { createApiError } from '../viewer/contracts/common.js';
+import type { WeiboClientContext } from '../viewer/services/weibo/client.js';
 import {
   HISTORICAL_SUMMARY_MESSAGE_LIMIT,
   loadAiConversation,
   type AiConversationError,
   type LoadedAiConversation,
 } from './ai-analysis-conversation.js';
-import { promptOperationForSnapshot } from '../../llm/prompts/metadata.js';
+import { promptOperationForSnapshot } from '../llm/prompts/metadata.js';
 import type { AiAnalysisContext } from './ai-analysis-context.js';
 import { aiAvailabilityError } from './ai-analysis-submission.js';
 import { resolveQuestionHistoryRange } from './ai-question-range.js';
@@ -29,9 +29,9 @@ import {
   createConversationMessageCountTool,
   createConversationSearchTool,
   type ConversationSearchToolOptions,
-} from './ai-search-tool.js';
-import { createConversationSendTool, type ConversationMessageSender } from './ai-send-tool.js';
-import { createMarketQuoteTool } from './market-data-tool.js';
+} from '../viewer/services/ai-search-tool.js';
+import { createConversationSendTool, type ConversationMessageSender } from '../viewer/services/ai-send-tool.js';
+import { createMarketQuoteTool } from '../viewer/services/market-data-tool.js';
 
 export interface ResolvedLlmConfig extends LlmConfig {
   configured: boolean;
@@ -144,7 +144,7 @@ function isHistoricalSummaryRequest(
 async function executeConversationAnalysis(options: {
   requestBody: AiConversationBody;
   context: AiAnalysisContext;
-  sendToolContext?: ViewerContext;
+  sendToolContext?: WeiboClientContext;
   ownerUserId: string;
   llmConfig: ResolvedLlmConfig;
   kind: AiAnalysisJobKind;
@@ -217,7 +217,7 @@ async function executeConversationAnalysis(options: {
 
 export interface ConversationAnalysisRuntimeOptions {
   /** Present only in the Viewer process; background/Bot jobs remain read-only. */
-  sendToolContext?: ViewerContext;
+  sendToolContext?: WeiboClientContext;
   /** Outbound Weibo transport boundary; production uses sendGroupTextMessage. */
   sendMessage?: ConversationMessageSender;
   onSucceeded?: (job: AiAnalysisJob) => Promise<void>;
@@ -254,8 +254,12 @@ export class ConversationAnalysisRuntime {
 
   startJob(job: AiAnalysisJob): void {
     if (this.closed || this.activeJobIds.has(job.id) || job.status !== 'queued') return;
+    this.trackJob(job, () => this.run(job));
+  }
+
+  private trackJob(job: AiAnalysisJob, run: () => Promise<void>): void {
     this.activeJobIds.add(job.id);
-    void this.run(job)
+    void run()
       .catch((error: unknown): void => {
         rootLogger.error({
           err: error instanceof Error ? error.message : String(error),
@@ -285,7 +289,19 @@ export class ConversationAnalysisRuntime {
         RECOVERY_BATCH_SIZE,
         Boolean(this.options.sendToolContext),
       );
-      for (const job of queued) this.startJob(job);
+      if (queued.length === 0) return;
+      const config = await resolveLlmConfig(this.context);
+      for (const pending of queued) {
+        if (this.closed) break;
+        if (this.activeJobIds.has(pending.id)) continue;
+        const claimed = await this.context.db.aiAnalysisJobs.claimWithinGlobalLimit(
+          pending.id, config.maxConcurrentRequests, Boolean(this.options.sendToolContext),
+        );
+        // Either capacity is full or another worker won this row. Both are
+        // reasons to yield this pass instead of contending for every queued row.
+        if (!claimed) break;
+        this.trackJob(claimed, () => this.runClaimed(claimed, config));
+      }
     } catch (error: unknown) {
       rootLogger.warn({ err: error instanceof Error ? error.message : String(error) }, 'AI runtime recovery failed');
     } finally {
@@ -311,6 +327,10 @@ export class ConversationAnalysisRuntime {
       // will retry queued work without building an unbounded timer backlog.
       return;
     }
+    await this.runClaimed(job, llmConfig);
+  }
+
+  private async runClaimed(job: AiAnalysisJob, llmConfig: ResolvedLlmConfig): Promise<void> {
     const claimToken = job.claimToken;
     if (!claimToken) throw new Error(`AI job ${job.id} was claimed without a lease token`);
     const heartbeat = setInterval(() => {

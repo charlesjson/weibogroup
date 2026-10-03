@@ -1,4 +1,4 @@
-import { parseDayRange } from './common.js';
+import { parseDayRange } from '../time.js';
 
 export interface ResolvedQuestionHistoryRange {
   from: string;

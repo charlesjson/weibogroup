@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { resolveConversationPromptOperation } from './ai-operation.js';
+import { resolveConversationPromptOperation } from '../../ai-analysis/ai-operation.js';
 
 test('resolves report-style ask operations consistently', () => {
   assert.equal(resolveConversationPromptOperation('summary', undefined, '2026-08-13', 'UTC'), 'summary');

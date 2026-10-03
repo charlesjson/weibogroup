@@ -134,17 +134,25 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     // account-offline watchdog; without Redis it is the primary update path.
     // State-signature caching keeps re-broadcasts cheap and mostly deduplicated.
     startPollingFallback(intervalMs = 2000): NodeJS.Timeout {
-      void refreshRealtimeStates().catch((err: unknown) => {
-        rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'realtime state refresh failed');
-      });
+      let refreshing = false;
+      const refresh = async (): Promise<void> => {
+        if (refreshing) return;
+        refreshing = true;
+        try {
+          await Promise.all([
+            refreshRealtimeStates().catch((err: unknown) => {
+              rootLogger.warn({ err }, 'realtime state refresh failed');
+            }),
+            refreshHistoryJobs().catch((err: unknown) => {
+              rootLogger.warn({ err }, 'history job refresh failed');
+            }),
+          ]);
+        } finally { refreshing = false; }
+      };
       lastHistoryJobUpdatedAt = Math.floor(Date.now() / 1000);
+      void refresh();
       return setInterval(() => {
-        void refreshRealtimeStates().catch((err: unknown) => {
-          rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'realtime state refresh failed');
-        });
-        void refreshHistoryJobs().catch((err: unknown) => {
-          rootLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'history job refresh failed');
-        });
+        void refresh();
         // Emit offline for accounts whose heartbeat has gone stale.
         const now = Date.now();
         for (const [accountId, lastSeen] of accountLastHeartbeat) {
