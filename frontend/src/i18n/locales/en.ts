@@ -16,6 +16,7 @@ export default {
       language: 'Language',
       chinese: '中文',
       english: 'English',
+      version: 'Version v{version}',
     },
     auth: {
       checking: 'Checking your session…',

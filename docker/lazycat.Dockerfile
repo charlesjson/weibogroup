@@ -2,7 +2,7 @@ FROM node:22-bookworm-slim AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json vite.config.ts ./
+COPY tsconfig.json vite.config.ts package.yml ./
 COPY scripts/build-server.mjs ./scripts/build-server.mjs
 COPY frontend ./frontend
 COPY src ./src

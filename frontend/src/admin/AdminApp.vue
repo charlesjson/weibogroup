@@ -48,6 +48,7 @@ const groupsByAccount = ref<Map<string, Group[]>>(new Map());
 const stats = ref<AdminStats | null>(null);
 const errorMsg = ref('');
 const { t } = useI18n({ useScope: 'global' });
+const appVersion = __APP_VERSION__;
 const PATH_TABS = new Map<string, TabId>(Object.entries(TAB_PATHS).map(([tab, path]) => [path, tab as TabId]));
 const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
 const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
@@ -345,7 +346,7 @@ watch(activeTab, (tab) => {
           @click="sidebarOpen = true"
         >☰</button>
         <div class="header-copy">
-          <div class="eyebrow">{{ $t('admin.eyebrow') }}</div>
+          <div class="eyebrow">{{ $t('admin.eyebrow') }} <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span></div>
           <h1>{{ $t('admin.title') }}</h1>
           <p class="header-sub">{{ $t('admin.subtitle') }}</p>
         </div>
@@ -648,6 +649,7 @@ watch(activeTab, (tab) => {
   color: var(--color-accent);
   font-weight: 600;
 }
+.app-version { margin-left: 8px; color: var(--color-muted); letter-spacing: 0; text-transform: none; }
 .header-sub {
   color: var(--color-muted);
   font-size: 12.5px;

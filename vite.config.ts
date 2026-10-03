@@ -1,9 +1,12 @@
 import { defineConfig, type Plugin } from 'vite';
 import vue from '@vitejs/plugin-vue';
 import tailwindcss from '@tailwindcss/vite';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'path';
+import yaml from 'js-yaml';
 
 const buildVersion = String(Date.now());
+const appVersion = (yaml.load(readFileSync(resolve(__dirname, 'package.yml'), 'utf8')) as { version: string }).version;
 
 function versionedHtmlPlugin(): Plugin {
   return {
@@ -24,6 +27,9 @@ function versionedHtmlPlugin(): Plugin {
 
 export default defineConfig({
   root: 'frontend',
+  define: {
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   resolve: {
     alias: {
       // Backend-boundary alias. Only the two designated boundary modules

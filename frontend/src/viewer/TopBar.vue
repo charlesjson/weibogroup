@@ -25,6 +25,7 @@ const emit = defineEmits<{
 const searchBoxRef = ref<InstanceType<typeof SearchBox> | null>(null);
 const jumpDate = ref('');
 const jumpMessageId = ref('');
+const appVersion = __APP_VERSION__;
 
 function focusSearch(select = true): void {
   searchBoxRef.value?.focus(select);
@@ -67,6 +68,7 @@ defineExpose({ focusSearch });
         <nav class="page-nav">
           <a href="/" class="nav-link active">{{ $t('common.messages') }}</a>
           <a href="/admin" class="nav-link">{{ $t('common.admin') }}</a>
+          <span class="app-version">{{ $t('common.version', { version: appVersion }) }}</span>
         </nav>
         <h1>{{ title }}</h1>
         <p class="meta">{{ meta }}</p>
@@ -199,8 +201,17 @@ defineExpose({ focusSearch });
 
 .page-nav {
   display: flex;
+  align-items: center;
   gap: 3px;
   margin-bottom: 7px;
+}
+
+.app-version {
+  margin-left: 5px;
+  color: var(--color-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10px;
+  white-space: nowrap;
 }
 
 /* Ink filter-pill: the active section is set solid ink, like D's 全部/关注 filter. */

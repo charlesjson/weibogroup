@@ -8,6 +8,7 @@ import { useAuthSession } from './useAuthSession';
 
 const session = useAuthSession();
 const { t } = useI18n({ useScope: 'global' });
+const appVersion = __APP_VERSION__;
 const username = ref('');
 const password = ref('');
 const confirmPassword = ref('');
@@ -99,7 +100,7 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
     <form class="auth-card" @submit.prevent="submit">
       <header>
         <div>
-          <div class="auth-kicker">WeiboGroup</div>
+          <div class="auth-kicker">WeiboGroup <span class="app-version">{{ t('common.version', { version: appVersion }) }}</span></div>
           <h1>{{ setupRequired ? t('auth.setupTitle') : actionIsRegister ? t('auth.registerTitle') : t('auth.loginTitle') }}</h1>
         </div>
         <LocaleSwitcher />
@@ -149,6 +150,7 @@ onUnmounted(() => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, onAu
 .auth-card header { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; }
 .auth-card h1 { margin: 5px 0 0; font-size: 24px; }
 .auth-kicker { color: var(--color-accent); font-size: 11px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.app-version { margin-left: 6px; color: var(--color-muted); font-family: var(--font-family-mono); font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; }
 .auth-card p { margin: 0; color: var(--color-muted); font-size: 13px; line-height: 1.65; }
 .auth-card label { display: grid; gap: 7px; color: var(--color-muted); font-size: 11px; font-weight: 700; }
 .auth-card input { width: 100%; border: 1px solid var(--color-line); border-radius: 7px; padding: 11px 12px; background: var(--color-wash); color: var(--color-ink); font: inherit; }

@@ -16,6 +16,7 @@ export default {
       language: '语言',
       chinese: '中文',
       english: 'English',
+      version: '版本 v{version}',
     },
     auth: {
       checking: '正在检查登录状态…',
