@@ -1,20 +1,19 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { registerContractRoute } from '../contracts/common.js';
 import { rootLogger } from '../../logger.js';
 import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
-import { sendMessageExport } from '../services/export.js';
-import { exportFilenameBase } from '../../exports/message-format.js';
+import { buildMessageExportArtifact, resolveMessageExport, sendMessageExport } from '../services/export.js';
 import { runBackgroundExport, withExportAdmission } from '../services/export-admission.js';
 import { ExportJobs, ExportQueueFullError } from '../services/export-jobs.js';
-import { serializeMessages } from '../../exports/runtime.js';
+import type { ExportJob } from '../../exports/types.js';
 import { buildUserMessagesExport } from '../../exports/user-export.js';
-import { sendUserMessagesExport } from '../services/user-export.js';
+import { sendExportDownload } from '../services/export-download.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { createAiSummaryPdfStream } from '../services/pdf-export.js';
 import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
-import { parseExportKeywords, type MessageTrashTarget } from '../../db/repo/messages.js';
+import type { MessageTrashTarget } from '../../db/repo/messages.js';
 import { compactMessages } from '../../utils/helpers.js';
 import { requirePrincipal } from '../user-auth.js';
 import {
@@ -57,6 +56,16 @@ import {
   type TimeSeriesPeriod,
 } from '../contracts/admin.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
+
+async function sendQueuedExport(reply: FastifyReply, create: () => Promise<ExportJob>): Promise<FastifyReply> {
+  try { return reply.code(202).send({ job: await create() }); }
+  catch (error) {
+    if (error instanceof ExportQueueFullError) {
+      return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
+    }
+    throw error;
+  }
+}
 
 function parseTrashTarget(body: AdminTrashMutationBody):
   | { ok: true; target: MessageTrashTarget }
@@ -171,25 +180,12 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
 
   // Export
   registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => withExportAdmission(reply, async (signal) => {
-    const { accountId, groupId, from, to, keyword, format = 'csv', limit, locale = 'zh-CN' } = request.query;
-    const range = parseDayRange(from, to, context.config.timezone);
-    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
-    const keywordTerms = parseExportKeywords(keyword);
-    if (keyword !== undefined && /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(keyword)) {
-      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword contains unsupported control characters' });
-    }
-    if (keyword !== undefined && keywordTerms.length === 0) {
-      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'keyword must not be blank' });
-    }
-    const exported = await context.db.messages.exportMessagesResult({
-      ownerUserId: requirePrincipal(request).userId,
-      accountId, groupId, from: range.fromTs, to: range.toTs, keyword: keyword?.trim(), limit,
-    });
-    rootLogger.info({ accountId, groupId, from, to, keyword, format, rows: exported.rows.length }, 'export');
-
-    return sendMessageExport(
-      reply, exported, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale, signal,
-    );
+    const resolved = resolveMessageExport(request.query, context.config.timezone);
+    if (!resolved.ok) return reply.code(400).send({ code: resolved.code, error: resolved.error });
+    const result = await buildMessageExportArtifact(context, request.query, resolved, requirePrincipal(request).userId, signal);
+    const { accountId, groupId, from, to, keyword, format = 'csv' } = request.query;
+    rootLogger.info({ accountId, groupId, from, to, keyword, format, rows: result.exported.rows.length }, 'export');
+    return sendMessageExport(reply, result);
   }));
 
   // Per-user export: all messages of one sender as PDF or a Markdown+images zip.
@@ -210,31 +206,25 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       failedAssets: result.failedAssetCount, failedAssetReasons: result.failedAssetReasons,
       truncated: result.truncated,
     }, 'user export');
-    return sendUserMessagesExport(reply, result);
+    return sendExportDownload(reply, result, {
+      'x-result-count': result.messageCount,
+      'x-result-truncated': result.truncated,
+      'x-export-assets': result.assetCount,
+      'x-export-failed-assets': result.failedAssetCount,
+    });
   }));
 
   registerContractRoute<{ Body: AdminExportQuery }>(app, createMessageExportJobContract, {}, async (request, reply) => {
     const input = request.body;
-    const range = parseDayRange(input.from, input.to, context.config.timezone);
-    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
-    const keywordTerms = parseExportKeywords(input.keyword);
-    if (input.keyword !== undefined && (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(input.keyword) || keywordTerms.length === 0)) {
-      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'Invalid keyword' });
-    }
-    const { accountId, groupId, format = 'csv', locale = 'zh-CN', limit, from, to, keyword } = input;
+    const resolved = resolveMessageExport(input, context.config.timezone);
+    if (!resolved.ok) return reply.code(400).send({ code: resolved.code, error: resolved.error });
+    const { accountId, groupId, format = 'csv' } = input;
     const ownerUserId = requirePrincipal(request).userId;
-    try {
-      const job = await exportJobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format }, (signal) => runBackgroundExport(async (activeSignal) => {
-        const exported = await context.db.messages.exportMessagesResult({
-          ownerUserId, accountId, groupId, from: range.fromTs, to: range.toTs, keyword: keyword?.trim(), limit,
-        });
-        return serializeMessages(exported.rows, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale, activeSignal);
-      }, signal));
-      return reply.code(202).send({ job });
-    } catch (error) {
-      if (error instanceof ExportQueueFullError) return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
-      throw error;
-    }
+    return sendQueuedExport(reply, () => exportJobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format },
+      (signal) => runBackgroundExport(async (activeSignal) => {
+        const result = await buildMessageExportArtifact(context, input, resolved, ownerUserId, activeSignal);
+        return result.artifact;
+      }, signal)));
   });
 
   registerContractRoute<{ Body: AdminUserExportQuery }>(app, createUserExportJobContract, {}, async (request, reply) => {
@@ -242,20 +232,15 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     const range = parseDayRange(from, to, context.config.timezone);
     if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
     const ownerUserId = requirePrincipal(request).userId;
-    try {
-      const job = await exportJobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format }, (signal) => runBackgroundExport(async (activeSignal) => {
+    return sendQueuedExport(reply, () => exportJobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format },
+      (signal) => runBackgroundExport(async (activeSignal) => {
         const result = await buildUserMessagesExport(context, {
           accountId, groupId, senderUid, from, to, format, locale,
           fromTs: range.fromTs, toTs: range.toTs, signal: activeSignal,
         }, ownerUserId);
         if (!result) throw new Error('NO_MESSAGES');
         return result;
-      }, signal));
-      return reply.code(202).send({ job });
-    } catch (error) {
-      if (error instanceof ExportQueueFullError) return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
-      throw error;
-    }
+      }, signal)));
   });
 
   registerContractRoute(app, listExportJobsContract, {}, async (request, reply) => {
@@ -266,11 +251,9 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
   registerContractRoute<{ Params: AdminExportJobParams }>(app, downloadExportJobContract, {}, async (request, reply) => {
     const result = await exportJobs.open(request.params.id, requirePrincipal(request).userId);
     if (!result) return reply.code(404).send({ code: 'NOT_FOUND', error: 'Export not found or unavailable' });
-    reply.header('content-type', result.job.contentType!);
-    reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.job.filename!)}`);
-    reply.header('cache-control', 'private, no-store');
-    reply.header('content-length', String(result.job.size));
-    return reply.send(result.stream);
+    return sendExportDownload(reply, {
+      filename: result.job.filename!, contentType: result.job.contentType!, body: result.stream,
+    }, { 'content-length': result.job.size! });
   });
 
   registerContractRoute<{ Querystring: AdminHistoryJobsQuery }>(app, listAdminHistoryJobsContract, {}, async (request) => {
@@ -325,9 +308,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
         : browserBaseUrl;
       const fontsDir: string = join(context.publicDir, 'fonts');
       const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, { publicBaseUrl });
-      reply.header('content-type', 'application/pdf');
-      reply.header('content-disposition', `attachment; filename="${filename}"`);
-      return reply.send(stream);
+      return sendExportDownload(reply, { filename, contentType: 'application/pdf', body: stream });
     },
   );
 

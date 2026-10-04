@@ -1,5 +1,8 @@
 // Typed client for admin analytics, keyword alerts, and account onboarding.
 import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
+import type { ExportJob } from '@backend/exports/types';
+
+export type { ExportJob } from '@backend/exports/types';
 
 // ── Analytics ────────────────────────────────────────────────────────────────
 // Bucket/row shapes vary per view; the view supplies its row type.
@@ -30,19 +33,6 @@ export interface ExportMessagesInput {
   keyword?: string;
 }
 
-export async function exportMessages(input: ExportMessagesInput): Promise<BlobResponse> {
-  const params = new URLSearchParams({
-    accountId: input.accountId,
-    groupId: input.groupId,
-    format: input.format,
-    locale: input.locale,
-  });
-  if (input.from) params.set('from', input.from);
-  if (input.to) params.set('to', input.to);
-  if (input.keyword?.trim()) params.set('keyword', input.keyword.trim());
-  return fetchBlob(`/api/admin/export?${params}`);
-}
-
 export interface ExportUserMessagesInput {
   accountId: string;
   groupId: string;
@@ -51,37 +41,6 @@ export interface ExportUserMessagesInput {
   locale: string;
   from?: string;
   to?: string;
-}
-
-/** Image collection for a full sender export can take minutes. */
-const USER_EXPORT_TIMEOUT_MS = 10 * 60 * 1000;
-
-export async function exportUserMessages(input: ExportUserMessagesInput): Promise<BlobResponse> {
-  const params = new URLSearchParams({
-    accountId: input.accountId,
-    groupId: input.groupId,
-    senderUid: input.senderUid,
-    format: input.format,
-    locale: input.locale,
-  });
-  if (input.from) params.set('from', input.from);
-  if (input.to) params.set('to', input.to);
-  return fetchBlob(`/api/admin/export/user?${params}`, { timeoutMs: USER_EXPORT_TIMEOUT_MS });
-}
-
-export interface ExportJob {
-  id: string;
-  kind: 'messages' | 'user';
-  accountId: string;
-  groupId: string;
-  format: string;
-  status: 'queued' | 'running' | 'ready' | 'failed';
-  createdAt: number;
-  finishedAt: number | null;
-  expiresAt: number | null;
-  filename: string | null;
-  size: number | null;
-  errorCode: string | null;
 }
 
 export async function createMessageExportJob(input: ExportMessagesInput): Promise<ExportJob> {
@@ -101,7 +60,7 @@ export async function listExportJobs(): Promise<ExportJob[]> {
 }
 
 export async function downloadExportJob(id: string): Promise<BlobResponse> {
-  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, { timeoutMs: USER_EXPORT_TIMEOUT_MS });
+  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, { timeoutMs: 10 * 60 * 1000 });
 }
 
 // ── Keyword alerts ───────────────────────────────────────────────────────────

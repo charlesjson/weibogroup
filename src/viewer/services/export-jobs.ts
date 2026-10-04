@@ -3,6 +3,8 @@ import { createReadStream } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { rootLogger } from '../../logger.js';
+import type { ExportArtifact } from '../../exports/message-format.js';
+import type { ExportJob } from '../../exports/types.js';
 
 export const EXPORT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_PENDING_JOBS = 5;
@@ -10,30 +12,12 @@ const MAX_JOBS_PER_OWNER = 30;
 const MAX_SAVED_JOBS = 200;
 const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
-export type ExportJobStatus = 'queued' | 'running' | 'ready' | 'failed';
-export interface ExportJob {
-  id: string;
-  kind: 'messages' | 'user';
-  accountId: string;
-  groupId: string;
-  format: string;
-  status: ExportJobStatus;
-  createdAt: number;
-  finishedAt: number | null;
-  expiresAt: number | null;
-  filename: string | null;
-  contentType: string | null;
-  size: number | null;
-  errorCode: string | null;
-}
-
 interface StoredJob extends ExportJob { ownerUserId: string }
-export interface ExportJobArtifact { body: Buffer | string; filename: string; contentType: string }
 export class ExportQueueFullError extends Error {}
 
 export class ExportJobs {
   private readonly jobs = new Map<string, StoredJob>();
-  private readonly pending = new Map<string, (signal: AbortSignal) => Promise<ExportJobArtifact>>();
+  private readonly pending = new Map<string, (signal: AbortSignal) => Promise<ExportArtifact>>();
   private readonly ready: Promise<void>;
   private running = false;
   private activeDrain: Promise<void> | null = null;
@@ -95,7 +79,7 @@ export class ExportJobs {
   async submit(
     ownerUserId: string,
     input: Pick<ExportJob, 'kind' | 'accountId' | 'groupId' | 'format'>,
-    render: (signal: AbortSignal) => Promise<ExportJobArtifact>,
+    render: (signal: AbortSignal) => Promise<ExportArtifact>,
   ): Promise<ExportJob> {
     await this.ready;
     if (this.stopped) throw new ExportQueueFullError('Export service is stopping');

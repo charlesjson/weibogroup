@@ -153,6 +153,52 @@ test('queues a selected group CSV and downloads it from export history', async (
   expect(exportRequest!.postDataJSON().keyword).toBe('故障');
 });
 
+test('user exports validate dates, recover after a rejected submission and avoid duplicate requests', async ({ page }) => {
+  const api = await openAdminTab(page, '导出数据');
+  const form = page.locator('form.export-panel').nth(1);
+  await form.locator('select').nth(0).selectOption('acc-1');
+  await form.locator('select').nth(1).selectOption('group-1');
+  await form.getByRole('button', { name: '手动输入 UID' }).click();
+  await form.getByPlaceholder('输入微博 UID').fill('80001');
+  await form.getByRole('button', { name: 'PDF 文档' }).click();
+  const dates = form.locator('input[type="date"]');
+  await dates.nth(0).fill('2026-07-10');
+  await dates.nth(1).fill('2026-07-01');
+  await expect(form.getByRole('button', { name: '导出该用户发言' })).toBeDisabled();
+  expect(api.requestsFor('POST', '/api/admin/export/jobs/user')).toHaveLength(0);
+  await dates.nth(1).fill('2026-07-31');
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let attempts = 0;
+  await page.route('**/api/admin/export/jobs/user', async (route) => {
+    attempts++;
+    if (attempts === 1) {
+      return route.fulfill({ status: 429, json: { code: 'EXPORT_QUEUE_FULL', error: 'Export queue is full' } });
+    }
+    await gate;
+    return route.fallback();
+  });
+
+  await form.getByRole('button', { name: '导出该用户发言' }).click();
+  await expect(form.locator('.feedback.error')).toBeVisible();
+  await form.getByPlaceholder('输入微博 UID').fill('80002');
+  await expect(form.locator('.feedback')).toHaveCount(0);
+  try {
+    await form.getByRole('button', { name: '导出该用户发言' }).click();
+    await expect(form.getByRole('button', { name: '提交中…' })).toBeDisabled();
+    await form.locator('input[type="date"]').first().press('Enter');
+    expect(attempts).toBe(2);
+    release();
+    await expect(form.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
+    await expect(page.getByText('messages.pdf', { exact: true })).toBeVisible();
+    expect(requestJson(api.requestsFor('POST', '/api/admin/export/jobs/user')[0])).toMatchObject({
+      accountId: 'acc-1', groupId: 'group-1', senderUid: '80002', format: 'pdf',
+      from: '2026-07-10', to: '2026-07-31',
+    });
+  } finally { release(); }
+});
+
 test('keeps the export controls usable on a narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installMockApi(page);

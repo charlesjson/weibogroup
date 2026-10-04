@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
-import { createMessageExportJob, createUserExportJob, downloadExportJob, listExportJobs, statsUsers, type ExportJob } from '../api/admin';
+import ExportJobsList from './ExportJobsList.vue';
+import { createMessageExportJob, createUserExportJob, statsUsers } from '../api/admin';
 import { localizedError } from '../utils/api';
-import { downloadBlob } from '../utils/download';
-import { formatTime } from '../utils/format';
+import { useExportSubmission } from '../composables/useExportSubmission';
 
-const props = defineProps<{
+defineProps<{
   accounts: Account[];
   groupsByAccount: Map<string, Group[]>;
 }>();
-const { t, locale } = useI18n({ useScope: 'global' });
+const { locale } = useI18n({ useScope: 'global' });
 
 const accountId = ref('');
 const groupId = ref('');
@@ -20,43 +20,11 @@ const keyword = ref('');
 const fromDate = ref('');
 const toDate = ref('');
 const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
-const downloading = ref(false);
-const feedback = ref('');
-const feedbackIsError = ref(false);
-const jobs = ref<ExportJob[]>([]);
-const jobsError = ref('');
-const downloadingJobId = ref<string | null>(null);
-let jobsPollTimer: ReturnType<typeof setInterval> | undefined;
+const exportRefreshKey = ref(0);
+const onQueued = (): void => { exportRefreshKey.value++; };
+const { submitting, feedback, feedbackIsError, clearFeedback, submit } = useExportSubmission(onQueued);
 
-async function refreshJobs(): Promise<void> {
-  try { jobs.value = await listExportJobs(); jobsError.value = ''; }
-  catch (error) { jobsError.value = localizedError(error); }
-}
-
-onMounted(() => {
-  void refreshJobs();
-  jobsPollTimer = setInterval(() => { void refreshJobs(); }, 5000);
-});
-onUnmounted(() => { if (jobsPollTimer) clearInterval(jobsPollTimer); });
-
-function jobTime(value: number | null): string {
-  return value === null ? '' : formatTime(value / 1000);
-}
-
-async function onJobDownload(job: ExportJob): Promise<void> {
-  downloadingJobId.value = job.id;
-  jobsError.value = '';
-  try {
-    const result = await downloadExportJob(job.id);
-    downloadBlob(result.blob, filenameFromDisposition(result, job.format));
-  } catch (error) { jobsError.value = localizedError(error, 'admin.ui.downloadFailed'); }
-  finally { downloadingJobId.value = null; }
-}
-
-watch([accountId, groupId, keyword, fromDate, toDate, format], () => {
-  feedback.value = '';
-  feedbackIsError.value = false;
-});
+watch([accountId, groupId, keyword, fromDate, toDate, format], clearFeedback);
 
 const exportKeywordTerms = computed<string[]>(() => (
   keyword.value
@@ -79,46 +47,18 @@ const dateRangeInvalid = computed(() => Boolean(
   fromDate.value && toDate.value && toDate.value < fromDate.value,
 ));
 
-function filenameFromDisposition(result: { contentDisposition: string | null }, fallbackExt: string): string {
-  const disp = result.contentDisposition ?? '';
-  const match = disp.match(/filename\*?=(?:UTF-8'')?([^;]+)/i);
-  return match
-    ? decodeURIComponent(match[1].trim().replace(/^["']|["']$/g, ''))
-    : `export.${fallbackExt}`;
-}
-
-async function onDownload() {
-  if (!accountId.value || !groupId.value) {
-    feedback.value = t('admin.ui.exportRequired');
-    feedbackIsError.value = true;
-    return;
-  }
-  if (dateRangeInvalid.value) {
-    feedback.value = t('admin.ui.dateRangeInvalid');
-    feedbackIsError.value = true;
-    return;
-  }
-  feedback.value = '';
-  feedbackIsError.value = false;
-  downloading.value = true;
-  try {
-    await createMessageExportJob({
-      accountId: accountId.value,
-      groupId: groupId.value,
-      format: format.value,
-      locale: String(locale.value),
-      keyword: keyword.value.trim() || undefined,
-      from: fromDate.value || undefined,
-      to: toDate.value || undefined,
-    });
-    await refreshJobs();
-    feedback.value = t('admin.ui.exportQueued');
-  } catch (error) {
-    feedback.value = localizedError(error, 'admin.ui.downloadFailed');
-    feedbackIsError.value = true;
-  } finally {
-    downloading.value = false;
-  }
+async function onSubmit(): Promise<void> {
+  const validationError = !accountId.value || !groupId.value ? 'admin.ui.exportRequired'
+    : dateRangeInvalid.value ? 'admin.ui.dateRangeInvalid' : undefined;
+  await submit(() => createMessageExportJob({
+    accountId: accountId.value,
+    groupId: groupId.value,
+    format: format.value,
+    locale: String(locale.value),
+    keyword: keyword.value.trim() || undefined,
+    from: fromDate.value || undefined,
+    to: toDate.value || undefined,
+  }), validationError);
 }
 
 // ── Per-user export ──────────────────────────────────────────────────────────
@@ -141,18 +81,15 @@ const manualUid = ref('');
 const userFromDate = ref('');
 const userToDate = ref('');
 const userFormat = ref<'pdf' | 'zip'>('zip');
-const userDownloading = ref(false);
-const userFeedback = ref('');
-const userFeedbackIsError = ref(false);
+const {
+  submitting: userSubmitting, feedback: userFeedback, feedbackIsError: userFeedbackIsError,
+  clearFeedback: clearUserFeedback, submit: submitUser,
+} = useExportSubmission(onQueued);
 
 let senderLoadGeneration = 0;
 
 const userDateRangeInvalid = computed(() => Boolean(
   userFromDate.value && userToDate.value && userToDate.value < userFromDate.value,
-));
-
-const selectedSender = computed<SenderOption | null>(() => (
-  senderOptions.value.find((option) => option.uid === senderUid.value) ?? null
 ));
 
 const effectiveSenderUid = computed<string>(() => {
@@ -173,15 +110,11 @@ watch([userAccountId, userGroupId], () => {
   senderUid.value = '';
   senderOptions.value = [];
   sendersError.value = '';
-  userFeedback.value = '';
-  userFeedbackIsError.value = false;
+  clearUserFeedback();
   void loadSenders();
 });
 
-watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate, userFormat], () => {
-  userFeedback.value = '';
-  userFeedbackIsError.value = false;
-});
+watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate, userFormat], clearUserFeedback);
 
 async function loadSenders(): Promise<void> {
   const accountId = userAccountId.value;
@@ -214,49 +147,25 @@ function senderLabel(option: SenderOption): string {
   return name ? `${name} (${option.uid}) · ${option.msgCount}` : `${option.uid} · ${option.msgCount}`;
 }
 
-async function onUserDownload() {
-  if (!userAccountId.value || !userGroupId.value) {
-    userFeedback.value = t('admin.ui.exportRequired');
-    userFeedbackIsError.value = true;
-    return;
-  }
-  if (!effectiveSenderUid.value) {
-    userFeedback.value = t('admin.ui.userExportSenderRequired');
-    userFeedbackIsError.value = true;
-    return;
-  }
-  if (userDateRangeInvalid.value) {
-    userFeedback.value = t('admin.ui.dateRangeInvalid');
-    userFeedbackIsError.value = true;
-    return;
-  }
-  userFeedback.value = '';
-  userFeedbackIsError.value = false;
-  userDownloading.value = true;
-  try {
-    await createUserExportJob({
-      accountId: userAccountId.value,
-      groupId: userGroupId.value,
-      senderUid: effectiveSenderUid.value,
-      format: userFormat.value,
-      locale: String(locale.value),
-      from: userFromDate.value || undefined,
-      to: userToDate.value || undefined,
-    });
-    await refreshJobs();
-    userFeedback.value = t('admin.ui.exportQueued');
-  } catch (error) {
-    userFeedback.value = localizedError(error, 'admin.ui.downloadFailed');
-    userFeedbackIsError.value = true;
-  } finally {
-    userDownloading.value = false;
-  }
+async function onUserSubmit(): Promise<void> {
+  const validationError = !userAccountId.value || !userGroupId.value ? 'admin.ui.exportRequired'
+    : !effectiveSenderUid.value ? 'admin.ui.userExportSenderRequired'
+      : userDateRangeInvalid.value ? 'admin.ui.dateRangeInvalid' : undefined;
+  await submitUser(() => createUserExportJob({
+    accountId: userAccountId.value,
+    groupId: userGroupId.value,
+    senderUid: effectiveSenderUid.value,
+    format: userFormat.value,
+    locale: String(locale.value),
+    from: userFromDate.value || undefined,
+    to: userToDate.value || undefined,
+  }), validationError);
 }
 </script>
 
 <template>
   <div class="export-panels">
-    <form class="export-panel admin-form admin-form-card" @submit.prevent="onDownload">
+    <form class="export-panel admin-form admin-form-card" @submit.prevent="onSubmit">
       <header class="panel-heading">
         <div class="panel-heading-copy">
           <div class="panel-kicker">{{ $t('admin.ui.exportDataKicker') }}</div>
@@ -335,11 +244,11 @@ async function onUserDownload() {
         <button
           class="download-btn admin-btn"
           type="submit"
-          :disabled="!accountId || !groupId || dateRangeInvalid || downloading"
-          :aria-busy="downloading"
+          :disabled="!accountId || !groupId || dateRangeInvalid || submitting"
+          :aria-busy="submitting"
         >
-          <span v-if="downloading" class="button-spinner" aria-hidden="true"></span>
-          {{ downloading ? $t('admin.ui.exportSubmitting') : $t('admin.ui.exportCreate', { format: format.toUpperCase() }) }}
+          <span v-if="submitting" class="button-spinner" aria-hidden="true"></span>
+          {{ submitting ? $t('admin.ui.exportSubmitting') : $t('admin.ui.exportCreate', { format: format.toUpperCase() }) }}
         </button>
         <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
           {{ feedback }}
@@ -351,7 +260,7 @@ async function onUserDownload() {
       </div>
     </form>
 
-    <form class="export-panel admin-form admin-form-card" @submit.prevent="onUserDownload">
+    <form class="export-panel admin-form admin-form-card" @submit.prevent="onUserSubmit">
       <header class="panel-heading">
         <div class="panel-heading-copy">
           <div class="panel-kicker">{{ $t('admin.ui.userExportKicker') }}</div>
@@ -435,11 +344,11 @@ async function onUserDownload() {
         <button
           class="download-btn admin-btn"
           type="submit"
-          :disabled="!userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userDownloading"
-          :aria-busy="userDownloading"
+          :disabled="!userAccountId || !userGroupId || !effectiveSenderUid || userDateRangeInvalid || userSubmitting"
+          :aria-busy="userSubmitting"
         >
-          <span v-if="userDownloading" class="button-spinner" aria-hidden="true"></span>
-          {{ userDownloading ? $t('admin.ui.exportSubmitting') : $t('admin.ui.userExportDownload') }}
+          <span v-if="userSubmitting" class="button-spinner" aria-hidden="true"></span>
+          {{ userSubmitting ? $t('admin.ui.exportSubmitting') : $t('admin.ui.userExportDownload') }}
         </button>
         <button
           type="button"
@@ -458,33 +367,7 @@ async function onUserDownload() {
       </div>
     </form>
 
-    <section class="export-panel admin-form-card" aria-labelledby="export-jobs-heading">
-      <header class="panel-heading">
-        <div class="panel-heading-copy">
-          <h3 id="export-jobs-heading" class="panel-title">{{ $t('admin.ui.exportJobsTitle') }}</h3>
-          <p class="panel-description">{{ $t('admin.ui.exportJobsHint') }}</p>
-        </div>
-        <button type="button" class="admin-btn secondary-btn" @click="refreshJobs">{{ $t('admin.ui.exportRefresh') }}</button>
-      </header>
-      <p v-if="jobsError" class="admin-feedback error" role="alert">{{ jobsError }}</p>
-      <p v-if="!jobs.length" class="panel-description">{{ $t('admin.ui.exportJobsEmpty') }}</p>
-      <ul v-else class="export-job-list">
-        <li v-for="job in jobs" :key="job.id" class="export-job">
-          <div>
-            <strong>{{ job.filename || `${job.groupId} · ${job.format.toUpperCase()}` }}</strong>
-            <div class="panel-description">{{ jobTime(job.createdAt) }} · {{ job.kind === 'user' ? $t('admin.ui.userExportTitle') : $t('admin.ui.exportMessages') }}</div>
-            <div v-if="job.expiresAt" class="panel-description">{{ $t('admin.ui.exportExpires', { time: jobTime(job.expiresAt) }) }}</div>
-          </div>
-          <div class="export-job-actions">
-            <span class="panel-status">{{ $t(`admin.ui.exportStatus.${job.status}`) }}</span>
-            <button v-if="job.status === 'ready'" type="button" class="admin-btn secondary-btn" :disabled="downloadingJobId === job.id" @click="onJobDownload(job)">
-              {{ downloadingJobId === job.id ? $t('admin.ui.exportDownloading') : $t('admin.ui.exportDownload') }}
-            </button>
-            <span v-else-if="job.errorCode === 'NO_MESSAGES'" class="panel-description">{{ $t('admin.ui.exportNoMessages') }}</span>
-          </div>
-        </li>
-      </ul>
-    </section>
+    <ExportJobsList :refresh-key="exportRefreshKey" />
   </div>
 </template>
 
@@ -495,11 +378,6 @@ async function onUserDownload() {
   width: 100%;
   max-width: 880px;
 }
-
-.export-job-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.export-job { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--color-border); border-radius: 8px; }
-.export-job strong { overflow-wrap: anywhere; }
-.export-job-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .export-panel {
   max-width: none;
