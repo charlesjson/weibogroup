@@ -6,6 +6,7 @@ import type { HighlightedWeiboSegment } from '../utils/search-highlights';
 const props = defineProps<{
   segments: readonly HighlightedWeiboSegment[];
   accountId: string;
+  compactLinks?: boolean;
 }>();
 
 const failedDynamicEmojiUrls = ref<Set<string>>(new Set());
@@ -58,9 +59,11 @@ function onDynamicEmojiError(url: string): void {
         v-else-if="seg.href"
         :class="{ 'search-term-highlight': seg.highlighted }"
         :href="seg.href"
+        :title="compactLinks ? seg.href : undefined"
+        :data-compact="compactLinks || undefined"
         target="_blank"
         rel="noreferrer noopener"
-      >{{ seg.text }}</a>
+      >{{ compactLinks ? $t('viewer.webLink') : seg.text }}</a>
       <img
         v-else-if="seg.img"
         class="weibo-emoji"
@@ -84,6 +87,18 @@ function onDynamicEmojiError(url: string): void {
 
 .weibo-content-segments a:hover {
   color: var(--color-accent);
+}
+
+.weibo-content-segments a[data-compact] {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--color-accent-soft);
+  font-size: 11px;
+  line-height: 1.7;
+  text-decoration: none;
+  vertical-align: baseline;
 }
 
 .weibo-content-segments .weibo-dynamic-emoji-image {

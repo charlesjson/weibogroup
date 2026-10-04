@@ -3,8 +3,11 @@ import { computed, ref } from 'vue';
 import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
+import { presentWeiboShare } from '../utils/weibo-share';
+import WeiboShareCard from './WeiboShareCard.vue';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
+const presentation = computed(() => presentWeiboShare({ content: props.message.content, assets: props.assets }));
 
 // Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
 // Show a placeholder instead of a broken-image icon.
@@ -154,7 +157,7 @@ const processed = computed((): ProcessedItem[] => {
   const seen = new Set<string>();
   const result: ProcessedItem[] = [];
 
-  for (const asset of props.assets) {
+  for (const asset of presentation.value.assets) {
     if (!asset.url && !['fid', 'card', 'location', 'red_envelope', 'forward'].includes(asset.assetType)) continue;
     if (asset.assetType === 'content_url') continue;
     if (asset.assetType === 'weibo_status' && !asset.title) continue;
@@ -282,7 +285,10 @@ function onVideoKeydown(event: KeyboardEvent): void {
 </script>
 
 <template>
-  <div v-if="audioItems.length || videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
+  <div v-if="presentation.share || audioItems.length || videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
+    <WeiboShareCard v-if="presentation.share" :share="presentation.share" :account-id="message.accountId">
+      <AssetRenderer v-if="presentation.share.images.length" :message="message" :assets="presentation.share.images" />
+    </WeiboShareCard>
     <!-- Audio / voice message -->
     <div v-for="item in audioItems" :key="item.key" class="audio-player-wrap">
       <audio class="audio-player" :src="item.playbackUrl" controls preload="metadata">
