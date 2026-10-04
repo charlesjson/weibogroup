@@ -9,6 +9,7 @@ import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
 import AiPanel from './AiPanel.vue';
 import ContextMenu from './ContextMenu.vue';
+import ImageLightbox from '../components/ImageLightbox.vue';
 import { useAccounts } from '../composables/useAccounts';
 import { useGroups } from '../composables/useGroups';
 import { useMessages } from '../composables/useMessages';
@@ -593,7 +594,10 @@ onMounted(() => window.addEventListener('keydown', onGlobalKeydown));
 onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown);
 });
-onBeforeUnmount(() => { if (searchTimer !== null) clearTimeout(searchTimer); });
+onBeforeUnmount(() => {
+  if (searchTimer !== null) clearTimeout(searchTimer);
+  closeLightbox();
+});
 watch([activeAccountId, activeGroupId], () => { replyToMessage.value = null; });
 watchEffect(() => { document.title = t('viewer.title'); });
 
@@ -618,12 +622,7 @@ function onToggleAi(): void {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div v-if="lightboxUrl" class="lightbox-overlay" @click.self="closeLightbox">
-      <button class="lightbox-close" :aria-label="$t('common.close')" @click="closeLightbox">✕</button>
-      <img class="lightbox-img" :src="lightboxUrl" alt="" />
-    </div>
-  </Teleport>
+  <ImageLightbox v-if="lightboxUrl" :src="lightboxUrl" @close="closeLightbox" />
   <ContextMenu
     v-if="contextMenu"
     :x="contextMenu.x"
@@ -953,48 +952,4 @@ function onToggleAi(): void {
   }
 }
 
-/* Singleton image lightbox (shared across all AssetRenderer instances) */
-.lightbox-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 9999;
-  background: rgb(0 0 0 / 82%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.lightbox-img {
-  max-width: 92vw;
-  max-height: 92vh;
-  object-fit: contain;
-  border-radius: 6px;
-  box-shadow: 0 8px 40px rgb(0 0 0 / 50%);
-  display: block;
-}
-
-.lightbox-close {
-  position: fixed;
-  top: 18px;
-  right: 22px;
-  width: 36px;
-  height: 36px;
-  border: none;
-  border-radius: 50%;
-  background: rgb(255 255 255 / 15%);
-  /* Always sits on the dark lightbox overlay, so keep it light in both themes. */
-  color: #fff;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 140ms ease;
-  z-index: 10000;
-}
-
-.lightbox-close:hover {
-  background: rgb(255 255 255 / 28%);
-}
 </style>

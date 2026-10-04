@@ -25,6 +25,11 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- **Long images can be read at a useful scale.** Decoded image dimensions
+  determine whether previews are tall, wide, or ordinary. Tall images open at
+  viewport width and scroll vertically; wide images open at viewport height
+  and scroll horizontally. The shared image viewer shows pixel dimensions,
+  supports zoom and actual size, and restores keyboard focus when closed.
 - **Shared-post authors retain their profile links.** Author names stored as
   Sina Blog link labels now appear as linked names in the share-card header.
 - **Export history dates use the shared frontend formatter.** Creation and

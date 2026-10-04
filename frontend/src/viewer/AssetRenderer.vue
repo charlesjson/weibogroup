@@ -5,6 +5,7 @@ import { useLightbox } from '../composables/useLightbox';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
 import { presentWeiboShare } from '../utils/weibo-share';
 import WeiboShareCard from './WeiboShareCard.vue';
+import { imageShape, type ImageShape } from '../utils/image-shape';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
 const presentation = computed(() => presentWeiboShare({ content: props.message.content, assets: props.assets }));
@@ -12,6 +13,11 @@ const presentation = computed(() => presentWeiboShare({ content: props.message.c
 // Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
 // Show a placeholder instead of a broken-image icon.
 const failedKeys = ref<Set<string>>(new Set());
+const imageShapes = ref(new Map<string, ImageShape>());
+function onImageLoad(key: string, event: Event): void {
+  if (!(event.target instanceof HTMLImageElement)) return;
+  imageShapes.value = new Map(imageShapes.value).set(key, imageShape(event.target.naturalWidth, event.target.naturalHeight));
+}
 function onImageError(key: string): void {
   if (failedKeys.value.has(key)) return;
   failedKeys.value = new Set(failedKeys.value).add(key);
@@ -408,6 +414,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
       <span
         v-if="item.isImage"
         class="asset asset-image-wrap"
+        :class="{ 'is-long-image': imageShapes.get(item.key) === 'tall' || imageShapes.get(item.key) === 'wide' }"
         role="button"
         tabindex="0"
         :aria-label="item.asset.title ?? item.asset.assetKey"
@@ -423,8 +430,12 @@ function onVideoKeydown(event: KeyboardEvent): void {
           loading="lazy"
           :src="item.displayUrl"
           :alt="item.asset.title ?? item.asset.assetKey"
+          @load="onImageLoad(item.key, $event)"
           @error="onImageError(item.key)"
         />
+        <span v-if="!failedKeys.has(item.key) && imageShapes.get(item.key) !== 'regular' && imageShapes.has(item.key)" class="long-image-label" aria-hidden="true">
+          {{ $t(imageShapes.get(item.key) === 'tall' ? 'viewer.longImage' : 'viewer.wideImage') }}
+        </span>
       </span>
       <a
         v-else
@@ -467,6 +478,10 @@ function onVideoKeydown(event: KeyboardEvent): void {
 .asset-image:hover {
   border-color: var(--color-line);
 }
+
+.asset-image-wrap.is-long-image { position: relative; width: min(320px, 100%); }
+.is-long-image .asset-image { width: 100%; aspect-ratio: 8 / 7; object-fit: cover; object-position: top left; }
+.long-image-label { position: absolute; right: 8px; bottom: 8px; padding: 3px 7px; border-radius: 4px; color: #fff; background: rgb(0 0 0 / 65%); font-size: 11px; pointer-events: none; }
 
 .asset-missing {
   display: inline-flex;

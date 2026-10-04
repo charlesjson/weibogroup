@@ -267,8 +267,11 @@ test('searches, navigates to a result and supports Ctrl+F focus', async ({ page 
   await expect(search).toBeFocused();
   await search.fill('运行');
   await expect(page.getByText('搜索命中的消息')).toBeVisible();
+  // The one-shot focus is consumed after rendering the message window. Listen
+  // before clicking so a fast response cannot hide the intervening navigation.
+  const navigation = page.waitForURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
   await page.getByText('搜索命中的消息').click();
-  await expect(page).toHaveURL(/accountId=acc-1.*groupId=group-1.*messageId=1001/);
+  await navigation;
 });
 
 test('includes the browser session cookie on message search requests', async ({ page }) => {
