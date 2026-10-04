@@ -128,7 +128,7 @@ test('generates word cloud with account and date filters', async ({ page }) => {
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/wordcloud').length).toBe(1);
 });
 
-test('exports a selected group as CSV', async ({ page }) => {
+test('queues a selected group CSV and downloads it from export history', async ({ page }) => {
   const api = await openAdminTab(page, '导出数据');
   const selects = page.locator('.export-panel select');
   await selects.nth(0).selectOption('acc-1');
@@ -142,13 +142,15 @@ test('exports a selected group as CSV', async ({ page }) => {
   await expect(page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔')).toHaveValue('');
   await page.getByPlaceholder('输入关键词；多个关键词用逗号或换行分隔').fill('故障');
   await page.getByRole('button', { name: 'CSV (.csv)' }).click();
-  const download = page.waitForEvent('download');
   await page.locator('.export-panel input[type="date"]').first().press('Enter');
+  await expect(page.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
+  await expect(page.getByText('可下载')).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: '下载', exact: true }).click();
   expect((await download).suggestedFilename()).toBe('messages.csv');
-  const exportRequest = api.requestsFor('GET', '/api/admin/export').at(-1);
+  const exportRequest = api.requestsFor('POST', '/api/admin/export/jobs/messages').at(-1);
   expect(exportRequest).toBeDefined();
-  expect(new URL(exportRequest!.url()).searchParams.get('keyword')).toBe('故障');
-  await expect(page.getByText('导出成功')).toBeVisible();
+  expect(exportRequest!.postDataJSON().keyword).toBe('故障');
 });
 
 test('keeps the export controls usable on a narrow viewport', async ({ page }) => {
@@ -162,7 +164,7 @@ test('keeps the export controls usable on a narrow viewport', async ({ page }) =
   const panel = page.locator('.export-panel').first();
   await expect(panel.locator('.panel-heading')).toBeVisible();
   await expect(panel.getByRole('button', { name: '重置筛选' })).toBeVisible();
-  await expect(panel.getByRole('button', { name: /下载 XLSX/ })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /生成 XLSX 导出/ })).toBeVisible();
   const overflow = await panel.evaluate((element) => element.scrollWidth > element.clientWidth);
   expect(overflow).toBe(false);
 });

@@ -328,6 +328,7 @@ function dynamicEmojiMessages() {
 
 export async function installMockApi(page: Page, options: MockApiOptions = {}): Promise<MockApi> {
   const requests: Request[] = [];
+  const exportJobs: Array<Record<string, unknown>> = [];
   const fixtureMessages = options.includeDynamicEmoji ? dynamicEmojiMessages() : messages;
   const publicAccounts = createPublicAccounts();
   let authenticated = true;
@@ -876,7 +877,23 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         accountId: null, error: null, codeRequestedAt: 1_700_000_100, smsResendRequestedAt: 1_700_000_100,
       } } });
     }
-    if (path === '/api/admin/export') {
+    if (path === '/api/admin/export/jobs' && request.method() === 'GET') {
+      return route.fulfill({ json: { jobs: exportJobs } });
+    }
+    if ((path === '/api/admin/export/jobs/messages' || path === '/api/admin/export/jobs/user') && request.method() === 'POST') {
+      const input = requestJson(request);
+      const job = {
+        id: `00000000-0000-4000-8000-${String(exportJobs.length + 1).padStart(12, '0')}`,
+        kind: path.endsWith('/user') ? 'user' : 'messages',
+        accountId: input.accountId, groupId: input.groupId, format: input.format,
+        status: 'ready', createdAt: Date.now(), finishedAt: Date.now(),
+        expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+        filename: path.endsWith('/user') ? 'messages.pdf' : 'messages.csv', size: 27, errorCode: null,
+      };
+      exportJobs.unshift(job);
+      return route.fulfill({ status: 202, json: { job } });
+    }
+    if (/^\/api\/admin\/export\/jobs\/[^/]+\/download$/u.test(path)) {
       return route.fulfill({
         status: 200,
         headers: { 'content-type': 'text/csv', 'content-disposition': "attachment; filename*=UTF-8''messages.csv" },

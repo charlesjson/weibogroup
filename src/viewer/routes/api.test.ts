@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
-import { access, mkdtemp } from 'node:fs/promises';
+import { access, mkdtemp, rm } from 'node:fs/promises';
 import Fastify, { type FastifyInstance } from 'fastify';
 import fastifySwagger from '@fastify/swagger';
 import type { ChatDatabase } from '../../db/index.js';
@@ -83,6 +83,7 @@ describe('viewer API + OpenAPI', () => {
   let db: ChatDatabase;
   let app: FastifyInstance;
   let context: ViewerContext;
+  let exportJobsDir: string;
   let defaultApiToken: string;
 
   before(async () => {
@@ -118,6 +119,7 @@ describe('viewer API + OpenAPI', () => {
         request.headers.cookie = defaultSessionCookie;
       }
     });
+    exportJobsDir = await mkdtemp('/tmp/weibogroup-export-api-');
     context = {
       app, config, db,
       assetCache: await createAssetCache(db, undefined),
@@ -132,7 +134,7 @@ describe('viewer API + OpenAPI', () => {
           note: 'Provider data may be delayed; not investment advice.',
         }),
       },
-      publicDir: '/tmp', websocketClients: new Set(),
+      publicDir: '/tmp', exportJobsDir, websocketClients: new Set(),
     };
     await registerApiRoutes(app, context, () => {});
     app.post('/api/v1/test-write', {
@@ -144,6 +146,7 @@ describe('viewer API + OpenAPI', () => {
   after(async () => {
     await app.close();
     await db.close();
+    await rm(exportJobsDir, { recursive: true, force: true });
   });
 
   async function createAlertEvent(suffix: string): Promise<number> {
@@ -1579,6 +1582,33 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(res.statusCode, 200);
     assert.match(res.headers['content-type'] as string, /application\/json/);
     assert.ok(Array.isArray(JSON.parse(res.body)));
+  });
+
+  test('POST export job returns immediately and serves its finished file', async () => {
+    const submitted = await app.inject({
+      method: 'POST', url: '/api/admin/export/jobs/messages',
+      payload: { accountId: 'a', groupId: 'g', format: 'json' },
+    });
+    assert.equal(submitted.statusCode, 202);
+    const id = submitted.json().job.id as string;
+    let job: { status: string; expiresAt: number | null } | undefined;
+    for (let attempt = 0; attempt < 50; attempt++) {
+      const listed = await app.inject({ method: 'GET', url: '/api/admin/export/jobs' });
+      assert.equal(listed.statusCode, 200);
+      job = listed.json().jobs.find((item: { id: string }) => item.id === id);
+      if (job?.status === 'ready') break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(job?.status, 'ready');
+    assert.equal(typeof job.expiresAt, 'number');
+    const downloaded = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    assert.equal(downloaded.statusCode, 200);
+    assert.match(downloaded.headers['content-disposition'] as string, /attachment/);
+    assert.ok(Array.isArray(JSON.parse(downloaded.body)));
+    const unauthenticated = await app.inject({
+      method: 'GET', url: `/api/admin/export/jobs/${id}/download`, headers: { 'x-test-no-auto-auth': '1' },
+    });
+    assert.equal(unauthenticated.statusCode, 401);
   });
 
   test('GET /api/admin/export filters message content by keyword', async () => {

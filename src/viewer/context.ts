@@ -18,5 +18,6 @@ export interface ViewerContext {
   lazycatOidc?: LazycatOidc;
   marketData?: MarketQuoteProvider;
   publicDir: string;
+  exportJobsDir?: string;
   websocketClients: Set<WebSocket>;
 }

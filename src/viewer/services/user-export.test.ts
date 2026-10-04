@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import { join } from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import FastifyConstructor from 'fastify';
 import type { ChatDatabase } from '../../db/index.js';
@@ -37,6 +38,7 @@ const config = {
 let db: ChatDatabase;
 let app: FastifyInstance;
 let context: ViewerContext;
+let exportJobsDir: string;
 
 function fakeImageResponse(body: Buffer, contentType = 'image/png'): Response {
   return new Response(new Uint8Array(body), {
@@ -139,10 +141,12 @@ before(async () => {
       request.headers.cookie = `${USER_SESSION_COOKIE}=${sessionToken}`;
     }
   });
+  exportJobsDir = await mkdtemp('/tmp/weibogroup-user-export-');
   context = {
     app, config, db,
     assetCache: await createAssetCache(db, undefined),
     publicDir: join(process.cwd(), 'public'),
+    exportJobsDir,
     websocketClients: new Set(),
   } as unknown as ViewerContext;
   await registerApiRoutes(app, context, () => {});
@@ -153,6 +157,7 @@ after(async () => {
   globalThis.fetch = originalFetch;
   await app.close();
   await db.close();
+  await rm(exportJobsDir, { recursive: true, force: true });
 });
 
 describe('buildUserMessagesExport (zip)', () => {
@@ -307,6 +312,28 @@ describe('buildUserMessagesExport (pdf)', () => {
 });
 
 describe('GET /api/admin/export/user', () => {
+  test('background user export becomes downloadable', async () => {
+    globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
+    const submitted = await app.inject({
+      method: 'POST', url: '/api/admin/export/jobs/user',
+      payload: { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'pdf' },
+    });
+    assert.equal(submitted.statusCode, 202);
+    const id = submitted.json().job.id as string;
+    let status = '';
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const listed = await app.inject({ method: 'GET', url: '/api/admin/export/jobs' });
+      status = listed.json().jobs.find((job: { id: string }) => job.id === id)?.status ?? '';
+      if (status === 'ready' || status === 'failed') break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(status, 'ready');
+    const downloaded = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    assert.equal(downloaded.statusCode, 200);
+    assert.match(downloaded.headers['content-type'] ?? '', /application\/pdf/);
+    assert.equal(downloaded.rawPayload.subarray(0, 5).toString(), '%PDF-');
+  });
+
   test('streams the zip attachment with metadata headers', async () => {
     globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
     const response = await app.inject({

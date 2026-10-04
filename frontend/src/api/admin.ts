@@ -69,6 +69,41 @@ export async function exportUserMessages(input: ExportUserMessagesInput): Promis
   return fetchBlob(`/api/admin/export/user?${params}`, { timeoutMs: USER_EXPORT_TIMEOUT_MS });
 }
 
+export interface ExportJob {
+  id: string;
+  kind: 'messages' | 'user';
+  accountId: string;
+  groupId: string;
+  format: string;
+  status: 'queued' | 'running' | 'ready' | 'failed';
+  createdAt: number;
+  finishedAt: number | null;
+  expiresAt: number | null;
+  filename: string | null;
+  size: number | null;
+  errorCode: string | null;
+}
+
+export async function createMessageExportJob(input: ExportMessagesInput): Promise<ExportJob> {
+  return (await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/messages', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  })).job;
+}
+
+export async function createUserExportJob(input: ExportUserMessagesInput): Promise<ExportJob> {
+  return (await fetchJson<{ job: ExportJob }>('/api/admin/export/jobs/user', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  })).job;
+}
+
+export async function listExportJobs(): Promise<ExportJob[]> {
+  return (await fetchJson<{ jobs: ExportJob[] }>('/api/admin/export/jobs')).jobs;
+}
+
+export async function downloadExportJob(id: string): Promise<BlobResponse> {
+  return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, { timeoutMs: USER_EXPORT_TIMEOUT_MS });
+}
+
 // ── Keyword alerts ───────────────────────────────────────────────────────────
 
 export interface KeywordAlert {

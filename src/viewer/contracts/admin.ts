@@ -33,6 +33,7 @@ export interface AdminUserExportQuery {
   format?: 'pdf' | 'zip';
   locale?: SupportedLocale;
 }
+export interface AdminExportJobParams { id: string }
 export interface AdminHistoryJobsQuery { accountId?: string; status?: string; limit?: number; offset?: number }
 export interface AdminAiAnalysisJobsQuery {
   kind?: AiAnalysisJobKind;
@@ -170,6 +171,26 @@ export const exportUserMessagesContract = defineRouteContract({
       404: apiErrorSchema,
     },
   },
+});
+
+export const createMessageExportJobContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/export/jobs/messages',
+  schema: { hide: true, body: exportMessagesContract.schema.querystring },
+});
+
+export const createUserExportJobContract = defineRouteContract({
+  method: 'POST', path: '/api/admin/export/jobs/user',
+  schema: { hide: true, body: exportUserMessagesContract.schema.querystring },
+});
+
+export const listExportJobsContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/export/jobs',
+  schema: { hide: true },
+});
+
+export const downloadExportJobContract = defineRouteContract({
+  method: 'GET', path: '/api/admin/export/jobs/:id/download',
+  schema: { hide: true, params: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } } },
 });
 
 export const listAdminHistoryJobsContract = defineRouteContract({
@@ -331,6 +352,10 @@ export const adminContracts = [
   getAdminWordCloudContract,
   exportMessagesContract,
   exportUserMessagesContract,
+  createMessageExportJobContract,
+  createUserExportJobContract,
+  listExportJobsContract,
+  downloadExportJobContract,
   listAdminHistoryJobsContract,
   listAdminAiAnalysisJobsContract,
   exportAdminAiAnalysisJobPdfContract,

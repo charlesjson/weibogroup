@@ -5,7 +5,9 @@ import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { sendMessageExport } from '../services/export.js';
 import { exportFilenameBase } from '../../exports/message-format.js';
-import { withExportAdmission } from '../services/export-admission.js';
+import { runBackgroundExport, withExportAdmission } from '../services/export-admission.js';
+import { ExportJobs, ExportQueueFullError } from '../services/export-jobs.js';
+import { serializeMessages } from '../../exports/runtime.js';
 import { buildUserMessagesExport } from '../../exports/user-export.js';
 import { sendUserMessagesExport } from '../services/user-export.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
@@ -20,6 +22,10 @@ import {
   exportAdminAiAnalysisJobPdfContract,
   exportMessagesContract,
   exportUserMessagesContract,
+  createMessageExportJobContract,
+  createUserExportJobContract,
+  listExportJobsContract,
+  downloadExportJobContract,
   getAdminKeywordStatsContract,
   getAdminStatsContract,
   getAdminTimeSeriesContract,
@@ -34,6 +40,7 @@ import {
   TIME_SERIES_PERIODS,
   type AdminExportQuery,
   type AdminUserExportQuery,
+  type AdminExportJobParams,
   type AdminAiAnalysisJobParams,
   type AdminAiAnalysisJobPdfQuery,
   type AdminAiAnalysisJobsQuery,
@@ -105,6 +112,8 @@ function publicAdminAiAnalysisJob(job: AiAnalysisJob): AdminAiAnalysisJobRespons
 }
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
+  const exportJobs = new ExportJobs(context.exportJobsDir ?? join(process.cwd(), 'data', 'exports'));
+  app.addHook('onClose', async () => exportJobs.close());
   // Stats
   registerContractRoute(app, getAdminStatsContract, {}, async (request) => context.db.messages.getAdminStats(requirePrincipal(request).userId));
 
@@ -203,6 +212,66 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     }, 'user export');
     return sendUserMessagesExport(reply, result);
   }));
+
+  registerContractRoute<{ Body: AdminExportQuery }>(app, createMessageExportJobContract, {}, async (request, reply) => {
+    const input = request.body;
+    const range = parseDayRange(input.from, input.to, context.config.timezone);
+    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    const keywordTerms = parseExportKeywords(input.keyword);
+    if (input.keyword !== undefined && (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u.test(input.keyword) || keywordTerms.length === 0)) {
+      return reply.code(400).send({ code: 'INVALID_KEYWORD', error: 'Invalid keyword' });
+    }
+    const { accountId, groupId, format = 'csv', locale = 'zh-CN', limit, from, to, keyword } = input;
+    const ownerUserId = requirePrincipal(request).userId;
+    try {
+      const job = await exportJobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format }, (signal) => runBackgroundExport(async (activeSignal) => {
+        const exported = await context.db.messages.exportMessagesResult({
+          ownerUserId, accountId, groupId, from: range.fromTs, to: range.toTs, keyword: keyword?.trim(), limit,
+        });
+        return serializeMessages(exported.rows, format, exportFilenameBase(groupId, from, to, keyword), context.config.timezone, locale, activeSignal);
+      }, signal));
+      return reply.code(202).send({ job });
+    } catch (error) {
+      if (error instanceof ExportQueueFullError) return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
+      throw error;
+    }
+  });
+
+  registerContractRoute<{ Body: AdminUserExportQuery }>(app, createUserExportJobContract, {}, async (request, reply) => {
+    const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.body;
+    const range = parseDayRange(from, to, context.config.timezone);
+    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
+    const ownerUserId = requirePrincipal(request).userId;
+    try {
+      const job = await exportJobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format }, (signal) => runBackgroundExport(async (activeSignal) => {
+        const result = await buildUserMessagesExport(context, {
+          accountId, groupId, senderUid, from, to, format, locale,
+          fromTs: range.fromTs, toTs: range.toTs, signal: activeSignal,
+        }, ownerUserId);
+        if (!result) throw new Error('NO_MESSAGES');
+        return result;
+      }, signal));
+      return reply.code(202).send({ job });
+    } catch (error) {
+      if (error instanceof ExportQueueFullError) return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
+      throw error;
+    }
+  });
+
+  registerContractRoute(app, listExportJobsContract, {}, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    return { jobs: await exportJobs.list(requirePrincipal(request).userId) };
+  });
+
+  registerContractRoute<{ Params: AdminExportJobParams }>(app, downloadExportJobContract, {}, async (request, reply) => {
+    const result = await exportJobs.open(request.params.id, requirePrincipal(request).userId);
+    if (!result) return reply.code(404).send({ code: 'NOT_FOUND', error: 'Export not found or unavailable' });
+    reply.header('content-type', result.job.contentType!);
+    reply.header('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(result.job.filename!)}`);
+    reply.header('cache-control', 'private, no-store');
+    reply.header('content-length', String(result.job.size));
+    return reply.send(result.stream);
+  });
 
   registerContractRoute<{ Querystring: AdminHistoryJobsQuery }>(app, listAdminHistoryJobsContract, {}, async (request) => {
     const { accountId, status, limit = 50, offset = 0 } = request.query;

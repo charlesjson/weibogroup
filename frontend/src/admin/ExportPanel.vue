@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Account, Group } from '../types';
 import AccountGroupFilter from './AccountGroupFilter.vue';
-import { exportMessages, exportUserMessages, statsUsers } from '../api/admin';
+import { createMessageExportJob, createUserExportJob, downloadExportJob, listExportJobs, statsUsers, type ExportJob } from '../api/admin';
 import { localizedError } from '../utils/api';
 import { downloadBlob } from '../utils/download';
 
@@ -22,6 +22,35 @@ const format = ref<'csv' | 'xlsx' | 'json'>('xlsx');
 const downloading = ref(false);
 const feedback = ref('');
 const feedbackIsError = ref(false);
+const jobs = ref<ExportJob[]>([]);
+const jobsError = ref('');
+const downloadingJobId = ref<string | null>(null);
+let jobsPollTimer: ReturnType<typeof setInterval> | undefined;
+
+async function refreshJobs(): Promise<void> {
+  try { jobs.value = await listExportJobs(); jobsError.value = ''; }
+  catch (error) { jobsError.value = localizedError(error); }
+}
+
+onMounted(() => {
+  void refreshJobs();
+  jobsPollTimer = setInterval(() => { void refreshJobs(); }, 5000);
+});
+onUnmounted(() => { if (jobsPollTimer) clearInterval(jobsPollTimer); });
+
+function jobTime(value: number | null): string {
+  return value === null ? '' : new Date(value).toLocaleString(String(locale.value));
+}
+
+async function onJobDownload(job: ExportJob): Promise<void> {
+  downloadingJobId.value = job.id;
+  jobsError.value = '';
+  try {
+    const result = await downloadExportJob(job.id);
+    downloadBlob(result.blob, filenameFromDisposition(result, job.format));
+  } catch (error) { jobsError.value = localizedError(error, 'admin.ui.downloadFailed'); }
+  finally { downloadingJobId.value = null; }
+}
 
 watch([accountId, groupId, keyword, fromDate, toDate, format], () => {
   feedback.value = '';
@@ -72,7 +101,7 @@ async function onDownload() {
   feedbackIsError.value = false;
   downloading.value = true;
   try {
-    const result = await exportMessages({
+    await createMessageExportJob({
       accountId: accountId.value,
       groupId: groupId.value,
       format: format.value,
@@ -81,8 +110,8 @@ async function onDownload() {
       from: fromDate.value || undefined,
       to: toDate.value || undefined,
     });
-    downloadBlob(result.blob, filenameFromDisposition(result, format.value));
-    feedback.value = t('admin.ui.exportSuccess');
+    await refreshJobs();
+    feedback.value = t('admin.ui.exportQueued');
   } catch (error) {
     feedback.value = localizedError(error, 'admin.ui.downloadFailed');
     feedbackIsError.value = true;
@@ -204,7 +233,7 @@ async function onUserDownload() {
   userFeedbackIsError.value = false;
   userDownloading.value = true;
   try {
-    const result = await exportUserMessages({
+    await createUserExportJob({
       accountId: userAccountId.value,
       groupId: userGroupId.value,
       senderUid: effectiveSenderUid.value,
@@ -213,8 +242,8 @@ async function onUserDownload() {
       from: userFromDate.value || undefined,
       to: userToDate.value || undefined,
     });
-    downloadBlob(result.blob, filenameFromDisposition(result, userFormat.value));
-    userFeedback.value = t('admin.ui.exportSuccess');
+    await refreshJobs();
+    userFeedback.value = t('admin.ui.exportQueued');
   } catch (error) {
     userFeedback.value = localizedError(error, 'admin.ui.downloadFailed');
     userFeedbackIsError.value = true;
@@ -309,7 +338,7 @@ async function onUserDownload() {
           :aria-busy="downloading"
         >
           <span v-if="downloading" class="button-spinner" aria-hidden="true"></span>
-          {{ downloading ? $t('admin.ui.exporting') : $t('admin.ui.downloadFormat', { format: format.toUpperCase() }) }}
+          {{ downloading ? $t('admin.ui.exportSubmitting') : $t('admin.ui.exportCreate', { format: format.toUpperCase() }) }}
         </button>
         <span v-if="feedback" class="feedback admin-feedback" :class="{ error: feedbackIsError }" role="status" aria-live="polite">
           {{ feedback }}
@@ -409,7 +438,7 @@ async function onUserDownload() {
           :aria-busy="userDownloading"
         >
           <span v-if="userDownloading" class="button-spinner" aria-hidden="true"></span>
-          {{ userDownloading ? $t('admin.ui.exporting') : $t('admin.ui.userExportDownload') }}
+          {{ userDownloading ? $t('admin.ui.exportSubmitting') : $t('admin.ui.userExportDownload') }}
         </button>
         <button
           type="button"
@@ -427,6 +456,34 @@ async function onUserDownload() {
         {{ $t('admin.ui.userExportHint') }}
       </div>
     </form>
+
+    <section class="export-panel admin-form-card" aria-labelledby="export-jobs-heading">
+      <header class="panel-heading">
+        <div class="panel-heading-copy">
+          <h3 id="export-jobs-heading" class="panel-title">{{ $t('admin.ui.exportJobsTitle') }}</h3>
+          <p class="panel-description">{{ $t('admin.ui.exportJobsHint') }}</p>
+        </div>
+        <button type="button" class="admin-btn secondary-btn" @click="refreshJobs">{{ $t('admin.ui.exportRefresh') }}</button>
+      </header>
+      <p v-if="jobsError" class="admin-feedback error" role="alert">{{ jobsError }}</p>
+      <p v-if="!jobs.length" class="panel-description">{{ $t('admin.ui.exportJobsEmpty') }}</p>
+      <ul v-else class="export-job-list">
+        <li v-for="job in jobs" :key="job.id" class="export-job">
+          <div>
+            <strong>{{ job.filename || `${job.groupId} · ${job.format.toUpperCase()}` }}</strong>
+            <div class="panel-description">{{ jobTime(job.createdAt) }} · {{ job.kind === 'user' ? $t('admin.ui.userExportTitle') : $t('admin.ui.exportMessages') }}</div>
+            <div v-if="job.expiresAt" class="panel-description">{{ $t('admin.ui.exportExpires', { time: jobTime(job.expiresAt) }) }}</div>
+          </div>
+          <div class="export-job-actions">
+            <span class="panel-status">{{ $t(`admin.ui.exportStatus.${job.status}`) }}</span>
+            <button v-if="job.status === 'ready'" type="button" class="admin-btn secondary-btn" :disabled="downloadingJobId === job.id" @click="onJobDownload(job)">
+              {{ downloadingJobId === job.id ? $t('admin.ui.exportDownloading') : $t('admin.ui.exportDownload') }}
+            </button>
+            <span v-else-if="job.errorCode === 'NO_MESSAGES'" class="panel-description">{{ $t('admin.ui.exportNoMessages') }}</span>
+          </div>
+        </li>
+      </ul>
+    </section>
   </div>
 </template>
 
@@ -437,6 +494,11 @@ async function onUserDownload() {
   width: 100%;
   max-width: 880px;
 }
+
+.export-job-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.export-job { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--color-border); border-radius: 8px; }
+.export-job strong { overflow-wrap: anywhere; }
+.export-job-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 .export-panel {
   max-width: none;
