@@ -313,3 +313,44 @@ LPK 均经 `lzc-cli lpk info` 验证，升级包清单与 1.0.2 除业务镜像�
 依次恢复 Viewer 和后台服务。健康检查与登录页均返回 200，实际提供的主脚本
 包含 `1.0.3`；五个业务容器使用新镜像，PostgreSQL 和 Redis 健康。
 随后消息数增长到 504,375，三个 worker 心跳均在 120 秒内更新。
+
+## 1.0.4 微博分享卡片升级记录（2026-10-04）
+
+本次以 `22ae544` 的代码构建 1.0.4，包含微博分享卡片、真实消息中作者博客
+链接的识别，以及导出记录日期使用统一格式器的修正。应用已在 `chestnut` 原地
+升级，入口仍为 `https://weibogroup.chestnut.heiyu.space`。没有新增数据库迁移。
+
+- 通用分发包：`release/weibogroup-1.0.4-weibo-share.lpk`，SHA-256 为
+  `e2cd873cf6e208000abbf9f5500dee5decba3a7d0264333d57593b840c703bbd`。
+- 实际安装的迁移升级包：`release/weibogroup-1.0.4-weibo-share-migration.lpk`，
+  SHA-256 为 `aa32ebb4c030cecd87188a67075a69ae5a6a46be7baf610820ff5d41724ddb9e`。
+- Docker Hub：`cqys/weibogroup:1.0.4-lzc-22ae544`。
+- 懒猫镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:d32c56a8dfdc6068`，
+  digest 为 `sha256:d32c56a8dfdc6068f4dcf07d1c462160f43aaafcf7515598687f1de3d9efa219`。
+- 验证记录：`release/weibogroup-1.0.4-weibo-share-deployment.json`。
+
+类型检查、镜像内的编译文件/字体/证书/Chrome/导出 worker 检查通过；前端全量
+131 项、最终分享卡片 8 项及管理界面 25 项回归通过。后端全量 1050 项中，
+1047 项初次通过；统一日期格式修正和本机构建字体补齐后，覆盖原先三项失败
+的 22 项相关检查全部通过。LPK 的 lint 与 info 校验通过，迁移升级包只包含
+图标、package 和 manifest，保留迁移模式，不包含安装参数表或私有数据。
+
+升级期间暂停五个业务服务并临时移开就绪标记。安装后核对 504,532 条消息、
+19 个应用用户、1 个外部身份、2 个微博账号、4 个群组均未减少，全部运行配置
+文件的 SHA-256 保持一致。随后依次恢复 Viewer 和后台服务，网页就绪检查与
+登录页返回 200，实际提供的主脚本包含 1.0.4、分享卡片及作者链接处理；OIDC
+仍使用 PKCE S256。恢复后台业务后消息数量增至 504,533。
+
+按用户本次要求，未创建数据库或配置备份，并已清理本机 `backups/lazycat/`、
+旧的 `backups/weibogroup-20260715-232425.dump`、旧安装配置目录和备份索引，
+合计约 7.69 GB；同时清理微服 `/lzcapp/var/upgrade-backups/` 下约 2.7 GiB 的
+历史数据库/配置/浏览器状态备份，以及 `/lzcapp/var/data` 中不再被程序读取的
+旧 SQLite 副本。当前 PostgreSQL、Redis、运行配置、浏览器登录状态、日志和
+就绪标记保留。前文记载的历史备份路径均已清理，不再作为可用的恢复副本。
+
+本次 LPK 使用 `weibo-share` 后缀保留，避免与同一天并行构建的导出重构包混淆。
+随后同日的导出重构部署将业务镜像替换为
+`registry.lazycat.cloud/u85917247/cqys/weibogroup:325e7c985c9e0b01`；最终再次
+核对网页就绪检查为 200，1.0.4 分享卡片及作者链接处理仍存在，运行配置哈希
+未改变，消息数量为 504,536，三个采集/通知心跳均在 24 秒内更新。历史备份
+目录与旧 SQLite 副本未重新出现，最终检查已补入独立验证记录。
