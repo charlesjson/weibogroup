@@ -6,6 +6,7 @@ import AccountGroupFilter from './AccountGroupFilter.vue';
 import { createMessageExportJob, createUserExportJob, downloadExportJob, listExportJobs, statsUsers, type ExportJob } from '../api/admin';
 import { localizedError } from '../utils/api';
 import { downloadBlob } from '../utils/download';
+import { formatTime } from '../utils/format';
 
 const props = defineProps<{
   accounts: Account[];
@@ -39,7 +40,7 @@ onMounted(() => {
 onUnmounted(() => { if (jobsPollTimer) clearInterval(jobsPollTimer); });
 
 function jobTime(value: number | null): string {
-  return value === null ? '' : new Date(value).toLocaleString(String(locale.value));
+  return value === null ? '' : formatTime(value / 1000);
 }
 
 async function onJobDownload(job: ExportJob): Promise<void> {
