@@ -8,6 +8,7 @@ export interface WeiboRepostLine {
 export interface WeiboShare {
   url: string;
   author: string | null;
+  authorUrl: string | null;
   texts: string[];
   images: Asset[];
   links: string[];
@@ -47,6 +48,17 @@ function visibleTitle(asset: Asset): string {
   return title && title !== asset.url && !['card', 'forwarded message'].includes(title) ? title : '';
 }
 
+function authorProfile(asset: Asset): boolean {
+  if (!['url', 'scheme'].includes(asset.assetType) || !visibleTitle(asset)) return false;
+  try {
+    const url = new URL(asset.url ?? '');
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && !url.port
+      && url.hostname === 'blog.sina.com.cn' && /^\/u\/\d+\/?$/u.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A linked status is stored as several flat assets. Reassemble a single share
  * without requiring raw JSON. Ambiguous multi-status messages keep their
@@ -77,6 +89,7 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
   const images = new Map<string, Asset>();
   const links = new Map<string, string>();
   let author: string | null = null;
+  let authorUrl: string | null = null;
 
   for (const asset of assets) {
     if (imageUrl(asset)) {
@@ -86,6 +99,12 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
     }
     const key = permalink(asset.url);
     const isAlias = key !== null && (key === sourceKey || key === statusKey);
+    if (!author && authorProfile(asset)) {
+      consumed.add(asset);
+      author = visibleTitle(asset);
+      authorUrl = asset.url;
+      continue;
+    }
     if (asset !== status && !cards.includes(asset) && !(isAlias && ['url', 'scheme', 'content_url'].includes(asset.assetType))) continue;
     consumed.add(asset);
     const title = visibleTitle(asset);
@@ -104,6 +123,7 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
     share: {
       url: sourceUrl,
       author,
+      authorUrl,
       texts: [...texts],
       images: [...images.values()],
       links: [...links.values()].filter((link) => ![...texts].some((text) => text.includes(link))),

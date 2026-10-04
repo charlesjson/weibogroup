@@ -21,6 +21,17 @@ const shareAssets = [
   asset('weibo_status', 'https://weibo.com/detail/1234567890', repostText),
 ];
 
+const authorUrl = 'http://blog.sina.com.cn/u/1480219172';
+const actualShareAssets = [
+  asset('content_url', sourceUrl, sourceUrl),
+  asset('forward', 'https://weibo.com/detail/5349850992345488', articleText),
+  asset('image', null, null, '5350231694377748'),
+  asset('image', imageUrl, null),
+  asset('url', sourceUrl, null),
+  asset('url', authorUrl, '老简宁'),
+  asset('weibo_status', 'https://weibo.com/detail/5350289004560586', repostText),
+];
+
 test('reassembles the supplied share while preserving unrelated attachments', () => {
   const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
   const duplicateImage = asset('image', imageUrl, null, 'pic-1');
@@ -29,6 +40,16 @@ test('reassembles the supplied share while preserving unrelated attachments', ()
   expect(result.share?.images).toHaveLength(1);
   expect(result.assets).toEqual([file]);
   expect(result.hideContent).toBe(true);
+});
+
+test('recognizes the author profile and nested original post in the production asset shape', () => {
+  const result = presentWeiboShare({ content: sourceUrl, assets: actualShareAssets });
+  expect(result.share).toMatchObject({
+    url: sourceUrl, author: '老简宁', authorUrl, texts: [articleBody, repostText],
+    links: ['https://weibo.com/detail/5349850992345488'],
+  });
+  expect(result.share?.images).toHaveLength(1);
+  expect(result.assets).toEqual([actualShareAssets[2]]);
 });
 
 test('keeps each repost sender and comment, including empty forwarding remarks', () => {
@@ -65,7 +86,7 @@ test('preserves a user comment and only folds a standalone permalink', () => {
 async function mountShare(page: Page, content = sourceUrl): Promise<void> {
   await installMockApi(page);
   await page.route((url) => ['/api/ui/messages', '/api/ui/messages/window', '/api/ui/messages/context'].includes(url.pathname), (route) => route.fulfill({
-    json: { messages: [{ ...messages[0], senderName: '茴字的1970种写法', content, assets: shareAssets }], nextCursor: null },
+    json: { messages: [{ ...messages[0], senderName: '茴字的1970种写法', content, assets: actualShareAssets }], nextCursor: null },
   }));
   await assertMountedWithoutErrors(page, '/');
 }
@@ -77,6 +98,7 @@ test('renders one share card with a compact link, image preview and separate rep
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('李春平“世纪骗局”');
   await expect(card).toContainText('老简宁');
+  await expect(card.getByRole('link', { name: '老简宁' })).toHaveAttribute('href', authorUrl);
   await expect(message.locator('a[href="' + sourceUrl + '"]')).toHaveCount(1);
   await expect(card.getByRole('link', { name: '查看原微博' })).toHaveAttribute('href', sourceUrl);
   await expect(card.getByRole('link', { name: '网页链接' })).toHaveAttribute('href', articleUrl);

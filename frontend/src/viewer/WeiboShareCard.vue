@@ -19,7 +19,8 @@ function linkLabel(value: string): string {
   <section class="weibo-share-card" :aria-label="$t('viewer.weiboShare')">
     <div class="share-header">
       <span class="share-kind">{{ $t('viewer.weiboShare') }}</span>
-      <span v-if="share.author" class="share-author">{{ share.author }}</span>
+      <a v-if="share.author && share.authorUrl" class="share-author" :href="share.authorUrl" target="_blank" rel="noreferrer noopener">{{ share.author }}</a>
+      <span v-else-if="share.author" class="share-author">{{ share.author }}</span>
       <a class="share-source" :href="share.url" target="_blank" rel="noreferrer noopener" :title="share.url">
         {{ $t('viewer.viewWeibo') }} <span aria-hidden="true">↗</span>
       </a>
@@ -69,7 +70,8 @@ function linkLabel(value: string): string {
 }
 
 .share-kind { color: var(--color-muted); }
-.share-author { font-weight: 600; overflow-wrap: anywhere; }
+.share-author { color: inherit; font-weight: 600; overflow-wrap: anywhere; text-decoration: none; }
+a.share-author:hover { text-decoration: underline; }
 .share-source { margin-left: auto; white-space: nowrap; }
 .share-source, .share-links a { color: var(--color-accent); text-decoration: none; }
 .share-source:hover, .share-links a:hover { text-decoration: underline; }
