@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented here.
 
+## [2026-10-04]
+
+### Changed
+
+- **Shared Weibo messages render as a single card.** Post content, author,
+  image previews, and forwarding comments now have distinct visual sections.
+  Duplicate post URLs collapse into one “View on Weibo” entry, article links
+  use compact labels, and `//@name:` chains render as separate rows. Cards
+  support mobile layouts, emoji rendering, image enlargement, and unavailable
+  image placeholders; user comments and matched source URLs remain visible.
+- **LazyCat 1.0.4 is packaged and deployed.** The existing instance was
+  upgraded with the new frontend while retaining its PostgreSQL and Redis
+  images, persistent data, runtime configuration, OIDC, and migration mode.
+  No database migrations were added. Package hashes and deployment checks are
+  recorded in [the LazyCat deployment guide](docs/LAZYCAT.md).
+- **Historical database and configuration backups were removed on request.**
+  Cleaned up local and device backup archives, obsolete installation
+  configuration directories, and unused SQLite copies. Active databases,
+  runtime configuration, browser login profiles, and readiness markers were
+  retained; this upgrade did not create new backups.
+
+### Fixed
+
+- **Shared-post authors retain their profile links.** Author names stored as
+  Sina Blog link labels now appear as linked names in the share-card header.
+- **Export history dates use the shared frontend formatter.** Creation and
+  expiry timestamps now follow the selected locale consistently.
+
 ## [2026-08-27]
 
 ### Fixed
