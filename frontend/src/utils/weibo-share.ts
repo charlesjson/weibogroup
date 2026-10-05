@@ -10,6 +10,7 @@ export interface WeiboShare {
   author: string | null;
   authorUrl: string | null;
   texts: string[];
+  quotes: Array<{ text: string; url: string | null }>;
   images: Asset[];
   links: string[];
 }
@@ -86,6 +87,7 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
   const statusKey = permalink(status?.url);
   const consumed = new Set<Asset>();
   const texts = new Set<string>();
+  const quotes = new Map<string, { text: string; url: string | null }>();
   const images = new Map<string, Asset>();
   const links = new Map<string, string>();
   let author: string | null = null;
@@ -108,6 +110,13 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
     if (asset !== status && !cards.includes(asset) && !(isAlias && ['url', 'scheme', 'content_url'].includes(asset.assetType))) continue;
     consumed.add(asset);
     const title = visibleTitle(asset);
+    // A nested forward/card is the quoted source, not another paragraph of
+    // the outer status. Asset storage order is unrelated to reading order.
+    if (status && cards.includes(asset) && !isAlias && title !== visibleTitle(status)) {
+      const url = asset.url && /^https?:\/\//iu.test(asset.url) ? asset.url : null;
+      quotes.set(`${url ?? ''}\0${title}`, { text: title, url });
+      continue;
+    }
     if (title && title !== author) {
       // The URL object often carries the post's author as its link label.
       if (isAlias && ['url', 'scheme'].includes(asset.assetType) && !author
@@ -125,6 +134,7 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
       author,
       authorUrl,
       texts: [...texts],
+      quotes: [...quotes.values()],
       images: [...images.values()],
       links: [...links.values()].filter((link) => ![...texts].some((text) => text.includes(link))),
     },

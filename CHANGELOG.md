@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## [2026-10-06]
+
+### Fixed
+
+- Shared Weibo cards show forwarding remarks before the quoted original,
+  independently of attachment order. Original posts have a separate quote
+  section and full-post link; repost chains retain their reading order.
+
+### Changed
+
+- Deployed LazyCat 1.0.6 using compiled runtime images. Existing persistent
+  data and configuration are retained; no database or configuration backup
+  was created. Deployment details are in [the LazyCat guide](docs/LAZYCAT.md).
+
 ## [2026-10-04]
 
 ### Changed

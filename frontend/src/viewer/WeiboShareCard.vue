@@ -6,8 +6,9 @@ import { splitWeiboReposts, type WeiboShare } from '../utils/weibo-share';
 
 const props = defineProps<{ share: WeiboShare; accountId: string }>();
 const lines = computed(() => props.share.texts.flatMap(splitWeiboReposts));
-const bodyLines = computed(() => lines.value.filter((line) => !line.sender));
-const repostLines = computed(() => lines.value.filter((line) => line.sender));
+const quotes = computed(() => props.share.quotes.map((quote) => ({
+  ...quote, lines: splitWeiboReposts(quote.text),
+})));
 
 function linkLabel(value: string): string {
   try { return new URL(value).hostname.replace(/^www\./u, ''); }
@@ -26,16 +27,23 @@ function linkLabel(value: string): string {
       </a>
     </div>
     <div class="share-content">
-      <div v-for="(line, index) in bodyLines" :key="index" class="share-text">
+      <div v-for="(line, index) in lines" :key="index" class="share-text" :class="{ 'share-repost': line.sender }">
+        <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
         <WeiboContentSegments :segments="highlightWeiboSegments(line.text, undefined)" :account-id="accountId" compact-links />
       </div>
-      <div v-if="share.images.length" class="share-media"><slot /></div>
-      <div v-if="repostLines.length" class="share-reposts">
-        <div v-for="(line, index) in repostLines" :key="index" class="share-text share-repost">
-          <span class="repost-sender">//@{{ line.sender }}：</span>
+      <blockquote v-for="(quote, quoteIndex) in quotes" :key="quoteIndex" class="share-quote">
+        <div class="quote-header">
+          <span>{{ $t('viewer.quotedWeibo') }}</span>
+          <a v-if="quote.url" :href="quote.url" target="_blank" rel="noreferrer noopener">
+            {{ $t('viewer.viewQuotedWeibo') }} <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+        <div v-for="(line, index) in quote.lines" :key="index" class="share-text" :class="{ 'share-repost': line.sender }">
+          <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
           <WeiboContentSegments :segments="highlightWeiboSegments(line.text, undefined)" :account-id="accountId" compact-links />
         </div>
-      </div>
+      </blockquote>
+      <div v-if="share.images.length" class="share-media"><slot /></div>
     </div>
     <div v-if="share.links.length" class="share-links">
       <a v-for="link in share.links" :key="link" :href="link" target="_blank" rel="noreferrer noopener" :title="link">
@@ -99,13 +107,26 @@ a.share-author:hover { text-decoration: underline; }
 }
 
 .share-text + .share-text { margin-top: 8px; }
-.share-reposts { margin-top: 12px; }
-.share-repost { border-left: 2px solid var(--color-line); padding-left: 10px; color: var(--color-muted); font-size: 12px; }
+.share-repost { border-left: 2px solid var(--color-line); padding-left: 10px; }
 .repost-sender { font-weight: 600; color: var(--color-accent); }
+.share-quote {
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border-left: 3px solid var(--color-line);
+  border-radius: 0 6px 6px 0;
+  background: var(--color-wash);
+}
+.share-quote:first-child { margin-top: 0; }
+.quote-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; color: var(--color-muted); font-size: 11px; }
+.quote-header a { margin-left: auto; color: var(--color-accent); text-decoration: none; }
+.quote-header a:hover { text-decoration: underline; }
+.share-media { margin-top: 12px; }
+.share-media:first-child { margin-top: 0; }
 .share-links { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 14px 12px; font-size: 11px; }
 
 @media (max-width: 480px) {
   .share-header { padding: 8px 10px; }
   .share-content { padding: 10px; }
+  .share-quote { padding: 10px; }
 }
 </style>

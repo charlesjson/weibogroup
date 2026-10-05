@@ -99,6 +99,8 @@ export default {
       quotedMessageLink: 'Jump to the quoted message',
       weiboShare: 'Shared Weibo post',
       viewWeibo: 'View on Weibo',
+      quotedWeibo: 'Quoted Weibo post',
+      viewQuotedWeibo: 'Read full post',
       webLink: 'Web link',
       recalled: 'Recalled',
       systemNotice: 'System notice',

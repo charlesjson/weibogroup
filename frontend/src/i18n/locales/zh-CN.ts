@@ -99,6 +99,8 @@ export default {
       quotedMessageLink: '跳转到被引用的消息',
       weiboShare: '微博分享',
       viewWeibo: '查看原微博',
+      quotedWeibo: '引用微博',
+      viewQuotedWeibo: '查看全文',
       webLink: '网页链接',
       recalled: '已撤回',
       systemNotice: '系统提示',

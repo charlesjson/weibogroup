@@ -36,7 +36,10 @@ test('reassembles the supplied share while preserving unrelated attachments', ()
   const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
   const duplicateImage = asset('image', imageUrl, null, 'pic-1');
   const result = presentWeiboShare({ content: sourceUrl, assets: [...shareAssets, duplicateImage, file] });
-  expect(result.share).toMatchObject({ url: sourceUrl, author: '老简宁', texts: [articleBody, repostText], links: [] });
+  expect(result.share).toMatchObject({
+    url: sourceUrl, author: '老简宁', texts: [repostText],
+    quotes: [{ text: articleBody, url: articleUrl }], links: [],
+  });
   expect(result.share?.images).toHaveLength(1);
   expect(result.assets).toEqual([file]);
   expect(result.hideContent).toBe(true);
@@ -45,8 +48,8 @@ test('reassembles the supplied share while preserving unrelated attachments', ()
 test('recognizes the author profile and nested original post in the production asset shape', () => {
   const result = presentWeiboShare({ content: sourceUrl, assets: actualShareAssets });
   expect(result.share).toMatchObject({
-    url: sourceUrl, author: '老简宁', authorUrl, texts: [articleBody, repostText],
-    links: ['https://weibo.com/detail/5349850992345488'],
+    url: sourceUrl, author: '老简宁', authorUrl, texts: [repostText],
+    quotes: [{ text: articleBody, url: 'https://weibo.com/detail/5349850992345488' }], links: [],
   });
   expect(result.share?.images).toHaveLength(1);
   expect(result.assets).toEqual([actualShareAssets[2]]);
@@ -83,13 +86,39 @@ test('preserves a user comment and only folds a standalone permalink', () => {
   expect(older.hideContent).toBe(true);
 });
 
-async function mountShare(page: Page, content = sourceUrl): Promise<void> {
+async function mountShare(page: Page, content = sourceUrl, assets = actualShareAssets): Promise<void> {
   await installMockApi(page);
   await page.route((url) => ['/api/ui/messages', '/api/ui/messages/window', '/api/ui/messages/context'].includes(url.pathname), (route) => route.fulfill({
-    json: { messages: [{ ...messages[0], senderName: '茴字的1970种写法', content, assets: actualShareAssets }], nextCursor: null },
+    json: { messages: [{ ...messages[0], senderName: '茴字的1970种写法', content, assets }], nextCursor: null },
   }));
   await assertMountedWithoutErrors(page, '/');
 }
+
+test('renders forwarding remarks above a distinct original-post quote regardless of asset order', async ({ page }, testInfo) => {
+  const original = '2025 年初 DeepSeek R1 发布后，举国欢欣，很多单位都把私有化部署 DeepSeek R1 作为政绩，也就随之诞生了“DeepSeek 一体机”行情。很多公司甭管原本是卖啥的，只要有客户关系，都想着做这个生意。\n\n当然，买归买，用归用，大部分单位买了之后主要是放着。\n\n现在看来，放着也没什么不对——如果当初采';
+  const comment = '有 h20 购买需求的可以联系我，有出售需求的也可以联系我；当然，有 h200 购买需求的可以联系我，有 h200 出售需求的也可以联系我。 h100、b200、b300、pro6000 以及 5090、4090（单卡、双卡、四卡、八卡）收售需求的都可以联系我😊';
+  const originalUrl = 'https://weibo.com/detail/5349850992345488';
+  const assets = [
+    asset('forward', originalUrl, original),
+    asset('weibo_status', 'https://weibo.com/detail/5350289004560586', comment),
+  ];
+  for (const ordered of [assets, [...assets].reverse()]) {
+    expect(presentWeiboShare({ content: sourceUrl, assets: ordered }).share).toMatchObject({
+      texts: [comment], quotes: [{ text: original, url: originalUrl }], links: [],
+    });
+  }
+  await mountShare(page, sourceUrl, assets);
+  const card = page.locator('.weibo-share-card');
+  const text = await card.innerText();
+  expect(text.indexOf(comment)).toBeLessThan(text.indexOf(original.split('\n')[0]));
+  await expect(card.locator('.share-quote')).toContainText(original);
+  await expect(card.locator('.share-quote a[href="' + originalUrl + '"]')).toHaveCount(1);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect.poll(() => card.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await card.screenshot({ path: testInfo.outputPath(`quoted-share-${width}.png`), animations: 'disabled' });
+  }
+});
 
 test('renders one share card with a compact link, image preview and separate repost rows', async ({ page }, testInfo) => {
   await mountShare(page);
