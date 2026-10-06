@@ -89,6 +89,7 @@ export type WeiboSubTypeCode = (typeof WEIBO_SUB_TYPES)[keyof typeof WEIBO_SUB_T
 export const WEIBO_MEDIA_TYPES = {
   TEXT: 0,
   IMAGE: 1,
+  AUDIO: 4,
   FILE: 5,
   EMOTICON_CARD: 9,
   VIDEO: 10,
@@ -122,6 +123,7 @@ export type WeiboMessageCategory =
 export const WEIBO_MEDIA_CATEGORIES: Record<number, WeiboMessageCategory> = {
   [WEIBO_MEDIA_TYPES.TEXT]: 'text',
   [WEIBO_MEDIA_TYPES.IMAGE]: 'image',
+  [WEIBO_MEDIA_TYPES.AUDIO]: 'audio',
   [WEIBO_MEDIA_TYPES.FILE]: 'file',
   [WEIBO_MEDIA_TYPES.EMOTICON_CARD]: 'emoticon_card',
   [WEIBO_MEDIA_TYPES.VIDEO]: 'video',
@@ -131,6 +133,41 @@ export const WEIBO_MEDIA_CATEGORIES: Record<number, WeiboMessageCategory> = {
   [WEIBO_MEDIA_TYPES.ANIMATED_EMOJI]: 'animated_emoji',
 };
 
+export interface ApiWeiboAuthor {
+  name: string;
+  url?: string;
+  avatarUrl?: string;
+}
+
+export interface ApiWeiboPost {
+  url?: string;
+  text: string;
+  author?: ApiWeiboAuthor;
+  images?: string[];
+  videoUrl?: string;
+  thumbnailUrl?: string;
+  truncated?: boolean;
+  quotedPost?: ApiWeiboPost;
+}
+
+/** Bounded presentation fields; never includes the raw upstream object. */
+export interface ApiAssetMetadata {
+  kind?: 'post' | 'card' | 'sticker' | 'location' | 'red_envelope';
+  title?: string;
+  text?: string;
+  description?: string;
+  author?: ApiWeiboAuthor;
+  images?: string[];
+  thumbnailUrl?: string;
+  videoUrl?: string;
+  targetUrl?: string;
+  durationSeconds?: number;
+  sizeBytes?: number;
+  location?: { latitude: number; longitude: number; address?: string };
+  truncated?: boolean;
+  quotedPost?: ApiWeiboPost;
+}
+
 export interface ApiAsset {
   accountId: string;
   groupId: string;
@@ -139,6 +176,7 @@ export interface ApiAsset {
   assetType: string;
   url: string | null;
   title: string | null;
+  metadata?: ApiAssetMetadata;
 }
 
 export interface ApiSearchHighlight {

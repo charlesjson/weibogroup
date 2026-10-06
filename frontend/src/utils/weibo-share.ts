@@ -1,4 +1,4 @@
-import type { Asset, Message } from '../types';
+import type { Asset, Message, WeiboAuthor, WeiboPost } from '../types';
 
 export interface WeiboRepostLine {
   sender: string | null;
@@ -9,10 +9,57 @@ export interface WeiboShare {
   url: string;
   author: string | null;
   authorUrl: string | null;
+  authorAvatarUrl?: string;
+  truncated?: boolean;
   texts: string[];
-  quotes: Array<{ text: string; url: string | null }>;
+  quotes: Array<{ text: string; url: string | null; author?: WeiboAuthor; images?: Asset[]; truncated?: boolean; depth?: number }>;
   images: Asset[];
   links: string[];
+}
+
+function postMedia(post: Pick<WeiboPost, 'images' | 'videoUrl' | 'thumbnailUrl'>, source: Asset): Asset[] {
+  return [
+    ...(post.images ?? []).map(url => ({ ...source, assetType: 'image', assetKey: url, url, title: null, metadata: undefined })),
+    ...(post.videoUrl ? [{ ...source, assetType: 'video', assetKey: post.videoUrl, url: post.videoUrl, title: null, metadata: { thumbnailUrl: post.thumbnailUrl } }] : []),
+  ];
+}
+
+/** Structured status metadata assigns each quote and picture to its own post. */
+function structuredShares(statuses: Asset[], assets: Asset[], content: string): { share: WeiboShare; shares: WeiboShare[]; assets: Asset[]; hideContent: boolean } {
+  const consumed = new Set<Asset>(statuses);
+  const usedUrls = new Set<string>();
+  const usedPostUrls = new Set<string>();
+  const shares = statuses.map(status => {
+    const metadata = status.metadata;
+    const url = statuses.length === 1 && permalink(content) ? content : status.url!;
+    usedPostUrls.add(url);
+    usedPostUrls.add(status.url!);
+    const images = postMedia(metadata ?? {}, status);
+    images.forEach(image => usedUrls.add(image.url!));
+    if (metadata?.thumbnailUrl) usedUrls.add(metadata.thumbnailUrl);
+    const quotes: WeiboShare['quotes'] = [];
+    const forwards = assets.filter(asset => asset !== status && asset.assetType === 'forward' && asset.metadata?.kind === 'post');
+    const original = statuses.length === 1 && forwards.length === 1 ? forwards[0] : undefined;
+    let quote = metadata?.quotedPost ?? (original ? { ...original.metadata, text: original.metadata?.text || original.title || '', url: original.url ?? undefined } : undefined);
+    for (let depth = 0; quote && depth < 4; depth++, quote = quote.quotedPost) {
+      const media = postMedia(quote, status);
+      media.forEach(image => usedUrls.add(image.url!));
+      if (quote.thumbnailUrl) usedUrls.add(quote.thumbnailUrl);
+      if (quote.url) usedPostUrls.add(quote.url);
+      quotes.push({ text: quote.text, url: quote.url ?? null, author: quote.author, images: media, truncated: quote.truncated, depth });
+    }
+    return {
+      url, author: metadata?.author?.name ?? null, authorUrl: metadata?.author?.url ?? null,
+      authorAvatarUrl: metadata?.author?.avatarUrl, truncated: metadata?.truncated,
+      texts: [metadata?.text || visibleTitle(status)].filter(Boolean), quotes, images, links: [],
+    };
+  });
+  for (const asset of assets) {
+    if (asset.url && (usedUrls.has(asset.url) || usedPostUrls.has(asset.url))) consumed.add(asset);
+    if (asset.assetType === 'forward' && asset.url && usedPostUrls.has(asset.url)) consumed.add(asset);
+    if (shares.length === 1 && authorProfile(asset) && visibleTitle(asset) === shares[0].author) consumed.add(asset);
+  }
+  return { share: shares[0], shares, assets: assets.filter(asset => !consumed.has(asset)), hideContent: Boolean(permalink(content) && statuses.length === 1) };
 }
 
 /** Only status permalinks qualify; profile pages and ordinary links stay as-is. */
@@ -62,21 +109,24 @@ function authorProfile(asset: Asset): boolean {
 
 /**
  * A linked status is stored as several flat assets. Reassemble a single share
- * without requiring raw JSON. Ambiguous multi-status messages keep their
- * original attachments rather than assigning images to the wrong post.
+ * without requiring raw JSON. Structured metadata assigns media to each post;
+ * ambiguous legacy media stays outside the status cards.
  */
 export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>): {
   share: WeiboShare | null;
+  shares?: WeiboShare[];
   assets: Asset[];
   hideContent: boolean;
 } {
   const assets = message.assets ?? [];
   const fallback = { share: null, assets, hideContent: false };
-  const statuses = assets.filter((asset) => asset.assetType === 'weibo_status' && visibleTitle(asset) && permalink(asset.url));
+  const statuses = assets.filter((asset) => asset.assetType === 'weibo_status' && permalink(asset.url));
+  if (!statuses.length) statuses.push(...assets.filter(asset => asset.assetType === 'forward' && asset.metadata?.kind === 'post' && permalink(asset.url)));
   const content = message.content?.trim() ?? '';
   const contentPermalink = permalink(content);
   const cards = assets.filter((asset) => ['card', 'forward'].includes(asset.assetType) && visibleTitle(asset));
-  if (statuses.length > 1 || (!statuses.length && (!contentPermalink || cards.length !== 1))) return fallback;
+  if (statuses.length && (statuses.length > 1 || statuses.some(asset => asset.metadata?.kind === 'post'))) return structuredShares(statuses, assets, content);
+  if (!statuses.length && (!contentPermalink || cards.length !== 1)) return fallback;
 
   const status = statuses[0];
   // A sole URL in the message envelope is the human-facing permalink; the

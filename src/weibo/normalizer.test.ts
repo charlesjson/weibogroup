@@ -6,6 +6,15 @@ import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from './messa
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 
 describe('normalizeMessage asset extraction', () => {
+  test('recognizes mobile voice fids, collection stickers and video play_url', () => {
+    const voice = normalizeMessage('a', 'g', { id: 'voice', media_type: 4, content: '分享语音', fids: ['voice-fid'] });
+    assert.equal(voice.assets.find(asset => asset.assetType === 'fid')?.title, WEIBO_AUDIO_FID_MARKER);
+    const sticker = normalizeMessage('a', 'g', { id: 'sticker', media_type: 9, url_objects: [{ object: { object: { id: 's1', object_type: 'collection', gif_name: '早', emoticon_type: '1', pic_ids: ['005EGbicly1ftcu7pz9qlg3074074ab0'], target_url: 'https://photo.weibo.com/sticker' } } }] });
+    assert.equal(sticker.assets.some(asset => asset.assetType === 'sticker'), true);
+    const video = normalizeMessage('a', 'g', { id: 'video', media_type: 10, video: { play_url: 'https://example.com/movie.mp4' } });
+    assert.equal(video.assets.some(asset => asset.assetType === 'video'), true);
+    assert.equal(video.assets.some(asset => asset.assetType === 'audio'), false);
+  });
   test('does not classify a linked Weibo status fid as an upload attachment', () => {
     const raw: WeiboMessage = {
       id: 'message-1',
@@ -19,6 +28,7 @@ describe('normalizeMessage asset extraction', () => {
           status: {
             fid: 'linked-status-fid',
             mid: 'linked-status-mid',
+            pid: 5350791084510939,
             text: 'linked status',
           },
         },
@@ -26,6 +36,7 @@ describe('normalizeMessage asset extraction', () => {
     };
 
     const normalized = normalizeMessage('account-1', 'group-1', raw);
+    assert.equal(normalized.assets.some(asset => asset.assetType === 'image'), false);
     assert.deepEqual(
       normalized.assets
         .filter((asset) => asset.assetType === 'fid')

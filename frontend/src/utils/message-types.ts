@@ -22,6 +22,10 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
   if (assetTypes.has('audio') || (message.assets ?? []).some((asset) => asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER)) return 'audio';
   if (assetTypes.has('video')) return 'video';
   if (assetTypes.has('file')) return 'file';
+  const kinds = new Set((message.assets ?? []).map(asset => asset.metadata?.kind));
+  if (kinds.has('sticker')) return 'emoticon_card';
+  if (kinds.has('card')) return 'card';
+  if (kinds.has('post')) return 'weibo_status';
   if (assetTypes.has('location')) return 'location';
   if (assetTypes.has('card')) return 'card';
   if (assetTypes.has('forward')) return 'forward';

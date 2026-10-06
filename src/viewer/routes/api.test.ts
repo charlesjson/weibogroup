@@ -1000,6 +1000,25 @@ describe('viewer API + OpenAPI', () => {
     assert.deepEqual(assetBatch.json().missing.map((key: Record<string, unknown>) => key.assetKey), ['missing-asset']);
   });
 
+  test('serializes presentation metadata on UI and v1 messages and asset batches without raw asset data', async () => {
+    const accountId = 'rich-asset-account'; const groupId = 'rich-asset-group'; const messageId = 'rich-asset-message';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/rich-asset-account' });
+    await db.groups.upsertGroup(accountId, groupId, 'Rich messages');
+    await db.messages.upsertMessage({ accountId, groupId, messageId, content: '位置', rawJson: {} });
+    await db.messages.upsertAsset({ accountId, groupId, messageId, assetType: 'location', assetKey: 'loc', title: '地点', rawJson: { latitude: '23.1', longitude: '113.2', location_address: '广州', cookie: 'private' } });
+    const expected = { latitude: 23.1, longitude: 113.2, address: '广州' };
+    for (const prefix of ['/api/ui/messages', '/api/v1/messages']) {
+      const response = await app.inject({ method: 'GET', url: `${prefix}?accountId=${accountId}&groupId=${groupId}` });
+      assert.equal(response.statusCode, 200, response.body);
+      assert.deepEqual(response.json().messages[0].assets[0].metadata.location, expected);
+      assert.equal(response.body.includes('private'), false);
+    }
+    const response = await app.inject({ method: 'POST', url: '/api/v1/assets/batch', payload: { keys: [{ accountId, groupId, messageId, assetType: 'location', assetKey: 'loc' }] } });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.deepEqual(response.json().assets[0].metadata.location, expected);
+    assert.equal(response.body.includes('rawJson'), false);
+  });
+
   test('captures a legacy filename emoji and serves the durable DB copy', async () => {
     let fetchCount = 0;
     globalThis.fetch = async (input) => {

@@ -1876,6 +1876,22 @@ describe('user profile filters', () => {
 // ---------------------------------------------------------------------------
 
 describe('message assets', () => {
+  test('hydrates old stored posts with bounded metadata in message and asset reads', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId: 'rich', content: 'https://weibo.com/detail/100', rawJson: {} });
+      await db.messages.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId: 'rich', assetType: 'weibo_status', assetKey: '100', title: '摘要', url: 'https://weibo.com/detail/100',
+        rawJson: { mid: '100', text: '摘要', longText: { longTextContent: '完整正文' }, user: { screen_name: '作者', idstr: '123', verified_contact_mobile: 'private' } } });
+      const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 1 });
+      const assets = rows[0].assets as Array<Record<string, unknown>>;
+      assert.deepEqual(assets[0].metadata, { kind: 'post', text: '完整正文', targetUrl: 'https://weibo.com/detail/100', author: { name: '作者', url: 'https://weibo.com/u/123' } });
+      assert.equal('rawJson' in assets[0], false);
+      const batch = await db.messages.getAssetsByKeys([{ accountId: 'acc1', groupId: 'g1', messageId: 'rich', assetType: 'weibo_status', assetKey: '100' }]);
+      assert.deepEqual(batch, assets);
+      assert.equal(JSON.stringify(batch).includes('private'), false);
+    } finally { await db.close(); }
+  });
   test('assets are attached to the correct message', async () => {
     const db = await makeDb();
     await seedAccount(db); await seedGroup(db);

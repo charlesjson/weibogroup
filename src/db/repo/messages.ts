@@ -2,6 +2,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notExists, o
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import { legacyQuoteVisibleTextSql } from '../quote-index.js';
+import { presentAsset } from '../../weibo/asset-presentation.js';
 import {
   groupMembers,
   groups,
@@ -1230,6 +1231,7 @@ export class MessagesRepo {
         assetKey: messageAssets.assetKey,
         url: messageAssets.url,
         title: messageAssets.title,
+        rawJson: messageAssets.rawJson,
       })
       .from(messageAssets)
       .where(and(
@@ -1242,7 +1244,7 @@ export class MessagesRepo {
       .execute();
     const byKey = new Map(rows.map((row) => [
       `${row.accountId}\0${row.groupId}\0${row.messageId}\0${row.assetType}\0${row.assetKey}`,
-      row,
+      presentAsset(row),
     ]));
     return keys.flatMap((key) => {
       const row = byKey.get(`${key.accountId}\0${key.groupId}\0${key.messageId}\0${key.assetType}\0${key.assetKey}`);

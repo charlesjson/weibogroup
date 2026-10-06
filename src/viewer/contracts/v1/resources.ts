@@ -17,6 +17,7 @@ export const assetSchema = {
     assetType: { type: 'string' },
     url: nullableString,
     title: nullableString,
+    metadata: openObjectSchema,
   },
 } as const;
 
@@ -142,7 +143,7 @@ export const messageSchema = {
     },
     mediaType: {
       ...nullableInteger,
-      description: `Weibo media code. Known values: ${WEIBO_MEDIA_TYPES.TEXT}=text, ${WEIBO_MEDIA_TYPES.IMAGE}=image, ${WEIBO_MEDIA_TYPES.FILE}=file, ${WEIBO_MEDIA_TYPES.EMOTICON_CARD}=emoticon card, ${WEIBO_MEDIA_TYPES.VIDEO}=video, ${WEIBO_MEDIA_TYPES.LINK}=link, ${WEIBO_MEDIA_TYPES.RED_ENVELOPE}=red envelope, ${WEIBO_MEDIA_TYPES.WEIBO_STATUS}=Weibo status, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI}=animated emoji. Audio, location, card, and forward payloads are inferred from their fields; unknown codes are preserved.`,
+      description: `Weibo media code. Known values: ${WEIBO_MEDIA_TYPES.TEXT}=text, ${WEIBO_MEDIA_TYPES.IMAGE}=image, ${WEIBO_MEDIA_TYPES.AUDIO}=audio, ${WEIBO_MEDIA_TYPES.FILE}=file, ${WEIBO_MEDIA_TYPES.EMOTICON_CARD}=emoticon card, ${WEIBO_MEDIA_TYPES.VIDEO}=video, ${WEIBO_MEDIA_TYPES.LINK}=link, ${WEIBO_MEDIA_TYPES.RED_ENVELOPE}=red envelope, ${WEIBO_MEDIA_TYPES.WEIBO_STATUS}=Weibo status, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI}=animated emoji. Location, card, and forward payloads are inferred from their fields; unknown codes are preserved.`,
     },
     recallStatus: nullableInteger,
     isRecalled: { type: 'boolean' },

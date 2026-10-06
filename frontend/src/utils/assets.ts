@@ -3,6 +3,13 @@ import type { Asset, Message } from '../types';
 type ProxyableAsset = Pick<Asset, 'assetType'> & Partial<Pick<Asset, 'url' | 'assetKey' | 'title'>>;
 type AssetOwnerMessage = Pick<Message, 'accountId'>;
 
+export function safeAssetLink(value: string | null | undefined, native = true): string {
+  try {
+    const url = new URL(value ?? '');
+    return !url.username && !url.password && (['http:', 'https:'].includes(url.protocol) || native && url.protocol === 'sinaweibo:') ? url.href : '';
+  } catch { return ''; }
+}
+
 export interface AssetProxyUrlOptions {
   transcode?: 'mp3';
   filename?: string;
@@ -35,7 +42,7 @@ export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
 }
 
 export function resolvedAssetUrl(asset: ProxyableAsset, message: AssetOwnerMessage): string {
-  const url = asset.url ?? '';
+  const url = safeAssetLink(asset.url, !['image', 'image_pid', 'audio', 'video', 'fid'].includes(asset.assetType));
   return shouldProxyAsset(asset, url) ? proxiedAssetUrl(message.accountId, url) : url;
 }
 

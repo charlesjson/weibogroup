@@ -13,6 +13,8 @@ import type * as schema from './schema.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.js';
 import { messageReadScopeConditions, type MessageReadScope } from './message-read-scope.js';
 import type { ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
+import { presentAsset } from '../weibo/asset-presentation.js';
+import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 
 // Backward-compatible name for callers that import the lexical-search scope
 // from this module. New code should use MessageReadScope from message-read-scope.
@@ -291,7 +293,7 @@ function mediaTypeCondition(filter: string): SQL<unknown> {
     case 'system': return sql`${messages.isSystem} = 1`;
     case 'recall': return sql`${messages.messageType} = ${WEIBO_MESSAGE_TYPES.RECALL}`;
     case 'text': return sql`COALESCE(${messages.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
-    case 'audio': return sql`EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${messages.accountId} AND ${messageAssets.groupId} = ${messages.groupId} AND ${messageAssets.messageId} = ${messages.messageId} AND ${messageAssets.assetType} = 'audio')`;
+    case 'audio': return sql`(${messages.mediaType} = ${WEIBO_MEDIA_TYPES.AUDIO} OR EXISTS (SELECT 1 FROM ${messageAssets} WHERE ${messageAssets.accountId} = ${messages.accountId} AND ${messageAssets.groupId} = ${messages.groupId} AND ${messageAssets.messageId} = ${messages.messageId} AND (${messageAssets.assetType} = 'audio' OR (${messageAssets.assetType} = 'fid' AND ${messageAssets.title} = ${WEIBO_AUDIO_FID_MARKER}))))`;
     default: return sql`FALSE`;
   }
 }
@@ -410,12 +412,14 @@ export async function assetsForRows(
         assetKey: messageAssets.assetKey,
         url: messageAssets.url,
         title: messageAssets.title,
+        rawJson: messageAssets.rawJson,
       })
       .from(messageAssets)
       .where(sql`(${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId}) IN (${tuples})`)
       .orderBy(asc(messageAssets.assetType), asc(messageAssets.id))
       .execute() as unknown as Array<Record<string, unknown>>;
-    for (const asset of assets) {
+    for (const row of assets) {
+      const asset = presentAsset(row);
       const key = messageKey(asset);
       const bucket = grouped.get(key) ?? [];
       bucket.push(asset);

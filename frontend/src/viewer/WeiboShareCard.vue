@@ -3,6 +3,7 @@ import { computed } from 'vue';
 import WeiboContentSegments from './WeiboContentSegments.vue';
 import { highlightWeiboSegments } from '../utils/search-highlights';
 import { splitWeiboReposts, type WeiboShare } from '../utils/weibo-share';
+import { proxiedAvatarUrl } from '../utils/assets';
 
 const props = defineProps<{ share: WeiboShare; accountId: string }>();
 const lines = computed(() => props.share.texts.flatMap(splitWeiboReposts));
@@ -20,6 +21,7 @@ function linkLabel(value: string): string {
   <section class="weibo-share-card" :aria-label="$t('viewer.weiboShare')">
     <div class="share-header">
       <span class="share-kind">{{ $t('viewer.weiboShare') }}</span>
+      <img v-if="share.authorAvatarUrl" class="share-avatar" :src="proxiedAvatarUrl(accountId, share.authorAvatarUrl)" alt="" loading="lazy" />
       <a v-if="share.author && share.authorUrl" class="share-author" :href="share.authorUrl" target="_blank" rel="noreferrer noopener">{{ share.author }}</a>
       <span v-else-if="share.author" class="share-author">{{ share.author }}</span>
       <a class="share-source" :href="share.url" target="_blank" rel="noreferrer noopener" :title="share.url">
@@ -31,9 +33,12 @@ function linkLabel(value: string): string {
         <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
         <WeiboContentSegments :segments="highlightWeiboSegments(line.text, undefined)" :account-id="accountId" compact-links />
       </div>
-      <blockquote v-for="(quote, quoteIndex) in quotes" :key="quoteIndex" class="share-quote">
+      <div v-if="share.truncated" class="share-truncated">{{ $t('viewer.postSummary') }}</div>
+      <div v-if="share.images.length" class="share-media"><slot /></div>
+      <blockquote v-for="(quote, quoteIndex) in quotes" :key="quoteIndex" class="share-quote" :style="quote.depth ? { marginLeft: `${Math.min(quote.depth, 3) * 10}px` } : undefined">
         <div class="quote-header">
-          <span>{{ $t('viewer.quotedWeibo') }}</span>
+          <a v-if="quote.author?.url" class="quote-author" :href="quote.author.url" target="_blank" rel="noreferrer noopener">@{{ quote.author.name }}</a>
+          <span v-else>{{ quote.author ? `@${quote.author.name}` : $t('viewer.quotedWeibo') }}</span>
           <a v-if="quote.url" :href="quote.url" target="_blank" rel="noreferrer noopener">
             {{ $t('viewer.viewQuotedWeibo') }} <span aria-hidden="true">↗</span>
           </a>
@@ -42,8 +47,9 @@ function linkLabel(value: string): string {
           <span v-if="line.sender" class="repost-sender">@{{ line.sender }}：</span>
           <WeiboContentSegments :segments="highlightWeiboSegments(line.text, undefined)" :account-id="accountId" compact-links />
         </div>
+        <div v-if="quote.truncated" class="share-truncated">{{ $t('viewer.postSummary') }}</div>
+        <div v-if="quote.images?.length" class="share-media"><slot name="quote-media" :images="quote.images" /></div>
       </blockquote>
-      <div v-if="share.images.length" class="share-media"><slot /></div>
     </div>
     <div v-if="share.links.length" class="share-links">
       <a v-for="link in share.links" :key="link" :href="link" target="_blank" rel="noreferrer noopener" :title="link">
@@ -78,6 +84,7 @@ function linkLabel(value: string): string {
 }
 
 .share-kind { color: var(--color-muted); }
+.share-avatar { width: 22px; height: 22px; border-radius: 50%; object-fit: cover; }
 .share-author { color: inherit; font-weight: 600; overflow-wrap: anywhere; text-decoration: none; }
 a.share-author:hover { text-decoration: underline; }
 .share-source { margin-left: auto; white-space: nowrap; }
@@ -120,6 +127,8 @@ a.share-author:hover { text-decoration: underline; }
 .quote-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 8px; color: var(--color-muted); font-size: 11px; }
 .quote-header a { margin-left: auto; color: var(--color-accent); text-decoration: none; }
 .quote-header a:hover { text-decoration: underline; }
+.quote-header .quote-author { margin-left: 0; color: var(--color-ink); font-weight: 600; }
+.share-truncated { margin-top: 8px; color: var(--color-muted); font-size: 11px; }
 .share-media { margin-top: 12px; }
 .share-media:first-child { margin-top: 0; }
 .share-links { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 14px 12px; font-size: 11px; }

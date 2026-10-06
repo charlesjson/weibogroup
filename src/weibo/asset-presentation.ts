@@ -1,0 +1,177 @@
+import type { ApiAssetMetadata, ApiWeiboAuthor, ApiWeiboPost } from '../types.js';
+import { isRecord } from '../utils/helpers.js';
+
+const MAX_TEXT = 20_000;
+const MAX_IMAGES = 18;
+
+function string(value: unknown, limit = MAX_TEXT): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, limit) : undefined;
+}
+
+function identifier(value: unknown): string | undefined {
+  const result = typeof value === 'number' && Number.isSafeInteger(value) ? String(value) : string(value, 80);
+  return result && /^[\da-z]+$/iu.test(result) ? result : undefined;
+}
+
+/** Only navigable web URLs and Weibo's native scheme may reach presentation. */
+export function weiboAssetUrl(value: unknown, native = false): string | undefined {
+  const input = string(value, 4096);
+  if (!input) return undefined;
+  try {
+    const url = new URL(input.startsWith('//') ? `https:${input}` : input);
+    if (url.username || url.password) return undefined;
+    if (['http:', 'https:'].includes(url.protocol)) return url.href;
+    if (native && url.protocol === 'sinaweibo:') return url.href;
+  } catch { /* malformed upstream link */ }
+  return undefined;
+}
+
+function firstUrl(record: Record<string, unknown>, keys: string[], native = false): string | undefined {
+  for (const key of keys) {
+    const value = record[key];
+    const result = weiboAssetUrl(isRecord(value) ? value.url : value, native);
+    if (result) return result;
+  }
+  return undefined;
+}
+
+function decode(value: string): string {
+  const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (match, key: string) => {
+    if (!key.startsWith('#')) return entities[key.toLowerCase()] ?? match;
+    const code = key[1]?.toLowerCase() === 'x' ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : match;
+  });
+}
+
+/** Upstream HTML becomes plain text, with usable links and emoji alt text. */
+export function weiboPlainText(value: unknown): string | undefined {
+  const text = string(value);
+  if (!text) return undefined;
+  return decode(text
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/giu, '')
+    .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/giu, (_match, href: string, label: string) => {
+      const plainLabel = label.replace(/<[^>]*>/gu, '');
+      const url = weiboAssetUrl(decode(href));
+      return url ? `${plainLabel} ${url}` : plainLabel;
+    })
+    .replace(/<img\b[^>]*alt=["']([^"']*)["'][^>]*>/giu, '$1')
+    .replace(/<br\s*\/?\s*>|<\/p\s*>/giu, '\n')
+    .replace(/<[^>]*>/gu, '')).trim() || undefined;
+}
+
+function author(value: unknown): ApiWeiboAuthor | undefined {
+  if (!isRecord(value)) return undefined;
+  const name = string(value.screen_name ?? value.name, 160);
+  if (!name) return undefined;
+  const id = string(value.idstr) ?? (typeof value.id === 'number' || typeof value.id === 'string' ? String(value.id) : undefined);
+  const url = id && /^\d+$/u.test(id) ? `https://weibo.com/u/${id}` : weiboAssetUrl(value.profile_url);
+  const avatarUrl = firstUrl(value, ['avatar_large', 'profile_image_url', 'avatar_hd']);
+  return { name, ...(url ? { url } : {}), ...(avatarUrl ? { avatarUrl } : {}) };
+}
+
+function pictures(record: Record<string, unknown>, sticker = false): string[] {
+  const result = new Set<string>();
+  const add = (value: unknown): void => { const url = weiboAssetUrl(value); if (url && result.size < MAX_IMAGES) result.add(url); };
+  const info = record.pic_infos ?? record.pics ?? record.images;
+  const entries = Array.isArray(info) ? info : isRecord(info) ? Object.values(info) : [];
+  for (const value of entries.slice(0, MAX_IMAGES)) {
+    if (isRecord(value)) add(firstUrl(value, ['original_pic', 'original', 'large', 'bmiddle_pic', 'url', 'thumbnail_pic']));
+    else add(value);
+  }
+  add(firstUrl(record, ['original_pic', 'bmiddle_pic', 'thumbnail_pic']));
+  if (Array.isArray(record.pic_ids)) {
+    const existing = [...result];
+    for (const pid of record.pic_ids.slice(0, MAX_IMAGES)) {
+      if (typeof pid !== 'string' || !/^[\da-z]{16,80}$/iu.test(pid) || existing.some(url => url.includes(pid))) continue;
+      add(`https://wx1.sinaimg.cn/large/${pid}.${sticker ? 'gif' : 'jpg'}`);
+    }
+  }
+  return [...result];
+}
+
+function post(record: Record<string, unknown>, depth = 0, seen = new Set<object>()): ApiWeiboPost {
+  seen.add(record);
+  const long = isRecord(record.longText) ? record.longText.longTextContent : record.long_text ?? record.long_text_content;
+  const full = weiboPlainText(long);
+  const rawText = full ? long : record.text_raw ?? record.text ?? record.content;
+  const text = full ?? weiboPlainText(rawText) ?? '';
+  const truncated = ((record.truncated === true || record.isLongText === true) && !full)
+    || typeof rawText === 'string' && rawText.length > MAX_TEXT;
+  const mid = identifier(record.mid ?? record.idstr ?? record.id);
+  const url = firstUrl(record, ['url', 'page_url']) ?? (mid ? `https://weibo.com/detail/${mid}` : undefined);
+  const by = author(record.user);
+  const images = pictures(record);
+  const page = isRecord(record.page_info) ? record.page_info : {};
+  const media = isRecord(page.media_info) ? page.media_info : isRecord(record.media_info) ? record.media_info : record;
+  const videoUrl = firstUrl(media, ['stream_url_hd', 'stream_url', 'mp4_720p_mp4', 'mp4_hd_url', 'mp4_sd_url', 'video_url']);
+  const thumbnailUrl = firstUrl(page, ['page_pic', 'cover_url', 'pic_url']);
+  const nested = record.retweeted_status ?? record.retweet ?? record.forward ?? record.forward_info;
+  const quotedPost = depth < 3 && isRecord(nested) && !seen.has(nested) ? post(nested, depth + 1, seen) : undefined;
+  return {
+    text, ...(url ? { url } : {}), ...(by ? { author: by } : {}), ...(images.length ? { images } : {}),
+    ...(videoUrl ? { videoUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    ...(truncated ? { truncated: true } : {}),
+    ...(quotedPost ? { quotedPost } : {}),
+  };
+}
+
+function number(value: unknown): number | undefined {
+  if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+  if (value === '' || typeof value === 'string' && !value.trim()) return undefined;
+  const result = Number(value);
+  return Number.isFinite(result) ? result : undefined;
+}
+
+function unwrap(raw: Record<string, unknown>, type: string): Record<string, unknown> {
+  const keys = type === 'location' ? ['location', 'location_info', 'poi']
+    : type === 'card' ? ['card_info', 'cardInfo', 'page_info', 'pageInfo', 'template_card']
+      : type === 'forward' ? ['forward', 'forward_info', 'retweeted_status', 'retweet']
+        : type === 'red_envelope' ? ['red_envelope', 'redpacket', 'red_packet'] : [];
+  for (const key of keys) if (isRecord(raw[key])) return raw[key];
+  let record = raw;
+  if (type === 'red_envelope' && Array.isArray(raw.url_objects) && raw.url_objects.length === 1 && isRecord(raw.url_objects[0])) record = raw.url_objects[0];
+  for (let i = 0; i < 3 && isRecord(record.object); i++) record = record.object;
+  return record;
+}
+
+export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata | undefined {
+  if (!isRecord(raw)) return undefined;
+  const record = unwrap(raw, assetType);
+  if (['weibo_status', 'forward'].includes(assetType) && (record.mid != null || record.idstr != null || record.user != null)) {
+    const { url, ...value } = post(record);
+    return { kind: 'post', ...value, ...(url ? { targetUrl: url } : {}) };
+  }
+  const sticker = record.emoticon_type != null || record.gif_name != null;
+  const title = weiboPlainText(record.title ?? record.title_main ?? record.display_name ?? record.gif_name);
+  const images = pictures(record, sticker);
+  const text = weiboPlainText(record.text_raw ?? record.text ?? record.content ?? record.gif_name);
+  const description = weiboPlainText(record.description ?? record.desc ?? record.summary ?? record.address ?? record.location_address);
+  const targetUrl = firstUrl(record, ['target_url', 'page_url', 'url_long', 'url', 'scheme'], true)
+    ?? (assetType === 'red_envelope' ? weiboAssetUrl(record.content) : undefined);
+  const thumbnailUrl = firstUrl(record, ['page_pic', 'cover_url', 'coverUrl', 'pic_url', 'image_url', 'imageUrl', 'image', 'content_image', 'thumbnail_pic']);
+  const latitude = number(record.latitude ?? record.lat);
+  const longitude = number(record.longitude ?? record.lng ?? record.lon);
+  const location = latitude != null && longitude != null && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
+    ? { latitude, longitude, ...(description ? { address: description } : {}) } : undefined;
+  const durationSeconds = number(record.duration ?? record.audio_duration ?? record.video_duration);
+  const sizeBytes = number(record.size ?? record.file_size ?? record.filesize);
+  const isCard = typeof record.object_type === 'string' && record.object_type !== 'status' && (title || description || thumbnailUrl);
+  const kind = sticker ? 'sticker' : location ? 'location' : isCard || assetType === 'card' ? 'card'
+    : assetType === 'red_envelope' ? 'red_envelope' : undefined;
+  const metadata: ApiAssetMetadata = {
+    ...(kind ? { kind } : {}), ...(title ? { title } : {}), ...(text ? { text } : {}), ...(description ? { description } : {}),
+    ...(targetUrl ? { targetUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(images.length ? { images } : {}),
+    ...(location ? { location } : {}),
+    ...(durationSeconds != null && durationSeconds >= 0 ? { durationSeconds } : {}),
+    ...(sizeBytes != null && sizeBytes >= 0 ? { sizeBytes } : {}),
+  };
+  return Object.keys(metadata).length ? metadata : undefined;
+}
+
+/** Shared by message hydration and the asset batch API. Raw data stays server-side. */
+export function presentAsset(row: Record<string, unknown>): Record<string, unknown> {
+  const { rawJson, ...asset } = row;
+  const metadata = assetMetadata(String(row.assetType), rawJson);
+  return { ...asset, ...(metadata ? { metadata } : {}) };
+}

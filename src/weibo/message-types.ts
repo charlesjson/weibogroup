@@ -6,6 +6,7 @@ import {
 } from '../types.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import type { WeiboMessage } from './api.js';
+import { assetMetadata } from './asset-presentation.js';
 
 export {
   WEIBO_MEDIA_TYPES,
@@ -105,6 +106,13 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
 
   if (isRecallPlaceholder || isLifecycleNotice || isFansGroupTemplateNotice) {
     return { ...base, category: 'system_notice', isSystem: true };
+  }
+
+  // Some mobile clients reuse media_type=13 for AI/article cards. Prefer an
+  // explicit linked object over the numeric hint in those envelopes.
+  if (mediaType === 13 && Array.isArray(raw.url_objects)
+    && raw.url_objects.some((item) => assetMetadata('url', item)?.kind === 'card')) {
+    return { ...base, category: 'card', isSystem: false };
   }
 
   // Known media codes take precedence over incidental nested fields such as a

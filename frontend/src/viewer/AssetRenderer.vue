@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset } from '../utils/assets';
+import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset, safeAssetLink } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
 import { presentWeiboShare } from '../utils/weibo-share';
 import WeiboShareCard from './WeiboShareCard.vue';
+import RichAssetCard from './RichAssetCard.vue';
 import { imageShape, type ImageShape } from '../utils/image-shape';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
 const presentation = computed(() => presentWeiboShare({ content: props.message.content, assets: props.assets }));
+const shares = computed(() => presentation.value.shares ?? (presentation.value.share ? [presentation.value.share] : []));
 
 // Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
 // Show a placeholder instead of a broken-image icon.
@@ -24,6 +26,7 @@ function onImageError(key: string): void {
 }
 
 const failedVideoKeys = ref<Set<string>>(new Set());
+const failedAudioKeys = ref<Set<string>>(new Set());
 const activatedVideos = ref<Set<string>>(new Set());
 
 function onVideoError(key: string): void {
@@ -61,7 +64,7 @@ function isImageUrl(url: string): boolean {
 
 function fidFilename(asset: Asset): string {
   if (asset.title === WEIBO_AUDIO_FID_MARKER) return asset.assetKey;
-  return asset.title || props.message.content || asset.assetKey;
+  return asset.metadata?.title || asset.title || props.message.content || asset.assetKey;
 }
 
 function fidIsVideo(asset: Asset): boolean {
@@ -72,7 +75,8 @@ function fidIsVideo(asset: Asset): boolean {
 function fidIsAudio(asset: Asset): boolean {
   return AUDIO_EXT.test(fidFilename(asset))
     || asset.assetType === 'audio'
-    || asset.title === WEIBO_AUDIO_FID_MARKER;
+    || asset.title === WEIBO_AUDIO_FID_MARKER
+    || asset.assetType === 'fid' && props.message.mediaType === WEIBO_MEDIA_TYPES.AUDIO;
 }
 
 function fidIsFile(asset: Asset): boolean {
@@ -157,6 +161,29 @@ interface ProcessedItem {
   key: string;
 }
 
+function metadataMedia(asset: Asset): Asset[] {
+  return [
+    ...(asset.metadata?.images ?? []).filter(url => url !== asset.metadata?.thumbnailUrl).map(url => ({ ...asset, assetType: 'image', assetKey: url, url, title: null, metadata: undefined })),
+    ...(asset.metadata?.videoUrl ? [{ ...asset, assetType: 'video', assetKey: asset.metadata.videoUrl, url: asset.metadata.videoUrl, title: null, metadata: { thumbnailUrl: asset.metadata.thumbnailUrl } }] : []),
+  ];
+}
+
+function durationLabel(asset: Asset): string {
+  const seconds = Math.floor(asset.metadata?.durationSeconds ?? 0);
+  return seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
+}
+
+function sizeLabel(asset: Asset): string {
+  const size = asset.metadata?.sizeBytes;
+  if (size == null) return '';
+  return size >= 1024 ** 2 ? `${(size / 1024 ** 2).toFixed(1)} MB` : size >= 1024 ? `${(size / 1024).toFixed(1)} KB` : `${size} B`;
+}
+
+function isSpecial(item: ProcessedItem): boolean {
+  return Boolean(item.asset.metadata?.kind) || ['card', 'location', 'red_envelope', 'forward', 'sticker', 'weibo_status'].includes(item.asset.assetType)
+    || !item.displayUrl && !item.isImage;
+}
+
 const { openLightbox } = useLightbox();
 
 const processed = computed((): ProcessedItem[] => {
@@ -164,26 +191,30 @@ const processed = computed((): ProcessedItem[] => {
   const result: ProcessedItem[] = [];
 
   for (const asset of presentation.value.assets) {
-    if (!asset.url && !['fid', 'card', 'location', 'red_envelope', 'forward'].includes(asset.assetType)) continue;
-    if (asset.assetType === 'content_url') continue;
-    if (asset.assetType === 'weibo_status' && !asset.title) continue;
-    if (fidIsUnknown(asset)) continue;
+    if (asset.assetType === 'content_url' && !asset.metadata?.kind) continue;
+    if (asset.assetType === 'image_pid' && props.assets.some(other => other.assetType === 'image' && other.assetKey === asset.assetKey && other.url)) continue;
+    // Older extraction treated status.pid as a URL-less image. It refers to
+    // a parent status, so do not display a spurious expired-picture box.
+    if (asset.assetType === 'image' && !asset.url && /^\d+$/u.test(asset.assetKey)
+      && props.assets.some(other => other.assetType === 'weibo_status')) continue;
+    if (asset.assetType === 'image' && asset.url && presentation.value.assets.some(other => other !== asset
+      && (other.assetType === 'video' || other.metadata?.kind === 'card') && other.metadata?.thumbnailUrl === asset.url)) continue;
 
-    let displayUrl = resolvedAssetUrl(asset, props.message);
+    let displayUrl = resolvedAssetUrl({ ...asset, url: asset.url || asset.metadata?.targetUrl }, props.message);
     // fid images always use the direct msget endpoint (original file) rather
     // than the stored asset.url, which may be a lower-resolution thumbnail
     // cached by refetchMissingFidMeta.
-    if (asset.assetType === 'fid' && !fidIsFile(asset)) {
+    if (asset.assetType === 'fid' && (!displayUrl || !fidIsFile(asset))) {
       displayUrl = fidDirectUrl(props.message.accountId, asset.assetKey);
     }
     const rawKey = asset.assetType === 'fid' ? asset.assetKey : (displayUrl || asset.assetKey);
-    const dedupeKey = `${asset.assetType}:${rawKey}:${asset.title ?? ''}`;
+    const dedupeKey = asset.metadata?.kind ? `${asset.metadata.kind}:${asset.metadata.targetUrl || asset.metadata.images?.[0] || rawKey}` : `${asset.assetType}:${rawKey}:${asset.title ?? ''}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
     const isImage =
       asset.assetType === 'image' ||
-      (asset.assetType === 'fid' && !fidIsFile(asset) && !fidIsVideo(asset)) ||
+      (asset.assetType === 'fid' && !fidIsFile(asset) && !fidIsVideo(asset) && !fidIsAudio(asset) && !fidIsUnknown(asset)) ||
       (asset.assetType !== 'fid' && isImageUrl(asset.url ?? ''));
     const isAmr = (asset.assetType === 'audio' || (asset.assetType === 'fid' && fidIsAudio(asset)))
       && isAmrAsset(asset, asset.url ?? displayUrl);
@@ -196,20 +227,20 @@ const processed = computed((): ProcessedItem[] => {
 });
 
 const fileItems = computed(() =>
-  processed.value.filter((i) => i.asset.assetType === 'file' || (i.asset.assetType === 'fid' && fidIsFile(i.asset))),
+  processed.value.filter((i) => i.displayUrl && (i.asset.assetType === 'file' || (i.asset.assetType === 'fid' && (fidIsFile(i.asset) || fidIsUnknown(i.asset))))),
 );
 
 const videoItems = computed(() =>
-  processed.value.filter((i) => i.asset.assetType === 'video' || (i.asset.assetType === 'fid' && fidIsVideo(i.asset))),
+  processed.value.filter((i) => i.displayUrl && (i.asset.assetType === 'video' || (i.asset.assetType === 'fid' && fidIsVideo(i.asset)) || i.asset.assetType === 'audio' && VIDEO_EXT.test(i.asset.url ?? ''))),
 );
 
 const audioItems = computed(() =>
-  processed.value.filter((i) => i.asset.assetType === 'audio' || (i.asset.assetType === 'fid' && fidIsAudio(i.asset))),
+  processed.value.filter((i) => i.displayUrl && !videoItems.value.includes(i) && (i.asset.assetType === 'audio' || (i.asset.assetType === 'fid' && fidIsAudio(i.asset)))),
 );
 
 const urlItems = computed(() =>
   processed.value.filter(
-    (i) => i.asset.assetType === 'url' || i.asset.assetType === 'scheme',
+    (i) => !isSpecial(i) && (i.asset.assetType === 'url' || i.asset.assetType === 'scheme'),
   ),
 );
 
@@ -239,11 +270,11 @@ const standaloneItems = computed(() => {
 });
 
 const specialItems = computed(() =>
-  standaloneItems.value.filter((item) => ['card', 'location', 'red_envelope', 'forward'].includes(item.asset.assetType)),
+  standaloneItems.value.filter(isSpecial),
 );
 
 const regularItems = computed(() =>
-  standaloneItems.value.filter((item) => !['card', 'location', 'red_envelope', 'forward'].includes(item.asset.assetType)),
+  standaloneItems.value.filter((item) => !isSpecial(item)),
 );
 
 // ---- video player ----
@@ -292,16 +323,18 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 <template>
   <div v-if="presentation.share || audioItems.length || videoItems.length || fileItems.length || linkCard || standaloneItems.length" class="assets">
-    <WeiboShareCard v-if="presentation.share" :share="presentation.share" :account-id="message.accountId">
-      <AssetRenderer v-if="presentation.share.images.length" :message="message" :assets="presentation.share.images" />
+    <WeiboShareCard v-for="share in shares" :key="share.url" :share="share" :account-id="message.accountId">
+      <AssetRenderer v-if="share.images.length" :message="message" :assets="share.images" />
+      <template #quote-media="{ images }"><AssetRenderer :message="message" :assets="images" /></template>
     </WeiboShareCard>
     <!-- Audio / voice message -->
     <div v-for="item in audioItems" :key="item.key" class="audio-player-wrap">
-      <audio class="audio-player" :src="item.playbackUrl" controls preload="metadata">
+      <audio class="audio-player" :src="item.playbackUrl" controls preload="metadata" @error="failedAudioKeys = new Set(failedAudioKeys).add(item.key)">
         {{ $t('viewer.audioUnsupported') }}
       </audio>
+      <div v-if="failedAudioKeys.has(item.key)" class="video-hint video-hint-error">{{ $t('viewer.audioUnavailable') }}</div>
       <div class="media-meta">
-        <span>{{ item.asset.title === WEIBO_AUDIO_FID_MARKER ? $t('viewer.messageTypeAudio') : (item.asset.title || $t('viewer.messageTypeAudio')) }}</span>
+        <span>{{ item.asset.title === WEIBO_AUDIO_FID_MARKER ? $t('viewer.messageTypeAudio') : (item.asset.title || $t('viewer.messageTypeAudio')) }} {{ durationLabel(item.asset) }}</span>
         <span class="media-actions">
           <a :href="assetOpenUrl(item)" target="_blank" rel="noreferrer">{{ $t('viewer.openOriginal') }}</a>
           <a :href="assetDownloadUrl(item)" :download="fidFilename(item.asset)" rel="noreferrer">{{ $t('viewer.downloadOriginal') }}</a>
@@ -311,7 +344,8 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
     <!-- Video player -->
     <div v-for="item in videoItems" :key="item.key" class="video-player-wrap">
-      <div v-if="!activatedVideos.has(item.key)" class="video-placeholder" @click="activateVideo(item.key)">
+      <div v-if="!activatedVideos.has(item.key)" class="video-placeholder" role="button" tabindex="0" :aria-label="$t('viewer.playVideo')" @click="activateVideo(item.key)" @keydown.enter.prevent="activateVideo(item.key)" @keydown.space.prevent="activateVideo(item.key)">
+        <img v-if="safeAssetLink(item.asset.metadata?.thumbnailUrl, false)" class="video-poster" :src="proxiedAssetUrl(message.accountId, item.asset.metadata!.thumbnailUrl!)" alt="" loading="lazy" />
         <svg class="video-play-icon" viewBox="0 0 24 24" width="48" height="48">
           <circle cx="12" cy="12" r="11" fill="rgba(0,0,0,0.6)" />
           <path d="M9 7 L18 12 L9 17 Z" fill="#fff" />
@@ -334,7 +368,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
         {{ $t('viewer.videoUnsupported') }}
       </video>
       <div class="video-meta">
-        <div class="video-filename">{{ fidFilename(item.asset) }}</div>
+        <div class="video-filename">{{ fidFilename(item.asset) }} {{ durationLabel(item.asset) }}</div>
         <div class="video-actions">
           <a
             class="video-action"
@@ -364,29 +398,12 @@ function onVideoKeydown(event: KeyboardEvent): void {
       rel="noreferrer"
     >
       <span class="file-ext">{{ fileExt(fidFilename(item.asset)) }}</span>
-      <span class="file-name">{{ fidFilename(item.asset) }}</span>
+      <span class="file-name">{{ fidFilename(item.asset) }} <small v-if="sizeLabel(item.asset)">{{ sizeLabel(item.asset) }}</small></span>
     </a>
 
-    <div v-for="item in specialItems" :key="item.key" class="asset special-card">
-      <template v-if="item.asset.assetType === 'red_envelope'">
-        <span class="special-icon" aria-hidden="true">🧧</span>
-        <span>{{ item.asset.title || $t('viewer.messageTypeRedEnvelope') }}</span>
-      </template>
-      <template v-else-if="item.asset.assetType === 'location'">
-        <span class="special-icon" aria-hidden="true">📍</span>
-        <span>{{ item.asset.title || $t('viewer.messageTypeLocation') }}</span>
-      </template>
-      <template v-else>
-        <span class="special-icon" aria-hidden="true">▣</span>
-        <a
-          v-if="item.displayUrl"
-          :href="item.displayUrl"
-          target="_blank"
-          rel="noreferrer"
-        >{{ item.asset.title || $t(item.asset.assetType === 'forward' ? 'viewer.messageTypeForward' : 'viewer.messageTypeCard') }}</a>
-        <span v-else>{{ item.asset.title || $t(item.asset.assetType === 'forward' ? 'viewer.messageTypeForward' : 'viewer.messageTypeCard') }}</span>
-      </template>
-    </div>
+    <RichAssetCard v-for="item in specialItems" :key="item.key" :asset="item.asset" :account-id="message.accountId">
+      <AssetRenderer v-if="metadataMedia(item.asset).length" :message="message" :assets="metadataMedia(item.asset)" />
+    </RichAssetCard>
 
     <a
       v-if="linkCard"
@@ -418,12 +435,12 @@ function onVideoKeydown(event: KeyboardEvent): void {
         role="button"
         tabindex="0"
         :aria-label="item.asset.title ?? item.asset.assetKey"
-        :aria-disabled="failedKeys.has(item.key)"
-        @click="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
-        @keydown.enter.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
-        @keydown.space.prevent="!failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        :aria-disabled="!item.displayUrl || failedKeys.has(item.key)"
+        @click="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        @keydown.enter.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        @keydown.space.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
       >
-        <span v-if="failedKeys.has(item.key)" class="asset-missing">{{ $t('viewer.imageExpired') }}</span>
+        <span v-if="!item.displayUrl || failedKeys.has(item.key)" class="asset-missing">{{ $t('viewer.imageExpired') }}</span>
         <img
           v-else
           class="asset-image"
@@ -617,6 +634,8 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .video-placeholder {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -637,10 +656,12 @@ function onVideoKeydown(event: KeyboardEvent): void {
 }
 
 .video-play-icon {
+  position: relative;
   filter: drop-shadow(0 1px 3px rgba(0,0,0,0.5));
 }
 
 .video-placeholder-text {
+  position: relative;
   color: var(--color-muted);
   font-size: 11px;
   max-width: 90%;
@@ -653,6 +674,8 @@ function onVideoKeydown(event: KeyboardEvent): void {
   border-color: var(--color-accent);
   box-shadow: 0 0 0 2px var(--color-accent-soft);
 }
+
+.video-poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0.65; }
 
 .video-filename {
   font-size: 11px;

@@ -5,7 +5,7 @@ import type {
   SearchAtom,
   SearchExpression,
 } from '../../db/types.js';
-import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
+import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
 
 export type SearchHighlightField = 'content' | 'senderName' | 'senderUid';
 
@@ -114,7 +114,8 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
       return (mediaType ?? WEIBO_MEDIA_TYPES.TEXT) === WEIBO_MEDIA_TYPES.TEXT;
     case 'audio':
     case 'voice':
-      return assets.some((asset) => asset.assetType === 'audio');
+      return mediaType === WEIBO_MEDIA_TYPES.AUDIO || assets.some((asset) => asset.assetType === 'audio'
+        || asset.assetType === 'fid' && asset.title === WEIBO_AUDIO_FID_MARKER);
     default:
       return false;
   }

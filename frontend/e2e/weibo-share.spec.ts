@@ -67,13 +67,17 @@ test('keeps each repost sender and comment, including empty forwarding remarks',
   ]);
 });
 
-test('keeps plain links, profiles and ambiguous multiple shares in their original form', () => {
+test('keeps plain links and profiles, and gives multiple statuses separate cards', () => {
   for (const content of ['https://example.com', 'https://weibo.com/1111681197', 'https://weibo.com.evil.test/111/Rl6fij8pQ']) {
     const input = { content, assets: [asset('card', content, '普通卡片')] };
     expect(presentWeiboShare(input)).toEqual({ share: null, assets: input.assets, hideContent: false });
   }
   const assets = [...shareAssets, asset('weibo_status', 'https://weibo.com/detail/222222', '另一条微博')];
-  expect(presentWeiboShare({ content: sourceUrl, assets })).toEqual({ share: null, assets, hideContent: false });
+  const result = presentWeiboShare({ content: sourceUrl, assets });
+  expect(result.shares).toHaveLength(2);
+  expect(result.shares?.map(share => share.texts)).toEqual([[repostText], ['另一条微博']]);
+  expect(result.assets).toContain(shareAssets[1]);
+  expect(result.hideContent).toBe(false);
 });
 
 test('preserves a user comment and only folds a standalone permalink', () => {

@@ -5,6 +5,7 @@ import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { describeRawWeiboMessage } from './message-types.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 import { parseQuoteContent } from './quote-parser.js';
+import { assetMetadata } from './asset-presentation.js';
 
 export interface NormalizedMessage {
   user?: StoredUser;
@@ -174,7 +175,9 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
       const originalPic = asStr(value.original_pic);
       const thumbnailPic = asStr(value.thumbnail_pic);
       const bmiddlePic = asStr(value.bmiddle_pic);
-      if (pid || originalPic || thumbnailPic || bmiddlePic) {
+      // status.pid can be another status ID, not a picture ID. A real picture
+      // supplies a CDN URL or an alphanumeric Sina image identifier.
+      if (pid && /[a-z]/iu.test(pid) || originalPic || thumbnailPic || bmiddlePic) {
         add({
           assetType: 'image',
           assetKey: pid || originalPic || thumbnailPic || bmiddlePic || '',
@@ -195,7 +198,10 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
         });
       }
 
-      const audioUrl = firstUrl(value, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl', 'play_url', 'playUrl']);
+      const genericPlayUrl = firstUrl(value, ['play_url', 'playUrl']);
+      const genericIsVideo = genericPlayUrl && (/\.(?:mp4|webm|mov)(?:$|[?#])/iu.test(genericPlayUrl)
+        || /^(?:video|video_info|media_info)$/u.test(parentKey) || value.object_type === 'video');
+      const audioUrl = firstUrl(value, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl']) ?? (!genericIsVideo ? genericPlayUrl : undefined);
       const audioFid = descriptor.category === 'audio'
         && /^(?:voice|audio|audio_info|voice_info)$/u.test(parentKey)
         ? asStr(value.fid ?? value.fidstr)
@@ -218,7 +224,8 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
         });
       }
 
-      const videoUrl = firstUrl(value, ['video_url', 'videoUrl', 'video_play_url', 'videoPlayUrl', 'mp4_720p_mp4', 'mp4_hd_url']);
+      const videoUrl = firstUrl(value, ['video_url', 'videoUrl', 'video_play_url', 'videoPlayUrl', 'mp4_720p_mp4', 'mp4_hd_url', 'stream_url_hd', 'stream_url', 'mp4_sd_url'])
+        ?? (genericIsVideo ? genericPlayUrl : undefined);
       if (videoUrl) {
         add({
           assetType: 'video',
@@ -280,6 +287,20 @@ function extractAssets(groupId: string, messageId: string, raw: WeiboMessage): A
           url: cardUrl,
           title: cardTitle,
           rawJson: cardValue,
+        });
+      }
+
+      // URL-object cards (including collection stickers and AI summaries)
+      // are not necessarily wrapped in page_info/card_info.
+      const metadata = assetMetadata('url', value);
+      if (['card', 'sticker'].includes(metadata?.kind ?? '') && (value.object_type != null || value.emoticon_type != null)) {
+        const cardUrl = metadata?.targetUrl;
+        add({
+          assetType: metadata?.kind === 'sticker' ? 'sticker' : 'card',
+          assetKey: asStr(value.id ?? value.object_id ?? cardUrl) ?? `${messageId}:card`,
+          url: cardUrl,
+          title: metadata?.title,
+          rawJson: value,
         });
       }
 
