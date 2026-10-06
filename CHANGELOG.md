@@ -17,6 +17,9 @@ All notable changes to this project are documented here.
   assets expose bounded presentation metadata, including post authors, saved
   full text and correctly associated quote media. Multiple shared posts render
   separately. Details are in [the rendering coverage guide](docs/MESSAGE_RENDERING.md).
+- Deployed LazyCat 1.0.7 with the expanded renderers and historical-asset
+  presentation metadata. Runtime configuration and persistent data are
+  retained; no database/configuration backups or database migrations were made.
 - Deployed LazyCat 1.0.6 using compiled runtime images. Existing persistent
   data and configuration are retained; no database or configuration backup
   was created. Deployment details are in [the LazyCat guide](docs/LAZYCAT.md).

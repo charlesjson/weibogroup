@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.6.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.7.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.6-migration.lpk`：其五个业务服务明确设置
+`release/weibogroup-1.0.7-migration.lpk`：其五个业务服务明确设置
 `WEIBOGROUP_MIGRATION_MODE=true`，且不包含安装参数表。这样 CLI 升级后
 可直接恢复已迁移实例，无需重新填写参数。
 通用分发包仍保留全新安装默认值。
@@ -406,3 +406,38 @@ PostgreSQL 和 Redis 健康；实际提供的页面和静态资源返回 200，�
 
 部署时 CLI 内置私有 DNS 超时，使用仅作用于本次 CLI 进程的解析适配，
 采用系统解析器确认的设备地址恢复连接；没有修改系统 DNS 或安装的 CLI。
+
+## 1.0.7 消息类型渲染增强（2026-10-06）
+
+先提交消息类型增强代码 `d70f679`，再将 `chestnut` 上的
+`chestnut.app.weibogroup` 原地升级至 1.0.7。支持移动端语音、collection
+动图表情卡、位置地址与地图入口、AI 摘要和通用卡片、视频封面和时长、
+文件大小及播放失败提示。历史附件在读取时提供有限的展示字段，包含
+微博作者、已保存全文、引用层级和各帖子的图片/视频；多条分享分别展示。
+完整范围与边界见 [消息渲染覆盖](MESSAGE_RENDERING.md)。
+
+- 通用包：`release/weibogroup-1.0.7.lpk`，SHA-256 为
+  `1027f4bd0ff25d6fd034433bda52b138606c13f41191b6c02d962afdb65cbad9`。
+- 实际安装的升级包：`release/weibogroup-1.0.7-migration.lpk`，SHA-256 为
+  `49c17fbf284f21055b13f0c2596a7644c6c2e0f2dfe661e400b568af5f4b7bd1`。
+- Docker Hub：[`cqys/weibogroup:1.0.7-lzc-d70f679-message-types`](https://hub.docker.com/r/cqys/weibogroup/tags?name=1.0.7-lzc-d70f679-message-types)。
+- 懒猫运行镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:8eb79aea17b46dfd`。
+- 验证记录：`release/weibogroup-1.0.7-deployment.json`。
+
+1057 项后端与 144 项前端全量测试通过，最后修改的相关用例也通过；类型
+检查、构建、LPK lint/info 及运行镜像验证通过。安装包仅包含元数据、运行
+清单和图标；运行镜像没有项目源码、源码映射、开发依赖、私有配置或备份。
+升级清单相对 1.0.6 仅替换五个业务镜像，保留 PostgreSQL/Redis 镜像、
+持久挂载、OIDC 和迁移模式。
+
+安装后五个业务容器均使用新镜像，数据库和 Redis 健康。实际提供的主脚本
+包含 1.0.7 和新增渲染组件，后端包含展示字段处理；页面、健康检查和静态
+资源均返回 200，未认证的消息 API 返回 401。七个运行配置文件的 SHA-256
+不变，消息数从 505,007 增至 505,009，保留 19 个用户、2 个微博账号和
+4 个群组。三个采集/通知心跳为 active，验证时距上次更新均不超过 13 秒；
+采集器运行正常且没有容器重启。
+
+遵照用户要求，未创建数据库或配置备份，没有新增数据库迁移或回填。
+持久目录保留运行中的数据库、缓存、配置、浏览器状态、数据和日志，
+没有历史 `upgrade-backups` 目录。本次镜像上传和设备连接曾短暂中断，
+重试及自动重连后完成部署，没有修改系统 DNS 或安装的 CLI。
