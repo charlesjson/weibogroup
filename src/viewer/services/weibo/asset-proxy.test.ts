@@ -31,6 +31,60 @@ afterEach(() => {
 });
 
 describe('asset proxy resource boundaries', () => {
+  test('proxies Weibo video CDN ranges without sending the account cookie to the CDN', async () => {
+    const context = testContext(JSON.stringify([{ name: 'SUB', value: 'private', domain: '.weibo.com' }]));
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), 'https://f.video.weibocdn.com/movie.mp4?Expires=123&ssig=original');
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('range'), 'bytes=0-31');
+      assert.equal(headers.has('cookie'), false);
+      return new Response('video', { status: 206, headers: { 'content-type': 'video/mp4', 'content-range': 'bytes 0-31/1000' } });
+    };
+    const result = await proxyAsset(context, 'a', 'https://f.video.weibocdn.com/movie.mp4?Expires=123&ssig=original', { rangeHeader: 'bytes=0-31' });
+    assert.equal(result.status, 206); assert.equal(result.headers['content-range'], 'bytes 0-31/1000');
+    await assert.rejects(proxyAsset(context, 'a', 'https://f.video.weibocdn.com.evil.test/movie.mp4'),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'ASSET_URL_NOT_ALLOWED');
+  });
+  test('refresh still checks account ownership before accessing cached or upstream bytes', async () => {
+    const context = testContext(); let cacheReads = 0; let fetches = 0;
+    context.db.accounts.getAccount = async () => undefined;
+    context.assetCache.get = async () => { cacheReads++; return undefined; };
+    globalThis.fetch = async () => { fetches++; return new Response('unexpected'); };
+    await assert.rejects(proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/a.jpg', { refresh: true, ownerUserId: 'other' }),
+      (error: unknown) => error instanceof AssetProxyError && error.code === 'ACCOUNT_NOT_FOUND');
+    assert.equal(cacheReads, 0); assert.equal(fetches, 0);
+  });
+  test('explicit refresh bypasses cached image bytes while preserving the signed upstream URL', async () => {
+    const context = testContext();
+    const rawUrl = 'https://wx1.sinaimg.cn/file.jpg?Expires=1234567890&ssig=original';
+    let fetchCount = 0;
+    let cacheWrites = 0;
+    context.assetCache.get = async () => ({ contentType: 'image/png', data: Buffer.from('old'), expiresAt: Date.now() + 1000 });
+    context.assetCache.set = async (url, namespace, entry) => {
+      assert.equal(url, rawUrl); assert.equal(namespace, 'a'); assert.equal(entry.data.toString(), 'fresh'); cacheWrites++;
+    };
+    globalThis.fetch = async (input, init) => {
+      assert.equal(String(input), rawUrl);
+      assert.equal(new Headers(init?.headers).get('cache-control'), 'no-cache');
+      fetchCount++;
+      return new Response('fresh', { headers: { 'content-type': 'image/png' } });
+    };
+    assert.equal((await proxyAsset(context, 'a', rawUrl)).body.toString(), 'old');
+    assert.equal(fetchCount, 0);
+    const result = await proxyAsset(context, 'a', rawUrl, { refresh: true });
+    assert.equal(result.body.toString(), 'fresh');
+    assert.equal(result.headers['cache-control'], 'no-store');
+    assert.equal(fetchCount, 1); assert.equal(cacheWrites, 1);
+  });
+
+  test('failed refresh stays an error and does not replace a cached image', async () => {
+    const context = testContext(); let cacheWrites = 0;
+    context.assetCache.get = async () => ({ contentType: 'image/png', data: Buffer.from('old'), expiresAt: Date.now() + 1000 });
+    context.assetCache.set = async () => { cacheWrites++; };
+    globalThis.fetch = async () => new Response('does not exist', { status: 404 });
+    const result = await proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/file.jpg', { refresh: true });
+    assert.equal(result.status, 404); assert.equal(result.headers['cache-control'], 'no-store'); assert.equal(cacheWrites, 0);
+  });
   test('transcodes a complete AMR response without forwarding browser ranges', async () => {
     let requestedHeaders: Record<string, string> | undefined;
     globalThis.fetch = async (_input, init) => {

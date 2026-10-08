@@ -11,7 +11,7 @@ import {
   type RouteEntry,
 } from '../src/admin/telegram/model';
 import { fmtDuration, fmtTime } from '../src/admin/jobs/model';
-import { isAmrAsset, proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset } from '../src/utils/assets';
+import { isAmrAsset, proxiedAssetUrl, proxiedAvatarUrl, resolvedAssetUrl, shouldProxyAsset, retryImageUrl } from '../src/utils/assets';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../src/types';
 import {
   buildReplyContent,
@@ -65,6 +65,16 @@ test('asset URL helpers proxy only protected Weibo resources', () => {
   expect(resolvedAssetUrl(image, message)).toContain('/api/ui/assets/proxy?accountId=a%2Fb');
   expect(proxiedAssetUrl('a b', 'https://x/y')).toContain('accountId=a%20b');
   expect(proxiedAvatarUrl('a', 'https://example.com/avatar.jpg')).toBe('https://example.com/avatar.jpg');
+});
+
+test('image retries keep account ownership and signed source URLs intact', () => {
+  const signed = 'https://wx1.sinaimg.cn/a.jpg?Expires=1234567890&ssig=a%2Bb%3D';
+  const source = proxiedAssetUrl('a/b', signed);
+  const retry = new URL(retryImageUrl(source, 123), 'https://viewer.example');
+  expect(retry.searchParams.get('accountId')).toBe('a/b');
+  expect(retry.searchParams.get('url')).toBe(signed);
+  expect(retry.searchParams.get('refresh')).toBe('123');
+  expect(retryImageUrl(source, 124)).not.toBe(retryImageUrl(source, 123));
 });
 
 test('asset URL helpers identify AMR filenames and append only the mp3 transcode option', () => {

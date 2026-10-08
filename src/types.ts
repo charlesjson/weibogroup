@@ -94,6 +94,7 @@ export const WEIBO_MEDIA_TYPES = {
   EMOTICON_CARD: 9,
   VIDEO: 10,
   LINK: 11,
+  /** Also reused for linked shares; inspect payload before classifying. */
   RED_ENVELOPE: 13,
   WEIBO_STATUS: 14,
   ANIMATED_EMOJI: 15,
@@ -145,6 +146,8 @@ export interface ApiWeiboPost {
   author?: ApiWeiboAuthor;
   images?: string[];
   videoUrl?: string;
+  /** Video page/short link to resolve on demand when no stream was archived. */
+  videoPageUrl?: string;
   thumbnailUrl?: string;
   truncated?: boolean;
   quotedPost?: ApiWeiboPost;
@@ -152,7 +155,7 @@ export interface ApiWeiboPost {
 
 /** Bounded presentation fields; never includes the raw upstream object. */
 export interface ApiAssetMetadata {
-  kind?: 'post' | 'card' | 'sticker' | 'location' | 'red_envelope';
+  kind?: 'post' | 'card' | 'profile' | 'sticker' | 'location' | 'red_envelope';
   title?: string;
   text?: string;
   description?: string;
@@ -160,6 +163,7 @@ export interface ApiAssetMetadata {
   images?: string[];
   thumbnailUrl?: string;
   videoUrl?: string;
+  videoPageUrl?: string;
   targetUrl?: string;
   durationSeconds?: number;
   sizeBytes?: number;

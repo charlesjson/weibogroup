@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset, safeAssetLink } from '../utils/assets';
+import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset, safeAssetLink, retryImageUrl } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
-import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, WEIBO_MEDIA_TYPES, type Asset, type Message } from '../types';
+import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, type Asset, type Message } from '../types';
 import { presentWeiboShare } from '../utils/weibo-share';
 import WeiboShareCard from './WeiboShareCard.vue';
 import RichAssetCard from './RichAssetCard.vue';
 import { imageShape, type ImageShape } from '../utils/image-shape';
+import { resolveVideo, type ResolvedVideo } from '../api/assets';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
 const presentation = computed(() => presentWeiboShare({ content: props.message.content, assets: props.assets }));
@@ -15,19 +16,49 @@ const shares = computed(() => presentation.value.shares ?? (presentation.value.s
 // Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
 // Show a placeholder instead of a broken-image icon.
 const failedKeys = ref<Set<string>>(new Set());
+const reloadingKeys = ref<Set<string>>(new Set());
+const imageRetryTokens = ref(new Map<string, number>());
+let lastRetryToken = 0;
 const imageShapes = ref(new Map<string, ImageShape>());
+function finishImageReload(key: string): void {
+  const next = new Set(reloadingKeys.value);
+  next.delete(key);
+  reloadingKeys.value = next;
+}
 function onImageLoad(key: string, event: Event): void {
   if (!(event.target instanceof HTMLImageElement)) return;
+  const next = new Set(failedKeys.value);
+  next.delete(key);
+  failedKeys.value = next;
+  finishImageReload(key);
   imageShapes.value = new Map(imageShapes.value).set(key, imageShape(event.target.naturalWidth, event.target.naturalHeight));
 }
 function onImageError(key: string): void {
-  if (failedKeys.value.has(key)) return;
+  finishImageReload(key);
   failedKeys.value = new Set(failedKeys.value).add(key);
+}
+
+function imageSource(item: ProcessedItem): string {
+  const token = imageRetryTokens.value.get(item.key);
+  return token ? retryImageUrl(item.displayUrl, token) : item.displayUrl;
+}
+
+function reloadImage(item: ProcessedItem): void {
+  if (!item.displayUrl || reloadingKeys.value.has(item.key)) return;
+  lastRetryToken = Math.max(Date.now(), lastRetryToken + 1);
+  imageRetryTokens.value = new Map(imageRetryTokens.value).set(item.key, lastRetryToken);
+  const shapes = new Map(imageShapes.value);
+  shapes.delete(item.key);
+  imageShapes.value = shapes;
+  reloadingKeys.value = new Set(reloadingKeys.value).add(item.key);
 }
 
 const failedVideoKeys = ref<Set<string>>(new Set());
 const failedAudioKeys = ref<Set<string>>(new Set());
 const activatedVideos = ref<Set<string>>(new Set());
+const resolvingVideos = ref<Set<string>>(new Set());
+const videoResolveErrors = ref<Set<string>>(new Set());
+const resolvedVideos = ref(new Map<string, ResolvedVideo>());
 
 function onVideoError(key: string): void {
   if (failedVideoKeys.value.has(key)) return;
@@ -41,13 +72,37 @@ function onVideoCanPlay(key: string): void {
   failedVideoKeys.value = next;
 }
 
-function activateVideo(key: string): void {
-  if (activatedVideos.value.has(key)) return;
+async function activateVideo(item: ProcessedItem): Promise<void> {
+  const key = item.key;
+  if (activatedVideos.value.has(key) || resolvingVideos.value.has(key)) return;
+  if (!item.displayUrl && item.asset.metadata?.videoPageUrl) {
+    resolvingVideos.value = new Set(resolvingVideos.value).add(key);
+    const errors = new Set(videoResolveErrors.value); errors.delete(key); videoResolveErrors.value = errors;
+    try {
+      const result = await resolveVideo(props.message.accountId, item.asset.metadata.videoPageUrl);
+      if (!safeAssetLink(result.videoUrl, false)) throw new Error('No playable video');
+      resolvedVideos.value = new Map(resolvedVideos.value).set(key, result);
+    } catch {
+      videoResolveErrors.value = new Set(videoResolveErrors.value).add(key);
+      return;
+    } finally {
+      const pending = new Set(resolvingVideos.value); pending.delete(key); resolvingVideos.value = pending;
+    }
+  }
   activatedVideos.value = new Set(activatedVideos.value).add(key);
 }
 
+function videoSource(item: ProcessedItem): string {
+  const resolved = resolvedVideos.value.get(item.key);
+  return resolved ? resolvedAssetUrl({ assetType: 'video', url: resolved.videoUrl }, props.message) : item.displayUrl;
+}
+
+function videoTitle(item: ProcessedItem): string | undefined {
+  return resolvedVideos.value.get(item.key)?.title || item.asset.metadata?.title || item.asset.title || undefined;
+}
+
 const IMAGE_EXT = /\.(gif|png|jpe?g|webp)(?:[?#].*)?$/i;
-const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)$/i;
+const VIDEO_EXT = /\.(mp4|mov|avi|mkv|webm|flv|m4v)(?:[?#].*)?$/i;
 const AUDIO_EXT = /\.(mp3|aac|wav|m4a|ogg|oga|opus|amr|3gp)(?:[?#].*)?$/i;
 const FILE_EXT = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|txt|csv)(?:[?#].*)?$/i;
 
@@ -67,24 +122,29 @@ function fidFilename(asset: Asset): string {
   return asset.metadata?.title || asset.title || props.message.content || asset.assetKey;
 }
 
-function fidIsVideo(asset: Asset): boolean {
+function fidCategory(asset: Asset): 'image' | 'video' | 'audio' | 'file' | undefined {
+  // Filename metadata describes this attachment; envelope hints describe the
+  // whole message and can be wrong for mixed uploads.
   const name = fidFilename(asset);
-  return VIDEO_EXT.test(name) || props.message.mediaType === WEIBO_MEDIA_TYPES.VIDEO;
+  if (IMAGE_EXT.test(name)) return 'image';
+  if (VIDEO_EXT.test(name)) return 'video';
+  if (AUDIO_EXT.test(name)) return 'audio';
+  if (FILE_EXT.test(name)) return 'file';
+  if (asset.title === WEIBO_AUDIO_FID_MARKER) return 'audio';
+  const hint = props.message.mediaType == null ? undefined : WEIBO_MEDIA_CATEGORIES[props.message.mediaType];
+  return hint === 'image' || hint === 'video' || hint === 'audio' || hint === 'file' ? hint : undefined;
+}
+
+function fidIsVideo(asset: Asset): boolean {
+  return fidCategory(asset) === 'video';
 }
 
 function fidIsAudio(asset: Asset): boolean {
-  return AUDIO_EXT.test(fidFilename(asset))
-    || asset.assetType === 'audio'
-    || asset.title === WEIBO_AUDIO_FID_MARKER
-    || asset.assetType === 'fid' && props.message.mediaType === WEIBO_MEDIA_TYPES.AUDIO;
+  return asset.assetType === 'audio' || fidCategory(asset) === 'audio';
 }
 
 function fidIsFile(asset: Asset): boolean {
-  const name = fidFilename(asset);
-  if (fidIsVideo(asset) || fidIsAudio(asset)) return false;
-  if (FILE_EXT.test(name)) return true;
-  if (props.message.mediaType === WEIBO_MEDIA_TYPES.FILE && !IMAGE_EXT.test(name)) return true;
-  return false;
+  return fidCategory(asset) === 'file';
 }
 
 function fidIsUnknown(asset: Asset): boolean {
@@ -134,11 +194,13 @@ function amrPlaybackUrl(item: Pick<ProcessedItem, 'asset' | 'displayUrl'>): stri
 }
 
 function assetOpenUrl(item: ProcessedItem): string {
+  if (item.asset.assetType === 'video' && item.asset.metadata?.videoPageUrl) return item.asset.metadata.videoPageUrl;
   if (item.asset.assetType === 'fid') return fidOpenUrl(item.asset);
   return item.displayUrl;
 }
 
 function assetDownloadUrl(item: ProcessedItem): string {
+  if (item.asset.assetType === 'video') return videoSource(item);
   if (item.asset.assetType === 'fid') return fidDownloadUrl(item.asset);
   return item.displayUrl;
 }
@@ -164,12 +226,12 @@ interface ProcessedItem {
 function metadataMedia(asset: Asset): Asset[] {
   return [
     ...(asset.metadata?.images ?? []).filter(url => url !== asset.metadata?.thumbnailUrl).map(url => ({ ...asset, assetType: 'image', assetKey: url, url, title: null, metadata: undefined })),
-    ...(asset.metadata?.videoUrl ? [{ ...asset, assetType: 'video', assetKey: asset.metadata.videoUrl, url: asset.metadata.videoUrl, title: null, metadata: { thumbnailUrl: asset.metadata.thumbnailUrl } }] : []),
+    ...(asset.metadata?.videoUrl || asset.metadata?.videoPageUrl ? [{ ...asset, assetType: 'video', assetKey: asset.metadata.videoUrl || asset.metadata.videoPageUrl!, url: asset.metadata.videoUrl ?? null, title: null, metadata: { thumbnailUrl: asset.metadata.thumbnailUrl, videoPageUrl: asset.metadata.videoPageUrl } }] : []),
   ];
 }
 
-function durationLabel(asset: Asset): string {
-  const seconds = Math.floor(asset.metadata?.durationSeconds ?? 0);
+function durationLabel(asset: Asset, duration = asset.metadata?.durationSeconds): string {
+  const seconds = Math.floor(duration ?? 0);
   return seconds ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
 }
 
@@ -192,6 +254,8 @@ const processed = computed((): ProcessedItem[] => {
 
   for (const asset of presentation.value.assets) {
     if (asset.assetType === 'content_url' && !asset.metadata?.kind) continue;
+    if (['url', 'scheme'].includes(asset.assetType) && !asset.metadata?.kind && asset.url
+      && presentation.value.assets.some(other => other.metadata?.kind && other.metadata.targetUrl === asset.url)) continue;
     if (asset.assetType === 'image_pid' && props.assets.some(other => other.assetType === 'image' && other.assetKey === asset.assetKey && other.url)) continue;
     // Older extraction treated status.pid as a URL-less image. It refers to
     // a parent status, so do not display a spurious expired-picture box.
@@ -231,7 +295,7 @@ const fileItems = computed(() =>
 );
 
 const videoItems = computed(() =>
-  processed.value.filter((i) => i.displayUrl && (i.asset.assetType === 'video' || (i.asset.assetType === 'fid' && fidIsVideo(i.asset)) || i.asset.assetType === 'audio' && VIDEO_EXT.test(i.asset.url ?? ''))),
+  processed.value.filter((i) => (i.displayUrl || i.asset.metadata?.videoPageUrl) && (i.asset.assetType === 'video' || (i.asset.assetType === 'fid' && fidIsVideo(i.asset)) || i.asset.assetType === 'audio' && VIDEO_EXT.test(i.asset.url ?? ''))),
 );
 
 const audioItems = computed(() =>
@@ -344,18 +408,19 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
     <!-- Video player -->
     <div v-for="item in videoItems" :key="item.key" class="video-player-wrap">
-      <div v-if="!activatedVideos.has(item.key)" class="video-placeholder" role="button" tabindex="0" :aria-label="$t('viewer.playVideo')" @click="activateVideo(item.key)" @keydown.enter.prevent="activateVideo(item.key)" @keydown.space.prevent="activateVideo(item.key)">
+      <div v-if="!activatedVideos.has(item.key)" class="video-placeholder" :class="{ 'video-link-placeholder': item.asset.metadata?.videoPageUrl && !item.asset.metadata?.thumbnailUrl }" role="button" :tabindex="resolvingVideos.has(item.key) ? -1 : 0" :aria-label="$t('viewer.playVideo')" :aria-busy="resolvingVideos.has(item.key) || undefined" :aria-disabled="resolvingVideos.has(item.key)" @click="activateVideo(item)" @keydown.enter.prevent="activateVideo(item)" @keydown.space.prevent="activateVideo(item)">
         <img v-if="safeAssetLink(item.asset.metadata?.thumbnailUrl, false)" class="video-poster" :src="proxiedAssetUrl(message.accountId, item.asset.metadata!.thumbnailUrl!)" alt="" loading="lazy" />
         <svg class="video-play-icon" viewBox="0 0 24 24" width="48" height="48">
           <circle cx="12" cy="12" r="11" fill="rgba(0,0,0,0.6)" />
           <path d="M9 7 L18 12 L9 17 Z" fill="#fff" />
         </svg>
-        <span class="video-placeholder-text">{{ fidFilename(item.asset) }}</span>
+        <span class="video-placeholder-text">{{ resolvingVideos.has(item.key) ? $t('viewer.videoLoading') : videoTitle(item) || $t('viewer.playVideo') }}</span>
       </div>
       <video
         v-else
         class="video-player"
-        :src="item.displayUrl"
+        :src="videoSource(item)"
+        :poster="resolvedVideos.get(item.key)?.thumbnailUrl ? proxiedAssetUrl(message.accountId, resolvedVideos.get(item.key)!.thumbnailUrl!) : undefined"
         controls
         autoplay
         preload="auto"
@@ -368,15 +433,16 @@ function onVideoKeydown(event: KeyboardEvent): void {
         {{ $t('viewer.videoUnsupported') }}
       </video>
       <div class="video-meta">
-        <div class="video-filename">{{ fidFilename(item.asset) }} {{ durationLabel(item.asset) }}</div>
+        <div class="video-filename">{{ videoTitle(item) || $t('viewer.messageTypeVideo') }} {{ durationLabel(item.asset, resolvedVideos.get(item.key)?.durationSeconds) }}</div>
         <div class="video-actions">
           <a
             class="video-action"
             :href="assetOpenUrl(item)"
             target="_blank"
             rel="noreferrer"
-          >{{ $t('viewer.openOriginal') }}</a>
+          >{{ $t(item.asset.metadata?.videoPageUrl ? 'viewer.openOriginalVideo' : 'viewer.openOriginal') }}</a>
           <a
+            v-if="videoSource(item)"
             class="video-action"
             :href="assetDownloadUrl(item)"
             :download="fidFilename(item.asset)"
@@ -386,6 +452,7 @@ function onVideoKeydown(event: KeyboardEvent): void {
         <div v-if="failedVideoKeys.has(item.key)" class="video-hint video-hint-error">
           {{ $t('viewer.unsupportedVideoCodec') }}
         </div>
+        <div v-if="videoResolveErrors.has(item.key)" class="video-hint video-hint-error" role="status">{{ $t('viewer.videoLoadFailed') }}</div>
       </div>
     </div>
 
@@ -432,20 +499,26 @@ function onVideoKeydown(event: KeyboardEvent): void {
         v-if="item.isImage"
         class="asset asset-image-wrap"
         :class="{ 'is-long-image': imageShapes.get(item.key) === 'tall' || imageShapes.get(item.key) === 'wide' }"
-        role="button"
-        tabindex="0"
+        :role="!item.displayUrl || failedKeys.has(item.key) || reloadingKeys.has(item.key) ? 'group' : 'button'"
+        :tabindex="!item.displayUrl || failedKeys.has(item.key) || reloadingKeys.has(item.key) ? undefined : 0"
         :aria-label="item.asset.title ?? item.asset.assetKey"
-        :aria-disabled="!item.displayUrl || failedKeys.has(item.key)"
-        @click="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
-        @keydown.enter.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
-        @keydown.space.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(item.displayUrl)"
+        :aria-busy="reloadingKeys.has(item.key) || undefined"
+        @click="item.displayUrl && !failedKeys.has(item.key) && openLightbox(imageSource(item))"
+        @keydown.enter.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(imageSource(item))"
+        @keydown.space.prevent="item.displayUrl && !failedKeys.has(item.key) && openLightbox(imageSource(item))"
       >
-        <span v-if="!item.displayUrl || failedKeys.has(item.key)" class="asset-missing">{{ $t('viewer.imageExpired') }}</span>
+        <span v-if="!item.displayUrl || failedKeys.has(item.key)" class="asset-missing">
+          <span role="status">{{ $t(reloadingKeys.has(item.key) ? 'viewer.imageReloading' : 'viewer.imageExpired') }}</span>
+          <button v-if="item.displayUrl" type="button" class="image-retry-button" :disabled="reloadingKeys.has(item.key)"
+            @click.stop="reloadImage(item)" @keydown.enter.stop @keydown.space.stop>{{ $t('viewer.reloadImage') }}</button>
+        </span>
         <img
-          v-else
+          v-if="item.displayUrl && (!failedKeys.has(item.key) || reloadingKeys.has(item.key))"
+          :key="imageRetryTokens.get(item.key) ?? 0"
           class="asset-image"
-          loading="lazy"
-          :src="item.displayUrl"
+          :class="{ 'image-reloading': reloadingKeys.has(item.key) }"
+          :loading="imageRetryTokens.has(item.key) ? 'eager' : 'lazy'"
+          :src="imageSource(item)"
           :alt="item.asset.title ?? item.asset.assetKey"
           @load="onImageLoad(item.key, $event)"
           @error="onImageError(item.key)"
@@ -502,17 +575,25 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .asset-missing {
   display: inline-flex;
+  flex-direction: column;
+  gap: 8px;
   align-items: center;
   justify-content: center;
   min-width: 120px;
-  height: 90px;
-  padding: 0 16px;
+  min-height: 90px;
+  max-width: 100%;
+  padding: 12px 16px;
   border: 1px dashed var(--color-line);
   border-radius: 8px;
   background: var(--color-wash);
   color: var(--color-muted);
   font-size: 12px;
 }
+
+.image-reloading { display: none; }
+.image-retry-button { padding: 4px 10px; border: 1px solid var(--color-line); border-radius: 5px; background: var(--color-surface); color: var(--color-accent); font-size: 12px; cursor: pointer; }
+.image-retry-button:disabled { cursor: wait; opacity: 0.6; }
+.image-retry-button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
 
 /* File download card */
 .file-card {
@@ -654,6 +735,9 @@ function onVideoKeydown(event: KeyboardEvent): void {
 .video-placeholder:hover {
   background: #1a1a1a;
 }
+
+.video-link-placeholder { height: auto; min-height: 84px; padding: 12px; background: var(--color-wash); border-color: var(--color-line); }
+.video-link-placeholder:hover { background: var(--color-accent-soft); }
 
 .video-play-icon {
   position: relative;

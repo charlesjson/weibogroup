@@ -17,10 +17,10 @@ export interface WeiboShare {
   links: string[];
 }
 
-function postMedia(post: Pick<WeiboPost, 'images' | 'videoUrl' | 'thumbnailUrl'>, source: Asset): Asset[] {
+function postMedia(post: Pick<WeiboPost, 'images' | 'videoUrl' | 'videoPageUrl' | 'thumbnailUrl'>, source: Asset): Asset[] {
   return [
     ...(post.images ?? []).map(url => ({ ...source, assetType: 'image', assetKey: url, url, title: null, metadata: undefined })),
-    ...(post.videoUrl ? [{ ...source, assetType: 'video', assetKey: post.videoUrl, url: post.videoUrl, title: null, metadata: { thumbnailUrl: post.thumbnailUrl } }] : []),
+    ...(post.videoUrl || post.videoPageUrl ? [{ ...source, assetType: 'video', assetKey: post.videoUrl || post.videoPageUrl!, url: post.videoUrl ?? null, title: null, metadata: { thumbnailUrl: post.thumbnailUrl, videoPageUrl: post.videoPageUrl } }] : []),
   ];
 }
 
@@ -31,20 +31,23 @@ function structuredShares(statuses: Asset[], assets: Asset[], content: string): 
   const usedPostUrls = new Set<string>();
   const shares = statuses.map(status => {
     const metadata = status.metadata;
-    const url = statuses.length === 1 && permalink(content) ? content : status.url!;
+    const statusUrl = metadata?.targetUrl || status.url!;
+    const url = statuses.length === 1 && permalink(content) ? content : statusUrl;
     usedPostUrls.add(url);
-    usedPostUrls.add(status.url!);
+    usedPostUrls.add(statusUrl);
     const images = postMedia(metadata ?? {}, status);
-    images.forEach(image => usedUrls.add(image.url!));
+    images.forEach(image => { if (image.url) usedUrls.add(image.url); });
     if (metadata?.thumbnailUrl) usedUrls.add(metadata.thumbnailUrl);
+    if (metadata?.videoPageUrl) usedUrls.add(metadata.videoPageUrl);
     const quotes: WeiboShare['quotes'] = [];
     const forwards = assets.filter(asset => asset !== status && asset.assetType === 'forward' && asset.metadata?.kind === 'post');
     const original = statuses.length === 1 && forwards.length === 1 ? forwards[0] : undefined;
     let quote = metadata?.quotedPost ?? (original ? { ...original.metadata, text: original.metadata?.text || original.title || '', url: original.url ?? undefined } : undefined);
     for (let depth = 0; quote && depth < 4; depth++, quote = quote.quotedPost) {
       const media = postMedia(quote, status);
-      media.forEach(image => usedUrls.add(image.url!));
+      media.forEach(image => { if (image.url) usedUrls.add(image.url); });
       if (quote.thumbnailUrl) usedUrls.add(quote.thumbnailUrl);
+      if (quote.videoPageUrl) usedUrls.add(quote.videoPageUrl);
       if (quote.url) usedPostUrls.add(quote.url);
       quotes.push({ text: quote.text, url: quote.url ?? null, author: quote.author, images: media, truncated: quote.truncated, depth });
     }
@@ -56,6 +59,7 @@ function structuredShares(statuses: Asset[], assets: Asset[], content: string): 
   });
   for (const asset of assets) {
     if (asset.url && (usedUrls.has(asset.url) || usedPostUrls.has(asset.url))) consumed.add(asset);
+    if (asset.metadata?.kind === 'post' && asset.metadata.targetUrl && usedPostUrls.has(asset.metadata.targetUrl)) consumed.add(asset);
     if (asset.assetType === 'forward' && asset.url && usedPostUrls.has(asset.url)) consumed.add(asset);
     if (shares.length === 1 && authorProfile(asset) && visibleTitle(asset) === shares[0].author) consumed.add(asset);
   }
@@ -120,7 +124,21 @@ export function presentWeiboShare(message: Pick<Message, 'content' | 'assets'>):
 } {
   const assets = message.assets ?? [];
   const fallback = { share: null, assets, hideContent: false };
-  const statuses = assets.filter((asset) => asset.assetType === 'weibo_status' && permalink(asset.url));
+  // Historical synthetic red/card rows may carry a real post. Metadata is
+  // authoritative, while storage keys stay stable for batched asset hydration.
+  const postsByUrl = new Map<string, Asset>();
+  for (const asset of assets) {
+    const url = asset.metadata?.targetUrl || asset.url;
+    const key = permalink(url);
+    if (!key || !(asset.assetType === 'weibo_status' || asset.assetType !== 'forward' && asset.metadata?.kind === 'post')) continue;
+    const existing = postsByUrl.get(key);
+    // Keep first-seen post order, but prefer structured data and saved full
+    // text over legacy titles or truncated summaries for the same identity.
+    const richer = asset.metadata?.kind === 'post' && (existing?.metadata?.kind !== 'post'
+      || existing.metadata.truncated === true && asset.metadata.truncated !== true && Boolean(asset.metadata.text?.trim()));
+    if (!existing || richer) postsByUrl.set(key, asset);
+  }
+  const statuses = [...postsByUrl.values()];
   if (!statuses.length) statuses.push(...assets.filter(asset => asset.assetType === 'forward' && asset.metadata?.kind === 'post' && permalink(asset.url)));
   const content = message.content?.trim() ?? '';
   const contentPermalink = permalink(content);

@@ -1,5 +1,6 @@
 import type { ChatDatabase } from '../../../db/index.js';
 import type { AssetCache } from '../asset-cache.js';
+import { isWeiboAssetHost } from '../../../weibo/media-url.js';
 
 export interface AssetProxyContext { db: Pick<ChatDatabase, 'accounts'>; assetCache: AssetCache }
 import { cookieHeaderFor, requiresWeiboCookie } from './cookies.js';
@@ -17,9 +18,7 @@ function isCacheableHost(assetUrl: URL): boolean {
 }
 
 function isAllowedAssetHost(assetUrl: URL): boolean {
-  return assetUrl.hostname === 'upload.api.weibo.com'
-    || assetUrl.hostname.endsWith('.sinaimg.cn')
-    || assetUrl.hostname.endsWith('.weibo.com');
+  return isWeiboAssetHost(assetUrl.hostname);
 }
 
 // Keep this validation at the server boundary even though the browser parser
@@ -307,6 +306,7 @@ function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
 }
 
 export interface ProxyAssetOptions {
+  refresh?: boolean;
   signal?: AbortSignal;
   maxBytes?: number;
   ownerUserId?: string;
@@ -346,7 +346,7 @@ export async function proxyAsset(
   rawUrl: string,
   options: ProxyAssetOptions = {},
 ): Promise<{ status: number; headers: Record<string, string>; body: Buffer }> {
-  const { ownerUserId, rangeHeader, transcode, sourceFilename } = options;
+  const { ownerUserId, rangeHeader, transcode, sourceFilename, refresh } = options;
   options.signal?.throwIfAborted();
   const maxBytes = Math.min(MAX_ASSET_BYTES, options.maxBytes ?? MAX_ASSET_BYTES);
   const account = await context.db.accounts.getAccount(accountId, ownerUserId);
@@ -361,7 +361,7 @@ export async function proxyAsset(
     throw new AssetProxyError('Only AMR audio may be transcoded', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
   }
   const cacheable = !wantsMp3 && isCacheableHost(assetUrl);
-  if (cacheable) {
+  if (cacheable && !refresh) {
     const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
       if (cached.data.byteLength > maxBytes) throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
@@ -403,6 +403,7 @@ export async function proxyAsset(
       'sec-fetch-mode': 'no-cors',
       'sec-fetch-site': 'same-site',
       ...(!wantsMp3 && rangeHeader ? { range: rangeHeader } : {}),
+      ...(refresh ? { 'cache-control': 'no-cache', pragma: 'no-cache' } : {}),
     };
   };
 
@@ -462,7 +463,7 @@ export async function proxyAsset(
 
   const headers: Record<string, string> = {
     'content-type': contentType,
-    'cache-control': isImage ? 'private, max-age=3600' : 'no-store',
+    'cache-control': isImage && !refresh ? 'private, max-age=3600' : 'no-store',
     'accept-ranges': 'bytes',
   };
   if (contentRange) headers['content-range'] = contentRange;

@@ -5,6 +5,8 @@ export interface AssetProxyQuery {
   url: string;
   filename?: string;
   transcode?: 'mp3';
+  /** A unique retry token bypasses browser and server image caches. */
+  refresh?: number;
 }
 
 export const proxyAssetContract = defineRouteContract({
@@ -20,9 +22,21 @@ export const proxyAssetContract = defineRouteContract({
         url: { type: 'string', minLength: 1 },
         filename: { type: 'string', minLength: 1 },
         transcode: { type: 'string', enum: ['mp3'] },
+        refresh: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
       },
     },
   },
 });
 
-export const assetContracts = [proxyAssetContract] as const;
+export interface VideoResolveQuery { accountId: string; url: string }
+export const resolveVideoContract = defineRouteContract({
+  method: 'GET', path: '/api/ui/assets/video',
+  schema: {
+    querystring: {
+      type: 'object', additionalProperties: false, required: ['accountId', 'url'],
+      properties: { accountId: { type: 'string', minLength: 1 }, url: { type: 'string', minLength: 1, maxLength: 4096 } },
+    },
+  },
+});
+
+export const assetContracts = [proxyAssetContract, resolveVideoContract] as const;

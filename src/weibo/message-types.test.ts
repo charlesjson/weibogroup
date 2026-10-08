@@ -8,6 +8,29 @@ import {
 } from './message-types.js';
 
 describe('Weibo message type descriptors', () => {
+  test('prefers linked payloads over the shared red-envelope code, including sparse cards', () => {
+    for (const object_type of ['webpage', 'video', 'wbox', 'wenda', 'cardlist', 'topic_share', 'group', 'topic', 'future_card']) {
+      assert.equal(describeWeiboMessage({ id: 'share', media_type: 13, url_objects: [{ object: { object: { object_type, target_url: 'https://example.com/share' } } }] }).category, 'card', object_type);
+    }
+    assert.equal(describeWeiboMessage({ id: 'share', media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' } }] }).category, 'card');
+    assert.equal(describeWeiboMessage({ id: 'share', media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文' } }] }).category, 'weibo_status');
+    assert.equal(describeWeiboMessage({ id: 'share', media_type: 13, url_objects: [{ object: { object: { emoticon_type: '1', gif_name: '开心' } } }] }).category, 'emoticon_card');
+    assert.equal(describeWeiboMessage({ id: 'red', media_type: 13, red_envelope: {}, url_objects: [{ info: { url_long: 'https://example.com/red' } }] }).category, 'red_envelope');
+  });
+
+  test('does not infer attachments from sender or linked author identity fields', () => {
+    const user = { idstr: '123', screen_name: '作者', voice: { audio_url: 'https://example.com/intro.mp3' }, latitude: 23, longitude: 113 };
+    assert.equal(describeWeiboMessage({ media_type: 0, content: '普通文字', from_user: user }).category, 'text');
+    assert.equal(describeWeiboMessage({ media_type: 999, content: '普通文字', user }).category, 'text');
+    for (const coordinates of [{ latitude: 23 }, { latitude: 91, longitude: 113 }, { latitude: 'unknown', longitude: 113 }]) {
+      assert.equal(describeWeiboMessage({ media_type: 0, content: '普通文字', ...coordinates }).category, 'text');
+    }
+  });
+  test('does not classify a user-profile share reusing media_type=13 as a red envelope', () => {
+    const raw = { type: 321, media_type: 13, content: 'http://weibo.com/u/5464236560',
+      url_objects: [{ info: { url_long: 'http://weibo.com/u/5464236560' }, user: { idstr: '5464236560', screen_name: '分享的用户' } }] };
+    assert.equal(describeWeiboMessage(raw).category, 'card');
+  });
   test('recognizes lifecycle envelopes as system notices', () => {
     assert.equal(describeWeiboMessage({ messageType: WEIBO_MESSAGE_TYPES.SYSTEM_NOTICE, content: '加入了群' }).category, 'system_notice');
     assert.equal(describeWeiboMessage({ messageType: WEIBO_MESSAGE_TYPES.RECALL, content: '撤回了一条消息' }).isSystem, true);

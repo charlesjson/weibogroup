@@ -7,6 +7,7 @@ import {
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import type { WeiboMessage } from './api.js';
 import { assetMetadata } from './asset-presentation.js';
+import { hasLinkedSharePayload, IDENTITY_FIELDS, linkedObjects, payloadCoordinates } from './payload-shape.js';
 
 export {
   WEIBO_MEDIA_TYPES,
@@ -56,7 +57,15 @@ function hasNestedField(value: unknown, keys: readonly string[], depth = 0): boo
   if (hasAnyField(value, keys)) return true;
   if (Array.isArray(value)) return value.some((item) => hasNestedField(item, keys, depth + 1));
   if (!isRecord(value)) return false;
-  return Object.values(value).some((item) => hasNestedField(item, keys, depth + 1));
+  return Object.entries(value).some(([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedField(item, keys, depth + 1));
+}
+
+function hasNestedCoordinates(value: unknown, depth = 0): boolean {
+  if (depth > 4 || value == null) return false;
+  if (Array.isArray(value)) return value.some(item => hasNestedCoordinates(item, depth + 1));
+  if (!isRecord(value)) return false;
+  return Boolean(payloadCoordinates(value))
+    || Object.entries(value).some(([key, item]) => !IDENTITY_FIELDS.has(key) && hasNestedCoordinates(item, depth + 1));
 }
 
 function isFansGroupSender(raw: Record<string, unknown>): boolean {
@@ -108,11 +117,12 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
     return { ...base, category: 'system_notice', isSystem: true };
   }
 
-  // Some mobile clients reuse media_type=13 for AI/article cards. Prefer an
-  // explicit linked object over the numeric hint in those envelopes.
-  if (mediaType === 13 && Array.isArray(raw.url_objects)
-    && raw.url_objects.some((item) => assetMetadata('url', item)?.kind === 'card')) {
-    return { ...base, category: 'card', isSystem: false };
+  // Linked objects are stronger evidence than the reused red-envelope code,
+  // even when upstream omitted the title, cover or a recognized object type.
+  if (mediaType === 13 && hasLinkedSharePayload(raw)) {
+    const kinds = linkedObjects(raw).map(item => assetMetadata('url', item)?.kind);
+    const category = kinds.includes('post') ? 'weibo_status' : kinds.includes('sticker') ? 'emoticon_card' : 'card';
+    return { ...base, category, isSystem: false };
   }
 
   // Known media codes take precedence over incidental nested fields such as a
@@ -125,7 +135,7 @@ export function describeWeiboMessage(input: WeiboMessageTypeInput | WeiboMessage
   if (hasNestedField(raw, ['audio_url', 'audioUrl', 'voice_url', 'voiceUrl', 'audio', 'voice'])) {
     return { ...base, category: 'audio', isSystem: false };
   }
-  const hasCoordinates = hasNestedField(raw, ['latitude', 'longitude', 'lat', 'lng']);
+  const hasCoordinates = hasNestedCoordinates(raw);
   const hasLocationEnvelope = raw.location != null || raw.location_info != null || raw.poi != null;
   if (hasCoordinates || hasLocationEnvelope) {
     return { ...base, category: 'location', isSystem: false };

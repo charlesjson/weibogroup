@@ -1,5 +1,7 @@
 import type { ApiAssetMetadata, ApiWeiboAuthor, ApiWeiboPost } from '../types.js';
 import { isRecord } from '../utils/helpers.js';
+import { isWeiboShortLink, weiboVideoId } from './media-url.js';
+import { hasLinkedSharePayload, linkedObjects, payloadCoordinates, RED_ENVELOPE_OBJECT_TYPES } from './payload-shape.js';
 
 const MAX_TEXT = 20_000;
 const MAX_IMAGES = 18;
@@ -105,12 +107,18 @@ function post(record: Record<string, unknown>, depth = 0, seen = new Set<object>
   const page = isRecord(record.page_info) ? record.page_info : {};
   const media = isRecord(page.media_info) ? page.media_info : isRecord(record.media_info) ? record.media_info : record;
   const videoUrl = firstUrl(media, ['stream_url_hd', 'stream_url', 'mp4_720p_mp4', 'mp4_hd_url', 'mp4_sd_url', 'video_url']);
+  const explicitVideoPage = firstUrl(page, ['page_url', 'url']);
+  const textLinks = text.match(/https?:\/\/[^\s<>"'\u200b]+/gu) ?? [];
+  const hasVideo = page.object_type === 'video' || (Array.isArray(record.biz_ids) && record.biz_ids.some(id => String(id) === '230444'));
+  const videoPageUrl = explicitVideoPage && weiboVideoId(explicitVideoPage) ? explicitVideoPage
+    : textLinks.find(link => weiboVideoId(link) || hasVideo && isWeiboShortLink(link));
   const thumbnailUrl = firstUrl(page, ['page_pic', 'cover_url', 'pic_url']);
   const nested = record.retweeted_status ?? record.retweet ?? record.forward ?? record.forward_info;
   const quotedPost = depth < 3 && isRecord(nested) && !seen.has(nested) ? post(nested, depth + 1, seen) : undefined;
   return {
     text, ...(url ? { url } : {}), ...(by ? { author: by } : {}), ...(images.length ? { images } : {}),
     ...(videoUrl ? { videoUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}),
+    ...(videoPageUrl ? { videoPageUrl } : {}),
     ...(truncated ? { truncated: true } : {}),
     ...(quotedPost ? { quotedPost } : {}),
   };
@@ -130,7 +138,8 @@ function unwrap(raw: Record<string, unknown>, type: string): Record<string, unkn
         : type === 'red_envelope' ? ['red_envelope', 'redpacket', 'red_packet'] : [];
   for (const key of keys) if (isRecord(raw[key])) return raw[key];
   let record = raw;
-  if (type === 'red_envelope' && Array.isArray(raw.url_objects) && raw.url_objects.length === 1 && isRecord(raw.url_objects[0])) record = raw.url_objects[0];
+  if (['red_envelope', 'card'].includes(type) && hasLinkedSharePayload(raw)) record = linkedObjects(raw)[0];
+  if (['url', 'red_envelope', 'card'].includes(type) && isRecord(record.status)) record = record.status;
   for (let i = 0; i < 3 && isRecord(record.object); i++) record = record.object;
   return record;
 }
@@ -138,7 +147,25 @@ function unwrap(raw: Record<string, unknown>, type: string): Record<string, unkn
 export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata | undefined {
   if (!isRecord(raw)) return undefined;
   const record = unwrap(raw, assetType);
-  if (['weibo_status', 'forward'].includes(assetType) && (record.mid != null || record.idstr != null || record.user != null)) {
+  const linked = ['red_envelope', 'card'].includes(assetType) && hasLinkedSharePayload(raw) ? linkedObjects(raw)[0] : raw;
+  const linkedTarget = firstUrl(linked, ['url_ori', 'url_long', 'target_url', 'url', 'page_url'])
+    ?? (isRecord(linked.info) ? firstUrl(linked.info, ['url_long', 'url']) : undefined);
+  const linkedUser = author(record.user);
+  const profileTarget = firstUrl(record, ['url_ori', 'url_long', 'target_url', 'url', 'page_url'])
+    ?? (isRecord(record.info) ? firstUrl(record.info, ['url_long', 'url']) : undefined) ?? linkedTarget;
+  // A linked user object whose target is that user's profile is stronger
+  // evidence than the reused media_type=13 hint. A status author is not a card.
+  if (linkedUser?.url && profileTarget && !record.mid && !record.text && !record.status) {
+    const target = new URL(profileTarget);
+    const userUrl = new URL(linkedUser.url);
+    if (target.hostname.replace(/^www\./u, '') === 'weibo.com' && target.pathname.replace(/\/$/u, '') === userUrl.pathname.replace(/\/$/u, '')) {
+      const description = isRecord(record.user) ? weiboPlainText(record.user.description) : undefined;
+      return { kind: 'profile', title: linkedUser.name, targetUrl: linkedUser.url, author: linkedUser,
+        ...(linkedUser.avatarUrl ? { thumbnailUrl: linkedUser.avatarUrl } : {}), ...(description ? { description } : {}) };
+    }
+  }
+  const isLinkedStatus = isRecord(linked.status) || record.object_type === 'status';
+  if ((['weibo_status', 'forward'].includes(assetType) || isLinkedStatus) && (record.mid != null || record.idstr != null || record.user != null)) {
     const { url, ...value } = post(record);
     return { kind: 'post', ...value, ...(url ? { targetUrl: url } : {}) };
   }
@@ -147,21 +174,24 @@ export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata
   const images = pictures(record, sticker);
   const text = weiboPlainText(record.text_raw ?? record.text ?? record.content ?? record.gif_name);
   const description = weiboPlainText(record.description ?? record.desc ?? record.summary ?? record.address ?? record.location_address);
-  const targetUrl = firstUrl(record, ['target_url', 'page_url', 'url_long', 'url', 'scheme'], true)
+  const targetUrl = firstUrl(record, ['target_url', 'page_url', 'url_long', 'url_ori', 'url', 'scheme'], true) ?? linkedTarget
     ?? (assetType === 'red_envelope' ? weiboAssetUrl(record.content) : undefined);
   const thumbnailUrl = firstUrl(record, ['page_pic', 'cover_url', 'coverUrl', 'pic_url', 'image_url', 'imageUrl', 'image', 'content_image', 'thumbnail_pic']);
-  const latitude = number(record.latitude ?? record.lat);
-  const longitude = number(record.longitude ?? record.lng ?? record.lon);
-  const location = latitude != null && longitude != null && Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
-    ? { latitude, longitude, ...(description ? { address: description } : {}) } : undefined;
+  const videoPageUrl = targetUrl && (weiboVideoId(targetUrl) || record.object_type === 'video' && isWeiboShortLink(targetUrl)) ? targetUrl : undefined;
+  const semantic = !['fid', 'image', 'image_pid', 'audio', 'video', 'file'].includes(assetType);
+  const coordinates = semantic ? payloadCoordinates(record) : undefined;
+  const location = coordinates ? { ...coordinates, ...(description ? { address: description } : {}) } : undefined;
   const durationSeconds = number(record.duration ?? record.audio_duration ?? record.video_duration);
   const sizeBytes = number(record.size ?? record.file_size ?? record.filesize);
-  const isCard = typeof record.object_type === 'string' && record.object_type !== 'status' && (title || description || thumbnailUrl);
-  const kind = sticker ? 'sticker' : location ? 'location' : isCard || assetType === 'card' ? 'card'
+  const explicitRed = RED_ENVELOPE_OBJECT_TYPES.some(type => record.object_type === type);
+  const isCard = typeof record.object_type === 'string' && record.object_type !== 'status'
+    || isRecord(linked.info) && Boolean(linkedTarget) || hasLinkedSharePayload(raw);
+  const kind = !semantic ? undefined : explicitRed ? 'red_envelope' : sticker ? 'sticker' : location ? 'location' : isCard || assetType === 'card' ? 'card'
     : assetType === 'red_envelope' ? 'red_envelope' : undefined;
   const metadata: ApiAssetMetadata = {
     ...(kind ? { kind } : {}), ...(title ? { title } : {}), ...(text ? { text } : {}), ...(description ? { description } : {}),
     ...(targetUrl ? { targetUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(images.length ? { images } : {}),
+    ...(videoPageUrl ? { videoPageUrl } : {}),
     ...(location ? { location } : {}),
     ...(durationSeconds != null && durationSeconds >= 0 ? { durationSeconds } : {}),
     ...(sizeBytes != null && sizeBytes >= 0 ? { sizeBytes } : {}),

@@ -3,6 +3,14 @@ import type { Asset, Message } from '../types';
 type ProxyableAsset = Pick<Asset, 'assetType'> & Partial<Pick<Asset, 'url' | 'assetKey' | 'title'>>;
 type AssetOwnerMessage = Pick<Message, 'accountId'>;
 
+/** Change the browser cache key without modifying the proxy's signed source URL. */
+export function retryImageUrl(value: string, token: number): string {
+  const url = new URL(value, 'https://weibogroup.invalid');
+  const proxy = value.startsWith('/api/ui/assets/proxy?');
+  url.searchParams.set(proxy ? 'refresh' : '_weibogroup_reload', String(token));
+  return proxy ? `${url.pathname}${url.search}${url.hash}` : url.href;
+}
+
 export function safeAssetLink(value: string | null | undefined, native = true): string {
   try {
     const url = new URL(value ?? '');
@@ -35,6 +43,7 @@ export function shouldProxyAsset(asset: ProxyableAsset, url: string): boolean {
     if (asset.assetType === 'fid' || asset.assetType === 'image') return true;
     if (parsed.hostname === 'upload.api.weibo.com') return true;
     if (parsed.hostname.endsWith('.sinaimg.cn')) return true;
+    if (parsed.hostname === 'video.weibocdn.com' || parsed.hostname.endsWith('.video.weibocdn.com')) return true;
     return false;
   } catch {
     return false;

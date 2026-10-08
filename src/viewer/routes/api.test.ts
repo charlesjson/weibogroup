@@ -805,6 +805,22 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(invalid.json().code, 'INVALID_CURSOR');
   });
 
+  test('shared-card search highlights use the payload before ordinary responses omit raw JSON', async () => {
+    const accountId = 'api-shared-media-account';
+    const groupId = 'api-shared-media-group';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
+    await db.groups.upsertGroup(accountId, groupId, 'Shared Media Group');
+    await db.messages.upsertMessage({ accountId, groupId, messageId: 'shared-media', mediaType: 13, content: 'foo bar', rawJson: { url_objects: [{ info: { url_long: 'https://example.com/share' } }] } });
+    for (const raw of ['0', '1']) {
+      const query = new URLSearchParams({ accountId, groupId, q: '(msgtype:hongbao AND foo) OR bar', raw });
+      const response = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+      assert.equal(response.statusCode, 200);
+      const row = response.json().messages[0];
+      assert.deepEqual(row.search.highlights.map((hit: Record<string, unknown>) => hit.matchedText), ['bar']);
+      assert.equal('rawJson' in row, raw === '1');
+    }
+  });
+
   test('message search returns relevance, snippet and structured highlights with a stable cursor', async () => {
     const accountId = 'api-ranked-search-account';
     const groupId = 'api-ranked-search-group';
@@ -998,6 +1014,24 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(assetBatch.statusCode, 200);
     assert.deepEqual(assetBatch.json().assets.map((asset: Record<string, unknown>) => asset.assetKey), ['asset-1']);
     assert.deepEqual(assetBatch.json().missing.map((key: Record<string, unknown>) => key.assetKey), ['missing-asset']);
+  });
+
+  test('video resolution requires a viewer session, an owned account and a saved Weibo login', async () => {
+    const other = await db.auth.register({ username: 'video-other-owner', passwordHash: 'test-only', registrationEnabled: true });
+    await db.accounts.upsertAccount({ ownerUserId: other.id, accountId: 'video-other-account', profileDir: '/tmp/video-other' });
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'video-own-account', profileDir: '/tmp/video-own', cookiesJson: '[]' });
+    const path = '/api/ui/assets/video?url=' + encodeURIComponent('https://video.weibo.com/show?fid=1034:5351098072891420');
+    let fetched = 0;
+    globalThis.fetch = async () => { fetched++; throw new Error('Unexpected upstream call'); };
+    try {
+      const anonymous = await app.inject({ method: 'GET', url: path + '&accountId=video-own-account', headers: { 'x-test-no-auto-auth': '1' } });
+      assert.equal(anonymous.statusCode, 401);
+      const unowned = await app.inject({ method: 'GET', url: path + '&accountId=video-other-account' });
+      assert.equal(unowned.statusCode, 404); assert.equal(unowned.json().code, 'ACCOUNT_NOT_FOUND');
+      const own = await app.inject({ method: 'GET', url: path + '&accountId=video-own-account' });
+      assert.equal(own.statusCode, 400); assert.equal(own.json().code, 'VIDEO_COOKIES_REQUIRED');
+      assert.equal(fetched, 0);
+    } finally { globalThis.fetch = originalFetch; }
   });
 
   test('serializes presentation metadata on UI and v1 messages and asset batches without raw asset data', async () => {

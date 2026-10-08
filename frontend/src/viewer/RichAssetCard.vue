@@ -17,6 +17,7 @@ const mapUrl = computed(() => location.value ? `https://uri.amap.com/marker?posi
 const cover = computed(() => safeAssetLink(props.asset.metadata?.thumbnailUrl, false));
 const labelKey = computed(() => ({
   card: 'viewer.messageTypeCard', sticker: 'viewer.messageTypeEmoticon',
+  profile: 'viewer.weiboProfile',
   location: 'viewer.messageTypeLocation', red_envelope: 'viewer.messageTypeRedEnvelope',
   forward: 'viewer.messageTypeForward', weibo_status: 'viewer.messageTypeWeiboStatus', post: 'viewer.messageTypeWeiboStatus',
 }[kind.value] ?? 'viewer.messageTypeAttachment'));
@@ -35,7 +36,7 @@ const icon = computed(() => kind.value === 'location' ? '📍' : kind.value === 
     <div v-if="!title && !text && !description && !location && !target" class="rich-card-description">{{ $t('viewer.attachmentUnavailable') }}</div>
     <div v-if="target || mapUrl" class="rich-card-actions">
       <a v-if="mapUrl" :href="mapUrl" target="_blank" rel="noreferrer noopener">{{ $t('viewer.viewOnMap') }} ↗</a>
-      <a v-if="target" :href="target" target="_blank" rel="noreferrer noopener">{{ $t(kind === 'red_envelope' ? 'viewer.openInWeibo' : 'viewer.openOriginal') }} ↗</a>
+      <a v-if="target" :href="target" target="_blank" rel="noreferrer noopener">{{ $t(kind === 'profile' ? 'viewer.viewProfile' : kind === 'red_envelope' ? 'viewer.openInWeibo' : 'viewer.openOriginal') }} ↗</a>
     </div>
   </section>
 </template>
@@ -52,5 +53,6 @@ const icon = computed(() => kind.value === 'location' ? '📍' : kind.value === 
 .rich-card-actions a { color: var(--color-accent); text-decoration: none; }
 .rich-card-actions a:hover { text-decoration: underline; }
 .rich-red_envelope { background: var(--color-accent-soft); }
+.rich-profile .rich-card-cover { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; }
 @media (max-width: 480px) { .rich-asset-card { padding: 10px; } }
 </style>

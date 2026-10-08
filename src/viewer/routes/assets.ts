@@ -2,12 +2,22 @@ import type { FastifyInstance } from 'fastify';
 import { AssetProxyError, proxyAsset } from '../services/weibo/asset-proxy.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';
-import { proxyAssetContract, type AssetProxyQuery } from '../contracts/assets.js';
+import { proxyAssetContract, resolveVideoContract, type AssetProxyQuery, type VideoResolveQuery } from '../contracts/assets.js';
+import { resolveWeiboVideo } from '../services/weibo/video-resolver.js';
 import { registerContractRoute } from '../contracts/common.js';
 
 export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext): void {
+  registerContractRoute<{ Querystring: VideoResolveQuery }>(app, resolveVideoContract, {}, async (request, reply) => {
+    reply.header('cache-control', 'no-store');
+    try {
+      return await resolveWeiboVideo(context, request.query.accountId, request.query.url, requirePrincipal(request).userId);
+    } catch (error) {
+      if (error instanceof AssetProxyError) return reply.code(error.statusCode).send({ code: error.code, error: error.message });
+      return reply.code(502).send({ code: 'VIDEO_UNAVAILABLE', error: 'Video is unavailable' });
+    }
+  });
   registerContractRoute<{ Querystring: AssetProxyQuery }>(app, proxyAssetContract, {}, async (request, reply) => {
-      const { accountId, url, filename, transcode } = request.query;
+      const { accountId, url, filename, transcode, refresh } = request.query;
       try {
         const rangeHeader = request.headers.range as string | undefined;
         const proxied = await proxyAsset(
@@ -19,6 +29,7 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
             rangeHeader,
             transcode,
             sourceFilename: filename,
+            refresh: refresh !== undefined,
           },
         );
       for (const [name, value] of Object.entries(proxied.headers)) reply.header(name, value);

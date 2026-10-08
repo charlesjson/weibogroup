@@ -2,6 +2,32 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assetMetadata, presentAsset, weiboPlainText } from './asset-presentation.js';
 
+test('does not turn explicit media into location or card assets because of incidental fields', () => {
+  for (const type of ['fid', 'image', 'audio', 'video', 'file']) {
+    const metadata = assetMetadata(type, { latitude: 23, longitude: 113, object_type: 'video', title: '媒体标题', cover_url: 'https://example.com/cover.jpg' });
+    assert.equal(metadata?.kind, undefined, type);
+    assert.equal(metadata?.title, '媒体标题');
+  }
+});
+
+test('corrects legacy sparse linked cards and status placeholders without losing their destinations', () => {
+  const card = { media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } }] };
+  assert.deepEqual(assetMetadata('red_envelope', card), { kind: 'card', targetUrl: 'https://example.com/share' });
+  const post = { media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文' } }] };
+  assert.equal(assetMetadata('red_envelope', post)?.kind, 'post');
+  assert.equal(presentAsset({ assetType: 'red_envelope', rawJson: post }).assetType, 'red_envelope'); // resource key stays stable
+});
+
+test('presents legacy synthetic red envelopes carrying a user-profile object as profiles', () => {
+  const raw = { type: 321, media_type: 13, content: 'http://weibo.com/u/5464236560',
+    url_objects: [{ info: { url_long: 'http://weibo.com/u/5464236560' }, user: { idstr: '5464236560', screen_name: '分享的用户', description: '用户简介', verified_contact_mobile: 'private' } }] };
+  const metadata = assetMetadata('red_envelope', raw);
+  assert.equal(metadata?.kind, 'profile');
+  assert.equal(metadata?.title, '分享的用户');
+  assert.equal(metadata?.targetUrl, 'https://weibo.com/u/5464236560');
+  assert.equal(JSON.stringify(metadata).includes('private'), false);
+});
+
 test('projects full text, author and quoted pictures without exposing upstream user data', () => {
   const raw = {
     mid: '100', text: '摘要', isLongText: true,
@@ -24,6 +50,15 @@ test('renders the nested collection shape used by media_type=9 stickers', () => 
   assert.equal(result?.kind, 'sticker');
   assert.deepEqual(result?.images, ['https://wx1.sinaimg.cn/large/6acf865f8ly1gez0zyvh3tg2074074415.gif']);
   assert.equal(result?.title, '开心');
+});
+
+test('exposes a video short link when a shared status contains video metadata but no stream', () => {
+  const result = assetMetadata('weibo_status', {
+    mid: '5351098169952633', fid: 5351098079772887, biz_ids: [230444], text: '贾志国终于暴露了本性…… http://t.cn/AXWeNIWW ​',
+  });
+  assert.equal(result?.videoPageUrl, 'http://t.cn/AXWeNIWW');
+  assert.equal(result?.videoUrl, undefined);
+  assert.equal(assetMetadata('weibo_status', { mid: '100', text: '普通文章 http://t.cn/AXWeNIWW' })?.videoPageUrl, undefined);
 });
 
 test('keeps AI cards using a red-envelope code as cards and preserves location_address', () => {

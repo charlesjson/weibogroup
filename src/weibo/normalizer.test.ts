@@ -6,6 +6,39 @@ import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from './messa
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 
 describe('normalizeMessage asset extraction', () => {
+  test('does not extract sender/author homepages, voice intros or coordinates as message attachments', () => {
+    const user = { idstr: '123', screen_name: '作者', url: 'https://example.com/personal', latitude: 23, longitude: 113, voice: { audio_url: 'https://example.com/intro.mp3' } };
+    const text = normalizeMessage('a', 'g', { id: 'text', media_type: 0, content: '普通文字', from_user: user });
+    assert.deepEqual(text.assets, []);
+    const post = normalizeMessage('a', 'g', { id: 'post', media_type: 14, url_objects: [{ status: { mid: '123', text: '微博正文', user } }] });
+    assert.deepEqual(post.assets.map(asset => asset.assetType), ['weibo_status']);
+  });
+
+  test('extracts sparse code-13 cards and posts without false red placeholders', () => {
+    const card = normalizeMessage('a', 'g', { id: 'card', media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' } }] });
+    assert.equal(card.assets.some(asset => asset.assetType === 'red_envelope'), false);
+    assert.equal(card.assets.some(asset => asset.assetType === 'card'), true);
+    const wrapped = normalizeMessage('a', 'g', { id: 'wrapped', media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } }] });
+    assert.equal(wrapped.assets.filter(asset => asset.assetType === 'card').length, 1);
+    const post = normalizeMessage('a', 'g', { id: 'post', media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文' } }] });
+    assert.equal(post.assets.some(asset => asset.assetType === 'red_envelope'), false);
+    assert.equal(post.assets.some(asset => asset.assetType === 'weibo_status'), true);
+  });
+
+  test('recognizes music play URLs and does not invent audio for untyped play URLs', () => {
+    const music = normalizeMessage('a', 'g', { id: 'music', page_info: { object_type: 'audio', media_info: { play_url: 'https://example.com/stream' } } });
+    assert.equal(music.assets.some(asset => asset.assetType === 'audio'), true);
+    assert.equal(music.assets.some(asset => asset.assetType === 'video'), false);
+    const unknown = normalizeMessage('a', 'g', { id: 'unknown', card_info: { play_url: 'https://example.com/unknown' } });
+    assert.equal(unknown.assets.some(asset => asset.assetType === 'audio'), false);
+  });
+  test('extracts profile shares without generating a false red-envelope placeholder', () => {
+    const source = 'http://weibo.com/u/5464236560';
+    const normalized = normalizeMessage('a', 'g', { id: 'profile', type: 321, media_type: 13, content: source,
+      url_objects: [{ info: { url_long: source }, url_ori: source, user: { idstr: '5464236560', screen_name: '分享的用户' } }] });
+    assert.equal(normalized.assets.some(asset => asset.assetType === 'red_envelope'), false);
+    assert.equal(normalized.assets.filter(asset => asset.assetType === 'card').length, 1);
+  });
   test('recognizes mobile voice fids, collection stickers and video play_url', () => {
     const voice = normalizeMessage('a', 'g', { id: 'voice', media_type: 4, content: '分享语音', fids: ['voice-fid'] });
     assert.equal(voice.assets.find(asset => asset.assetType === 'fid')?.title, WEIBO_AUDIO_FID_MARKER);

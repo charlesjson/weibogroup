@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented here.
 
+## [2026-10-09]
+
+### Fixed
+
+- Duplicate Weibo post attachments prefer structured metadata and saved full
+  text over legacy titles or truncated summaries, independently of attachment
+  order. Post order remains stable and duplicate cards are consumed together.
+
+## [2026-10-08]
+
+### Fixed
+
+- User-profile shares reusing media type 13 are identified from the linked
+  user and matching profile URL. New messages no longer generate false red
+  envelope assets; legacy placeholders render as deduplicated profile cards.
+- The same shared-code correction covers sparse webpages, videos, groups,
+  topics, stickers and posts. Red-envelope search filters and highlights use
+  the payload consistently, before ordinary API and AI responses omit raw data.
+- Attachment extraction excludes sender/author identities, validates coordinate
+  pairs, and uses audio/video context for ambiguous play URLs. Historical
+  identity-derived links and locations are hidden without database changes.
+- Mixed fid attachments follow their own filenames before envelope media hints;
+  signed video filenames work, and nested shared cards/posts render once.
+
 ## [2026-10-06]
 
 ### Fixed
@@ -17,6 +41,16 @@ All notable changes to this project are documented here.
   assets expose bounded presentation metadata, including post authors, saved
   full text and correctly associated quote media. Multiple shared posts render
   separately. Details are in [the rendering coverage guide](docs/MESSAGE_RENDERING.md).
+- Unavailable images offer a manual reload button with loading state and
+  repeat retries. Explicit retries bypass image caches and preserve the
+  original signed upstream URL; successful retries restore the preview.
+- Shared Weibo video short links offer a play button. Clicking resolves the
+  video through the owning account's Weibo session and plays it within the
+  card; loading, retry and original-page actions are available. Only trusted
+  Weibo pages/CDNs are fetched, with video Range support and bounded requests.
+- Built and deployed LazyCat 1.0.8 with image retries and on-demand shared
+  video playback. Persistent data and runtime configuration are retained;
+  no database/configuration backups or database migrations were made.
 - Deployed LazyCat 1.0.7 with the expanded renderers and historical-asset
   presentation metadata. Runtime configuration and persistent data are
   retained; no database/configuration backups or database migrations were made.

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import { normalizeMessage } from '../../src/weibo/normalizer';
-import { assetMetadata } from '../../src/weibo/asset-presentation';
+import { assetMetadata, presentAsset } from '../../src/weibo/asset-presentation';
 import type { WeiboMessage } from '../../src/weibo/api';
 import type { Asset, Message } from '../src/types';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
@@ -32,6 +32,30 @@ async function mount(page: Page, rows: Message[]): Promise<void> {
   await assertMountedWithoutErrors(page, '/');
 }
 
+test('renders sparse shared cards and legacy status placeholders without red-envelope cards', async ({ page }) => {
+  const card = message({ id: '4020', media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } }] });
+  const raw = { id: '4021', media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文', user: { idstr: '456', screen_name: '作者' } } }] };
+  const post = message(raw);
+  post.assets.push(presentAsset({ accountId: 'acc-1', groupId: 'group-1', messageId: '4021', assetType: 'red_envelope', assetKey: 'legacy', title: null, url: null, rawJson: raw }) as unknown as Asset);
+  await mount(page, [card, post]);
+  await expect(page.locator('#message-4020')).not.toContainText('红包消息');
+  await expect(page.locator('#message-4020 .rich-card')).toHaveCount(1);
+  await expect(page.locator('#message-4020').getByRole('link', { name: '打开原文件' })).toHaveAttribute('href', 'https://example.com/share');
+  await expect(page.locator('#message-4021 .weibo-share-card')).toHaveCount(1);
+  await expect(page.locator('#message-4021')).not.toContainText('红包消息');
+});
+
+test('prefers individual fid filenames over envelope media hints for mixed attachments', async ({ page }) => {
+  const row = message({ id: '4030', media_type: 10, fids: ['photo', 'document', 'voice', 'movie'] });
+  row.assets.forEach((asset, index) => { asset.title = ['photo.jpg', 'report.pdf', 'voice.mp3', 'movie.mp4?Expires=1'][index]; });
+  await mount(page, [row]);
+  const rendered = page.locator('#message-4030');
+  await expect(rendered.locator('.asset-image')).toHaveCount(1);
+  await expect(rendered.locator('.file-card')).toHaveCount(1);
+  await expect(rendered.locator('audio')).toHaveCount(1);
+  await expect(rendered.locator('.video-player-wrap')).toHaveCount(1);
+});
+
 test('recognizes all observed media codes and structured card overrides', () => {
   const categories = [[0, 'text'], [1, 'image'], [4, 'audio'], [5, 'file'], [9, 'emoticon_card'], [10, 'video'], [11, 'link'], [13, 'red_envelope'], [14, 'weibo_status'], [15, 'animated_emoji']] as const;
   for (const [media_type, expected] of categories) expect(messageCategory(message({ id: '1001', media_type }))).toBe(expected);
@@ -40,6 +64,71 @@ test('recognizes all observed media codes and structured card overrides', () => 
   const forward = message({ id: '1001', forward: { mid: '100', text: '摘要', longText: { longTextContent: '完整正文' }, user: { idstr: '123', screen_name: '作者' } } });
   expect(presentWeiboShare(forward).share).toMatchObject({ texts: ['完整正文'], author: '作者' });
   expect(presentWeiboShare(forward).share?.quotes).toEqual([]);
+});
+
+test('renders a profile share with a legacy red-envelope asset as one user card', async ({ page }) => {
+  const source = 'http://weibo.com/u/5464236560';
+  const linked = { info: { type: 0, url_long: source }, url_ori: source,
+    user: { idstr: '5464236560', screen_name: '分享的用户', profile_url: 'u/5464236560', description: '用户简介' } };
+  const raw = { id: '4010', type: 321, media_type: 13, content: source, url_objects: [linked] };
+  const row = message(raw);
+  const legacy = { accountId: 'acc-1', groupId: 'group-1', messageId: '4010', assetType: 'red_envelope', assetKey: '4010:red-envelope', title: source, url: null, metadata: assetMetadata('red_envelope', raw) };
+  row.assets = [legacy, { ...legacy, assetType: 'url', assetKey: source, url: source, title: null, metadata: assetMetadata('url', linked) }];
+  await mount(page, [row]);
+  const rendered = page.locator('#message-4010');
+  await expect(rendered).not.toContainText('红包消息');
+  await expect(rendered.locator('.rich-profile')).toHaveCount(1);
+  await expect(rendered.locator('.rich-profile')).toContainText('分享的用户');
+  await expect(rendered.getByRole('link', { name: '查看主页' })).toHaveAttribute('href', 'https://weibo.com/u/5464236560');
+});
+
+test('plays a short-linked Weibo video on demand inside its shared-post card', async ({ page }) => {
+  const row = message({ id: '4002', media_type: 14, content: 'http://weibo.com/1401527553/RlrioFL8l', url_objects: [{ status: {
+    mid: '5351098169952633', fid: 5351098079772887, biz_ids: [230444], text: '贾志国终于暴露了本性…… http://t.cn/AXWeNIWW ​', user: { screen_name: 'tombkeeper', idstr: '1401527553' },
+  } }] });
+  let resolutions = 0;
+  await mount(page, [row]);
+  await page.route('**/api/ui/assets/video?*', route => {
+    resolutions++;
+    expect(new URL(route.request().url()).searchParams.get('url')).toBe('http://t.cn/AXWeNIWW');
+    return route.fulfill({ json: { videoUrl: 'https://f.video.weibocdn.com/high.mp4?Expires=1', title: 'tombkeeper的微博视频' } });
+  });
+  const card = page.locator('#message-4002 .weibo-share-card');
+  await expect(card.getByRole('button', { name: '播放视频', exact: true })).toBeVisible();
+  expect(resolutions).toBe(0);
+  await card.getByRole('button', { name: '播放视频', exact: true }).click();
+  await expect(card.locator('video')).toHaveAttribute('src', /api\/ui\/assets\/proxy.*f.video.weibocdn.com/);
+  expect(resolutions).toBe(1);
+});
+
+test('keeps video parsing bounded to one click and offers retry and the original page after a failure', async ({ page }) => {
+  await mount(page, [message({ id: '4003', media_type: 14, content: 'https://weibo.com/detail/101', url_objects: [{ status: {
+    mid: '101', biz_ids: [230444], text: '视频 http://t.cn/AXWeNIWW',
+  } }] })]);
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/ui/assets/video?*', async route => {
+    calls++;
+    if (calls === 1) {
+      await gate;
+      return route.fulfill({ status: 502, json: { code: 'VIDEO_UNAVAILABLE', error: 'unavailable' } });
+    }
+    return route.fulfill({ json: { videoUrl: 'https://f.video.weibocdn.com/high.mp4' } });
+  });
+  const card = page.locator('#message-4003 .weibo-share-card');
+  const button = card.getByRole('button', { name: '播放视频', exact: true });
+  await button.press('Enter');
+  await expect(button).toHaveAttribute('aria-disabled', 'true');
+  await expect(card).toContainText('正在加载视频');
+  expect(calls).toBe(1);
+  release();
+  await expect(card).toContainText('视频暂时无法加载');
+  await expect(card.getByRole('link', { name: '打开原视频', exact: true })).toHaveAttribute('href', 'http://t.cn/AXWeNIWW');
+  await expect(button).toHaveAttribute('aria-disabled', 'false');
+  await button.click();
+  await expect(card.locator('video')).toBeVisible();
+  expect(calls).toBe(2);
 });
 
 test('renders real mobile voice, collection sticker, location and AI-card shapes', async ({ page }, testInfo) => {

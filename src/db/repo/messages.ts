@@ -3,6 +3,7 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import { legacyQuoteVisibleTextSql } from '../quote-index.js';
 import { presentAsset } from '../../weibo/asset-presentation.js';
+import { isIdentityAsset } from '../../weibo/payload-shape.js';
 import {
   groupMembers,
   groups,
@@ -1242,7 +1243,7 @@ export class MessagesRepo {
         ownedAccountCondition(this.db, messageAssets.accountId, ownerUserId),
       ))
       .execute();
-    const byKey = new Map(rows.map((row) => [
+    const byKey = new Map(rows.filter(row => !isIdentityAsset(row)).map((row) => [
       `${row.accountId}\0${row.groupId}\0${row.messageId}\0${row.assetType}\0${row.assetKey}`,
       presentAsset(row),
     ]));

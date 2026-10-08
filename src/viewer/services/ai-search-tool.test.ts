@@ -70,6 +70,16 @@ function paginatedMessageFixture(prefix: string, maxMessages?: number, contentCh
 }
 
 describe('conversation search history policy', () => {
+  test('evaluates shared-card highlight branches before dropping raw data from AI results', async () => {
+    const context = { semanticSearch: { searchMessages: async () => ({ page: { messages: [
+      { accountId: scope.accountId, groupId: scope.groupId, messageId: 'shared-media', content: 'foo bar', mediaType: 13,
+        rawJson: { private_field: 'private', url_objects: [{ info: { url_long: 'https://example.com/share' } }] } },
+    ] }, execution: null }) } } as unknown as ViewerContext;
+    const tool = createConversationSearchTool(scope, context);
+    const result = JSON.parse(await tool.execute(JSON.stringify({ query: '(msgtype:hongbao AND foo) OR bar' })));
+    assert.deepEqual(result.messages[0].search.highlights.map((hit: { matchedText: string }) => hit.matchedText), ['bar']);
+    assert.equal(JSON.stringify(result).includes('private'), false);
+  });
   test('continues archive keyword pages without reintroducing the selected Viewer dates', async () => {
     const queries: MessagePageQuery[] = [];
     const context = {

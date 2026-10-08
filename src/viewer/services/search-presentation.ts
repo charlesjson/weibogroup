@@ -6,6 +6,7 @@ import type {
   SearchExpression,
 } from '../../db/types.js';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../../types.js';
+import { hasLinkedSharePayload } from '../../weibo/payload-shape.js';
 
 export type SearchHighlightField = 'content' | 'senderName' | 'senderUid';
 
@@ -104,7 +105,7 @@ function matchesMediaType(row: Record<string, unknown>, filter: string): boolean
     case 'red_envelope':
     case 'redenvelope':
     case 'hongbao':
-      return mediaType === WEIBO_MEDIA_TYPES.RED_ENVELOPE;
+      return mediaType === WEIBO_MEDIA_TYPES.RED_ENVELOPE && !hasLinkedSharePayload(row.rawJson);
     case 'system':
     case 'system_notice':
       return truthyFlag(row.isSystem);

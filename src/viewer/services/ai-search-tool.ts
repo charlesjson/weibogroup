@@ -511,10 +511,10 @@ export function createConversationSearchTool(
         };
       }
       const page: { messages: Array<Record<string, unknown>>; nextCursor?: MessagePageCursor } = searchResult.page;
-      const publicRows: Array<Record<string, unknown>> = presentSearchRows(
-        compactMessages(page.messages),
+      const publicRows: Array<Record<string, unknown>> = compactMessages(presentSearchRows(
+        page.messages,
         search || undefined,
-      );
+      ));
       const messages: Array<Record<string, unknown>> = publicRows.map(
         (row: Record<string, unknown>): Record<string, unknown> => aiToolMessage(row, scope.timezone),
       );

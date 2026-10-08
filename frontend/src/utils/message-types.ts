@@ -24,7 +24,7 @@ export function messageCategory(message: MessageCategoryInput): WeiboMessageCate
   if (assetTypes.has('file')) return 'file';
   const kinds = new Set((message.assets ?? []).map(asset => asset.metadata?.kind));
   if (kinds.has('sticker')) return 'emoticon_card';
-  if (kinds.has('card')) return 'card';
+  if (kinds.has('card') || kinds.has('profile')) return 'card';
   if (kinds.has('post')) return 'weibo_status';
   if (assetTypes.has('location')) return 'location';
   if (assetTypes.has('card')) return 'card';

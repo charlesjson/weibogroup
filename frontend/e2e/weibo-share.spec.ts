@@ -32,6 +32,24 @@ const actualShareAssets = [
   asset('weibo_status', 'https://weibo.com/detail/5350289004560586', repostText),
 ];
 
+test('prefers structured full posts over duplicate legacy summaries regardless of asset order', () => {
+  const url = 'https://weibo.com/detail/123';
+  const legacy = asset('weibo_status', url, '旧摘要', 'legacy');
+  const rich = { ...asset('red_envelope', null, null, 'old-placeholder'), metadata: {
+    kind: 'post' as const, targetUrl: url, text: '完整正文', author: { name: '作者' }, images: [imageUrl],
+  } };
+  for (const assets of [[legacy, rich], [rich, legacy]]) {
+    const result = presentWeiboShare({ content: url, assets });
+    expect(result.share).toMatchObject({ texts: ['完整正文'], author: '作者' });
+    expect(result.share?.images).toHaveLength(1);
+    expect(result.assets).toEqual([]);
+  }
+  const summary = { ...rich, assetKey: 'summary', metadata: { ...rich.metadata, text: '结构化摘要', truncated: true } };
+  for (const assets of [[summary, rich], [rich, summary]]) {
+    expect(presentWeiboShare({ content: url, assets }).share?.texts).toEqual(['完整正文']);
+  }
+});
+
 test('reassembles the supplied share while preserving unrelated attachments', () => {
   const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
   const duplicateImage = asset('image', imageUrl, null, 'pic-1');
@@ -175,7 +193,7 @@ test('shows a placeholder when a shared image expires', async ({ page }) => {
   await mountShare(page);
   await page.route('**/api/ui/assets/proxy?*', (route) => route.fulfill({ status: 404, body: 'expired' }));
   await page.reload();
-  await expect(page.locator('.weibo-share-card .asset-missing')).toHaveText('图片已过期或不可用');
+  await expect(page.locator('.weibo-share-card .asset-missing')).toContainText('图片已过期或不可用');
   await expect(page.locator('.weibo-share-card .asset-image')).toHaveCount(0);
   await expect(page.getByRole('link', { name: '查看原微博' })).toHaveAttribute('href', sourceUrl);
 });

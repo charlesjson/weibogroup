@@ -15,6 +15,7 @@ import { messageReadScopeConditions, type MessageReadScope } from './message-rea
 import type { ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
 import { presentAsset } from '../weibo/asset-presentation.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
+import { isIdentityAsset, RED_ENVELOPE_FIELDS, RED_ENVELOPE_OBJECT_TYPES } from '../weibo/payload-shape.js';
 
 // Backward-compatible name for callers that import the lexical-search scope
 // from this module. New code should use MessageReadScope from message-read-scope.
@@ -289,7 +290,22 @@ function mediaTypeCondition(filter: string): SQL<unknown> {
     case 'file': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.FILE}`;
     case 'link': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.LINK}`;
     case 'emoticon': return sql`${messages.mediaType} IN (${WEIBO_MEDIA_TYPES.EMOTICON_CARD}, ${WEIBO_MEDIA_TYPES.ANIMATED_EMOJI})`;
-    case 'red_envelope': return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.RED_ENVELOPE}`;
+    case 'red_envelope': {
+      // Keep this in sync with hasLinkedSharePayload: code 13 alone includes
+      // profiles, webpages and other shares. Explicit packet payloads win.
+      const shareItems = sql`jsonb_array_elements(CASE WHEN jsonb_typeof(${messages.rawJson}->'url_objects') = 'array'
+        THEN ${messages.rawJson}->'url_objects' ELSE '[]'::jsonb END) AS linked_share(obj)`;
+      const linkedPacket = sql`EXISTS (SELECT 1 FROM ${shareItems} WHERE ${or(
+        ...Array.from({ length: 4 }, (_, depth) => sql`linked_share.obj #>> ${`{${[...Array<string>(depth).fill('object'), 'object_type'].join(',')}}`} IN (${sql.join(RED_ENVELOPE_OBJECT_TYPES.map(type => sql`${type}`), sql`, `)})`),
+      )})`;
+      const explicitPacket = or(
+        ...RED_ENVELOPE_FIELDS.map(key => sql`jsonb_typeof(${messages.rawJson}->${key}) = 'object'`),
+        linkedPacket,
+      );
+      return sql`${messages.mediaType} = ${WEIBO_MEDIA_TYPES.RED_ENVELOPE} AND (
+        COALESCE((${explicitPacket}), FALSE) OR NOT EXISTS (SELECT 1 FROM ${shareItems} WHERE jsonb_typeof(linked_share.obj) = 'object' AND linked_share.obj <> '{}'::jsonb)
+      )`;
+    }
     case 'system': return sql`${messages.isSystem} = 1`;
     case 'recall': return sql`${messages.messageType} = ${WEIBO_MESSAGE_TYPES.RECALL}`;
     case 'text': return sql`COALESCE(${messages.mediaType}, ${WEIBO_MEDIA_TYPES.TEXT}) = ${WEIBO_MEDIA_TYPES.TEXT}`;
@@ -419,6 +435,7 @@ export async function assetsForRows(
       .orderBy(asc(messageAssets.assetType), asc(messageAssets.id))
       .execute() as unknown as Array<Record<string, unknown>>;
     for (const row of assets) {
+      if (isIdentityAsset(row)) continue;
       const asset = presentAsset(row);
       const key = messageKey(asset);
       const bucket = grouped.get(key) ?? [];

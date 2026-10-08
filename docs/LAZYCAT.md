@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.7.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.8.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.7-migration.lpk`：其五个业务服务明确设置
+`release/weibogroup-1.0.8-migration.lpk`：其五个业务服务明确设置
 `WEIBOGROUP_MIGRATION_MODE=true`，且不包含安装参数表。这样 CLI 升级后
 可直接恢复已迁移实例，无需重新填写参数。
 通用分发包仍保留全新安装默认值。
@@ -441,3 +441,36 @@ PostgreSQL 和 Redis 健康；实际提供的页面和静态资源返回 200，�
 持久目录保留运行中的数据库、缓存、配置、浏览器状态、数据和日志，
 没有历史 `upgrade-backups` 目录。本次镜像上传和设备连接曾短暂中断，
 重试及自动重连后完成部署，没有修改系统 DNS 或安装的 CLI。
+
+## 1.0.8 图片重试与微博视频播放（2026-10-06）
+
+已将 `chestnut` 上的 `chestnut.app.weibogroup` 更新至 1.0.8。本次构建
+包含基于 `83f6742` 工作区的图片重试及微博视频短链接播放改动，代码与
+发布文件尚未提交。图片失败后可手动重新加载，显式重试跳过缓存，加载
+中防止重复请求。含明确视频标记的微博分享提供播放按钮，点击后使用
+账号登录状态解析短链接并在卡片内播放；失败可重试或打开原视频。
+
+- 通用包：`release/weibogroup-1.0.8.lpk`，SHA-256 为
+  `8f8bc40b6d343832b517af02f7828659877a49749aa0a496534ff73b6b822396`。
+- 实际安装的升级包：`release/weibogroup-1.0.8-migration.lpk`，SHA-256 为
+  `e5afb2f34f0cb5fa1192280bcd9931e3f062ab293fe6ade07f7a3f20367b7aa0`。
+- Docker Hub：[`cqys/weibogroup:1.0.8-lzc-83f6742-image-video`](https://hub.docker.com/r/cqys/weibogroup/tags?name=1.0.8-lzc-83f6742-image-video)。
+- 懒猫运行镜像：`registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6`。
+- 验证记录：`release/weibogroup-1.0.8-deployment.json`，包含改动源码指纹。
+
+149 项前端测试、38 项媒体相关后端测试、76 项 API 测试、类型检查及构建
+通过。使用用户给出的真实视频验证短链接解析、MP4 数据及 Range 206
+响应。运行镜像中的编译产物、字体、证书、Chrome 和导出 worker 验证
+通过，镜像不包含项目源码、开发依赖、私有配置或备份。LPK lint/info
+通过，升级包仅包含图标、package 与 manifest。
+
+升级清单相对 1.0.7 只替换五个业务镜像，保留数据库/Redis 镜像、挂载、
+OIDC 和迁移模式。安装后网页、静态资源和健康检查均返回 200，实际主
+脚本包含 1.0.8、图片重试和视频播放功能；新视频接口的匿名请求返回
+401。五个业务容器正常运行，PostgreSQL 和 Redis 健康，三个采集/通知
+心跳为 active，验证时均在 25 秒内更新。
+
+七份运行配置的 SHA-256 不变，保留 505,148 条消息、19 个用户、2 个
+微博账号与 4 个群组。没有数据库迁移或回填，没有创建数据库或配置
+备份，持久目录中没有历史 `upgrade-backups` 目录。此次在修复 DNS 后
+直接通过标准 lzc-cli 连接部署，没有使用进程内 DNS 适配。

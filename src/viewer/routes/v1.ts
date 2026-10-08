@@ -363,7 +363,7 @@ export function registerQueryRoutes(
       }
       throw error;
     }
-    const messages = presentSearchRows(compactMessages(result.page.messages, parsed.raw), parsed.pageQuery.search);
+    const messages = compactMessages(presentSearchRows(result.page.messages, parsed.pageQuery.search), parsed.raw);
     const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorScope);
     const searchTruncated = result.execution?.candidateSetTruncated === true;
     return {

@@ -3,6 +3,13 @@ import { describe, test } from 'node:test';
 import { presentSearchMatch, presentSearchRows } from './search-presentation.js';
 
 describe('search presentation', () => {
+  test('does not match ordinary code-13 shares as red envelopes in highlight branches', () => {
+    for (const url_objects of [[{ info: { url_long: 'https://example.com/share' } }], [{ status: { mid: '123', text: 'foo' } }]]) {
+      const match = presentSearchMatch({ content: 'foo bar', mediaType: 13, rawJson: { url_objects } }, '(msgtype:hongbao AND foo) OR bar');
+      assert.deepEqual(match.highlights.map(hit => hit.matchedText), ['bar']);
+    }
+    assert.deepEqual(presentSearchMatch({ content: '红包 foo', mediaType: 13, rawJson: {} }, 'msgtype:hongbao AND foo').highlights.map(hit => hit.matchedText), ['foo']);
+  });
   test('returns plain-text snippets and offsets into original fields', () => {
     const row = {
       content: `${'x'.repeat(100)}incident report${'y'.repeat(200)}`,
