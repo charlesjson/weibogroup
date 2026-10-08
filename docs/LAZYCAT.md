@@ -163,18 +163,27 @@ docker compose start viewer collector matcher telegram-worker discord-worker
 
 ## 重建 LPK
 
+当前默认使用本地构建和内嵌运行镜像，直接部署到目标微服：
+
 ```bash
-node scripts/lazycat/release.mjs --image YOUR_NAMESPACE/weibogroup:YOUR_TAG
+lzc-cli project lint
+lzc-cli project release -o release/weibogroup-VERSION.lpk
+lzc-cli lpk info release/weibogroup-VERSION.lpk
 ```
 
-脚本构建 amd64 多阶段镜像，校验运行文件和 Chrome，推送 Docker Hub，
-将三个镜像复制到懒猫镜像仓库，写入实际返回的镜像地址，执行 lint、release
-和 lpk info。生成镜像引用记录 `lazycat-images.json` 和 LPK。
+`lzc-build.yml` 的 `images.runtime.builder=local` 构建 amd64 多阶段镜像，
+五个业务服务引用 `embed:runtime`。CLI 将 OCI 镜像和锁定摘要写入 LPK，
+安装包直接发送到目标微服，不上传 Docker Hub 或外部镜像仓库。数据库和
+Redis 保留已有的懒猫仓库镜像。生产升级使用无安装参数表的专用包，保留
+既有迁移模式、认证环境和持久挂载，仅替换五个业务镜像。
+
+`scripts/lazycat/release.mjs` 保留历史 Docker Hub/懒猫仓库发布流程，执行
+前需要明确授权外部镜像上传；它不是当前内嵌镜像的默认发布入口。
 
 运行镜像包含 minify 后的服务器 JavaScript、Vite 构建资源、生产依赖、
 证书和 SQL 迁移；没有项目 `src`、前端源码、开发脚本、源码映射或生产
-配置。LPK 只含元数据、运行清单、安装参数和图标，安装时拉取镜像。
-这一流程只上传运行镜像；LPK 在本地生成，可手动安装或用
+配置。LPK 包含元数据、运行清单、图标及内嵌 OCI 运行镜像，通用包额外
+包含安装参数。LPK 在本地生成，可手动安装或用
 `lzc-cli app install --apk n <文件路径>` 直接安装到已授权微服，不发布到商店。
 
 应用服务显式设置 `HOME=/home/node`，保证初始化进程降低为 uid 1000 后
@@ -445,8 +454,8 @@ PostgreSQL 和 Redis 健康；实际提供的页面和静态资源返回 200，�
 ## 1.0.8 图片重试与微博视频播放（2026-10-06）
 
 已将 `chestnut` 上的 `chestnut.app.weibogroup` 更新至 1.0.8。本次构建
-包含基于 `83f6742` 工作区的图片重试及微博视频短链接播放改动，代码与
-发布文件尚未提交。图片失败后可手动重新加载，显式重试跳过缓存，加载
+包含基于 `83f6742` 工作区的图片重试及微博视频短链接播放改动，相关代码
+和发布文件随后统一提交于 `416cb67`。图片失败后可手动重新加载，显式重试跳过缓存，加载
 中防止重复请求。含明确视频标记的微博分享提供播放按钮，点击后使用
 账号登录状态解析短链接并在卡片内播放；失败可重试或打开原视频。
 
@@ -474,3 +483,38 @@ OIDC 和迁移模式。安装后网页、静态资源和健康检查均返回 20
 微博账号与 4 个群组。没有数据库迁移或回填，没有创建数据库或配置
 备份，持久目录中没有历史 `upgrade-backups` 目录。此次在修复 DNS 后
 直接通过标准 lzc-cli 连接部署，没有使用进程内 DNS 适配。
+
+## 1.0.9 分享分类与去重修复（2026-10-09）
+
+代码提交为 `416cb67`，已将 `chestnut` 上的 `chestnut.app.weibogroup`
+原地更新至 1.0.9。覆盖共用类型码 13 的用户、网页、群组、话题等分享，
+修正红包筛选与高亮、资料字段误提取、坐标和媒体类别判断。重复微博附件
+优先使用结构化数据和已保存全文，保留原始阅读顺序。图片重载和视频播放
+功能一并包含。
+
+- 通用包：`release/weibogroup-1.0.9.lpk`，SHA-256 为
+  `741c45c2eee18341c6517b31414d9c7214b44f2e93d50461fc97ba40d35e931f`。
+- 实际安装的升级包：`release/weibogroup-1.0.9-migration.lpk`，SHA-256 为
+  `cf8c7cb62298c64104eadf842c391171c18183a607a021c98e93c70877d67cc5`。
+- 内嵌运行镜像 ID：
+  `sha256:6cbdcde996fa50149592b6529125179cb2c771958ca5638069f44a461c1d306f`。
+- 部署记录：`release/weibogroup-1.0.9-deployment.json`；验证记录：
+  `release/weibogroup-1.0.9-verification.json`。
+
+153 项前端、62 项分类/搜索相关后端和 28 项媒体后端测试通过；类型检查、
+构建、运行镜像验证和 LPK lint/info 通过。先前同一后端代码的数据库与 API
+集成回归也已通过。运行镜像只包含编译产物、生产依赖和运行资源，不包含
+应用源码、开发依赖、生产配置或备份。
+
+本次使用本地构建、完整内嵌运行镜像的 LPK，约 549 MiB，直接传输至目标
+微服。Docker Hub 上传因目的地未明确授权被自动审批拒绝；没有向 Docker
+Hub 或外部镜像仓库上传应用镜像。两份包使用同一运行镜像，升级包保留
+既有迁移模式和认证环境，相对 1.0.8 仅替换五个业务镜像；数据库/Redis
+镜像与持久挂载保持不变。
+
+安装后五个业务容器均运行上述镜像且无重启，PostgreSQL 和 Redis 健康。
+实际页面、健康检查和静态资源返回 200，匿名视频接口返回 401。七份运行
+配置的 SHA-256 不变，消息数从 506,271 增至 506,272，保留 19 个用户、
+2 个微博账号和 4 个群组。三个后台心跳均为 active，验证时在 27 秒内更新。
+没有新增数据库迁移或回填，没有创建数据库或配置备份；持久目录中没有
+历史 `upgrade-backups` 目录。

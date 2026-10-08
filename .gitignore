@@ -31,6 +31,7 @@ profiles/
 # Local backups, scratch files, and generated review/verification reports
 backups/
 scratchpad/
+.lzc-cli-cache/
 architecture-review-*.html
 codex-review-findings.md
 verify-range-*.json

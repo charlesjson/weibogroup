@@ -35,6 +35,7 @@ frontend/e2e
 # Local reports, planning docs, and generated verification artifacts.
 docs
 scratchpad
+.lzc-cli-cache
 tests
 scripts/db-generate.mjs
 scripts/check-migrations.mjs

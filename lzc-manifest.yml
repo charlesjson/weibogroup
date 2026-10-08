@@ -37,7 +37,7 @@ services:
       timeout: 3s
       retries: 10
   viewer:
-    image: registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6
+    image: embed:runtime
     command: viewer
     depends_on:
       - postgres
@@ -58,7 +58,7 @@ services:
       - /lzcapp/var/profiles:/app/profiles
       - /lzcapp/var/logs:/app/logs
   collector:
-    image: registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6
+    image: embed:runtime
     command: collector
     depends_on:
       - postgres
@@ -77,7 +77,7 @@ services:
       - /lzcapp/var/logs:/app/logs
     shm_size: 512m
   matcher:
-    image: registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6
+    image: embed:runtime
     command: matcher
     depends_on:
       - postgres
@@ -95,7 +95,7 @@ services:
       - /lzcapp/var/profiles:/app/profiles
       - /lzcapp/var/logs:/app/logs
   telegram-worker:
-    image: registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6
+    image: embed:runtime
     command: telegram-worker
     depends_on:
       - postgres
@@ -113,7 +113,7 @@ services:
       - /lzcapp/var/profiles:/app/profiles
       - /lzcapp/var/logs:/app/logs
   discord-worker:
-    image: registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6
+    image: embed:runtime
     command: discord-worker
     depends_on:
       - postgres

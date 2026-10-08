@@ -1,3 +1,8 @@
 manifest: ./lzc-manifest.yml
 pkgout: ./release
 icon: ./frontend/public/brand/logo-512.png
+images:
+  runtime:
+    dockerfile: ./docker/lazycat.Dockerfile
+    context: .
+    builder: local

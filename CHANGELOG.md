@@ -10,6 +10,15 @@ All notable changes to this project are documented here.
   text over legacy titles or truncated summaries, independently of attachment
   order. Post order remains stable and duplicate cards are consumed together.
 
+### Changed
+
+- LazyCat packaging uses locally built embedded runtime images for direct
+  installation, retaining the existing database/cache images and persistent
+  mounts. It does not require an external Docker Hub image upload.
+- Built and deployed LazyCat 1.0.9 with shared-message classification and
+  post deduplication fixes. Runtime configuration and persistent data were
+  retained without database/configuration backups, migrations or backfills.
+
 ## [2026-10-08]
 
 ### Fixed

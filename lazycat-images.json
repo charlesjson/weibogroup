@@ -1,6 +1,9 @@
 {
-  "source": "cqys/weibogroup:1.0.8-lzc-83f6742-image-video",
-  "runtime": "registry.lazycat.cloud/u85917247/cqys/weibogroup:8cf10ee8fb90a2c6",
+  "source": "cqys/weibogroup:1.0.9-lzc-416cb67-share-fixes",
+  "runtime": "embed:runtime",
   "postgres": "registry.lazycat.cloud/u85917247/pgvector/pgvector:15e3545826e014d4",
-  "redis": "registry.lazycat.cloud/u85917247/library/redis:c1d0e033c114b27c"
+  "redis": "registry.lazycat.cloud/u85917247/library/redis:c1d0e033c114b27c",
+  "distribution": "embedded-lpk",
+  "dockerHubUploaded": false,
+  "runtimeImageId": "sha256:6cbdcde996fa50149592b6529125179cb2c771958ca5638069f44a461c1d306f"
 }
