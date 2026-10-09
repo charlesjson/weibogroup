@@ -16,6 +16,9 @@ All notable changes to this project are documented here.
 
 ### Changed
 
+- Built and deployed LazyCat 1.0.10 with the realtime quote lookup fix. Both
+  account subscriptions and collection resumed with runtime configuration and
+  archived data retained.
 - LazyCat packaging uses locally built embedded runtime images for direct
   installation, retaining the existing database/cache images and persistent
   mounts. It does not require an external Docker Hub image upload.
