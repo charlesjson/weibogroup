@@ -13,6 +13,7 @@ import { normalizeMessage } from './normalizer.js';
 import type { WeiboMessage } from '../weibo/api.js';
 import { BoundedOperationalError } from '../utils/error-summary.js';
 import { WEIBO_MEDIA_TYPES } from './message-types.js';
+import { normalizeApiQuote } from './quote-tree.js';
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -485,6 +486,54 @@ describe('persistBatch quote linking', () => {
     assert.equal(quote?.messageId, '100');
     assert.equal(quote?.sender, 'Alice');
     await db.close();
+  });
+
+  test('a new repeated reply does not expand reverse resolution into earlier quote sources', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db);
+      await seedGroup(db);
+      const sep = '\n- - - - - - - - - - - - - - -\n';
+      const historicalSourceIds = new Set<string>();
+      for (let i = 0; i < 24; i++) {
+        const sourceId = String(100 + i * 2);
+        historicalSourceIds.add(sourceId);
+        await db.messages.upsertMessage({
+          accountId: 'acc1', groupId: 'g1', messageId: sourceId,
+          messageTime: 100 + i * 2, senderName: 'Old', content: 'renew', rawJson: {},
+        });
+        await db.messages.upsertMessage({
+          accountId: 'acc1', groupId: 'g1', messageId: String(101 + i * 2),
+          messageTime: 101 + i * 2, content: `「renew」${sep}old reply ${i}`, rawJson: {},
+          quote: { sender: 'Old', text: `old reply ${i}`, quotedContent: 'renew', messageId: sourceId, nested: null },
+        });
+      }
+      await persistBatch(db, 'acc1', 'g1', [rawMsg('1000', 1000, 'alice', 'Alice', 'fresh original')]);
+      // A later unresolved quote must still be linked when its source arrives.
+      await db.messages.upsertMessage({
+        accountId: 'acc1', groupId: 'g1', messageId: '3000', messageTime: 3000,
+        content: `「@Latest:renew」${sep}later reply`, rawJson: {},
+        quote: { sender: 'Latest', text: 'later reply', quotedContent: 'renew', nested: null },
+      });
+
+      const loadedIds: string[] = [];
+      const loadByIds = db.messages['loadQuoteSourceRowsByIds'].bind(db.messages);
+      db.messages['loadQuoteSourceRowsByIds'] = async (accountId, groupId, ids) => {
+        loadedIds.push(...ids);
+        return loadByIds(accountId, groupId, ids);
+      };
+      await persistBatch(db, 'acc1', 'g1', [rawMsg(
+        '2000', 2000, 'latest', 'Latest', `「fresh original」${sep}renew`,
+      )]);
+
+      assert.deepEqual(loadedIds.filter(id => historicalSourceIds.has(id)), [],
+        'earlier replies cannot reference the new source and must not fan out into historical lookups');
+      const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 100 });
+      assert.equal(normalizeApiQuote(rows.find(row => row.messageId === '3000')?.quote)?.messageId, '2000');
+      assert.equal(normalizeApiQuote(rows.find(row => row.messageId === '2000')?.quote)?.messageId, '1000');
+    } finally {
+      await db.close();
+    }
   });
 
   test('links to the visible reply text when the quoted source is itself a quote', async () => {

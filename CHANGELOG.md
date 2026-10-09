@@ -6,6 +6,10 @@ All notable changes to this project are documented here.
 
 ### Fixed
 
+- Reverse quote lookups only inspect replies that can chronologically reference
+  a changed source. Repeated short replies no longer expand into unrelated older
+  quote chains and block realtime collection long enough to miss messages
+  before recall.
 - Duplicate Weibo post attachments prefer structured metadata and saved full
   text over legacy titles or truncated summaries, independently of attachment
   order. Post order remains stable and duplicate cards are consumed together.

@@ -585,10 +585,18 @@ export class MessagesRepo {
     // crawl can update that same row without inserting it again. Treat every
     // changed source as a reverse-link trigger so an unresolved quote is
     // repaired when its deterministic text or sender becomes available.
-    const reverseMatchTexts = [...new Set(batch
-      .filter((item) => item.inserted || item.changed)
+    const reverseSources = batch.filter((item) => item.inserted || item.changed);
+    const reverseMatchTexts = [...new Set(reverseSources
       .flatMap((item) => quoteSourceTexts(item.content, item.quote)))];
     if (reverseMatchTexts.length > 0) {
+      // A reply predating every changed source cannot quote any of them.
+      // Common short reply text otherwise pulls hundreds of older quote trees
+      // into source expansion and stalls the next realtime acquisition. Keep
+      // NULL-time replies: their chronology is checked by message ID instead.
+      const earliestSourceTime = reverseSources.reduce(
+        (earliest, item) => Math.min(earliest, item.messageTime ?? 0),
+        Infinity,
+      );
       // Quote depth is bounded by the parser, so enumerate the paths and use
       // one pattern-ops index per path. The exact lookup covers ordinary
       // quotes. The second lookup is restricted to changed source prefixes
@@ -626,6 +634,7 @@ export class MessagesRepo {
           eq(messages.accountId, accountId),
           eq(messages.groupId, groupId),
           eq(messages.isDeleted, 0),
+          or(isNull(messages.messageTime), gte(messages.messageTime, earliestSourceTime)),
           sql`${messages.quote} IS NOT NULL AND ${messages.quote} != 'null'::jsonb`,
           reverseMatch,
         )).execute();
