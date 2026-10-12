@@ -11,6 +11,7 @@ import type { LlmProvider } from '../llm/config.js';
 import type { LlmTransportProtocol } from '../llm/protocol.js';
 import type { SupportedLocale } from '../i18n/locale.js';
 import type { MarketDataConfig } from '../market-data/types.js';
+import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 
 // PostgreSQL B-tree entries cannot contain arbitrarily long text values. The
 // lookup indexes use this bounded prefix and query code keeps the original
@@ -642,6 +643,27 @@ export const messages = pgTable(
       .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_visible_time').on(t.accountId, t.groupId, t.messageTime)
       .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_media').on(t.accountId, t.groupId, t.mediaType)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_media_keys').on(t.accountId, t.groupId, t.mediaType, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_system').on(t.accountId, t.groupId, t.isSystem)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_system_keys').on(t.accountId, t.groupId, t.isSystem, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_type').on(t.accountId, t.groupId, t.messageType)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_type_keys').on(t.accountId, t.groupId, t.messageType, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0`),
+    index('idx_messages_visible_sender_keys').on(t.accountId, t.senderUid, t.groupId, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderUid}) <= 128`),
+    index('idx_messages_visible_long_sender_uids').on(t.accountId, t.groupId, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderUid}) > 128`),
+    // Bound indexed nicknames, retaining a separate exact path for long ones.
+    index('idx_messages_visible_sender_name_keys').on(t.accountId, t.groupId, t.senderName, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderName}) <= 128`),
+    index('idx_messages_visible_long_sender_names').on(t.accountId, t.groupId, t.messageTime, t.messageId)
+      .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderName}) > 128`),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
@@ -736,6 +758,8 @@ export const messageAssets = pgTable(
   },
   (t) => [
     unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey),
+    index('idx_message_assets_audio_keys').on(t.accountId, t.groupId, t.messageId)
+      .where(sql`${t.assetType} = 'audio' OR (${t.assetType} = 'fid' AND ${t.title} = ${WEIBO_AUDIO_FID_MARKER})`.inlineParams()),
     foreignKey({
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],

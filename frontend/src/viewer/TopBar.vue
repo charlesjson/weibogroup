@@ -79,7 +79,10 @@ defineExpose({ focusSearch });
         type="button"
         class="ai-toggle-btn"
         :class="{ active: aiOpen }"
-        :title="$t('viewer.aiTitle')"
+        :title="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
+        :aria-label="$t(aiOpen ? 'viewer.aiCollapse' : 'viewer.aiExpand')"
+        :aria-expanded="aiOpen"
+        aria-controls="viewer-ai-panel"
         @click="emit('toggle-ai')"
       >AI</button>
       <div class="date-jump" :class="{ disabled: !accountId || !groupId }">

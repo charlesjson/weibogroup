@@ -2,6 +2,66 @@
 
 All notable changes to this project are documented here.
 
+## [2026-10-12] — 1.0.14
+
+### Fixed
+
+- Mixed Boolean searches use necessary positive keys and evaluate the complete
+  predicate in chronological order, stopping when a page is full. Nested NOT
+  follows De Morgan semantics without truncating AND operands.
+- Sparse media/audio searches resolve encoded messages and attachment keys
+  independently; overlapping audio attachments cannot repeat or truncate pages.
+- Relevance scoring reads matching keys before joining profiles once, preserving
+  exact scores and cursors. Zero-score searches retain chronological paging.
+- Covering sender/media indexes avoid wide nickname-only reads. Bounded sender
+  indexes retain exact long-value fallback paths, with expression statistics
+  preventing empty fallback branches from becoming full archive scans.
+
+### Changed
+
+- Deployed LazyCat 1.0.14 with configuration and archived data retained. Live
+  AND/NOT, mixed OR, audio and two-sender searches complete in 684–1866 ms;
+  earlier pages retain unique message keys and all background workers recover.
+
+## [2026-10-12] — 1.0.13
+
+### Fixed
+
+- Sender/text OR searches combine matching message keys before chronological
+  pagination instead of scanning the archive with separate membership predicates.
+- Complete boolean expressions are grouped before applying scope and cursor
+  guards, preventing repeated OR pages and preserving account/group/date limits.
+
+### Changed
+
+- Deployed LazyCat 1.0.13. The reported two-sender OR query renders both senders
+  and loads earlier pages; live page searches measured 233 ms and 592 ms after
+  startup recovery, with configuration and archived data retained.
+
+## [2026-10-11] — 1.0.12
+
+### Added
+
+- Select messages from the right-click menu and export the selection as CSV or
+  JSON, including structured quotes and attachment metadata in JSON.
+- Resize or collapse the AI sidebar, remember desktop layout preferences, and
+  preserve question drafts and results when the panel is hidden.
+
+### Fixed
+
+- Floating message scroll buttons stay inside the scrolling area and cannot
+  cover the selection toolbar's export or cancel buttons.
+- Chronological single-term searches bound matching message keys before loading
+  details. Materialized direct matches preserve substring index use; grouped
+  attachment lookups avoid one bitmap scan per message. Boolean expressions,
+  relevance sorting, ownership and bidirectional pagination retain their semantics.
+
+### Changed
+
+- Built and deployed LazyCat 1.0.12 with message selection/export, a resizable AI
+  sidebar and bounded search queries. Live validation also caught and fixed
+  floating scroll controls covering the selection toolbar.
+
 ## [2026-10-09]
 
 ### Fixed

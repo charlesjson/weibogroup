@@ -41,6 +41,9 @@ import {
   parseSearchQuery,
   searchExpressionCondition,
   queryMessages,
+  type SearchPageBounds,
+  expressionCandidateKeys,
+  rankedMessageSource,
 } from '../utils.js';
 import { classifyMessage } from '../../weibo/classifier.js';
 import { WEIBO_MESSAGE_TYPES, WEIBO_SUB_TYPES } from '../../weibo/message-types.js';
@@ -982,11 +985,11 @@ export class MessagesRepo {
 
   // ── Message queries ───────────────────────────────────────────────────────
 
-  private buildMessageConditions(query: Omit<MessageQuery, 'limit'>): Array<SQL<unknown> | undefined> {
+  private buildMessageConditions(query: Omit<MessageQuery, 'limit'>, pageBounds?: SearchPageBounds): Array<SQL<unknown> | undefined> {
     const conditions: SQL[] = messageReadScopeConditions(this.db, messages, query);
     if (query.search?.trim()) {
       const parsed = parseSearchQuery(query.search);
-      conditions.push(searchExpressionCondition(this.db, parsed.expression, query));
+      conditions.push(searchExpressionCondition(this.db, parsed.expression, query, pageBounds));
     }
     return conditions;
   }
@@ -1000,25 +1003,14 @@ export class MessagesRepo {
   private messageSearchScore(rawSearch: string): SQL<number> {
     const parsed = parseSearchQuery(rawSearch);
     const parts: SQL[] = [];
-    const userScreenName = sql<string>`coalesce((
-      SELECT ${users.screenName}
-      FROM ${users}
-      WHERE ${users.accountId} = ${messages.accountId}
-        AND ${users.uid} = ${messages.senderUid}
-      LIMIT 1
-    ), '')`;
+    const userScreenName = sql<string>`coalesce(${users.screenName}, '')`;
     for (const term of parsed.positiveTextTerms) {
       const pattern = `%${escapeLikePattern(term)}%`;
       parts.push(sql`(
         CASE WHEN coalesce(${messages.content}, '') LIKE ${pattern} ESCAPE '\\' THEN 3.0 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.0 ELSE 0.0 END
-        + CASE WHEN EXISTS (
-            SELECT 1 FROM ${users}
-            WHERE ${users.accountId} = ${messages.accountId}
-              AND ${users.uid} = ${messages.senderUid}
-              AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'
-          ) THEN 1.5 ELSE 0.0 END
+        + CASE WHEN ${userScreenName} LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
         + greatest(
             similarity(coalesce(${messages.content}, ''), ${term}),
             similarity(coalesce(${messages.senderName}, ''), ${term}),
@@ -1032,12 +1024,7 @@ export class MessagesRepo {
       parts.push(sql`(
         CASE WHEN coalesce(${messages.senderName}, '') LIKE ${pattern} ESCAPE '\\' THEN 2.0 ELSE 0.0 END
         + CASE WHEN coalesce(${messages.senderUid}, '') LIKE ${pattern} ESCAPE '\\' THEN 1.5 ELSE 0.0 END
-        + CASE WHEN EXISTS (
-            SELECT 1 FROM ${users}
-            WHERE ${users.accountId} = ${messages.accountId}
-              AND ${users.uid} = ${messages.senderUid}
-              AND ${users.screenName} LIKE ${pattern} ESCAPE '\\'
-          ) THEN 2.0 ELSE 0.0 END
+        + CASE WHEN ${userScreenName} LIKE ${pattern} ESCAPE '\\' THEN 2.0 ELSE 0.0 END
         + greatest(
             similarity(coalesce(${messages.senderName}, ''), ${term}),
             similarity(coalesce(${messages.senderUid}, ''), ${term}),
@@ -1085,16 +1072,20 @@ export class MessagesRepo {
   async listLexicalSearchCandidates(query: MessageQuery, limit: number): Promise<LexicalMessageCandidate[]> {
     if (!query.search?.trim()) return [];
     const searchScore = this.messageSearchScore(query.search);
+    const parsed = parseSearchQuery(query.search);
+    const constantScore = !parsed.positiveTextTerms.length && !parsed.positiveSenderTerms.length;
+    const keys = expressionCandidateKeys(this.db, parsed.expression, query,
+      constantScore ? { limit: Math.max(1, limit), orderDesc: true } : undefined);
     const rows = await this.db
       .select({
-        accountId: messages.accountId,
-        groupId: messages.groupId,
-        messageId: messages.messageId,
+        accountId: sql<string>`${messages.accountId}`,
+        groupId: sql<string>`${messages.groupId}`,
+        messageId: sql<string>`${messages.messageId}`,
         messageTime: messageTimeOrderExpr,
         lexicalScore: searchScore,
       })
-      .from(messages)
-      .where(and(...this.buildMessageConditions(query)))
+      .from(rankedMessageSource(this.db, keys))
+      .leftJoin(users, and(eq(users.accountId, messages.accountId), eq(users.uid, messages.senderUid)))
       .orderBy(
         sql`${searchScore} DESC`,
         desc(messageTimeOrderExpr),
@@ -1111,7 +1102,15 @@ export class MessagesRepo {
     const limit = Math.max(1, query.limit);
     const order = query.order === 'asc' ? 'asc' : 'desc';
     const sort = query.sort === 'relevance' ? 'relevance' : 'time';
-    const conditions = this.buildMessageConditions(query);
+    const conditions = this.buildMessageConditions(query, sort === 'time'
+      ? { limit: limit + 1, orderDesc: order === 'desc', cursor: query.cursor } : undefined);
+    const rankCandidateWhere = and(...conditions)!;
+    let rankCursorWhere: SQL<unknown> | undefined;
+    const parsedRank = sort === 'relevance' && query.search?.trim() ? parseSearchQuery(query.search) : undefined;
+    const constantRank = parsedRank && !parsedRank.positiveTextTerms.length && !parsedRank.positiveSenderTerms.length;
+    const rankCandidateKeys = parsedRank ? expressionCandidateKeys(this.db, parsedRank.expression, query,
+      constantRank && (!query.cursor || query.cursor.relevance === 0)
+        ? { limit: limit + 1, orderDesc: true, cursor: query.cursor } : undefined) : undefined;
     const searchScore = query.search?.trim() ? this.messageSearchScore(query.search) : undefined;
     if (query.cursor) {
       const t = query.cursor.messageTime;
@@ -1138,7 +1137,8 @@ export class MessagesRepo {
         const relevanceCursorKey = sql`(
           ${query.cursor.relevance}, ${t}, ${messageIdOrderExpr(mid)}, ${mid}, ${accountId}, ${groupId}
         )`;
-        conditions.push(sql`${relevanceRowKey} < ${relevanceCursorKey}`);
+        rankCursorWhere = sql`${relevanceRowKey} < ${relevanceCursorKey}`;
+        conditions.push(rankCursorWhere);
       } else {
         conditions.push(order === 'desc' ? sql`${rowKey} < ${cursorKey}` : sql`${rowKey} > ${cursorKey}`);
       }
@@ -1156,6 +1156,9 @@ export class MessagesRepo {
       : undefined;
     const rows = await queryMessages(this.db, and(...conditions)!, order === 'desc', limit + 1, {
       searchScore,
+      rankCandidateWhere,
+      rankCandidateKeys,
+      rankCursorWhere,
       orderBy: relevanceOrder,
     });
     const pageRows = rows.slice(0, limit);

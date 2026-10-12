@@ -1,0 +1,4 @@
+CREATE INDEX IF NOT EXISTS "idx_message_assets_audio_keys" ON "message_assets" USING btree ("account_id","group_id","message_id") WHERE "message_assets"."asset_type" = 'audio' OR ("message_assets"."asset_type" = 'fid' AND "message_assets"."title" = '__weibo_audio__');--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_messages_visible_media" ON "messages" USING btree ("account_id","group_id","media_type") WHERE "messages"."is_deleted" = 0;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_messages_visible_system" ON "messages" USING btree ("account_id","group_id","is_system") WHERE "messages"."is_deleted" = 0;--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_messages_visible_type" ON "messages" USING btree ("account_id","group_id","message_type") WHERE "messages"."is_deleted" = 0;

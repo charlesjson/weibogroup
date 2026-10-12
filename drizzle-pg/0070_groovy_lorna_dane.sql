@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS "idx_messages_visible_media_keys" ON "messages" USING btree ("account_id","group_id","media_type","message_time","message_id") WHERE "messages"."is_deleted" = 0;

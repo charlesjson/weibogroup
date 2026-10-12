@@ -9,6 +9,8 @@ const props = defineProps<{
   focusMessageId: string | null;
   historyHint: string;
   loading?: boolean;
+  selectionMode?: boolean;
+  selectedMessageIds?: Set<string>;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +19,7 @@ const emit = defineEmits<{
   (e: 'anchor-click', message: Message): void;
   (e: 'context-menu', event: MouseEvent, message: Message): void;
   (e: 'focus-consumed'): void;
+  (e: 'toggle-selection', message: Message): void;
 }>();
 
 const containerRef = ref<HTMLElement | null>(null);
@@ -43,6 +46,14 @@ function captureSnapshot(): ScrollSnapshot | null {
 
 function isSystemMessage(msg: Message): boolean {
   return msg.messageKind === 'system_notice' || Number(msg.isSystem) === 1;
+}
+
+function onMessageClick(event: MouseEvent, message: Message): void {
+  if (!props.selectionMode || message.delivery) return;
+  if ((event.target as HTMLElement).closest('.message-select-checkbox')) return;
+  event.preventDefault();
+  event.stopPropagation();
+  emit('toggle-selection', message);
 }
 
 watch(
@@ -159,11 +170,28 @@ defineExpose({ captureSnapshot, stickToBottom });
 
 <template>
   <div class="messages-wrapper">
+    <slot name="toolbar" />
+    <div class="message-scroll-area">
     <div class="messages" ref="containerRef" @scroll.passive="onScroll" @wheel.passive="onWheel">
       <div v-if="historyHint" class="history-hint">{{ historyHint }}</div>
       <div v-if="loading && !messages.length" class="empty-state">{{ $t('common.loading') }}</div>
       <div v-else-if="!messages.length" class="empty-state">{{ $t('viewer.noMatchingMessages') }}</div>
-      <template v-for="msg in messages" :key="msg.messageId">
+      <div
+        v-for="msg in messages"
+        :key="msg.messageId"
+        class="message-row"
+        :class="{ selecting: selectionMode, selected: selectionMode && selectedMessageIds?.has(String(msg.messageId)) }"
+        @click.capture="onMessageClick($event, msg)"
+      >
+        <input
+          v-if="selectionMode"
+          class="message-select-checkbox"
+          type="checkbox"
+          :aria-label="$t('viewer.selectMessageLabel', { id: msg.messageId })"
+          :checked="selectedMessageIds?.has(String(msg.messageId)) ?? false"
+          :disabled="!!msg.delivery"
+          @change="emit('toggle-selection', msg)"
+        />
         <SystemMessage
           v-if="isSystemMessage(msg)"
           :message="msg"
@@ -177,7 +205,7 @@ defineExpose({ captureSnapshot, stickToBottom });
           @anchor-click="emit('anchor-click', $event)"
           @context-menu="(event, message) => emit('context-menu', event, message)"
         />
-      </template>
+      </div>
     </div>
     <Transition name="scroll-btn">
       <button v-if="showScrollToTop" class="scroll-to-top" @click="scrollToTop" :title="$t('viewer.scrollOldest')">
@@ -189,20 +217,54 @@ defineExpose({ captureSnapshot, stickToBottom });
         ↓
       </button>
     </Transition>
+    </div>
   </div>
 </template>
 
 <style scoped>
 .messages-wrapper {
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-height: 0;
 }
 
 .messages {
-  height: 100%;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 0 20px;
+}
+
+.message-scroll-area {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.message-row.selecting {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 8px;
+  cursor: pointer;
+}
+
+.message-row.selected {
+  background: var(--color-accent-soft);
+  border-radius: 6px;
+}
+
+.message-row:last-child :deep(.message) { border-bottom: none; }
+
+.message-select-checkbox {
+  width: 16px;
+  height: 16px;
+  margin: 17px 0 0;
+  accent-color: var(--color-accent);
+  cursor: pointer;
 }
 
 .history-hint {

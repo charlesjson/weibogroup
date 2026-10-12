@@ -198,10 +198,6 @@ onBeforeUnmount(clearLongPress);
   border-bottom: 1px solid color-mix(in srgb, var(--color-line) 62%, transparent);
 }
 
-.message:last-child {
-  border-bottom: none;
-}
-
 .message-highlight {
   background: linear-gradient(90deg, color-mix(in srgb, var(--color-accent) 11%, transparent), transparent);
   border-radius: 6px;

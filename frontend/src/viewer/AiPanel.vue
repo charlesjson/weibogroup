@@ -308,6 +308,7 @@ onBeforeUnmount(clearAnalysisPoll);
       <div class="ai-settings">
         <span v-if="contextData?.model" class="ai-model" :title="contextData.baseUrl">{{ providerLabel }} · {{ contextData.model }}</span>
       </div>
+      <slot name="header-actions" />
     </header>
 
     <div class="ai-range-tabs" role="tablist" :aria-label="$t('viewer.aiRange')">
@@ -436,10 +437,17 @@ onBeforeUnmount(clearAnalysisPoll);
 
 .ai-panel-title {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 8px;
   font-size: 13px;
   font-weight: 700;
+}
+
+.ai-panel-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ai-settings {
@@ -447,6 +455,7 @@ onBeforeUnmount(clearAnalysisPoll);
   justify-items: end;
   gap: 2px;
   min-width: 0;
+  margin-left: auto;
 }
 
 .ai-settings select {
@@ -460,6 +469,7 @@ onBeforeUnmount(clearAnalysisPoll);
 
 .ai-badge {
   display: inline-grid;
+  flex-shrink: 0;
   width: 28px;
   height: 24px;
   place-items: center;

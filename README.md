@@ -86,6 +86,21 @@ deduplicated `sync-latest` crawl command; Viewer broadcasts `group-updated` only
 after collector persistence completes, so clients refresh against committed data
 without keeping the composer blocked for the collector round trip.
 
+The Viewer AI sidebar can be resized by dragging its left edge and collapsed
+using its header button or the toolbar's AI button. Width and desktop collapse
+preferences are remembered in the browser. Double-click the divider to restore
+the default width; a focused divider also supports arrow keys, Home, and End.
+The sidebar adapts to available conversation space and remains a bottom sheet
+on mobile. Collapsing preserves the current question draft and analysis results.
+
+In Viewer, right-click a message and choose “多选消息” / “Select multiple messages”
+to select it and show selection checkboxes. Select additional messages or all
+currently loaded messages, then download the selection as CSV or JSON from the
+toolbar or right-click menu. CSV includes IDs, time, sender, message type, and
+text; JSON also preserves attachment metadata and structured quotes (media files
+are not bundled). Loading more history keeps the selection; switching accounts,
+groups, or search queries clears it. Cancel selection or press Escape to exit.
+
 Viewer renders Weibo reply quotes with the quoted sender and text on one line.
 When ingestion has deterministically resolved the referenced text message, a
 small arrow beside the quote opens that message through the existing context

@@ -48,7 +48,7 @@ test('loads accounts, groups, messages, links and recalled state', async ({ page
   await expect(page.locator('.lightbox-overlay')).toBeVisible();
   await page.getByRole('button', { name: '关闭' }).click();
   const expandedWorkspaceX = (await page.locator('.workspace').boundingBox())?.x ?? 0;
-  await page.getByTitle('收起').click();
+  await page.getByTitle('收起', { exact: true }).click();
   await expect(page.locator('.account-rail')).toHaveClass(/collapsed/);
   await expect(page.locator('.app-shell')).toHaveClass(/rail-collapsed/);
   await expect.poll(async () => (await page.locator('.workspace').boundingBox())?.x ?? 0).toBeLessThan(expandedWorkspaceX - 150);

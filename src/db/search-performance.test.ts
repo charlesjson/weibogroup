@@ -5,12 +5,66 @@ import { createTestDatabase } from './testing.js';
 import type { ChatDatabase } from './index.js';
 
 interface QueryPool {
-  query(text: string, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+  query(text: string | { text: string }, values?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+}
+
+interface PlanNode {
+  [key: string]: unknown;
+  Plans?: PlanNode[];
+}
+
+function planNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
 }
 
 function rawPool(db: ChatDatabase): QueryPool {
   return (db as unknown as { pool: QueryPool }).pool;
 }
+
+test('two sender OR search fetches a bounded page without scanning the outer message table', async (t) => {
+  const db = await createTestDatabase();
+  try {
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'or-account', profileDir: '/tmp/or-account' });
+    await db.groups.upsertGroup('or-account', 'or-group', 'OR group');
+    const pool = rawPool(db);
+    await pool.query(`INSERT INTO users (account_id, uid, screen_name, raw_json, updated_at)
+      SELECT 'or-account', 'user-' || value,
+        CASE WHEN value=2 THEN 'tombkeeper' WHEN value=3 THEN '阿尼亚是安妮亞' ELSE 'User ' || value END,
+        '{}'::jsonb, 1 FROM generate_series(1,1000) AS value`);
+    await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
+    await pool.query(`INSERT INTO messages (account_id,group_id,message_id,message_time,
+      sender_uid,sender_name,content,raw_json,inserted_at,updated_at)
+      SELECT 'or-account','or-group',value::text,value,'user-' || ((value%1000)+1),
+        'Old name','ordinary archived message',jsonb_build_object('payload',repeat('archive ',300)),1,1
+      FROM generate_series(1,50000) AS value`);
+    await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
+    await pool.query('ANALYZE messages');
+    await pool.query('ANALYZE users');
+    await pool.query("SET statement_timeout='1500ms'");
+    let captured: { text: string; values?: unknown[] } | undefined;
+    const originalQuery = pool.query.bind(pool);
+    pool.query = async (query, values) => {
+      const text = typeof query === 'string' ? query : query.text;
+      if (text.startsWith('select') && text.includes('from "messages"')) captured = { text, values };
+      return originalQuery(query, values);
+    };
+    const start = performance.now();
+    const page = await db.messages.listMessagesPage({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'or-account', groupId: 'or-group', search: 'from:tombkeeper OR from:阿尼亚是安妮亞', limit:120 });
+    t.diagnostic(`Sender OR search: ${Math.round(performance.now()-start)} ms`);
+    assert.equal(page.messages.length,100);
+    assert.ok(page.messages.every(message => message.senderUid==='user-2' || message.senderUid==='user-3'));
+    assert.ok(captured);
+    const result = await originalQuery(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
+    const root = (result.rows[0]!['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0]!.Plan;
+    const outerScans = planNodes(root).filter(node => node['Relation Name']==='messages'
+      && !String(node['Alias']).startsWith('search_candidate_messages'));
+    const inspected = outerScans.reduce((total,node)=>total+
+      (Number(node['Actual Rows'])+Number(node['Rows Removed by Filter']??0))*Number(node['Actual Loops']),0);
+    assert.ok(inspected<=484, `Two-sender page inspected ${inspected} outer rows instead of bounded candidate keys`);
+  } finally { await db.close(); }
+});
 
 test('a missing lexical term stays bounded on a large group', async () => {
   const db = await createTestDatabase();
@@ -66,6 +120,95 @@ test('a missing lexical term stays bounded on a large group', async () => {
 
     assert.deepEqual(page.messages, []);
     assert.equal(page.nextCursor, undefined);
+  } finally {
+    await db.close();
+  }
+});
+
+test('searching a sender nickname stays bounded for a full Viewer result page', async (t) => {
+  const db = await createTestDatabase();
+  try {
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'sender-search-account', profileDir: '/tmp/sender-search-account' });
+    await db.groups.upsertGroup('sender-search-account', 'sender-search-group', 'Sender search group');
+    const pool = rawPool(db);
+    await pool.query(`
+      INSERT INTO users (account_id, uid, screen_name, raw_json, updated_at)
+      SELECT 'sender-search-account', 'user-' || value,
+        CASE WHEN value = 2 THEN '阿尼亚是安妮亞' ELSE 'User ' || value END,
+        '{}'::jsonb, 1
+      FROM generate_series(1, 1000) AS value
+    `);
+    // This fixture exercises reads; per-row ingestion/statistics triggers are
+    // unrelated to search latency and make bulk setup needlessly expensive.
+    await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
+    await pool.query(`
+      INSERT INTO messages (account_id, group_id, message_id, message_time,
+        sender_uid, sender_name, content, raw_json, inserted_at, updated_at)
+      SELECT 'sender-search-account', 'sender-search-group', value::text, value,
+        'user-' || ((value % 1000) + 1), 'User ' || ((value % 1000) + 1),
+        CASE WHEN value % 5 = 0 THEN '阿尼亚是安妮亞' ELSE 'ordinary archived message ' || value END,
+        jsonb_build_object('payload', repeat('archived data ', 300)), 1, 1
+      FROM generate_series(1, 50000) AS value
+    `);
+    await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
+    await pool.query('ALTER TABLE message_assets DISABLE TRIGGER USER');
+    await pool.query(`
+      INSERT INTO message_assets (account_id, group_id, message_id, asset_type, asset_key, raw_json, updated_at)
+      SELECT 'sender-search-account', 'sender-search-group', value::text, 'image',
+        'image-' || value, '{}'::jsonb, 1
+      FROM generate_series(1, 50000) AS value WHERE value % 5 = 0 AND value > 49000
+    `);
+    await pool.query('ALTER TABLE message_assets ENABLE TRIGGER USER');
+    await pool.query('ANALYZE messages');
+    await pool.query('ANALYZE users');
+    await pool.query('ANALYZE message_assets');
+    await pool.query("SET statement_timeout = '1500ms'");
+    const captured: Array<{ text: string; values?: unknown[] }> = [];
+    const originalQuery = pool.query.bind(pool);
+    pool.query = async (query, values) => {
+      const text = typeof query === 'string' ? query : query.text;
+      if (text.startsWith('select')) captured.push({ text, values });
+      return originalQuery(query, values);
+    };
+    const start = performance.now();
+    const page = await db.messages.listMessagesPage({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'sender-search-account', groupId: 'sender-search-group',
+      search: '阿尼亚是安妮亞', limit: 120 });
+    t.diagnostic(`Viewer nickname search: ${Math.round(performance.now() - start)} ms`);
+    assert.equal(page.messages.length, 120);
+    assert.equal(page.messages[0]?.messageId, '50000');
+    assert.ok(page.messages.every(message => message.content === '阿尼亚是安妮亞' || message.senderUid === 'user-2'));
+    assert.ok(page.messages.every(message => (message.assets as unknown[]).length === 1));
+
+    const messageStatement = captured.find(query => query.text.includes('from "messages"'))!;
+    const messagePlan = await originalQuery(`EXPLAIN (ANALYZE, FORMAT JSON) ${messageStatement.text}`, messageStatement.values);
+    const messageRoot = (messagePlan.rows[0]!['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0]!.Plan;
+    const enrichmentJoins = planNodes(messageRoot).filter(node =>
+      /Join|Nested Loop/u.test(String(node['Node Type'])) && node.Plans?.some(child => {
+        const descendants = planNodes(child);
+        return descendants.some(descendant => ['groups', 'users'].includes(String(descendant['Alias'])))
+          && !descendants.some(descendant => descendant['Relation Name'] === 'messages');
+      }));
+    assert.ok(enrichmentJoins.length > 0);
+    assert.ok(enrichmentJoins.every(node => Number(node['Actual Rows']) <= 121),
+      `Message enrichment must follow pagination; joined ${Math.max(...enrichmentJoins.map(node => Number(node['Actual Rows'])))} rows for a 120-row page`);
+    const keyLookups = planNodes(messageRoot).filter(node => node['Relation Name'] === 'messages'
+      && String(node['Index Name']).includes('messages_account_id_group_id_message_id_pk'));
+    assert.ok(keyLookups.every(node => Number(node['Actual Loops']) <= 363),
+      'A single-term page must bound direct, short-UID and long-UID branches before fetching message keys');
+    const candidateUnions = planNodes(messageRoot).filter(node => node['Node Type'] === 'Append'
+      && node.Plans?.every(child => planNodes(child).some(descendant => descendant['Node Type'] === 'Limit')));
+    assert.ok(candidateUnions.length > 0);
+    assert.ok(candidateUnions.every(node => Number(node['Actual Rows']) * Number(node['Actual Loops']) <= 363),
+      'A single-term page must combine at most one page from each matching branch');
+
+    const assetStatement = captured.find(query => query.text.includes('from "message_assets"'))!;
+    const assetPlan = await originalQuery(`EXPLAIN (ANALYZE, FORMAT JSON) ${assetStatement.text}`, assetStatement.values);
+    const assetRoot = (assetPlan.rows[0]!['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0]!.Plan;
+    const assetIndexScans = planNodes(assetRoot).filter(node => node['Node Type'] === 'Bitmap Index Scan');
+    assert.ok(assetIndexScans.length <= 1,
+      `One group page should not expand into ${assetIndexScans.length} separate bitmap index scans`);
   } finally {
     await db.close();
   }

@@ -16,8 +16,12 @@ import { useMessages } from '../composables/useMessages';
 import { useWebSocket } from '../composables/useWebSocket';
 import { buildMessageUrl, readUrlState, syncUrlToState } from '../composables/useUrlState';
 import { useLightbox } from '../composables/useLightbox';
+import { useAiPanelLayout } from '../composables/useAiPanelLayout';
 import { jumpToMessage, messageContext, recallMessage } from '../api/messages';
 import { localizedError } from '../utils/api';
+import { downloadBlob } from '../utils/download';
+import { formatTime } from '../utils/format';
+import { buildSelectedMessageExport, type SelectedMessageExportFormat } from '../utils/message-export';
 import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../types';
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
@@ -50,11 +54,65 @@ const errorMsg = ref('');
 const accountRailCollapsed = ref(false);
 const mobileNav = ref<'accounts' | 'groups' | null>(null);
 const aiPanelOpen = ref(false);
+const mainGridRef = ref<HTMLElement | null>(null);
+const { desktopCollapsed: aiPanelCollapsed, isNarrow, minWidth: aiMinWidth, maxWidth: aiMaxWidth,
+  width: aiPanelWidth, resizing: aiResizing, startResize, moveResize, finishResize, resetWidth,
+  resizeWithKeyboard, toggleDesktop } = useAiPanelLayout(mainGridRef);
+const aiPanelExpanded = computed(() => isNarrow.value ? aiPanelOpen.value : !aiPanelCollapsed.value);
+watch(isNarrow, () => { aiPanelOpen.value = false; });
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let accountLoadGen = 0;
 const messageListRef = ref<InstanceType<typeof MessageList> | null>(null);
 const topBarRef = ref<InstanceType<typeof TopBar> | null>(null);
 const composerRef = ref<InstanceType<typeof Composer> | null>(null);
+const selectionMode = ref(false);
+const selectedMessageIds = ref(new Set<string>());
+const exportFormat = ref<SelectedMessageExportFormat>('csv');
+const selectedMessages = computed(() => messages.value.filter(message =>
+  !message.delivery && selectedMessageIds.value.has(String(message.messageId))));
+
+function cancelSelection(): void {
+  selectionMode.value = false;
+  selectedMessageIds.value = new Set();
+}
+
+function toggleMessageSelection(message: Message): void {
+  if (message.delivery || message.accountId !== activeAccountId.value || message.groupId !== activeGroupId.value) return;
+  selectionMode.value = true;
+  const ids = new Set(selectedMessageIds.value);
+  const id = String(message.messageId);
+  if (ids.has(id)) ids.delete(id);
+  else ids.add(id);
+  selectedMessageIds.value = ids;
+}
+
+function selectLoadedMessages(): void {
+  selectedMessageIds.value = new Set(messages.value.filter(message => !message.delivery).map(message => String(message.messageId)));
+}
+
+function exportSelectedMessages(format: SelectedMessageExportFormat = exportFormat.value): void {
+  if (!selectedMessages.value.length) return;
+  const artifact = buildSelectedMessageExport(selectedMessages.value, format, {
+    messageId: t('viewer.exportColumns.messageId'),
+    time: t('viewer.exportColumns.time'),
+    senderUid: t('viewer.exportColumns.senderUid'),
+    senderName: t('viewer.exportColumns.senderName'),
+    messageKind: t('viewer.exportColumns.messageKind'),
+    content: t('viewer.exportColumns.content'),
+  }, formatTime);
+  const filename = `messages_${activeGroupId.value}_selected_${selectedMessages.value.length}`.replace(/[^\w.-]/gu, '_');
+  downloadBlob(new Blob([artifact.body], { type: artifact.contentType }), `${filename}.${format}`);
+}
+
+watch([activeAccountId, activeGroupId, searchQuery], () => {
+  cancelSelection();
+  closeContextMenu();
+}, { flush: 'sync' });
+// Replaced search/context windows cannot leave invisible messages selected.
+watch(messages, incoming => {
+  const available = new Set(incoming.map(message => String(message.messageId)));
+  selectedMessageIds.value = new Set([...selectedMessageIds.value].filter(id => available.has(id)));
+});
 
 // Confirmed sends get a bounded reconciliation path independent of WebSocket
 // delivery. Local IDs never enter history cursors or message API requests.
@@ -429,6 +487,23 @@ function onGroupContextMenu(event: MouseEvent, group: Group): void {
 function onMessageContextMenu(event: MouseEvent, message: Message): void {
   if (message.delivery) return;
   const items: ContextMenuAction[] = [];
+  items.push({
+    id: 'select-message',
+    label: selectionMode.value
+      ? t(selectedMessageIds.value.has(String(message.messageId)) ? 'viewer.deselectMessage' : 'viewer.selectMessage')
+      : t('viewer.multiSelectMessages'),
+    action: () => toggleMessageSelection(message),
+  });
+  if (selectionMode.value) {
+    for (const format of ['csv', 'json'] as const) {
+      items.push({
+        id: `export-selected-${format}`,
+        label: t('viewer.exportSelectedFormat', { format: format.toUpperCase() }),
+        disabled: !selectedMessages.value.length,
+        action: () => exportSelectedMessages(format),
+      });
+    }
+  }
   // Selection must be captured now: clicking a menu item collapses it.
   // The copy uses the raw selection (trim only gates whether the item shows).
   const selection = window.getSelection();
@@ -529,6 +604,14 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 function onGlobalKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
+    if (contextMenu.value) {
+      closeContextMenu();
+      return;
+    }
+    if (selectionMode.value && !isTypingTarget(event.target)) {
+      cancelSelection();
+      return;
+    }
     closeLightbox();
     mobileNav.value = null;
     aiPanelOpen.value = false;
@@ -616,6 +699,10 @@ function onToggleNav(panel: 'accounts' | 'groups'): void {
 }
 
 function onToggleAi(): void {
+  if (!isNarrow.value) {
+    toggleDesktop();
+    return;
+  }
   aiPanelOpen.value = !aiPanelOpen.value;
   if (aiPanelOpen.value) mobileNav.value = null;
 }
@@ -651,7 +738,7 @@ function onToggleAi(): void {
         :meta="topbarMeta"
         :account-id="activeAccountId"
         :group-id="activeGroupId"
-        :ai-open="aiPanelOpen"
+        :ai-open="aiPanelExpanded"
         @navigate="onNavigateSearch"
         @query-change="onSearchQueryChange"
         @query-submit="onSearchQuerySubmit"
@@ -660,7 +747,12 @@ function onToggleAi(): void {
         @toggle-nav="onToggleNav"
         @toggle-ai="onToggleAi"
       />
-      <div class="main-grid">
+      <div
+        ref="mainGridRef"
+        class="main-grid"
+        :class="{ 'ai-collapsed': aiPanelCollapsed, 'ai-resizing': aiResizing }"
+        :style="{ '--ai-panel-width': `${aiPanelWidth}px` }"
+      >
         <div class="drawer-slot drawer-groups" :class="{ 'drawer-open': mobileNav === 'groups' }">
           <GroupColumn
             :groups="groups"
@@ -678,12 +770,28 @@ function onToggleAi(): void {
             :loading="initialLoading"
             :focus-message-id="focusMessageId"
             :history-hint="historyHint"
+            :selection-mode="selectionMode"
+            :selected-message-ids="selectedMessageIds"
+            @toggle-selection="toggleMessageSelection"
             @load-older="onLoadOlder"
             @load-newer="onLoadNewer"
             @anchor-click="onAnchorClick"
             @context-menu="onMessageContextMenu"
             @focus-consumed="onFocusConsumed"
-          />
+          >
+            <template v-if="selectionMode" #toolbar>
+              <div class="selection-toolbar" role="region" :aria-label="$t('viewer.multiSelectMessages')">
+                <span role="status">{{ $t('viewer.selectedMessageCount', { count: selectedMessages.length }) }}</span>
+                <button type="button" @click="selectLoadedMessages">{{ $t('viewer.selectLoadedMessages') }}</button>
+                <select v-model="exportFormat" :aria-label="$t('viewer.exportFormat')">
+                  <option value="csv">CSV</option>
+                  <option value="json">JSON</option>
+                </select>
+                <button type="button" :disabled="!selectedMessages.length" @click="exportSelectedMessages()">{{ $t('viewer.exportSelected') }}</button>
+                <button type="button" @click="cancelSelection">{{ $t('viewer.cancelSelection') }}</button>
+              </div>
+            </template>
+          </MessageList>
           <Composer
             ref="composerRef"
             :account-id="activeAccountId"
@@ -694,12 +802,43 @@ function onToggleAi(): void {
             @sent="onLoadNewer(true)"
           />
         </div>
-        <div class="ai-slot" :class="{ 'ai-open': aiPanelOpen }">
-          <button type="button" class="ai-sheet-close" :aria-label="$t('common.close')" @click="aiPanelOpen = false">✕</button>
+        <div class="ai-slot" :class="{ 'ai-open': aiPanelOpen, 'ai-collapsed': aiPanelCollapsed }">
+          <div
+            v-if="!isNarrow && !aiPanelCollapsed"
+            class="ai-resize-handle"
+            role="separator"
+            tabindex="0"
+            aria-orientation="vertical"
+            aria-controls="viewer-ai-panel"
+            :aria-label="$t('viewer.aiResize')"
+            :aria-valuemin="aiMinWidth"
+            :aria-valuemax="aiMaxWidth"
+            :aria-valuenow="aiPanelWidth"
+            :title="$t('viewer.aiResizeHint')"
+            @pointerdown="startResize"
+            @pointermove="moveResize"
+            @pointerup="finishResize"
+            @pointercancel="finishResize"
+            @lostpointercapture="finishResize"
+            @dblclick="resetWidth"
+            @keydown="resizeWithKeyboard"
+          ></div>
           <AiPanel
+            id="viewer-ai-panel"
             :account-id="activeAccountId"
             :group-id="activeGroupId"
-          />
+          >
+            <template #header-actions>
+              <button
+                type="button"
+                class="ai-panel-collapse"
+                :class="{ 'ai-sheet-close': isNarrow }"
+                :aria-label="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
+                :title="isNarrow ? $t('common.close') : $t('viewer.aiCollapse')"
+                @click="onToggleAi"
+              >{{ isNarrow ? '✕' : '⇥' }}</button>
+            </template>
+          </AiPanel>
         </div>
       </div>
     </div>
@@ -707,6 +846,29 @@ function onToggleAi(): void {
 </template>
 
 <style scoped>
+.selection-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--color-line);
+  background: var(--color-panel);
+  font-size: 12px;
+}
+
+.selection-toolbar span { margin-right: auto; }
+.selection-toolbar button,
+.selection-toolbar select {
+  padding: 5px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+}
+.selection-toolbar button:disabled { opacity: 0.5; cursor: default; }
+
 .viewer-login-shell {
   display: grid;
   min-height: 100vh;
@@ -836,7 +998,8 @@ function onToggleAi(): void {
 
 .main-grid {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr) 360px;
+  --group-column-width: 248px;
+  grid-template-columns: var(--group-column-width) minmax(0, 1fr) var(--ai-panel-width, 360px);
   min-width: 0;
   min-height: 0;
 }
@@ -851,20 +1014,71 @@ function onToggleAi(): void {
 
 /* Desktop: drawer slots are transparent passthroughs so their children fill
    the grid tracks exactly as before. */
-.drawer-slot,
-.ai-slot {
+.drawer-slot {
   display: contents;
   min-width: 0;
   min-height: 0;
 }
 
-.ai-sheet-close {
-  display: none;
+.ai-slot {
+  display: flex;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ai-slot :deep(.ai-panel) { flex: 1; }
+
+.ai-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+  z-index: 4;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.ai-resize-handle::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 3px;
+}
+
+.ai-resize-handle:hover::after,
+.ai-resize-handle:focus-visible::after,
+.ai-resizing .ai-resize-handle::after { background: var(--color-accent); }
+.ai-resize-handle:focus-visible { outline: 1px solid var(--color-accent); }
+.ai-resizing { user-select: none; cursor: col-resize; }
+
+.ai-panel-collapse {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--color-line);
+  border-radius: 7px;
+  background: var(--color-surface);
+  color: var(--color-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-panel-collapse:hover { color: var(--color-accent); }
+
+@media (min-width: 961px) {
+  .main-grid.ai-collapsed { grid-template-columns: var(--group-column-width) minmax(0, 1fr) 0px; }
+  .ai-slot.ai-collapsed { display: none; }
 }
 
 @media (max-width: 1180px) and (min-width: 961px) {
   .main-grid {
-    grid-template-columns: 190px minmax(0, 1fr) 300px;
+    --group-column-width: 190px;
   }
 }
 
@@ -916,8 +1130,7 @@ function onToggleAi(): void {
     display: none;
   }
   .ai-slot.ai-open {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
+    display: flex;
     position: fixed;
     left: 0;
     right: 0;
@@ -932,23 +1145,6 @@ function onToggleAi(): void {
   .ai-slot.ai-open :deep(.ai-panel) {
     height: 100%;
     min-height: 0;
-  }
-  .ai-sheet-close {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: absolute;
-    top: 8px;
-    right: 10px;
-    z-index: 2;
-    width: 28px;
-    height: 28px;
-    border: 1px solid var(--color-line);
-    border-radius: 7px;
-    background: var(--color-surface);
-    color: var(--color-muted);
-    font-size: 12px;
-    cursor: pointer;
   }
 }
 
