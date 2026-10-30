@@ -1876,6 +1876,31 @@ describe('user profile filters', () => {
 // ---------------------------------------------------------------------------
 
 describe('message assets', () => {
+  test('recovers short-link relationships for historical assets within each message', async () => {
+    const db = await makeDb();
+    try {
+      await seedAccount(db); await seedGroup(db);
+      const sourceUrl = 'https://weibo.com/123/Ro9Yx7SBN';
+      const status = { mid: '100', text: '归档正文', user: { idstr: '123', screen_name: '作者' } };
+      for (const messageId of ['shared-1', 'shared-2']) {
+        const shortUrl = `http://t.cn/${messageId}`;
+        await db.messages.upsertMessage({ accountId: 'acc1', groupId: 'g1', messageId, content: shortUrl,
+          rawJson: { url_objects: [{ url_short: shortUrl, info: { url_long: sourceUrl }, status }] } });
+        await db.messages.upsertAsset({ accountId: 'acc1', groupId: 'g1', messageId, assetType: 'weibo_status', assetKey: '100',
+          url: 'https://weibo.com/detail/100', rawJson: status });
+      }
+      const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 10 });
+      assert.equal(rows.length, 2);
+      for (const row of rows) {
+        const assets = row.assets as Array<Record<string, unknown>>;
+        const metadata = assets[0].metadata as Record<string, unknown>;
+        assert.deepEqual(metadata.urlAliases, [`http://t.cn/${row.messageId}`, sourceUrl]);
+        assert.equal(assets[0].assetKey, '100');
+        assert.equal('rawJson' in assets[0], false);
+      }
+    } finally { await db.close(); }
+  });
+
   test('hydrates old stored posts with bounded metadata in message and asset reads', async () => {
     const db = await makeDb();
     try {

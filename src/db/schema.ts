@@ -641,6 +641,10 @@ export const messages = pgTable(
     index('idx_messages_visible_order').on(t.accountId, t.groupId,
       sql`coalesce(${t.messageTime}, 0) DESC`, sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
       .where(sql`${t.isDeleted} = 0`),
+    // Crawler extrema use message ID alone, independently of nullable/non-monotonic time.
+    index('idx_messages_visible_mid_order').on(t.accountId, t.groupId,
+      sql`(${messageIdOrderExpr(t.messageId)}) DESC`, sql`${t.messageId} DESC`)
+      .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_visible_time').on(t.accountId, t.groupId, t.messageTime)
       .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_visible_media').on(t.accountId, t.groupId, t.mediaType)
@@ -970,7 +974,7 @@ export const proxyCache = pgTable(
     cacheKey: text('cache_key').primaryKey(),
     contentType: text('content_type').notNull(),
     data: pgBytea('data').notNull(),
-    expiresAt: integer('expires_at').notNull(),
+    expiresAt: integer('expires_at'),
   },
   (t) => [index('idx_proxy_cache_expires').on(t.expiresAt)],
 );

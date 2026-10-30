@@ -165,6 +165,8 @@ export interface ApiAssetMetadata {
   videoUrl?: string;
   videoPageUrl?: string;
   targetUrl?: string;
+  /** Equivalent URLs explicitly paired by the upstream linked-share object. */
+  urlAliases?: string[];
   durationSeconds?: number;
   sizeBytes?: number;
   location?: { latitude: number; longitude: number; address?: string };

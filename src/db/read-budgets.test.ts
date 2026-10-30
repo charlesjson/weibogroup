@@ -31,17 +31,23 @@ test('group counts and indexed times follow duplicate ingestion, deletion, resto
     await Promise.all([save(1), save(2), save(3)]);
     await save(2);
     const read = async () => (await db.groups.listGroups('counts', BOOTSTRAP_OWNER_ID))[0]!;
-    assert.equal((await read()).messageCount, 3);
+    const assertCounts = async (expected: number) => {
+      assert.equal((await read()).messageCount, expected);
+      assert.equal((await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0]?.messageCount, expected);
+      assert.equal((await db.accounts.listAccountsPage({ ownerUserId: BOOTSTRAP_OWNER_ID, limit: 1 })).accounts[0]?.messageCount, expected);
+      assert.equal((await db.messages.getAdminStats(BOOTSTRAP_OWNER_ID)).totalMessages, expected);
+    };
+    await assertCounts(3);
     assert.equal((await read()).firstMessageTime, 100);
     assert.equal((await read()).lastMessageTime, 300);
     await db.messages.deleteMessages('counts', 'g', BOOTSTRAP_OWNER_ID);
-    assert.equal((await read()).messageCount, 0);
+    await assertCounts(0);
     assert.equal((await read()).lastMessageTime, null);
     await db.messages.restoreDeletedMessages({ accountId: 'counts', groupId: 'g' }, BOOTSTRAP_OWNER_ID);
-    assert.equal((await read()).messageCount, 3);
+    await assertCounts(3);
     await db.messages.deleteMessages('counts', 'g', BOOTSTRAP_OWNER_ID);
     await db.messages.purgeDeletedMessages({ accountId: 'counts', groupId: 'g' }, BOOTSTRAP_OWNER_ID);
-    assert.equal((await read()).messageCount, 0);
+    await assertCounts(0);
     const states = await db.groups.listGroupRealtimeStates('counts');
     assert.equal(states[0]?.messageCount, 0);
   } finally { await db.close(); }
@@ -54,11 +60,15 @@ test('renaming an account cascades its group count without counting messages twi
     await db.groups.upsertGroup('before', 'g', 'counts');
     for (let i = 0; i < 3; i++) await db.messages.upsertMessage({ accountId: 'before', groupId: 'g', messageId: String(i), content: 'rename', rawJson: {} });
     await db.accounts.renameAccount('before', 'after');
-    const count = async () => (await db.groups.listGroups('after', BOOTSTRAP_OWNER_ID))[0]?.messageCount;
-    assert.equal(await count(), 3);
+    const assertCounts = async (expected: number) => {
+      assert.equal((await db.groups.listGroups('after', BOOTSTRAP_OWNER_ID))[0]?.messageCount, expected);
+      assert.equal((await db.accounts.listAccounts({ ownerUserId: BOOTSTRAP_OWNER_ID }))[0]?.messageCount, expected);
+      assert.equal((await db.messages.getAdminStats(BOOTSTRAP_OWNER_ID)).totalMessages, expected);
+    };
+    await assertCounts(3);
     await db.messages.deleteMessages('after', 'g', BOOTSTRAP_OWNER_ID);
-    assert.equal(await count(), 0);
+    await assertCounts(0);
     await db.messages.restoreDeletedMessages({ accountId: 'after', groupId: 'g' }, BOOTSTRAP_OWNER_ID);
-    assert.equal(await count(), 3);
+    await assertCounts(3);
   } finally { await db.close(); }
 });

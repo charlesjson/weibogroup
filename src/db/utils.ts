@@ -13,7 +13,7 @@ import type * as schema from './schema.js';
 import { WEIBO_MEDIA_TYPES, WEIBO_MESSAGE_TYPES } from '../weibo/message-types.js';
 import { messageReadScopeConditions, type MessageReadScope } from './message-read-scope.js';
 import type { MessagePageCursor, ParsedSearchQuery, SearchAtom, SearchExpression } from './types.js';
-import { presentAsset } from '../weibo/asset-presentation.js';
+import { linkedShareMetadata, presentAsset } from '../weibo/asset-presentation.js';
 import { WEIBO_AUDIO_FID_MARKER } from '../types.js';
 import { isIdentityAsset, RED_ENVELOPE_FIELDS, RED_ENVELOPE_OBJECT_TYPES } from '../weibo/payload-shape.js';
 
@@ -619,6 +619,7 @@ export async function assetsForRows(
   rows: Array<Record<string, unknown>>,
 ): Promise<Map<string, Array<Record<string, unknown>>>> {
   const grouped = new Map<string, Array<Record<string, unknown>>>();
+  const linksByMessage = new Map(rows.map(row => [messageKey(row), linkedShareMetadata(row.rawJson)]));
   const chunkSize = 500;
   for (let start = 0; start < rows.length; start += chunkSize) {
     const chunk = rows.slice(start, start + chunkSize);
@@ -654,7 +655,7 @@ export async function assetsForRows(
       .execute() as unknown as Array<Record<string, unknown>>;
     for (const row of assets) {
       if (isIdentityAsset(row)) continue;
-      const asset = presentAsset(row);
+      const asset = presentAsset(row, linksByMessage.get(messageKey(row)));
       const key = messageKey(asset);
       const bucket = grouped.get(key) ?? [];
       bucket.push(asset);

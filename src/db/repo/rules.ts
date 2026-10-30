@@ -89,6 +89,9 @@ export interface RuleWithDestinations {
   hitCount: number;
 }
 
+/** Runtime matching needs rule configuration, without historical hit aggregates. */
+export type MatcherRule = Omit<RuleWithDestinations, 'hitCount'>;
+
 export interface NotifyStatsRow {
   platform: string;
   channelConfigId: number;
@@ -342,6 +345,12 @@ export class RulesRepo {
       .limit(filters.limit ?? 200)
       .offset(filters.offset ?? 0)
       .execute();
+    return this.withRuleDestinations(rows) as Promise<RuleWithDestinations[]>;
+  }
+
+  private async withRuleDestinations<T extends { id: number }>(
+    rows: T[],
+  ): Promise<Array<T & { destinations: RuleDestination[] }>> {
     if (rows.length === 0) return [];
     const destinationRows = await this.db
       .select({
@@ -372,20 +381,23 @@ export class RulesRepo {
       return {
         ...row,
         destinations,
-      } as RuleWithDestinations;
+      };
     });
   }
 
-  async listEnabledRulesForMatcher(ownerUserId?: string): Promise<RuleWithDestinations[]> {
-    const allRules: RuleWithDestinations[] = [];
+  async listEnabledRulesForMatcher(ownerUserId?: string): Promise<MatcherRule[]> {
+    const allRules: MatcherRule[] = [];
     for (let offset = 0; ; offset += MATCHER_RULE_PAGE_SIZE) {
-      const page = await this.listRules({
-        ownerUserId,
-        enabled: true,
-        limit: MATCHER_RULE_PAGE_SIZE,
-        offset,
-      });
-      allRules.push(...page);
+      const page = await this.db.select().from(monitorRules)
+        .where(and(
+          eq(monitorRules.enabled, 1),
+          ownerUserId ? eq(monitorRules.ownerUserId, ownerUserId) : undefined,
+        ))
+        .orderBy(desc(monitorRules.createdAt), desc(monitorRules.id))
+        .limit(MATCHER_RULE_PAGE_SIZE)
+        .offset(offset)
+        .execute();
+      allRules.push(...await this.withRuleDestinations(page) as MatcherRule[]);
       if (page.length < MATCHER_RULE_PAGE_SIZE) return allRules;
     }
   }

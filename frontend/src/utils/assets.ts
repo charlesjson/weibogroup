@@ -21,6 +21,8 @@ export function safeAssetLink(value: string | null | undefined, native = true): 
 export interface AssetProxyUrlOptions {
   transcode?: 'mp3';
   filename?: string;
+  /** Persist avatar bytes in the server cache and reuse them across sessions. */
+  avatar?: boolean;
 }
 
 export function proxiedAssetUrl(accountId: string, url: string, options: AssetProxyUrlOptions = {}): string {
@@ -30,6 +32,7 @@ export function proxiedAssetUrl(accountId: string, url: string, options: AssetPr
   ];
   if (options.filename) params.push(`filename=${encodeURIComponent(options.filename)}`);
   if (options.transcode) params.push(`transcode=${encodeURIComponent(options.transcode)}`);
+  if (options.avatar) params.push('avatar=1');
   return `/api/ui/assets/proxy?${params.join('&')}`;
 }
 
@@ -68,7 +71,7 @@ export function proxiedAvatarUrl(accountId: string, url: string | undefined | nu
   try {
     const { hostname } = new URL(url);
     if (hostname.endsWith('.sinaimg.cn') || hostname.endsWith('.weibo.com')) {
-      return proxiedAssetUrl(accountId, url);
+      return proxiedAssetUrl(accountId, url, { avatar: true });
     }
   } catch { /* ignore malformed URLs */ }
   return url;

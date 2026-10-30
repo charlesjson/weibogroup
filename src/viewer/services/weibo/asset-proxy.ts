@@ -306,6 +306,8 @@ function isAmrAssetUrl(assetUrl: URL, sourceFilename?: string): boolean {
 }
 
 export interface ProxyAssetOptions {
+  permanentCache?: boolean;
+  awaitCacheWrite?: boolean;
   refresh?: boolean;
   signal?: AbortSignal;
   maxBytes?: number;
@@ -357,14 +359,26 @@ export async function proxyAsset(
   }
   const assetUrl = parseAssetUrl(rawUrl);
   const wantsMp3 = transcode === 'mp3';
+  const isPersistentAvatar = options.permanentCache
+    && (assetUrl.hostname.endsWith('.sinaimg.cn') || assetUrl.hostname.endsWith('.weibo.com'));
   if (wantsMp3 && !isAmrAssetUrl(assetUrl, sourceFilename)) {
     throw new AssetProxyError('Only AMR audio may be transcoded', 400, 'ASSET_TRANSCODE_NOT_ALLOWED');
   }
-  const cacheable = !wantsMp3 && isCacheableHost(assetUrl);
+  const cacheable = !wantsMp3 && (isCacheableHost(assetUrl) || isPersistentAvatar);
   if (cacheable && !refresh) {
     const cached = await context.assetCache.get(rawUrl, accountId);
     if (cached) {
       if (cached.data.byteLength > maxBytes) throw new AssetProxyError('Asset exceeds export size limit', 413, 'ASSET_TOO_LARGE');
+      if (isPersistentAvatar && cached.expiresAt !== null) {
+        const promotion = context.assetCache.set(
+          rawUrl,
+          accountId,
+          { contentType: cached.contentType, data: cached.data },
+          { permanent: true },
+        );
+        if (options.awaitCacheWrite) await promotion;
+        else void promotion.catch(() => undefined);
+      }
       return {
         status: 200,
         headers: { 'content-type': cached.contentType, 'cache-control': 'private, max-age=3600' },
@@ -458,7 +472,14 @@ export async function proxyAsset(
   }
 
   if (cacheable && isImage) {
-    context.assetCache.set(rawUrl, accountId, { contentType, data: body }).catch(() => undefined);
+    const cacheWrite = context.assetCache.set(
+      rawUrl,
+      accountId,
+      { contentType, data: body },
+      { permanent: isPersistentAvatar },
+    );
+    if (options.awaitCacheWrite) await cacheWrite;
+    else void cacheWrite.catch(() => undefined);
   }
 
   const headers: Record<string, string> = {

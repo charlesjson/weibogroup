@@ -12,6 +12,7 @@ import { rootLogger, type Logger } from '../logger.js';
 import { classifyWeiboFailure, queryGroupMembers, WeiboApiError } from '../weibo/api.js';
 import { asInt, asStr, isRecord } from '../utils/helpers.js';
 import { sleep } from '../utils/navigation.js';
+import { avatarCacheIdentity, scheduleAvatarPrefetch } from './avatar-prefetch.js';
 import type { AccountSessionGovernor } from './collector/governor.js';
 import type {
   ProfileSyncBatchControls,
@@ -35,7 +36,6 @@ const PROFILE_FETCH_TIMEOUT_MS = Math.max(1000, Number(process.env.PROFILE_FETCH
 const MEMBER_SYNC_DEADLINE_MS = Math.max(5000, Number(process.env.PROFILE_MEMBER_SYNC_DEADLINE_MS || 60_000));
 const SCRAPE_BATCH_DEADLINE_MS = Math.max(5000, Number(process.env.PROFILE_SCRAPE_BATCH_DEADLINE_MS || 90_000));
 const PROFILE_NAVIGATION_TIMEOUT_MS = Math.max(1000, Number(process.env.PROFILE_NAVIGATION_TIMEOUT_MS || 20_000));
-
 class DeadlineExceededError extends Error {
   constructor(label: string, ms: number) {
     super(`${label} exceeded ${ms}ms deadline`);
@@ -284,6 +284,10 @@ export async function syncGroupMemberList(
         { malformedIsTransient: true },
       )
     : await queryGroupMembers(page, groupId, options.requestTimeoutMs);
+  const previousAvatarUrls = new Map(
+    (await db.users.getAvatarUrlsByUids(result.members.map((member) => member.uid)))
+      .map((profile) => [profile.uid, profile.avatarUrl]),
+  );
 
   const checkCanceled = async (index: number): Promise<void> => {
     if (options.signal?.aborted) throw new ProfileSyncCanceledError();
@@ -323,6 +327,19 @@ export async function syncGroupMemberList(
     groupId,
     Date.now() - STALE_PROFILE_MS,
   );
+  try {
+    const avatarUrls = await db.users.listGroupMemberAvatarUrls(accountId, groupId);
+    const changedAvatarRequests = result.members.flatMap((member) => {
+      const url = member.profileImageUrl;
+      const previousUrl = previousAvatarUrls.get(member.uid);
+      const previous = previousUrl ? avatarCacheIdentity(accountId, previousUrl) : undefined;
+      const next = url ? avatarCacheIdentity(accountId, url) : undefined;
+      return url && previous && next && previous !== next ? [{ url, refresh: true }] : [];
+    });
+    scheduleAvatarPrefetch(db, accountId, [...avatarUrls, ...changedAvatarRequests]);
+  } catch (error) {
+    log.warn({ accountId, groupId, errorType: error instanceof Error ? error.name : typeof error }, 'could not queue group avatar prefetch');
+  }
 
   return {
     apiMemberCount: result.memberCount,
@@ -340,6 +357,7 @@ export interface ScrapeProfilesResult {
 }
 
 export interface ProfileScrapeOptions {
+  accountId?: string;
   fetchTimeoutMs?: number;
   shouldCancel?: () => boolean | Promise<boolean>;
 }
@@ -382,6 +400,7 @@ export async function scrapeUserProfiles(
           )
         : await fetchProfileFromWeibo(weiboPage, uid, options.fetchTimeoutMs);
       const profile = mapProfile(uid, user, career);
+      const previousProfile = options.accountId ? await db.users.getUserProfile(uid) : undefined;
 
       if (Object.keys(profile).length <= 1) {
         if (!isRecord(career) || career._notFound !== true) {
@@ -400,6 +419,15 @@ export async function scrapeUserProfiles(
           ...profile,
           rawJson: { user, career },
         } as Parameters<ChatDatabase['users']['upsertUserProfile']>[0]);
+        if (options.accountId && typeof profile.avatarUrl === 'string') {
+          const previousAvatarUrl = typeof previousProfile?.avatarUrl === 'string' ? previousProfile.avatarUrl : undefined;
+          const previousAvatar = previousAvatarUrl ? avatarCacheIdentity(options.accountId, previousAvatarUrl) : undefined;
+          const nextAvatar = avatarCacheIdentity(options.accountId, profile.avatarUrl);
+          const refresh = Boolean(previousAvatar && nextAvatar && previousAvatar !== nextAvatar);
+          if (!previousAvatar || refresh) {
+            scheduleAvatarPrefetch(db, options.accountId, [{ url: profile.avatarUrl, refresh }]);
+          }
+        }
         updated++;
       }
     } catch (err) {
@@ -505,6 +533,7 @@ export async function runProfileSyncBatch(
           (done) => { processed = done; },
           governor,
           {
+            accountId,
             fetchTimeoutMs: Math.min(PROFILE_FETCH_TIMEOUT_MS, quantumDeadlineMs),
             shouldCancel: async () => deadlineController.signal.aborted || await shouldCancel(),
           },

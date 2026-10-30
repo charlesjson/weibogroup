@@ -117,6 +117,15 @@ export class UsersRepo {
     });
   }
 
+  async getAvatarUrlsByUids(uids: string[]): Promise<Array<{ uid: string; avatarUrl: string | null }>> {
+    if (uids.length === 0) return [];
+    return this.db
+      .select({ uid: userProfiles.uid, avatarUrl: userProfiles.avatarUrl })
+      .from(userProfiles)
+      .where(inArray(userProfiles.uid, uids))
+      .execute();
+  }
+
   async countUserProfiles(options: { groupId?: string; accountId?: string; ownerUserId?: string } = {}): Promise<number> {
     const { groupId, accountId, ownerUserId } = options;
     const scope = this.membershipScope(accountId, groupId, ownerUserId);
@@ -189,6 +198,26 @@ export class UsersRepo {
       .orderBy(desc(groupMembers.lastSeenAt))
       .execute();
     return rows.map((r) => r.uid);
+  }
+
+  async listGroupMemberAvatarUrls(accountId: string, groupId: string): Promise<string[]> {
+    const rows = await this.db
+      .select({ avatarUrl: userProfiles.avatarUrl })
+      .from(groupMembers)
+      .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+      .where(and(eq(groupMembers.accountId, accountId), eq(groupMembers.groupId, groupId)))
+      .execute();
+    return rows.flatMap((row) => row.avatarUrl ? [row.avatarUrl] : []);
+  }
+
+  async listAccountGroupMemberAvatarUrls(accountId: string): Promise<string[]> {
+    const rows = await this.db
+      .selectDistinct({ avatarUrl: userProfiles.avatarUrl })
+      .from(groupMembers)
+      .innerJoin(userProfiles, eq(userProfiles.uid, groupMembers.uid))
+      .where(eq(groupMembers.accountId, accountId))
+      .execute();
+    return rows.flatMap((row) => row.avatarUrl ? [row.avatarUrl] : []);
   }
 
   async listUidsNeedingProfileScrape(accountId: string, groupId: string, staleBefore: number): Promise<string[]> {

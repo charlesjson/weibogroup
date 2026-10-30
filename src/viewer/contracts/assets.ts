@@ -5,6 +5,8 @@ export interface AssetProxyQuery {
   url: string;
   filename?: string;
   transcode?: 'mp3';
+  /** Marks an image as a profile avatar for permanent server-side caching. */
+  avatar?: 1;
   /** A unique retry token bypasses browser and server image caches. */
   refresh?: number;
 }
@@ -22,6 +24,7 @@ export const proxyAssetContract = defineRouteContract({
         url: { type: 'string', minLength: 1 },
         filename: { type: 'string', minLength: 1 },
         transcode: { type: 'string', enum: ['mp3'] },
+        avatar: { type: 'integer', enum: [1] },
         refresh: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
       },
     },

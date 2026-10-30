@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { after, before, describe, test } from 'node:test';
 import type { ChatDatabase } from '../index.js';
 import { createTestDatabase } from '../testing.js';
-import type { RuleInput, RuleWithDestinations } from './rules.js';
+import type { Pool } from 'pg';
+import type { RuleInput } from './rules.js';
 
 async function createAlertFixture(db: ChatDatabase, suffix: string): Promise<number> {
   const accountId = `acc-${suffix}`;
@@ -270,52 +271,60 @@ describe('notify db repos', () => {
     );
   });
 
-  test('matcher rule loading drains every page instead of truncating older users', async () => {
-    const original = db.rules.listRules.bind(db.rules);
-    const offsets: number[] = [];
-    const fakeRule = (id: number): RuleWithDestinations => ({
-      id,
-      ownerUserId: 'legacy-owner',
-      platform: 'telegram',
-      destinations: [{
-        id: 1,
-        targetId: 1,
-        platform: 'telegram',
-        channelConfigId: 1,
-        targetChat: 'chat',
-        targetEnabled: 1,
-        enabled: 1,
-        template: '',
-        pushStrategy: {},
-      }],
-      name: `rule-${id}`,
-      keywords: ['x'],
-      matchType: 'contains',
-      sourceAccounts: [],
-      sourceGroups: [],
-      sourceSenderUids: [],
-      sourceSenderNames: [],
-      ingestSources: ['realtime'],
-      enabled: 1,
-      createdBy: 'test',
-      createdAt: id,
-      updatedAt: id,
-      hitCount: 0,
-    });
-    db.rules.listRules = async (filters = {}) => {
-      const offset = filters.offset ?? 0;
-      offsets.push(offset);
-      if (offset === 0) return Array.from({ length: 5000 }, (_, index) => fakeRule(index + 1));
-      if (offset === 5000) return [fakeRule(5001)];
-      return [];
-    };
+  test('matcher loads every enabled rule without waiting on hit history', async () => {
+    const matcherDb = await createTestDatabase({ poolMax: 2 });
+    const pool = (matcherDb as unknown as { pool: Pool }).pool;
     try {
-      const rules = await db.rules.listEnabledRulesForMatcher();
-      assert.equal(rules.length, 5001);
-      assert.deepEqual(offsets, [0, 5000]);
-    } finally {
-      db.rules.listRules = original;
-    }
+      await matcherDb.auth.register({ username: 'matcher-owner', passwordHash: 'test', registrationEnabled: true });
+      const foreignOwner = await matcherDb.auth.register({
+        username: 'matcher-foreign', passwordHash: 'test', registrationEnabled: true,
+      });
+      const channelConfigId = await createChannel(matcherDb, 'telegram', 'paged-rules');
+      const target = await matcherDb.targets.upsertTarget({
+        ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId, chatId: 'paged-chat',
+      });
+      const inserted = await pool.query<{ id: number }>(`
+        INSERT INTO monitor_rules (owner_user_id, platform, name, keywords, created_at, updated_at)
+        SELECT $1, 'telegram', 'rule-' || value, '["x"]'::jsonb, 100, 100
+        FROM generate_series(1, 5001) AS value RETURNING id
+      `, [BOOTSTRAP_OWNER_ID]);
+      const ids = inserted.rows.map(row => row.id).sort((a, b) => b - a);
+      await pool.query(`
+        INSERT INTO monitor_rules (owner_user_id, platform, enabled, created_at, updated_at)
+        VALUES ($1, 'telegram', 0, 101, 101), ($2, 'telegram', 1, 101, 101)
+      `, [BOOTSTRAP_OWNER_ID, foreignOwner.id]);
+      await pool.query(`
+        INSERT INTO monitor_rule_destinations
+          (owner_user_id, platform, rule_id, target_id, created_at, updated_at)
+        VALUES ($1, 'telegram', $2, $4, 100, 100), ($1, 'telegram', $3, $4, 100, 100)
+      `, [BOOTSTRAP_OWNER_ID, ids[0], ids.at(-1), target.id]);
+      await createAlertFixture(matcherDb, 'paged');
+      await matcherDb.rules.recordRuleHits([{
+        ruleId: ids.at(-1)!, accountId: 'acc-paged', groupId: 'grp-paged',
+        messageId: 'msg-paged', matchedKeyword: 'x',
+      }]);
+
+      // A busy historical-hit table must not delay refreshing matcher configuration.
+      const blocker = await pool.connect();
+      try {
+        await blocker.query('BEGIN');
+        await blocker.query('LOCK TABLE rule_hits IN ACCESS EXCLUSIVE MODE');
+        await pool.query("SET statement_timeout = '2s'");
+        const rules = await matcherDb.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID);
+        assert.deepEqual(rules.map(rule => rule.id), ids);
+        assert.equal(rules[0].destinations[0].targetChat, 'paged-chat');
+        assert.equal(rules.at(-1)?.destinations[0].targetId, target.id);
+        assert.equal((await matcherDb.rules.listEnabledRulesForMatcher()).length, 5002);
+        assert.deepEqual(await matcherDb.rules.listEnabledRulesForMatcher('missing-owner'), []);
+      } finally {
+        await blocker.query('ROLLBACK');
+        blocker.release();
+      }
+      const oldest = await matcherDb.rules.listRules({
+        ownerUserId: BOOTSTRAP_OWNER_ID, enabled: true, limit: 1, offset: 5000,
+      });
+      assert.equal(oldest[0].hitCount, 1, 'management reads still include historical hit counts');
+    } finally { await matcherDb.close(); }
   });
 
   test('whitelist repo supports grants, scoped lookups and auth-code lifecycle', async () => {

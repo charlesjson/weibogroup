@@ -35,6 +35,12 @@ function structuredShares(statuses: Asset[], assets: Asset[], content: string): 
     const url = statuses.length === 1 && permalink(content) ? content : statusUrl;
     usedPostUrls.add(url);
     usedPostUrls.add(statusUrl);
+    for (const asset of assets) {
+      if (asset === status || asset.metadata?.kind === 'post' && permalink(asset.metadata.targetUrl || asset.url) === permalink(statusUrl)) {
+        if (asset.url) usedPostUrls.add(asset.url);
+        for (const alias of asset.metadata?.urlAliases ?? []) usedPostUrls.add(alias);
+      }
+    }
     const images = postMedia(metadata ?? {}, status);
     images.forEach(image => { if (image.url) usedUrls.add(image.url); });
     if (metadata?.thumbnailUrl) usedUrls.add(metadata.thumbnailUrl);
@@ -63,7 +69,7 @@ function structuredShares(statuses: Asset[], assets: Asset[], content: string): 
     if (asset.assetType === 'forward' && asset.url && usedPostUrls.has(asset.url)) consumed.add(asset);
     if (shares.length === 1 && authorProfile(asset) && visibleTitle(asset) === shares[0].author) consumed.add(asset);
   }
-  return { share: shares[0], shares, assets: assets.filter(asset => !consumed.has(asset)), hideContent: Boolean(permalink(content) && statuses.length === 1) };
+  return { share: shares[0], shares, assets: assets.filter(asset => !consumed.has(asset)), hideContent: statuses.length === 1 && (Boolean(permalink(content)) || usedPostUrls.has(content)) };
 }
 
 /** Only status permalinks qualify; profile pages and ordinary links stay as-is. */

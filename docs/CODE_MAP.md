@@ -90,6 +90,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/management.test.ts` | 账户归档/恢复/永久删除、消息回收站、历史任务控制和手工资料同步。 |
 | `src/db/schema-cleanup.test.ts` | 在临时 schema 中验证通知模型清理迁移确实删除旧表/旧列。 |
 | `src/db/migration-metadata.test.ts` | 验证迁移 journal 连续/单调、最新 snapshot 完整且不存在临时 journal。 |
+| `src/db/query-performance.test.ts` | 验证消息 ID 极值查询的扫描量，以及账号/概览计数不依赖消息明细表的锁。 |
 
 ### 4.2 Repository
 
@@ -693,6 +694,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `0054_condemned_joseph.sql` | 增加 AI Job `allow_send`、持久执行租约/次数、Telegram 会话 AI Scope，以及带渠道 fence 与分段 checkpoint 的 AI Publication outbox。 |
 | `meta/0054_snapshot.json` | AI Runtime/Telegram publication 迁移后的完整 schema snapshot。 |
 | `meta/0053_snapshot.json` | 多 Destination 通知模型迁移后的完整 schema snapshot。 |
+| `0073_nappy_monster_badoon.sql` | 增加可见消息的账号/群/ID 排序表达式索引，加速爬虫最大/最小 ID 查询；支持上线前并发预建索引。 |
+| `meta/0073_snapshot.json` | 消息 ID 排序索引加入后的完整 schema snapshot。 |
 
 ## 16. 文档文件
 

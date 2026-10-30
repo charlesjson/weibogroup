@@ -17,7 +17,7 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
     }
   });
   registerContractRoute<{ Querystring: AssetProxyQuery }>(app, proxyAssetContract, {}, async (request, reply) => {
-      const { accountId, url, filename, transcode, refresh } = request.query;
+      const { accountId, url, filename, transcode, avatar, refresh } = request.query;
       try {
         const rangeHeader = request.headers.range as string | undefined;
         const proxied = await proxyAsset(
@@ -29,6 +29,7 @@ export function registerAssetRoutes(app: FastifyInstance, context: ViewerContext
             rangeHeader,
             transcode,
             sourceFilename: filename,
+            permanentCache: avatar === 1,
             refresh: refresh !== undefined,
           },
         );

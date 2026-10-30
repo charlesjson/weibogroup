@@ -22,12 +22,21 @@ function normalizeCacheKey(rawUrl: string, namespace: string): string {
 
 export interface AssetCache {
   get(rawUrl: string, namespace: string): Promise<CachedAsset | undefined>;
-  set(rawUrl: string, namespace: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void>;
+  set(
+    rawUrl: string,
+    namespace: string,
+    entry: Omit<CachedAsset, 'expiresAt'>,
+    options?: { permanent?: boolean },
+  ): Promise<void>;
   evictExpired(): void;
   close(): Promise<void>;
 }
 
-export async function createAssetCache(db: ChatDatabase, redisUrl?: string, connectTimeoutMs = 2000): Promise<AssetCache> {
+export async function createAssetCache(
+  db: Pick<ChatDatabase, 'messages'>,
+  redisUrl?: string,
+  connectTimeoutMs = 2000,
+): Promise<AssetCache> {
   let redis: RedisClientType | undefined;
 
   if (redisUrl) {
@@ -60,11 +69,11 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
         try {
           const raw = await redis.get(`proxy_cache:${key}`);
           if (raw) {
-            const parsed = JSON.parse(raw) as { ct: string; d: string };
+            const parsed = JSON.parse(raw) as { ct: string; d: string; p?: boolean };
             return {
               contentType: parsed.ct,
               data: Buffer.from(parsed.d, 'base64'),
-              expiresAt: Date.now() + REDIS_TTL_S * 1000,
+              expiresAt: parsed.p ? null : Date.now() + REDIS_TTL_S * 1000,
             };
           }
         } catch (err) {
@@ -76,9 +85,16 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       return db.messages.getCachedAsset(key);
     },
 
-    async set(rawUrl: string, namespace: string, entry: Omit<CachedAsset, 'expiresAt'>): Promise<void> {
+    async set(
+      rawUrl: string,
+      namespace: string,
+      entry: Omit<CachedAsset, 'expiresAt'>,
+      options: { permanent?: boolean } = {},
+    ): Promise<void> {
       const key = normalizeCacheKey(rawUrl, namespace);
-      const expiresAt = Date.now() + DB_TTL_MS;
+      const existing = options.permanent ? undefined : await db.messages.getCachedAsset(key);
+      const permanent = options.permanent || existing?.expiresAt === null;
+      const expiresAt = permanent ? null : Date.now() + DB_TTL_MS;
 
       // L2: PostgreSQL (always)
       await db.messages.setCachedAsset(key, { ...entry, expiresAt });
@@ -86,7 +102,7 @@ export async function createAssetCache(db: ChatDatabase, redisUrl?: string, conn
       // L1: Redis (best-effort)
       if (redis?.isOpen) {
         try {
-          const payload = JSON.stringify({ ct: entry.contentType, d: entry.data.toString('base64') });
+          const payload = JSON.stringify({ ct: entry.contentType, d: entry.data.toString('base64'), p: permanent });
           await redis.set(`proxy_cache:${key}`, payload, { EX: REDIS_TTL_S });
         } catch (err) {
           log.warn({ err: err instanceof Error ? err.message : String(err) }, 'redis set error');

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assetMetadata, presentAsset, weiboPlainText } from './asset-presentation.js';
+import { assetMetadata, linkedShareMetadata, presentAsset, weiboPlainText } from './asset-presentation.js';
 
 test('does not turn explicit media into location or card assets because of incidental fields', () => {
   for (const type of ['fid', 'image', 'audio', 'video', 'file']) {
@@ -59,6 +59,38 @@ test('exposes a video short link when a shared status contains video metadata bu
   assert.equal(result?.videoPageUrl, 'http://t.cn/AXWeNIWW');
   assert.equal(result?.videoUrl, undefined);
   assert.equal(assetMetadata('weibo_status', { mid: '100', text: '普通文章 http://t.cn/AXWeNIWW' })?.videoPageUrl, undefined);
+});
+
+test('recovers only the matching archived post aliases and keeps asset resource keys stable', () => {
+  const shortUrl = 'http://t.cn/video';
+  const sourceUrl = 'https://weibo.com/123/Ro9Yx7SBN';
+  const status = { mid: '100', text: '微博正文', user: { idstr: '123', screen_name: '作者', access_token: 'private' } };
+  const linkedShares = linkedShareMetadata({ url_objects: [
+    { url_short: shortUrl, info: { url_long: sourceUrl }, status },
+    { url_short: 'http://t.cn/other', status: { mid: '101', text: '另一条微博' } },
+  ] });
+  const row = { assetType: 'weibo_status', assetKey: '100', url: 'https://weibo.com/detail/100', rawJson: status };
+  const asset = presentAsset(row, linkedShares);
+  assert.equal(asset.assetType, row.assetType);
+  assert.equal(asset.assetKey, row.assetKey);
+  assert.equal(asset.url, row.url);
+  assert.deepEqual(asset.metadata, {
+    kind: 'post', text: '微博正文', targetUrl: row.url, urlAliases: [shortUrl, sourceUrl],
+    author: { name: '作者', url: 'https://weibo.com/u/123' },
+  });
+  assert.equal(JSON.stringify(asset).includes('private'), false);
+  assert.equal('rawJson' in asset, false);
+  assert.equal(assetMetadata('weibo_status', { mid: '102', text: '无关微博' }, linkedShares)?.urlAliases, undefined);
+});
+
+test('keeps article URL aliases bounded to explicit navigable link fields', () => {
+  const metadata = assetMetadata('url', {
+    url_short: 'http://t.cn/article', url_ori: 'javascript:alert(1)', url_long: 'https://user:password@example.com/private',
+    info: { url_long: 'https://weibo.com/p/article' },
+    object: { object: { object_type: 'article', title: '文章', target_url: 'https://weibo.com/p/article' } },
+  });
+  assert.equal(metadata?.targetUrl, 'https://weibo.com/p/article');
+  assert.deepEqual(metadata?.urlAliases, ['http://t.cn/article']);
 });
 
 test('keeps AI cards using a red-envelope code as cards and preserves location_address', () => {

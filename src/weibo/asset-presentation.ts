@@ -37,6 +37,17 @@ function firstUrl(record: Record<string, unknown>, keys: string[], native = fals
   return undefined;
 }
 
+function linkedUrlAliases(linked: Record<string, unknown>, targetUrl?: string): Pick<ApiAssetMetadata, 'urlAliases'> {
+  const aliases = new Set<string>();
+  for (const record of [linked, ...(isRecord(linked.info) ? [linked.info] : [])]) {
+    for (const key of ['url_short', 'url_long', 'url_ori', 'target_url', 'url', 'page_url']) {
+      const url = weiboAssetUrl(record[key]);
+      if (url && url !== targetUrl) aliases.add(url);
+    }
+  }
+  return aliases.size ? { urlAliases: [...aliases].slice(0, 8) } : {};
+}
+
 function decode(value: string): string {
   const entities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
   return value.replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (match, key: string) => {
@@ -144,7 +155,7 @@ function unwrap(raw: Record<string, unknown>, type: string): Record<string, unkn
   return record;
 }
 
-export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata | undefined {
+function rawAssetMetadata(assetType: string, raw: unknown): ApiAssetMetadata | undefined {
   if (!isRecord(raw)) return undefined;
   const record = unwrap(raw, assetType);
   const linked = ['red_envelope', 'card'].includes(assetType) && hasLinkedSharePayload(raw) ? linkedObjects(raw)[0] : raw;
@@ -160,14 +171,14 @@ export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata
     const userUrl = new URL(linkedUser.url);
     if (target.hostname.replace(/^www\./u, '') === 'weibo.com' && target.pathname.replace(/\/$/u, '') === userUrl.pathname.replace(/\/$/u, '')) {
       const description = isRecord(record.user) ? weiboPlainText(record.user.description) : undefined;
-      return { kind: 'profile', title: linkedUser.name, targetUrl: linkedUser.url, author: linkedUser,
+      return { kind: 'profile', title: linkedUser.name, targetUrl: linkedUser.url, ...linkedUrlAliases(linked, linkedUser.url), author: linkedUser,
         ...(linkedUser.avatarUrl ? { thumbnailUrl: linkedUser.avatarUrl } : {}), ...(description ? { description } : {}) };
     }
   }
   const isLinkedStatus = isRecord(linked.status) || record.object_type === 'status';
   if ((['weibo_status', 'forward'].includes(assetType) || isLinkedStatus) && (record.mid != null || record.idstr != null || record.user != null)) {
     const { url, ...value } = post(record);
-    return { kind: 'post', ...value, ...(url ? { targetUrl: url } : {}) };
+    return { kind: 'post', ...value, ...(url ? { targetUrl: url } : {}), ...linkedUrlAliases(linked, url) };
   }
   const sticker = record.emoticon_type != null || record.gif_name != null;
   const title = weiboPlainText(record.title ?? record.title_main ?? record.display_name ?? record.gif_name);
@@ -191,6 +202,7 @@ export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata
   const metadata: ApiAssetMetadata = {
     ...(kind ? { kind } : {}), ...(title ? { title } : {}), ...(text ? { text } : {}), ...(description ? { description } : {}),
     ...(targetUrl ? { targetUrl } : {}), ...(thumbnailUrl ? { thumbnailUrl } : {}), ...(images.length ? { images } : {}),
+    ...(kind ? linkedUrlAliases(linked, targetUrl) : {}),
     ...(videoPageUrl ? { videoPageUrl } : {}),
     ...(location ? { location } : {}),
     ...(durationSeconds != null && durationSeconds >= 0 ? { durationSeconds } : {}),
@@ -199,9 +211,30 @@ export function assetMetadata(assetType: string, raw: unknown): ApiAssetMetadata
   return Object.keys(metadata).length ? metadata : undefined;
 }
 
+/** Recover link relationships from the archived envelope without rewriting assets. */
+export function linkedShareMetadata(raw: unknown): ApiAssetMetadata[] {
+  return linkedObjects(raw).slice(0, 32).flatMap(linked => {
+    const metadata = rawAssetMetadata('url', linked);
+    return metadata?.kind && metadata.targetUrl ? [metadata] : [];
+  });
+}
+
+export function assetMetadata(assetType: string, raw: unknown, linkedShares: ApiAssetMetadata[] = []): ApiAssetMetadata | undefined {
+  const metadata = rawAssetMetadata(assetType, raw);
+  if (!metadata?.kind || !metadata.targetUrl) return metadata;
+  const aliases = new Set(metadata.urlAliases);
+  for (const linked of linkedShares) {
+    if (linked.kind !== metadata.kind || !(linked.targetUrl === metadata.targetUrl || linked.urlAliases?.includes(metadata.targetUrl))) continue;
+    for (const url of [linked.targetUrl, ...(linked.urlAliases ?? [])]) {
+      if (url && url !== metadata.targetUrl) aliases.add(url);
+    }
+  }
+  return aliases.size ? { ...metadata, urlAliases: [...aliases].slice(0, 8) } : metadata;
+}
+
 /** Shared by message hydration and the asset batch API. Raw data stays server-side. */
-export function presentAsset(row: Record<string, unknown>): Record<string, unknown> {
+export function presentAsset(row: Record<string, unknown>, linkedShares?: ApiAssetMetadata[]): Record<string, unknown> {
   const { rawJson, ...asset } = row;
-  const metadata = assetMetadata(String(row.assetType), rawJson);
+  const metadata = assetMetadata(String(row.assetType), rawJson, linkedShares);
   return { ...asset, ...(metadata ? { metadata } : {}) };
 }

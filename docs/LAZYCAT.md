@@ -11,7 +11,7 @@
 
 ## 安装
 
-在微服应用管理中手动安装 `release/weibogroup-1.0.14.lpk`。
+在微服应用管理中手动安装 `release/weibogroup-1.0.18.lpk`。
 
 | 安装场景 | “先导入已有数据” | 首次使用 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 不要为了启动应用改成全新安装模式，也不要先创建新管理员或微博账号。
 
 通过 CLI 安装历史迁移实例时，可使用单独的
-`release/weibogroup-1.0.14-migration.lpk`：其五个业务服务明确设置
+`release/weibogroup-1.0.18-migration.lpk`：其五个业务服务明确设置
 `WEIBOGROUP_MIGRATION_MODE=true`，且不包含安装参数表。这样 CLI 升级后
 可直接恢复已迁移实例，无需重新填写参数。
 通用分发包仍保留全新安装默认值。
@@ -634,3 +634,104 @@ AND/OR/NOT 候选筛选、稀疏音频候选和评分资料关联优化。新增
 1866 ms；向前翻页返回 200 条不同消息且首条更早。重建后首轮 Linux AND
 及相关性 SQL 在后台恢复期间曾超时；恢复后 11 条 SQL 全部完成，分别
 核对采集心跳再结束验收。最终相关性 SQL 为 2543 ms，音频为 6 ms。
+
+
+## 1.0.15 数据库读取优化（2026-10-22）
+
+已将 `chestnut` 上的 `chestnut.app.weibogroup` 更新至 1.0.15。账号列表
+和管理概览汇总事务维护的 `group_message_counts`；matcher 以独立轻量查询
+加载启用规则及投递目标，不再每十秒聚合历史命中记录。新增
+`idx_messages_visible_mid_order`，用于按账号、群和既有 ID 排序表达式读取
+最大/最小消息 ID，保持空时间、超长数字 ID 及非数字 ID 的行为。
+
+上线前保存了 `backups/lazycat/pre-1.0.15-20261022`，包含约 381 MiB 的
+数据库逻辑备份、配置归档、校验和及同一只读快照的逐表行数。备份在隔离
+PostgreSQL 中完整恢复，核对 48 张表、515,656 条消息及全部扩展版本；
+随后演练并发建索引、迁移接续、账号计数、用户隔离和规则结果一致性。
+隔离演练容器已删除，备份和旧版 1.0.14 升级包保留。
+
+线上先执行 `CREATE INDEX CONCURRENTLY`，确认索引有效、定义与演练一致，
+再安装升级包。迁移 `0073_nappy_monster_badoon.sql` 使用 `IF NOT EXISTS`
+接续预建索引；正式迁移时间及 SQL SHA-256 均与包内文件一致。
+新索引约 52 MiB，没有改写业务数据。
+
+- 通用包：`release/weibogroup-1.0.15.lpk`，SHA-256 为
+  `3c955555b920cbb7bd570cf6e6f6e380c89e5e4450282d78150b849bd556a23b`。
+- 实际安装的升级包：`release/weibogroup-1.0.15-migration.lpk`，SHA-256 为
+  `21ff1bc6a97aa06dd095a8b889e7203192ff202bc8d783d6fdd1f6112534b0d3`。
+- 内嵌运行镜像：`sha256:fc11dfd7bc3ca9b1a5581eccec68a819be45414a550cfb7e5f824ab5f679f6e7`。
+- 部署及验收记录：`release/weibogroup-1.0.15-deployment.json`、
+  `release/weibogroup-1.0.15-verification.json`、
+  `release/weibogroup-1.0.15-query-verification.json`、
+  `release/weibogroup-1.0.15-rehearsal.json`。
+
+165 项相关测试、类型检查、迁移校验和镜像运行检查通过。七份配置摘要
+保持一致，五个业务容器运行新镜像且无重启，数据库/Redis 镜像和持久挂载
+保持一致。页面、静态资源和就绪检查均返回 200；采集和 Telegram 心跳
+active，验收时成功轮询距当前不超过 35 秒。消息数从上线前的 515,655
+增至 515,664，保留 19 个用户、2 个账号、4 个群组。
+
+重启后的通知补偿扫描曾等待磁盘读取，首轮完整历史核对超过 60 秒超时。
+等待扫描结束后串行复验全部通过；实际消息分页也正常。最终账号列表、
+管理概览、matcher 规则加载分别为 5.67、2.75、5.55 ms（不含网络往返）。
+大群 ID 极值读取一条索引记录；一个只有 37 条消息的小群选择扫描小范围
+后排序，约 0.08–0.09 ms，保留优化器的正常选择。
+
+如需回退应用，可使用保留的 `release/weibogroup-1.0.14-migration.lpk`；
+本次新增索引兼容旧版查询。回退应用无需覆盖数据库，不应直接恢复旧备份
+丢弃上线后采集的新消息。
+
+## 1.0.16 分享链接与图片去重（2026-10-25）
+
+已将 `chestnut` 上的 `chestnut.app.weibogroup` 安装为 1.0.16。微博与文章
+分享收拢同一链接对象中的短链接、展开地址和卡片媒体，修复卡片旁边重复
+显示完整地址、封面及正文图片的问题。读取历史归档时恢复明确的链接关系，
+无需重新采集或新增数据库迁移；附加评论、搜索高亮和独立附件继续显示。
+
+- 通用包：`release/weibogroup-1.0.16.lpk`，SHA-256 为
+  `9fdbb081fadf9e3421d7d7051da7bd60a6c94d391432f31d62cb420eb9985e4e`。
+- 实际安装的升级包：`release/weibogroup-1.0.16-migration.lpk`，SHA-256 为
+  `35b8075145a8a229418b78c0d20ae88f728ce90f489c3d262b359ab8d3d2ed6c`。
+- 内嵌运行镜像：`sha256:ad64622c74ba922e2ab0bc0726c2b0b77865893700a5ff5691b8cd6a76b1134d`。
+- 部署及验收记录：`release/weibogroup-1.0.16-deployment.json`、
+  `release/weibogroup-1.0.16-verification.json`、
+  `release/weibogroup-1.0.16-rendering-verification.json`。
+
+47 项相关测试、类型检查及完整构建通过；镜像中的 Chrome、XLSX/PDF
+导出和编译产物检查通过。使用截图对应的三条线上归档消息核对，均只显示
+一个分享卡片，原短链接收拢，不再重复显示独立地址或图片。
+
+升级清单仅替换五个业务镜像，沿用原有迁移模式、认证环境及持久挂载。
+七份配置摘要和数据库迁移记录一致，数据库与 Redis 镜像未变；新页面、
+静态资源和就绪检查均为 HTTP 200，19 个用户、2 个账号、4 个群组保留。
+
+升级期间设备磁盘 I/O 压力较高，Chrome 冷启动及首次导航较慢；一次账号
+工作线程因证书验证失败由监督器自动重试。两个账号随后恢复登录、实时
+连接及轮询，最终成功轮询距验收不超过 35 秒，Telegram 心跳正常。可见
+消息从 517,028 增至 517,033，八个应用容器运行，容器重启计数均为零。
+旧版 `release/weibogroup-1.0.15-migration.lpk` 保留用于应用回退。
+
+## 1.0.18 群成员头像持久缓存预取（2026-10-30）
+
+已将 `chestnut` 上的 `chestnut.app.weibogroup` 更新至 1.0.18。头像经图片代理
+写入 PostgreSQL 永久缓存；头像资源路径变化时强制重新下载并替换缓存。采集器
+启动后会立即排队预取账号各群已有成员资料中的头像，并发限制为每个进程 4 个。
+
+- 通用包：`release/weibogroup-1.0.18.lpk`，SHA-256 为
+  `396c87f80df99adcea35894eb1fff44c7801cd67d77113fe8c81b44726799ed2`。
+- 实际安装的升级包：`release/weibogroup-1.0.18-migration.lpk`，SHA-256 为
+  `f3b4b8f9734370a59f5baf55913830351d71a838ea781ff9b1733c584c564440`。
+- 内嵌运行镜像：`sha256:748b4ab8a1a5a678f532ec4b8b0702f70dae0dcd7e5b491923554c3f864e72a0`。
+- 部署记录：`release/weibogroup-1.0.18-deployment.json`。
+
+类型检查、数据库迁移校验、manifest lint 和生产镜像检查通过。数据库迁移
+`0074_condemned_the_fallen` 已应用，`proxy_cache.expires_at` 允许 `NULL`；
+没有改变数据库、Redis 镜像或持久挂载。五个业务容器运行新镜像，零次重启；
+PostgreSQL、Redis 健康，viewer 内部 readiness 返回 200，微服登录网关返回
+预期的 307。保留 19 个应用用户、2 个微博账号和4个群组，消息计数为 519,726。
+
+验收时两个账号已将合计 1,936 个成员头像 URL 加入后台预取队列，数据库中有
+超过一千九百张头像已永久缓存，约 13 MiB。少数失效上游头像会记录失败，后续
+头像资料刷新或采集器重启时可再次尝试。第二个账号的会话和实时订阅已恢复，
+验收时它的首轮轮询仍在进行，最近成功轮询记录较旧。用户要求删除
+本次临时数据库备份，备份已删除；未保留配置备份。

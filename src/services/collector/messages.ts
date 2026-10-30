@@ -10,6 +10,7 @@ import type { ResolvedGroup } from './types.js';
 import type { AccountSessionGovernor } from './governor.js';
 import type { IngestSource } from '../../notify/ingest-sources.js';
 import { buildAlertEventPayload } from '../../notify/alert-payload.js';
+import { avatarCacheIdentity, scheduleAvatarPrefetch, type AvatarPrefetchDatabase } from '../avatar-prefetch.js';
 import { prefetchWeiboEmojiAssets } from '../../viewer/services/weibo/emoji-assets.js';
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
@@ -125,6 +126,17 @@ export async function persistMessagesAtomically(
   afterPersist?: (tx: IngestDb, result: PersistBatchResult) => Promise<void>,
   options: IngestOptions = {},
 ): Promise<PersistBatchResult> {
+  const avatarsByUid = new Map<string, string>();
+  for (const message of messages) {
+    const user = message.from_user;
+    if (!user) continue;
+    const uid = String(message.from_uid ?? user.idstr ?? user.id ?? '');
+    const url = user.profile_image_url ?? user.avatar_large ?? user.avatar_hd;
+    if (uid && typeof url === 'string') avatarsByUid.set(uid, url);
+  }
+  const previousAvatars = await db.messages.getUserAvatarUrls(group.accountId, [...avatarsByUid.keys()]);
+  const previousAvatarByUid = new Map(previousAvatars.map(({ uid, avatarUrl }) => [uid, avatarUrl]));
+
   const result = await db.withTransaction(async (tx) => {
     const persisted = await persistMessages(tx, group, messages, undefined, source, options);
     await afterPersist?.(tx, persisted);
@@ -136,6 +148,21 @@ export async function persistMessagesAtomically(
   // asynchronous work against a released transaction client.
   if (db.emojis && result.emojiFilenames.size > 0) {
     void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
+  }
+
+  // Profile images arrive with messages before the next roster/profile scrape.
+  // Queue their bytes after commit so the avatar cache never uses a released
+  // transaction connection.
+  const avatarDb = db as unknown as Partial<AvatarPrefetchDatabase>;
+  if (avatarDb.accounts) {
+    const requests = [...avatarsByUid].map(([uid, url]) => {
+      const previousUrl = previousAvatarByUid.get(uid);
+      const previousKey = previousUrl ? avatarCacheIdentity(group.accountId, previousUrl) : undefined;
+      const nextKey = avatarCacheIdentity(group.accountId, url);
+      if (previousKey && nextKey && previousKey === nextKey) return undefined;
+      return { url, refresh: Boolean(previousKey && nextKey && previousKey !== nextKey) };
+    }).filter((request): request is { url: string; refresh: boolean } => request !== undefined);
+    scheduleAvatarPrefetch(db as unknown as AvatarPrefetchDatabase, group.accountId, requests);
   }
 
   if (fidQueue && result.fidOwners.size > 0) {

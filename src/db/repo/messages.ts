@@ -6,6 +6,7 @@ import { presentAsset } from '../../weibo/asset-presentation.js';
 import { isIdentityAsset } from '../../weibo/payload-shape.js';
 import {
   groupMembers,
+  groupMessageCounts,
   groups,
   messageAssets,
   messages,
@@ -326,6 +327,15 @@ export class MessagesRepo {
           OR ${incomingUserRawIsMeaningfullyDifferent}
         `,
       })
+      .execute();
+  }
+
+  async getUserAvatarUrls(accountId: string, uids: string[]): Promise<Array<{ uid: string; avatarUrl: string | null }>> {
+    if (uids.length === 0) return [];
+    return this.db
+      .select({ uid: users.uid, avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(and(eq(users.accountId, accountId), inArray(users.uid, uids)))
       .execute();
   }
 
@@ -950,11 +960,15 @@ export class MessagesRepo {
     const rows = await this.db
       .select({ contentType: proxyCache.contentType, data: proxyCache.data, expiresAt: proxyCache.expiresAt })
       .from(proxyCache)
-      .where(and(eq(proxyCache.cacheKey, cacheKey), gt(proxyCache.expiresAt, now)))
+      .where(and(eq(proxyCache.cacheKey, cacheKey), or(isNull(proxyCache.expiresAt), gt(proxyCache.expiresAt, now))))
       .limit(1);
     const row = rows[0];
     if (!row) return undefined;
-    return { contentType: row.contentType, data: row.data as Buffer, expiresAt: row.expiresAt * 1000 };
+    return {
+      contentType: row.contentType,
+      data: row.data as Buffer,
+      expiresAt: row.expiresAt === null ? null : row.expiresAt * 1000,
+    };
   }
 
   async setCachedAsset(cacheKey: string, entry: CachedAsset): Promise<void> {
@@ -964,14 +978,16 @@ export class MessagesRepo {
         cacheKey,
         contentType: entry.contentType,
         data: entry.data,
-        expiresAt: Math.floor(entry.expiresAt / 1000),
+        expiresAt: entry.expiresAt === null ? null : Math.floor(entry.expiresAt / 1000),
       })
       .onConflictDoUpdate({
         target: proxyCache.cacheKey,
         set: {
           contentType: sql`excluded.content_type`,
           data: sql`excluded.data`,
-          expiresAt: sql`excluded.expires_at`,
+          // Once an avatar has been made permanent, an ordinary media request
+          // for the same URL must not downgrade its lifetime.
+          expiresAt: sql`CASE WHEN ${proxyCache.expiresAt} IS NULL THEN NULL ELSE excluded.expires_at END`,
         },
       })
       .execute();
@@ -1719,9 +1735,10 @@ export class MessagesRepo {
     const trackedGroups = await this.db.select({ cnt }).from(groups).where(and(
       eq(groups.tracked, 1), ownedAccountCondition(this.db, groups.accountId, ownerUserId),
     )).limit(1);
-    const totalMessages = await this.db.select({ cnt }).from(messages).where(and(
-      eq(messages.isDeleted, 0), ownedAccountCondition(this.db, messages.accountId, ownerUserId),
-    )).limit(1);
+    const totalMessages = await this.db
+      .select({ cnt: sql<number>`coalesce(sum(${groupMessageCounts.messageCount}), 0)::int` })
+      .from(groupMessageCounts)
+      .where(ownedAccountCondition(this.db, groupMessageCounts.accountId, ownerUserId));
     const visibleProfiles = this.db.selectDistinct({ uid: groupMembers.uid }).from(groupMembers)
       .where(ownedAccountCondition(this.db, groupMembers.accountId, ownerUserId))
       .as('visible_profiles');

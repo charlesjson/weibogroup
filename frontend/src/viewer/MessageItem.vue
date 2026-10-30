@@ -7,7 +7,7 @@ import QuoteBlock from './QuoteBlock.vue';
 import WeiboContentSegments from './WeiboContentSegments.vue';
 import type { Message, Quote } from '../types';
 import { messageCategoryLabelKey } from '../utils/message-types';
-import { presentWeiboShare } from '../utils/weibo-share';
+import { presentMessageAssets } from '../utils/asset-presentation';
 import type {
   HighlightedWeiboSegment,
   HighlightTextPart,
@@ -35,7 +35,7 @@ const rootQuoteSource = computed<SearchHighlightSource | undefined>(() => {
 const quoteNestedSource = computed<SearchHighlightSource | undefined>(() => (
   parsedQuote.value?.nested ? quoteChildSource(rootQuoteSource.value) : undefined
 ));
-const hideShareUrl = computed(() => !parsedQuote.value && presentWeiboShare(props.message).hideContent
+const hideContentUrl = computed(() => !parsedQuote.value && presentMessageAssets(props.message).hideContent
   && !props.message.search?.highlights.some((highlight) => highlight.field === 'content'));
 
 function onAnchorClick(event: MouseEvent): void {
@@ -57,7 +57,7 @@ const contentSegments = computed<HighlightedWeiboSegment[]>(() => {
     return highlightWeiboSegments(parsedQuote.value.text, highlights);
   }
   const raw = props.message.content;
-  if (!raw || hideShareUrl.value) return [];
+  if (!raw || hideContentUrl.value) return [];
   return highlightWeiboSegments(raw, props.message.search?.highlights);
 });
 
@@ -169,7 +169,7 @@ onBeforeUnmount(clearLongPress);
         <template v-if="contentSegments.length">
           <WeiboContentSegments :segments="contentSegments" :account-id="message.accountId" />
         </template>
-        <template v-else-if="!parsedQuote && !message.localPreview && !hideShareUrl">
+        <template v-else-if="!parsedQuote && !message.localPreview && !hideContentUrl">
           <span class="message-type-fallback">{{ $t(messageCategoryLabelKey(message)) }}</span>
         </template>
       </div>

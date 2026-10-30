@@ -8,6 +8,7 @@ import {
   crawlCommands,
   crawlSessions,
   groupMembers,
+  groupMessageCounts,
   groups,
   historyJobs,
   messageAssets,
@@ -222,9 +223,7 @@ export class AccountsRepo {
   }
 
   async listAccounts(options: { state?: AccountManagementState; ownerUserId?: string } = {}): Promise<AccountListItem[]> {
-    // Aggregate each one-to-many relation before joining it to accounts. Joining
-    // groups and messages directly creates a groups × messages intermediate set
-    // and forces expensive DISTINCT work on every account list request.
+    // Aggregate groups and their maintained counts without scanning messages.
     const groupCounts = this.db
       .select({
         accountId: groups.accountId,
@@ -235,12 +234,11 @@ export class AccountsRepo {
       .as('account_group_counts');
     const messageCounts = this.db
       .select({
-        accountId: messages.accountId,
-        count: sql<number>`count(*)::int`.as('message_count'),
+        accountId: groupMessageCounts.accountId,
+        count: sql<number>`sum(${groupMessageCounts.messageCount})::int`.as('message_count'),
       })
-      .from(messages)
-      .where(eq(messages.isDeleted, 0))
-      .groupBy(messages.accountId)
+      .from(groupMessageCounts)
+      .groupBy(groupMessageCounts.accountId)
       .as('account_message_counts');
 
     const state = options.state ?? 'active';
@@ -289,12 +287,11 @@ export class AccountsRepo {
       .as('account_group_counts_page');
     const messageCounts = this.db
       .select({
-        accountId: messages.accountId,
-        count: sql<number>`count(*)::int`.as('message_count'),
+        accountId: groupMessageCounts.accountId,
+        count: sql<number>`sum(${groupMessageCounts.messageCount})::int`.as('message_count'),
       })
-      .from(messages)
-      .where(eq(messages.isDeleted, 0))
-      .groupBy(messages.accountId)
+      .from(groupMessageCounts)
+      .groupBy(groupMessageCounts.accountId)
       .as('account_message_counts_page');
     const displayOrder = sql<number>`coalesce(${accounts.displayOrder}, 2147483647)`;
     const cursorWhere = options.cursor

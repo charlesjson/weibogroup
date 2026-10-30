@@ -117,7 +117,7 @@ export interface StoredUserProfile {
 export interface CachedAsset {
   contentType: string;
   data: Buffer;
-  expiresAt: number;
+  expiresAt: number | null;
 }
 
 export interface StoredWeiboEmojiAsset {

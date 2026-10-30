@@ -3,14 +3,14 @@ import { computed, ref } from 'vue';
 import { resolvedAssetUrl, proxiedAssetUrl, fidDirectUrl, isAmrAsset, safeAssetLink, retryImageUrl } from '../utils/assets';
 import { useLightbox } from '../composables/useLightbox';
 import { WEIBO_AUDIO_FID_MARKER, WEIBO_MEDIA_CATEGORIES, type Asset, type Message } from '../types';
-import { presentWeiboShare } from '../utils/weibo-share';
+import { presentMessageAssets } from '../utils/asset-presentation';
 import WeiboShareCard from './WeiboShareCard.vue';
 import RichAssetCard from './RichAssetCard.vue';
 import { imageShape, type ImageShape } from '../utils/image-shape';
 import { resolveVideo, type ResolvedVideo } from '../api/assets';
 
 const props = defineProps<{ message: Message; assets: Asset[] }>();
-const presentation = computed(() => presentWeiboShare({ content: props.message.content, assets: props.assets }));
+const presentation = computed(() => presentMessageAssets({ content: props.message.content, assets: props.assets }));
 const shares = computed(() => presentation.value.shares ?? (presentation.value.share ? [presentation.value.share] : []));
 
 // Assets whose image failed to load (e.g. an expired Weibo fid → proxy 404).
@@ -254,8 +254,6 @@ const processed = computed((): ProcessedItem[] => {
 
   for (const asset of presentation.value.assets) {
     if (asset.assetType === 'content_url' && !asset.metadata?.kind) continue;
-    if (['url', 'scheme'].includes(asset.assetType) && !asset.metadata?.kind && asset.url
-      && presentation.value.assets.some(other => other.metadata?.kind && other.metadata.targetUrl === asset.url)) continue;
     if (asset.assetType === 'image_pid' && props.assets.some(other => other.assetType === 'image' && other.assetKey === asset.assetKey && other.url)) continue;
     // Older extraction treated status.pid as a URL-less image. It refers to
     // a parent status, so do not display a spurious expired-picture box.

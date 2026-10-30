@@ -43,6 +43,7 @@ import {
 import { createAccountSupervisor } from './collector/supervisor.js';
 import type { ResolvedGroup, RuntimeAccount } from './collector/types.js';
 import { isRecord } from '../utils/helpers.js';
+import { scheduleAvatarPrefetch } from './avatar-prefetch.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -241,6 +242,13 @@ async function runAccountWorker(
     }
     const runtimeAccount = effectiveAccountId === account.id ? account : { ...account, id: effectiveAccountId };
     await syncContactGroups(db, page, runtimeAccount, log, governor);
+    try {
+      const avatarUrls = await db.users.listAccountGroupMemberAvatarUrls(effectiveAccountId);
+      scheduleAvatarPrefetch(db, effectiveAccountId, avatarUrls);
+      log.info({ count: avatarUrls.length }, 'existing group member avatars queued for persistent caching');
+    } catch (error) {
+      log.warn({ errorType: error instanceof Error ? error.name : typeof error }, 'could not queue existing group member avatars');
+    }
     await db.accounts.updateSessionStatus(effectiveAccountId, 'active').catch(() => undefined);
     await publisher.publishAccountStatus({ type: 'account-status', accountId: effectiveAccountId, online: true, sessionStatus: governor.sessionStatus });
     log.info({ sessionStatus: governor.sessionStatus }, 'session online');

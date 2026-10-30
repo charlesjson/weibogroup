@@ -1,0 +1,1 @@
+ALTER TABLE "proxy_cache" ALTER COLUMN "expires_at" DROP NOT NULL;

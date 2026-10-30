@@ -1,4 +1,4 @@
-import type { RuleWithDestinations } from '../db/repo/rules.js';
+import type { MatcherRule } from '../db/repo/rules.js';
 
 export interface RuleAlertEventInput {
   id: number;
@@ -106,7 +106,7 @@ export function matchRuleKeywords(content: string, keywords: string[], matchType
 }
 
 export function buildRuleMatch(
-  rule: RuleWithDestinations,
+  rule: MatcherRule,
   event: RuleAlertEventInput,
   payload: RuleAlertPayloadInput,
 ): PreparedRuleMatch | undefined {

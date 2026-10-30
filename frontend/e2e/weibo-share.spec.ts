@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test';
 import type { Asset } from '../src/types';
 import { presentWeiboShare, splitWeiboReposts } from '../src/utils/weibo-share';
+import { presentMessageAssets } from '../src/utils/asset-presentation';
 import { assertMountedWithoutErrors, installMockApi, messages } from './support/mock-api';
 
 const sourceUrl = 'http://weibo.com/1111681197/Rl6fij8pQ';
@@ -106,6 +107,39 @@ test('preserves a user comment and only folds a standalone permalink', () => {
   const older = presentWeiboShare({ content: sourceUrl, assets: shareAssets.filter((item) => item.assetType !== 'weibo_status') });
   expect(older.share?.texts).toEqual([articleBody]);
   expect(older.hideContent).toBe(true);
+});
+
+test('folds only card-owned links and media while preserving comments and unrelated attachments', () => {
+  const shortUrl = 'http://t.cn/article';
+  const targetUrl = 'https://weibo.com/p/article';
+  const coverUrl = 'https://wx1.sinaimg.cn/large/cover.jpg';
+  const card: Asset = { ...asset('card', targetUrl, '文章'), metadata: {
+    kind: 'card', targetUrl, urlAliases: [shortUrl], thumbnailUrl: coverUrl, images: [imageUrl],
+  } };
+  const file = asset('file', 'https://example.com/report.pdf', '报告.pdf');
+  const image = asset('image', 'https://wx1.sinaimg.cn/large/unrelated.jpg', null);
+  const link = asset('url', 'https://example.com/related', '补充链接');
+  const assets = [card, asset('url', targetUrl, null), asset('image', coverUrl, null), asset('url', imageUrl, null), file, image, link];
+  for (const content of [shortUrl, `推荐看看 ${shortUrl}`, 'http://t.cn/unrelated', null]) {
+    const result = presentMessageAssets({ content, assets });
+    expect(result.assets).toEqual([card, file, image, link]);
+    expect(result.hideContent).toBe(content === shortUrl);
+  }
+});
+
+test('preserves media from an unused legacy summary when the selected full post does not display it', () => {
+  const url = 'https://weibo.com/detail/123';
+  const summary: Asset = { ...asset('weibo_status', url, '摘要', 'summary'), metadata: {
+    kind: 'post', targetUrl: url, text: '摘要', truncated: true, images: [imageUrl],
+  } };
+  const full: Asset = { ...asset('weibo_status', url, '全文', 'full'), metadata: {
+    kind: 'post', targetUrl: url, text: '全文',
+  } };
+  const image = asset('image', imageUrl, null);
+  const result = presentMessageAssets({ content: url, assets: [summary, full, image] });
+  expect(result.share?.texts).toEqual(['全文']);
+  expect(result.share?.images).toEqual([]);
+  expect(result.assets).toEqual([image]);
 });
 
 async function mountShare(page: Page, content = sourceUrl, assets = actualShareAssets): Promise<void> {

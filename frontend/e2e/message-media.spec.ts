@@ -1,6 +1,6 @@
 import { expect, test, type Page } from 'playwright/test';
 import { normalizeMessage } from '../../src/weibo/normalizer';
-import { assetMetadata, presentAsset } from '../../src/weibo/asset-presentation';
+import { assetMetadata, linkedShareMetadata, presentAsset } from '../../src/weibo/asset-presentation';
 import type { WeiboMessage } from '../../src/weibo/api';
 import type { Asset, Message } from '../src/types';
 import { assertMountedWithoutErrors, installMockApi } from './support/mock-api';
@@ -9,6 +9,7 @@ import { messageCategory } from '../src/utils/message-types';
 
 function message(raw: WeiboMessage): Message {
   const normalized = normalizeMessage('acc-1', 'group-1', raw);
+  const linkedShares = linkedShareMetadata(raw);
   return {
     accountId: 'acc-1', groupId: 'group-1', groupName: '产品群',
     messageId: String(raw.id), content: raw.content ?? null,
@@ -21,7 +22,7 @@ function message(raw: WeiboMessage): Message {
     assets: normalized.assets.map((asset): Asset => ({
       accountId: asset.accountId, groupId: asset.groupId, messageId: asset.messageId,
       assetType: asset.assetType, assetKey: asset.assetKey, title: asset.title ?? null, url: asset.url ?? null,
-      metadata: assetMetadata(asset.assetType, asset.rawJson),
+      metadata: assetMetadata(asset.assetType, asset.rawJson, linkedShares),
     })),
   };
 }
@@ -99,6 +100,84 @@ test('plays a short-linked Weibo video on demand inside its shared-post card', a
   await card.getByRole('button', { name: '播放视频', exact: true }).click();
   await expect(card.locator('video')).toHaveAttribute('src', /api\/ui\/assets\/proxy.*f.video.weibocdn.com/);
   expect(resolutions).toBe(1);
+});
+
+const shortVideoUrl = 'http://t.cn/AXjtpKYu';
+const sharedVideoUrl = 'https://weibo.com/6068626801/Ro9Yx7SBN';
+function shortLinkedVideoMessage(): Message {
+  return message({ id: '4004', media_type: 14, content: shortVideoUrl, url_objects: [{
+    url_short: shortVideoUrl, info: { url_long: sharedVideoUrl },
+    status: {
+      mid: '1234567890', biz_ids: [230444],
+      text: '《摇摆狂潮》\n\n（素材来源于网络，侵权删除）\nBGM：My Promise—Earth, Wind & Fire http://t.cn/AXWeNIWW',
+      user: { idstr: '6068626801', screen_name: '神龙士力架0517' },
+    },
+  }] });
+}
+
+test('folds the short link and resolved URL into one shared video', () => {
+  const row = shortLinkedVideoMessage();
+  const presentation = presentWeiboShare(row);
+  expect(presentation.share?.author).toBe('神龙士力架0517');
+  expect(presentation.assets.filter(asset => asset.url === sharedVideoUrl)).toEqual([]);
+  expect(presentation.hideContent).toBe(true);
+});
+
+test('renders a short-linked video without bare URLs outside its share card', async ({ page }, testInfo) => {
+  await mount(page, [shortLinkedVideoMessage()]);
+  const rendered = page.locator('#message-4004');
+  const card = rendered.locator('.weibo-share-card');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('《摇摆狂潮》');
+  await expect(card.getByRole('button', { name: '播放视频', exact: true })).toBeVisible();
+  await expect(rendered.locator('.message-content a')).toHaveCount(0);
+  await expect(rendered.locator('a.asset')).toHaveCount(0);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect.poll(() => card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await rendered.screenshot({ path: testInfo.outputPath(`short-linked-video-${width}.png`), animations: 'disabled' });
+  }
+});
+
+test('keeps a highlighted short link visible above its shared video', async ({ page }) => {
+  const row = shortLinkedVideoMessage();
+  row.search = {
+    score: 1, mode: 'lexical', lexicalScore: 1, semanticScore: null, snippet: shortVideoUrl,
+    highlights: [{ field: 'content', start: 0, end: shortVideoUrl.length, matchedText: shortVideoUrl }],
+  };
+  await mount(page, [row]);
+  const rendered = page.locator('#message-4004');
+  await expect(rendered.locator('.message-content .search-term-highlight')).toHaveText(shortVideoUrl);
+  await expect(rendered.locator('.weibo-share-card')).toHaveCount(1);
+});
+
+test('renders article card media once and folds its short and resolved links', async ({ page }, testInfo) => {
+  const shortUrl = 'http://t.cn/AXjbmoB5';
+  const targetUrl = 'http://weibo.com/p/232964b298504c650e86cfe0c04e474dbf5be8';
+  const coverUrl = 'https://wx1.sinaimg.cn/large/article-cover.jpg';
+  const imageUrl = 'https://wx1.sinaimg.cn/large/article-body.jpg';
+  const row = message({ id: '4005', media_type: 13, content: shortUrl, url_objects: [{
+    url_short: shortUrl, info: { url_long: targetUrl },
+    object: { object: {
+      object_type: 'article', title: '澎湃新闻三问问界被删',
+      description: '10月23日，澎湃新闻发布文章。',
+      thumbnail_pic: coverUrl, images: [{ url: imageUrl }],
+    } },
+  }] });
+  await mount(page, [row]);
+  const rendered = page.locator('#message-4005');
+  const card = rendered.locator('.rich-card');
+  await expect(card).toHaveCount(1);
+  await expect(card.locator('.rich-card-cover')).toBeVisible();
+  await expect(card.locator('.asset-image')).toHaveCount(1);
+  await expect(rendered.locator('.message-content a')).toHaveCount(0);
+  await expect(rendered.locator('a.asset')).toHaveCount(0);
+  await expect(rendered.locator('.asset-image')).toHaveCount(1);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await expect.poll(() => card.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await rendered.screenshot({ path: testInfo.outputPath(`article-card-${width}.png`), animations: 'disabled' });
+  }
 });
 
 test('keeps video parsing bounded to one click and offers retry and the original page after a failure', async ({ page }) => {

@@ -1,5 +1,5 @@
 import type { ChatDatabase } from '../db/index.js';
-import type { RuleWithDestinations } from '../db/repo/rules.js';
+import type { MatcherRule } from '../db/repo/rules.js';
 import type { Logger } from '../logger.js';
 import { parseAlertEventPayload } from './alert-payload.js';
 import { buildRuleMatch, evaluatePushStrategy } from './rules.js';
@@ -31,7 +31,7 @@ export interface ProcessAlertEventResult {
  */
 export async function processAlertEvent(
   db: MatchEventDb,
-  rules: RuleWithDestinations[],
+  rules: MatcherRule[],
   event: AlertEventRow,
   log?: Logger,
   timeZone?: string,
