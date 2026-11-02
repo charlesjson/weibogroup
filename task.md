@@ -6631,3 +6631,14 @@ Deployment: 1.0.19 installed and resumed on chestnut; all five business services
 use the new runtime with zero container restarts, viewer readiness is 200, and
 matcher refreshes rules immediately and on subsequent ticks. PostgreSQL/Redis
 are healthy. Retained 19 users, 2 accounts and 4 groups; summary count 521,861.
+
+## 2026-11-02 — Remove confirmed historical test users
+
+User authorized deleting test artifacts while preserving formal production data.
+- [x] Confirm the 18 historical test login records and audit every user-related
+  column for attached business resources. All counts were zero except 17
+  self-registration audit entries belonging exclusively to these test users.
+- [x] Delete the explicit 18-account set and 17 exact audit IDs in a serializable
+  transaction, with row locks, association/count assertions and rollback guards.
+- [x] Assert the complete formal admin record is unchanged and preserve both
+  Weibo accounts, all four groups, 521,872 maintained messages and the SSO link.
