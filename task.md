@@ -6642,3 +6642,37 @@ User authorized deleting test artifacts while preserving formal production data.
   transaction, with row locks, association/count assertions and rollback guards.
 - [x] Assert the complete formal admin record is unchanged and preserve both
   Weibo accounts, all four groups, 521,872 maintained messages and the SSO link.
+
+## 2026-11-02 — Diagnose recurring large-group profile synchronization failures
+
+The reported jobs 1448/1449/1468/1469 each exhausted five attempts in the members
+phase with a 60-second deadline. Groups have 929 and 1,064 stored members, while
+the two-member group succeeds. The 451-second duration matches five deadlines
+plus retry backoff. Inspect the upstream request and persistence separately.
+
+- [x] Measure member endpoint response and reproduce the failure at the actual
+  syncGroupMemberList/runProfileSyncBatch boundary.
+- [x] Identify whether the bottleneck is network/governor waiting or serial DB
+  persistence; retain cancellation and history-job lease guarantees.
+- [x] Apply the smallest verified repair and test large and small group paths,
+  existing profile fields, cancellation and retry consistency.
+- [x] Verify the real runProfileSyncBatch entry point with an isolated database and report evidence.
+- Production deployment of this follow-up fix remains pending; the current installed package is 1.0.19.
+
+Observed member endpoints returned HTTP 200 in 292 ms and 223 ms, with current
+rosters of 915 and 1,000 UIDs. Existing membership tables additionally retain
+past members. The sync performed approximately two SQL round trips per detailed
+member, plus cancellation queries, under one 60-second deadline. Each retry
+restarted the roster phase. A 1,000-member test with 2 ms per-query latency and a
+scaled 1-second deadline reproduced the same DeadlineExceededError.
+
+Changed roster persistence to batches of 100, checked cancellation between writes,
+and retained idempotent retries, all existing memberships and full profile fields.
+Roster seeds now preserve the original full-profile scrape age, so seeding cannot
+hide a stale complete profile. Added safe fetch/persist duration logging.
+
+Verification: 52 profile/history tests and 7 relevant repository tests passed,
+including the original deadline regression, duplicate/bare UIDs, retained full
+profile data and scrape age, plus cancellation and retry. Typecheck and migration
+metadata checks passed. No schema change or production data mutation was needed
+for this investigation. Temporary probe and isolated test database were removed.

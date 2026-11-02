@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Pool } from 'pg';
 import type { ChatDatabase } from '../db/index.js';
 import { createTestDatabase } from '../db/testing.js';
 import { BOOTSTRAP_OWNER_ID } from '../db/ownership.js';
@@ -22,6 +24,83 @@ describe('profile scraper failure handling', () => {
 
   afterEach(async () => {
     await db.close();
+  });
+
+  test('a thousand-member roster fits its deadline with per-query database latency', async (t) => {
+    const members = Array.from({ length: 1000 }, (_, index) => ({ uid: `roster-${index}`, screen_name: `Member ${index}` }));
+    const page = {
+      async evaluate() {
+        return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
+          member_count: members.length, member_infos: members, members: members.map(member => member.uid),
+        }) };
+      },
+    };
+    const pool = (db as unknown as { pool: Pool }).pool;
+    const query = pool.query;
+    let queries = 0;
+    t.mock.method(pool, 'query', async function (this: Pool, ...args: unknown[]) {
+      queries++;
+      await delay(2);
+      return Reflect.apply(query, this, args);
+    });
+    let outcome: Awaited<ReturnType<typeof runProfileSyncBatch>> | undefined;
+    await assert.doesNotReject(async () => {
+      outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Large group' },
+        { phase: 'members', uids: [], index: 0 }, undefined,
+        { deadlineMs: 1000, shouldCancel: async () => false });
+    });
+    assert.equal(outcome?.next?.phase, 'scrape');
+    assert.equal(outcome?.next?.uids.length, 1000);
+    assert.ok(queries < 100, `roster required ${queries} database round trips`);
+    assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 1000);
+  });
+
+  test('roster batches preserve full profiles and their scrape age, deduplicate UIDs and enroll bare members', async () => {
+    await db.users.upsertUserProfile({ uid: 'old-profile', screenName: 'Old name', description: 'Keep biography',
+      rawJson: { user: { id: 'old-profile' } } });
+    await db.users.upsertUserProfile({ uid: 'fresh-profile', screenName: 'Fresh', rawJson: { user: { id: 'fresh-profile' } } });
+    const pool = (db as unknown as { pool: Pool }).pool;
+    await pool.query("UPDATE user_profiles SET scraped_at=1 WHERE uid='old-profile'");
+    const page = { async evaluate() { return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
+      member_count: 4,
+      member_infos: [{ uid: 'old-profile', screen_name: 'Updated name' }, { uid: 'old-profile', level: 12 },
+        { uid: 'fresh-profile', screen_name: 'Fresh' }, { uid: 'seed-profile', screen_name: 'Seed' }],
+      members: ['old-profile', 'fresh-profile', 'seed-profile', 'bare-member', 'bare-member'],
+    }) }; } };
+
+    const outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 });
+    assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 4);
+    const old = await db.users.getUserProfile('old-profile');
+    assert.equal(old?.screenName, 'Updated name');
+    assert.equal(old?.description, 'Keep biography');
+    assert.equal(old?.weiboLevel, 12);
+    assert.equal(old?.scrapedAt, 1);
+    const stored = await pool.query<{ uid: string; raw_json: unknown }>(
+      "SELECT uid,raw_json FROM user_profiles WHERE uid IN ('old-profile','seed-profile')");
+    assert.deepEqual(stored.rows.find(row => row.uid === 'old-profile')?.raw_json, { user: { id: 'old-profile' } });
+    assert.equal(stored.rows.find(row => row.uid === 'seed-profile')?.raw_json, null);
+    assert.equal(await db.users.getUserProfile('bare-member'), undefined);
+    assert.deepEqual(new Set(outcome.next?.uids), new Set(['old-profile', 'seed-profile', 'bare-member']));
+  });
+
+  test('canceling between roster writes stops further writes and a retry completes safely', async () => {
+    const members = Array.from({ length: 250 }, (_, index) => ({ uid: `cancel-${index}`, screen_name: `Member ${index}` }));
+    const page = { async evaluate() { return { ok: true, status: 200, statusText: 'OK', text: JSON.stringify({
+      member_count: members.length, member_infos: members, members: members.map(member => member.uid),
+    }) }; } };
+    let checks = 0;
+    const outcome = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 }, undefined,
+      { shouldCancel: async () => ++checks >= 4 });
+    assert.equal(outcome.canceled, true);
+    assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 100);
+    assert.equal(await db.users.getUserProfile('cancel-0'), undefined);
+
+    const retried = await runProfileSyncBatch(db, page as never, 'acc-prof', { id: 'grp-prof', name: 'Profile group' },
+      { phase: 'members', uids: [], index: 0 });
+    assert.equal(retried.next?.uids.length, 250);
+    assert.equal(await db.users.getGroupMemberCount('acc-prof', 'grp-prof'), 250);
   });
 
   test('transient profile endpoint failures do not mark users as banned or deleted', async () => {

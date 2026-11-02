@@ -170,13 +170,46 @@ export class UsersRepo {
   }
 
   async upsertGroupMember(accountId: string, groupId: string, uid: string): Promise<void> {
+    await this.upsertGroupMembers(accountId, groupId, [uid]);
+  }
+
+  async upsertGroupMembers(accountId: string, groupId: string, uids: string[]): Promise<void> {
+    const uniqueUids = [...new Set(uids)].filter(Boolean);
+    if (uniqueUids.length === 0) return;
     const now = Math.floor(Date.now() / 1000);
     await this.db
       .insert(groupMembers)
-      .values({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })
+      .values(uniqueUids.map(uid => ({ accountId, groupId, uid, firstSeenAt: now, lastSeenAt: now })))
       .onConflictDoUpdate({
         target: [groupMembers.accountId, groupMembers.groupId, groupMembers.uid],
         set: { lastSeenAt: sql`excluded.last_seen_at` },
+      })
+      .execute();
+  }
+
+  /** Seed roster fields without refreshing the age of an existing full scrape. */
+  async seedUserProfiles(profiles: Array<Pick<StoredUserProfile, 'uid' | 'screenName' | 'weiboLevel' | 'verified' | 'avatarUrl'>>): Promise<void> {
+    if (profiles.length === 0) return;
+    await this.db
+      .insert(userProfiles)
+      .values(profiles.map(profile => ({
+        uid: profile.uid,
+        screenName: profile.screenName ?? null,
+        weiboLevel: profile.weiboLevel ?? null,
+        verified: profile.verified ?? 0,
+        avatarUrl: profile.avatarUrl ?? null,
+        scrapedAt: nowEpochSql,
+        updatedAt: nowEpochSql,
+      })))
+      .onConflictDoUpdate({
+        target: userProfiles.uid,
+        set: {
+          screenName: sql`coalesce(excluded.screen_name, user_profiles.screen_name)`,
+          weiboLevel: sql`coalesce(excluded.weibo_level, user_profiles.weibo_level)`,
+          verified: sql`excluded.verified`,
+          avatarUrl: sql`coalesce(excluded.avatar_url, user_profiles.avatar_url)`,
+          updatedAt: nowEpochSql,
+        },
       })
       .execute();
   }

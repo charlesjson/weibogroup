@@ -7,6 +7,7 @@
  * profile/career.json) returned 403 / 502 for most users and are no longer used.
  */
 import type { Page } from 'playwright';
+import { performance } from 'node:perf_hooks';
 import type { ChatDatabase } from '../db/index.js';
 import { rootLogger, type Logger } from '../logger.js';
 import { classifyWeiboFailure, queryGroupMembers, WeiboApiError } from '../weibo/api.js';
@@ -26,6 +27,7 @@ const log: Logger = rootLogger.child({ module: 'profile-scraper' });
 const STALE_PROFILE_MS = 7 * 24 * 60 * 60 * 1000;
 // Delay between per-user AJAX calls to avoid rate-limiting
 const SCRAPE_DELAY_MS = 350;
+const MEMBER_WRITE_BATCH_SIZE = 100;
 // Profiles scraped per resumable quantum — small enough to finish well under the
 // history-job lease TTL so a batch can never overrun its lease (defect 4).
 const PROFILE_SCRAPE_BATCH = Math.max(1, Number(process.env.PROFILE_SYNC_BATCH_SIZE || 8));
@@ -276,6 +278,7 @@ export async function syncGroupMemberList(
   governor?: AccountSessionGovernor,
   options: MemberSyncOptions = {},
 ): Promise<SyncMembersResult> {
+  const startedAt = performance.now();
   if (options.signal?.aborted || await options.shouldCancel?.()) throw new ProfileSyncCanceledError();
   const result = governor
     ? await governor.execute(
@@ -284,42 +287,43 @@ export async function syncGroupMemberList(
         { malformedIsTransient: true },
       )
     : await queryGroupMembers(page, groupId, options.requestTimeoutMs);
+  const fetchedAt = performance.now();
   const previousAvatarUrls = new Map(
     (await db.users.getAvatarUrlsByUids(result.members.map((member) => member.uid)))
       .map((profile) => [profile.uid, profile.avatarUrl]),
   );
 
-  const checkCanceled = async (index: number): Promise<void> => {
+  const checkCanceled = async (): Promise<void> => {
     if (options.signal?.aborted) throw new ProfileSyncCanceledError();
-    // Avoid one status query per user while still making a large roster promptly
-    // cancelable. Database writes themselves remain idempotent on retry.
-    if (index % 8 === 0 && await options.shouldCancel?.()) throw new ProfileSyncCanceledError();
+    const canceled = await options.shouldCancel?.();
+    if (options.signal?.aborted || canceled) throw new ProfileSyncCanceledError();
   };
 
-  const seeded = new Set<string>();
-  for (let index = 0; index < result.members.length; index++) {
-    await checkCanceled(index);
-    const member = result.members[index];
-    if (!member.uid) continue;
-    await db.users.upsertGroupMember(accountId, groupId, member.uid);
-    // Seed basic profile data from member_infos (partial; the full scrape below fills the rest).
-    // Do NOT set rawJson here — only the full profile scrape sets it, so listUidsNeedingProfileScrape
-    // can distinguish seed-only profiles from fully scraped ones.
-    await db.users.upsertUserProfile({
+  const seeds = new Map<string, Parameters<typeof db.users.seedUserProfiles>[0][number]>();
+  for (const member of result.members) {
+    const previous = seeds.get(member.uid);
+    seeds.set(member.uid, {
       uid: member.uid,
-      screenName: member.screenName,
-      weiboLevel: member.level,
+      screenName: member.screenName ?? previous?.screenName,
+      weiboLevel: member.level ?? previous?.weiboLevel,
       verified: member.verified ? 1 : 0,
-      avatarUrl: member.profileImageUrl,
+      avatarUrl: member.profileImageUrl ?? previous?.avatarUrl,
     });
-    seeded.add(member.uid);
   }
-  // Enroll roster uids that carried no member_info so they still get a full profile scrape.
-  for (let index = 0; index < result.allUids.length; index++) {
-    await checkCanceled(index);
-    const uid = result.allUids[index];
-    if (uid && !seeded.has(uid)) await db.users.upsertGroupMember(accountId, groupId, uid);
+  const rosterUids = [...new Set([...seeds.keys(), ...result.allUids])].filter(Boolean);
+  // Bound each write and cancellation interval. A thousand-member roster must
+  // not spend its whole lease on two autocommitted SQL round trips per member.
+  for (let index = 0; index < rosterUids.length; index += MEMBER_WRITE_BATCH_SIZE) {
+    await checkCanceled();
+    const uids = rosterUids.slice(index, index + MEMBER_WRITE_BATCH_SIZE);
+    await db.users.upsertGroupMembers(accountId, groupId, uids);
+    await checkCanceled();
+    await db.users.seedUserProfiles(uids.flatMap(uid => {
+      const seed = seeds.get(uid);
+      return seed ? [seed] : [];
+    }));
   }
+  await checkCanceled();
 
   const dbMemberCount = await db.users.getGroupMemberCount(accountId, groupId);
   const uidsNeedingScrape = await db.users.listUidsNeedingProfileScrape(
@@ -327,6 +331,10 @@ export async function syncGroupMemberList(
     groupId,
     Date.now() - STALE_PROFILE_MS,
   );
+  await checkCanceled();
+  log.info({ accountId, groupId, rosterCount: rosterUids.length,
+    fetchMs: Math.round(fetchedAt - startedAt), persistMs: Math.round(performance.now() - fetchedAt),
+  }, 'group member list synced');
   try {
     const avatarUrls = await db.users.listGroupMemberAvatarUrls(accountId, groupId);
     const changedAvatarRequests = result.members.flatMap((member) => {
