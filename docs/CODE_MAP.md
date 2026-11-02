@@ -261,7 +261,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | 文件 | 作用 |
 |---|---|
 | `src/services/matcher-service.ts` | 领取 alert event、缓存启用规则、执行 `processAlertEvent`、周期补偿和 single-flight；matcher repo 会分页读完全部 enabled rules，不在 5000 条截断。 |
-| `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight 和 reconciliation 周期。 |
+| `src/services/matcher-service.test.ts` | 规则缓存 TTL/时钟回拨、single-flight、启动断连恢复和慢速补查不阻塞实时匹配。 |
+| `src/services/child-supervisor.ts` | 懒猫业务子进程崩溃后的有界退避重启、停止信号转发及取消重启。 |
+| `src/services/child-supervisor.test.ts` | 真实子进程崩溃、启动失败、退避上限及关闭期间取消重试。 |
 | `src/services/telegram-worker-service.ts` | Telegram poller/配置生命周期的 composition root；装配绑定、监控命令、AI Runtime、AI publication pump 和普通 push job pump。 |
 | `src/services/telegram-worker-service.test.ts` | shutdown 时对 stalled promise 的有界等待。 |
 | `src/services/telegram-notifier.ts` | Telegram Bot API token 验证、10 秒 getChat 元数据、30 秒验证/HTML 消息 deadline，以及包含完整代理凭据身份、延迟销毁 Agent 的 64 项 LRU。 |

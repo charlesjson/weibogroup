@@ -76,3 +76,26 @@ API 错误处理只记录 `errorType`、稳定的 `errorCategory`、安全的错
    导出原始 Token 来复现问题。
 4. 日志文件需要长期保存时由部署环境配置轮转和访问权限；应用只负责追加写入，
    不负责替代集中式采集或备份。
+
+## 懒猫升级后的服务验收
+
+外部地址返回登录网关 307，或 viewer 的 `/health/ready` 返回 200，均不能
+证明后台匹配服务正常。升级或数据库恢复后还要检查：
+
+```sh
+lzc-cli docker -- ps -a --filter name=chestnutappweibogroup --format '{{.Names}} {{.Status}}'
+lzc-cli docker -- logs --since 2m --tail 100 chestnutappweibogroup-matcher-1
+```
+
+确认五个业务服务运行、PostgreSQL/Redis 健康，且 matcher 持续产生新的
+`matcher rule cache refreshed` 或事件处理记录。只有 `matcher starting`
+不足以证明它已开始处理任务；规则缓存通常每 10 秒刷新一次。
+
+1.0.19 起，懒猫初始化进程在子服务崩溃后以 2–30 秒退避重启，输出
+`[服务名] Application exited unexpectedly; restarting in ...ms`。这种恢复
+不会增加 Docker 的容器重启计数，因此还需查看日志是否反复报错，以及恢复后
+是否确实出现成功处理记录。正常 SIGTERM/SIGINT 停止会取消重试。
+
+数据库短暂中断时 matcher 会保留周期任务并在后续轮次重试；后台补查失败
+不阻塞实时匹配。若持续出现 `matcher loop failed` 或重启记录，应检查数据库
+和主机日志，不能仅凭容器为 `Up` 判断故障已经消失。

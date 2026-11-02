@@ -54,7 +54,8 @@ export async function startMatcher(): Promise<void> {
   const db = await ChatDatabase.open(config.databaseUrl);
   log.info({ db: databaseLogTarget(config.databaseUrl) }, 'matcher starting');
 
-  let ruleCache = await db.rules.listEnabledRulesForMatcher();
+  // Load through the retryable tick, including the first startup read.
+  let ruleCache: Awaited<ReturnType<typeof db.rules.listEnabledRulesForMatcher>> = [];
   let ruleCacheRefreshedAt = 0;
   let shuttingDown = false;
 
@@ -112,28 +113,24 @@ export async function startMatcher(): Promise<void> {
 
   const runTick = createSingleFlight(runOnce);
   const runReconcile = createSingleFlight(async () => {
-    await Promise.all([
+    const results = await Promise.allSettled([
       backfillOutbox(),
       db.activity.pruneOlderThan(Math.floor(Date.now() / 1000) - 90 * 24 * 60 * 60),
     ]);
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
   });
 
-  // The outbox write now shares the message transaction. This reconciliation is
-  // a low-frequency integrity net, not part of the 5-second delivery hot path.
-  await runReconcile();
-  await runTick();
+  const tick = () => runTick().catch((error: unknown) => {
+    log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher loop failed');
+  });
 
-  const loop = setInterval(() => {
-    runTick().catch((error: unknown) => {
-      log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher loop failed');
-    });
-  }, MATCHER_TICK_INTERVAL_MS);
-
-  const reconcileLoop = setInterval(() => {
-    runReconcile().catch((error: unknown) => {
-      log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher reconcile loop failed');
-    });
-  }, MATCHER_RECONCILE_INTERVAL_MS);
+  const reconcile = () => runReconcile().catch((error: unknown) => {
+    log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher reconcile loop failed');
+  });
+  const loop = setInterval(tick, MATCHER_TICK_INTERVAL_MS);
+  const reconcileLoop = setInterval(reconcile, MATCHER_RECONCILE_INTERVAL_MS);
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
@@ -148,4 +145,8 @@ export async function startMatcher(): Promise<void> {
 
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  // Startup uses the same failure handling as later ticks. Reconciliation is
+  // an independent integrity net: a slow/failing scan must not stop matching.
+  await Promise.all([tick(), reconcile()]);
 }

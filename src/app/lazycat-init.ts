@@ -5,6 +5,7 @@ import { chown, link, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client } from 'pg';
+import { superviseChild } from '../services/child-supervisor.js';
 
 const services = new Set(['viewer', 'collector', 'matcher', 'telegram-worker', 'discord-worker']);
 
@@ -76,10 +77,10 @@ async function main(): Promise<void> {
   });
 
   let stopping = false;
-  let child: ReturnType<typeof spawn> | undefined;
+  const controller = new AbortController();
   const stop = (signal: NodeJS.Signals): void => {
     stopping = true;
-    if (child) child.kill(signal);
+    controller.abort(signal);
   };
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGINT', () => stop('SIGINT'));
@@ -142,15 +143,14 @@ async function main(): Promise<void> {
     }
   }
   if (stopping) return;
-  child = spawn(process.execPath, [`/app/dist/app/${service}.js`], {
-    stdio: 'inherit',
-    env: { ...process.env, ...importedEnvironment, WEIBO_CHAT_CONFIG: runtimePath, SERVICE_NAME: service, LOG_DIR: `/app/logs/${service}` },
+  await superviseChild({
+    signal: controller.signal,
+    launch: () => spawn(process.execPath, [`/app/dist/app/${service}.js`], {
+      stdio: 'inherit',
+      env: { ...process.env, ...importedEnvironment, WEIBO_CHAT_CONFIG: runtimePath, SERVICE_NAME: service, LOG_DIR: `/app/logs/${service}` },
+    }),
+    onRestart: (delayMs) => console.error(`[${service}] Application exited unexpectedly; restarting in ${delayMs}ms`),
   });
-  child.on('error', () => {
-    console.error(`[${service}] Failed to launch compiled application`);
-    process.exitCode = 1;
-  });
-  child.on('exit', (code, signal) => { process.exitCode = code ?? (signal === 'SIGTERM' ? 0 : 1); });
 }
 
 main().catch(() => {

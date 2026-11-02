@@ -6588,3 +6588,46 @@ new messages observed. Database backup SHA-256 matches locally and remotely.
 Chrome rebuildable caches were excluded from the file archive after diagnosing
 slow cache-file reads; authenticated browser state remains included. Details,
 artifact hashes and recovery paths are recorded in docs/LAZYCAT.md.
+
+## 2026-11-02 — Diagnose and repair LazyCat crash
+
+Goal: identify the production failure on chestnut, restore the affected service,
+and prevent recurrence with a regression test and appropriate runtime recovery.
+Evidence: deployed version 1.0.18 (docs/LAZYCAT.md:714); matcher container is
+Exited (1), while PostgreSQL and Redis report healthy. Public HTTP only reaches
+the login gateway and is not sufficient proof of application readiness.
+
+- [x] Capture matcher exit/error logs, dependency status and restart policy.
+- [x] Reproduce the exact failing path with a small agent-runnable regression.
+- [x] Fix the verified cause, preserving ownership, queue delivery and data.
+- [x] Run focused regression, typecheck and required build/packaging checks.
+- [x] Restore/update the deployed application and verify internal readiness,
+  worker progress and stable restart counts; document remaining limitations.
+
+Guardrails: never print credentials; preserve persistent mounts, database and
+migration mode; do not replay externally sent messages or change other apps.
+Choose the smallest recovery/deployment supported by the incident evidence.
+
+Findings: PostgreSQL backend PID 221 exited with code 2 at 17:09:44 CST;
+PostgreSQL terminated its other backends and recovered at 17:11:49. The initial
+matcher query propagated the disconnect and exited at 17:09:46. Docker restart
+policy was `no`. PostgreSQL cgroup OOM counters were zero and the data volume
+had 802 GiB free. The underlying PostgreSQL backend exit remains unexplained;
+application recovery is the verified fix, not a claim to repair the host/storage.
+
+Regression: the startup rule-read/reconcile/claim cases failed with the exact
+connection-terminated error before the fix and passed afterwards. Added a slow
+reconcile case. 33 focused matcher/notification/database/supervisor tests passed,
+plus typecheck, migration metadata, LPK lint and packaged runtime checks.
+Isolated compiled-image fault injection verified child SIGKILL recovery in 2s,
+continued matching after a database outage, and clean SIGTERM exit without retry.
+
+- [x] User-requested cleanup: removed 2,606 generated files (70,009,031 bytes)
+  and 95 obsolete release/staging files (11,511,413,678 bytes). Retained 1.0.18
+  rollback and 1.0.19 artifacts, deployment records, data, credentials and backups.
+- [x] Commit the verified fix and incident documentation after deployment checks.
+
+Deployment: 1.0.19 installed and resumed on chestnut; all five business services
+use the new runtime with zero container restarts, viewer readiness is 200, and
+matcher refreshes rules immediately and on subsequent ticks. PostgreSQL/Redis
+are healthy. Retained 19 users, 2 accounts and 4 groups; summary count 521,861.
