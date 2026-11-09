@@ -44,6 +44,7 @@ import { createAccountSupervisor } from './collector/supervisor.js';
 import type { ResolvedGroup, RuntimeAccount } from './collector/types.js';
 import { isRecord } from '../utils/helpers.js';
 import { scheduleAvatarPrefetch } from './avatar-prefetch.js';
+import { WorkTiming } from './collector/work-timing.js';
 
 /** Account lease TTL; renewed on the heartbeat cadence (30 s), so ~4 missed beats free the account. */
 const ACCOUNT_LEASE_TTL_SECONDS = Number(process.env.ACCOUNT_LEASE_TTL_SEC || 120);
@@ -600,7 +601,12 @@ async function runAccountWorker(
       });
       if (shouldStop()) break;
 
-      await runMaintenance();
+      const maintenanceTiming = new WorkTiming(log.child({ accountId: effectiveAccountId, workKind: 'maintenance' }));
+      try {
+        await maintenanceTiming.measure('maintenance', runMaintenance);
+      } finally {
+        maintenanceTiming.finish('returned', 5000);
+      }
       await sleepInterruptibly(quantum === 'processed' ? 200 : 1000, shouldStop);
     }
   } finally {

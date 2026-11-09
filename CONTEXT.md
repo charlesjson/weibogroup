@@ -125,6 +125,16 @@ message insertion, soft deletion, restoration or removal. Group listings and
 realtime reconciliation read this summary; indexed timestamp lookups provide
 range endpoints. It is derived data, never an ownership or authorization source.
 
+## Quote Repair
+
+Durable derived work that links a message's quote tree to archived source
+messages. Acquisition commits the message, alert outbox, crawl coverage and
+Quote Repair request atomically; it does not execute quote lookups. Matcher
+processes bounded repair batches in separate transactions. Failed batches back
+off and split into individual requests. A revision protects work re-enqueued
+during repair, and a committed group quote revision lets Viewer refresh already
+displayed replies without relying on Redis delivery.
+
 ## Export Execution
 
 One Viewer process admits one export at a time, before loading its messages.

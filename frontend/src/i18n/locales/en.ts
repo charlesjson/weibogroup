@@ -454,7 +454,7 @@ export default {
           empty: 'No AI query records', loadFailed: 'Failed to load AI query logs',
           promptMetadata: 'Prompt template / profile',
         },
-        batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop', pauseJob: 'Pause', resumeJob: 'Resume', retryJob: 'Retry', jobActionFailed: 'Job action failed',
+        catchupBatchConfig: '{count} items / Automatic pacing / {duration}', batchConfig: '{count} items / {seconds}s / {duration}', minutes: '{count} min', noLimit: 'No limit', stopping: 'Stopping…', stop: 'Stop', pauseJob: 'Pause', resumeJob: 'Resume', retryJob: 'Retry', jobActionFailed: 'Job action failed',
         jobAll: 'All', jobQueued: 'Queued', jobRunning: 'Running', jobPaused: 'Paused', jobPausedManual: 'Paused', jobPausedOffline: 'Paused (collector offline)', jobSucceeded: 'Succeeded', jobFailed: 'Failed', jobCanceled: 'Canceled', jobCanceling: 'Stopping', jobManual: 'Manual', jobBackfill: 'Backfill', jobInitialBackfill: 'Initial backfill', jobProfileSync: 'Profile sync', jobCatchup: 'Catch-up', jobRealtime: 'Realtime', retryCount: ' · {count} retries',
         startBackfill: 'Backfill history', startBackfillAction: 'Start backfill', chooseAccount: 'Choose account…', chooseGroup: 'Choose group…', batchSize: 'Batch size', intervalSeconds: 'Interval (seconds)', durationMinutes: 'Duration (minutes, 0 for unlimited)', starting: 'Starting…', backfillStarted: 'History backfill started', startFailed: 'Failed to start',
         telegram: {

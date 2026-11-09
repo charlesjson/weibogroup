@@ -533,6 +533,7 @@ export const groups = pgTable(
     groupId: text('group_id').notNull(),
     name: text('name').notNull(),
     tracked: integer('tracked').notNull().default(1),
+    quoteRevision: bigint('quote_revision', { mode: 'number' }).notNull().default(0),
     displayOrder: integer('display_order'),
     rawJson: jsonb('raw_json'),
     updatedAt: integer('updated_at').notNull(),
@@ -636,6 +637,8 @@ export const messages = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.accountId, t.groupId, t.messageId] }),
+    // Cover the bounded outbox sweep without loading archived message bodies.
+    index('idx_messages_outbox_scan').on(t.accountId, t.groupId, t.messageId, t.alertEligible, t.isDeleted),
     index('idx_messages_account_group_time').on(t.accountId, t.groupId, t.messageTime),
     // Match realtime/cursor ordering exactly, including NULL times and numeric IDs.
     index('idx_messages_visible_order').on(t.accountId, t.groupId,
@@ -715,6 +718,25 @@ export const messages = pgTable(
   ],
 );
 
+// Derived quote links must not hold the message/outbox acquisition transaction.
+// Re-enqueue increments revision so an older repair cannot erase newer work.
+export const quoteRepairJobs = pgTable('quote_repair_jobs', {
+  id: serial('id').primaryKey(),
+  accountId: text('account_id').notNull(),
+  groupId: text('group_id').notNull(),
+  messageId: text('message_id').notNull(),
+  revision: integer('revision').notNull().default(0),
+  attempts: integer('attempts').notNull().default(0),
+  nextRunAt: integer('next_run_at').notNull(),
+}, (t) => [
+  uniqueIndex('uq_quote_repair_message').on(t.accountId, t.groupId, t.messageId),
+  index('idx_quote_repair_due').on(t.nextRunAt, t.id),
+  foreignKey({ columns: [t.accountId, t.groupId, t.messageId],
+    foreignColumns: [messages.accountId, messages.groupId, messages.messageId],
+    name: 'quote_repair_message_fk',
+  }).onUpdate('cascade').onDelete('cascade'),
+]);
+
 export const messageEmbeddings = pgTable(
   'message_embeddings',
   {
@@ -764,6 +786,8 @@ export const messageAssets = pgTable(
     unique().on(t.accountId, t.groupId, t.messageId, t.assetType, t.assetKey),
     index('idx_message_assets_audio_keys').on(t.accountId, t.groupId, t.messageId)
       .where(sql`${t.assetType} = 'audio' OR (${t.assetType} = 'fid' AND ${t.title} = ${WEIBO_AUDIO_FID_MARKER})`.inlineParams()),
+    index('idx_message_assets_missing_fid').on(t.accountId, sql`${t.messageId} DESC`)
+      .where(sql`${t.assetType} = 'fid' AND (${t.url} IS NULL OR ${t.url} = '')`),
     foreignKey({
       columns: [t.accountId, t.groupId, t.messageId],
       foreignColumns: [messages.accountId, messages.groupId, messages.messageId],

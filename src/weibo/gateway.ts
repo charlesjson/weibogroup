@@ -15,7 +15,8 @@ import { queryMessagesUrl } from './urls.js';
  * a valid page or a typed `WeiboApiError`.
  */
 export interface WeiboGateway {
-  queryMessages(groupId: string, maxMid: string, count: number): Promise<QueryMessagesResult>;
+  queryMessages(groupId: string, maxMid: string, count: number,
+    onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void): Promise<QueryMessagesResult>;
 }
 
 /** Production implementation backed by the account's logged-in Playwright page. */

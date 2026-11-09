@@ -46,6 +46,13 @@ export async function messageWindow(params: URLSearchParams): Promise<Message[]>
   return (await fetchJson<{ messages: Message[] }>(`/api/ui/messages/window?${params}`)).messages ?? [];
 }
 
+export async function messagesByKeys(keys: Array<{ accountId: string; groupId: string; messageId: string }>, signal?: AbortSignal): Promise<Message[]> {
+  return (await fetchJson<{ messages: Message[] }>('/api/ui/messages/batch', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ keys, raw: false }), signal,
+  })).messages ?? [];
+}
+
 export async function searchMessages(params: URLSearchParams, options?: ApiRequestInit): Promise<SearchResult[]> {
   return (await listMessages<SearchResult>(params, options)).messages;
 }

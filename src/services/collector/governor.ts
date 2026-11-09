@@ -231,12 +231,15 @@ export class AccountSessionGovernor {
   async execute<T>(
     requestClass: GovernorRequestClass,
     operation: () => Promise<T>,
-    options: { malformedIsTransient?: boolean } = {},
+    options: { malformedIsTransient?: boolean;
+      onTiming?: (timing: { governorWaitMs: number; upstreamMs: number }) => void } = {},
   ): Promise<T> {
     if (this.shouldPauseBackgroundWork()) {
       throw new GovernorPausedError(this.status, this.breaker);
     }
+    const started = this.clock.now();
     await this.acquire(requestClass);
+    const acquired = this.clock.now();
     try {
       const result = await operation();
       this.recordOutcome(requestClass, 'ok');
@@ -244,6 +247,9 @@ export class AccountSessionGovernor {
     } catch (error) {
       this.recordError(requestClass, error, options.malformedIsTransient);
       throw error;
+    } finally {
+      options.onTiming?.({ governorWaitMs: Math.max(0, acquired - started),
+        upstreamMs: Math.max(0, this.clock.now() - acquired) });
     }
   }
 
@@ -547,8 +553,8 @@ export function withGovernor(
   requestClass: GovernorRequestClass,
 ): WeiboGateway {
   return {
-    async queryMessages(groupId, maxMid, count) {
-      return governor.execute(requestClass, () => gateway.queryMessages(groupId, maxMid, count));
+    async queryMessages(groupId, maxMid, count, onTiming) {
+      return governor.execute(requestClass, () => gateway.queryMessages(groupId, maxMid, count), { onTiming });
     },
   };
 }

@@ -58,7 +58,7 @@ function durationEnd(job: HistoryJobRow): number | undefined {
           <td class="col-time">{{ fmtTime(job.createdAt) }}</td>
           <td class="col-dur">{{ fmtDuration(job.startedAt, durationEnd(job), nowEpoch) }}</td>
           <td class="col-config">
-            {{ $t('admin.ui.batchConfig', { count: job.requestCount, seconds: job.intervalSeconds, duration: job.durationSeconds > 0 ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) }) : $t('admin.ui.noLimit') }) }}
+            {{ $t(job.jobKind === 'catchup' ? 'admin.ui.catchupBatchConfig' : 'admin.ui.batchConfig', { count: job.requestCount, seconds: job.intervalSeconds, duration: job.durationSeconds > 0 ? $t('admin.ui.minutes', { count: Math.ceil(job.durationSeconds / 60) }) : $t('admin.ui.noLimit') }) }}
           </td>
           <td class="col-count">{{ job.fetchedCount }} / {{ job.savedCount }}</td>
           <td class="col-error" :title="job.error">{{ job.error ? job.error.slice(0, 60) + (job.error.length > 60 ? '…' : '') : '—' }}</td>

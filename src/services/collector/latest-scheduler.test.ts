@@ -111,6 +111,23 @@ describe('LatestScheduler characterization', () => {
     );
   });
 
+  test('a busy group yields to the next group after one coalesced rerun', async () => {
+    await db.groups.upsertGroup(account.id, 'group-2', 'Group Two');
+    await db.groups.setGroupTracked(account.id, 'group-2', true);
+    const order: string[] = [];
+    let scheduler: ReturnType<typeof createLatestScheduler>;
+    const gateway = new ScriptedWeiboGateway(Array.from({ length: 8 }, () => async (request) => {
+      order.push(request.groupId);
+      if (request.groupId === 'group-1' && order.length < 5) {
+        await scheduler.trigger('group-1', 'realtime-during-every-poll', { captureSession: true });
+      }
+      return { messages: [] };
+    }));
+    scheduler = createLatestScheduler(db, {} as never, gateway, config as never, createPublisherStub(), fidQueue, account, log);
+    await scheduler.triggerAll('fallback-timer');
+    assert.deepEqual(order.slice(0, 3), ['group-1', 'group-1', 'group-2']);
+  });
+
   test('continuous live pages advance the next recovery target instead of recrawling the whole session', async () => {
     await db.groups.createSession(account.id, 'group-1', '100', '81');
     const page = (newest: number) => Array.from({ length: 20 }, (_, i) => rawWeiboMessage(String(newest - i), newest - i));

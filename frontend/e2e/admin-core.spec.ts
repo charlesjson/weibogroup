@@ -1,5 +1,59 @@
 import { expect, test } from 'playwright/test';
-import { assertMountedWithoutErrors, installMockApi, openAdminTab, requestJson } from './support/mock-api';
+import { assertMountedWithoutErrors, groups, installMockApi, openAdminTab, requestJson } from './support/mock-api';
+
+test('account collection status refreshes automatically without replacing an edited settings draft', async ({ page }) => {
+  await page.clock.install();
+  const api = await installMockApi(page);
+  let active = false;
+  let fail = false;
+  let reads = 0;
+  await page.route('**/api/ui/groups?*', async (route) => {
+    reads++;
+    if (fail) return route.fulfill({ status: 503, json: { error: 'temporary failure' } });
+    return route.fulfill({ json: { groups: groups.map(g => ({ ...g, active: g.tracked ? active : false })), nextCursor: null } });
+  });
+  await assertMountedWithoutErrors(page, '/admin.html');
+  const badge = page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge');
+  await expect(badge).toHaveText('◌ 待采集');
+  await page.locator('.account-settings input[type=text]').first().fill('未保存的备注');
+  const statsReads = api.requestsFor('GET', '/api/admin/stats').length;
+  active = true;
+  await page.clock.fastForward(15_000);
+  await expect(badge).toHaveText('● 采集中');
+  await expect(page.locator('.account-settings input[type=text]').first()).toHaveValue('未保存的备注');
+  expect(api.requestsFor('GET', '/api/admin/stats')).toHaveLength(statsReads);
+  fail = true;
+  const beforeFailure = reads;
+  await page.clock.fastForward(15_000);
+  await expect.poll(() => reads).toBeGreaterThan(beforeFailure);
+  await expect(badge).toHaveText('● 采集中');
+  fail = false;
+  active = false;
+  await page.clock.fastForward(15_000);
+  await expect(badge).toHaveText('◌ 待采集');
+});
+
+test('account status coalesces realtime events and stops refreshes on another management tab', async ({ page }) => {
+  await page.clock.install();
+  const api = await installMockApi(page);
+  let active = false;
+  let reads = 0;
+  await page.route('**/api/ui/groups?*', route => {
+    reads++;
+    return route.fulfill({ json: { groups: groups.map(g => ({ ...g, active: g.tracked ? active : false })), nextCursor: null } });
+  });
+  await assertMountedWithoutErrors(page, '/admin.html');
+  const before = reads;
+  active = true;
+  for (let i = 0; i < 5; i++) api.sendWebSocketEvent({ type: 'group-updated', accountId: 'acc-1', groupId: 'group-1' });
+  await page.clock.fastForward(1000);
+  await expect(page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge')).toHaveText('● 采集中');
+  expect(reads).toBe(before + 1);
+  await page.getByRole('tab', { name: '消息统计', exact: true }).click();
+  const after = reads;
+  await page.clock.fastForward(30_000);
+  expect(reads).toBe(after);
+});
 
 test('account management toggles tracking, opens members and deletes messages', async ({ page }) => {
   const api = await installMockApi(page);

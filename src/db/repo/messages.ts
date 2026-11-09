@@ -531,7 +531,11 @@ export class MessagesRepo {
       changed: boolean;
       quote: unknown;
     }>,
+    deadline?: number,
   ): Promise<{ forwardLinked: number; reverseLinked: number }> {
+    const checkBudget = (): void => {
+      if (deadline != null && performance.now() >= deadline) throw new Error('Quote repair time budget exceeded');
+    };
     type QuoteCandidate = {
       messageId: string;
       messageTime: number | null;
@@ -639,6 +643,7 @@ export class MessagesRepo {
       }
       const reverseTextSet = new Set(reverseMatchTexts);
       for (const reverseMatch of reverseMatchConditions) {
+        checkBudget();
         const rows = await this.db.select({
           messageId: messages.messageId,
           messageTime: messages.messageTime,
@@ -699,6 +704,7 @@ export class MessagesRepo {
     const loadedSourceIds = new Set<string>();
     const loadedSourceTextKeys = new Set<string>();
     while (true) {
+      checkBudget();
       const sourceIds = [...pendingSourceIds].filter((id) => !loadedSourceIds.has(id));
       for (const id of sourceIds) loadedSourceIds.add(id);
       if (sourceIds.length > 0) {
@@ -735,6 +741,7 @@ export class MessagesRepo {
       return timeDiff || compareMessageId(left.messageId, right.messageId);
     });
     for (const candidate of orderedCandidates) {
+      checkBudget();
       const resolved = await resolveQuoteTree(candidate.quote, {
         messageId: candidate.messageId,
         messageTime: candidate.messageTime,
@@ -919,9 +926,9 @@ export class MessagesRepo {
           updatedAt: nowEpochSql,
         },
         setWhere: sql`
-          coalesce(${messageAssets.url}::text, '__null__') <> coalesce(excluded.url::text, '__null__')
-          OR coalesce(${messageAssets.title}::text, '__null__') <> coalesce(excluded.title::text, '__null__')
-          OR coalesce(${messageAssets.rawJson}::text, '__null__') <> coalesce(excluded.raw_json::text, '__null__')
+          ${messageAssets.url} IS DISTINCT FROM coalesce(excluded.url, ${messageAssets.url})
+          OR ${messageAssets.title} IS DISTINCT FROM coalesce(excluded.title, ${messageAssets.title})
+          OR ${messageAssets.rawJson} IS DISTINCT FROM coalesce(excluded.raw_json, ${messageAssets.rawJson})
         `,
       })
       .execute();

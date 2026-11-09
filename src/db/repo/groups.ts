@@ -338,6 +338,7 @@ export class GroupsRepo {
       .select({
         accountId: groups.accountId,
         groupId: groups.groupId,
+        quoteRevision: groups.quoteRevision,
         messageCount: sql<number>`coalesce(${groupMessageCounts.messageCount}, 0)`,
         lastMessageTime: lastVisibleTime,
         newestMessageId: sql<string | null>`(
@@ -366,6 +367,7 @@ export class GroupsRepo {
       newestMessageId: row.newestMessageId == null ? undefined : String(row.newestMessageId),
       lastMessageTime: row.lastMessageTime == null ? undefined : Number(row.lastMessageTime),
       messageCount: Number(row.messageCount || 0),
+      quoteRevision: Number(row.quoteRevision || 0),
     }));
   }
 
@@ -633,7 +635,7 @@ export class GroupsRepo {
       .set({
         ...(oldestGuard != null ? { sessionOldest: oldestGuard } : {}),
         ...(patch.touchLastHistoryAt ? { lastHistoryAt: nowEpochSql } : {}),
-        ...(patch.touchLastPollAt ? { lastPollAt: nowEpochSql } : {}),
+        ...(patch.touchLastPollAt ? { lastPollAt: sql<number>`extract(epoch from clock_timestamp())::int` } : {}),
         updatedAt: nowEpochSql,
       })
       .where(eq(crawlSessions.id, session.id))
@@ -1009,6 +1011,16 @@ export class GroupsRepo {
         WHERE account_id = ${accountId}
           AND status IN ('queued', 'running', 'canceling')
           AND (${onlyCanceling} = false OR status = 'canceling')
+          -- Do not start a long enrichment batch in the short pacing gap
+          -- between catch-up pages. Reserve one lease window; paused or distant
+          -- retry jobs do not prevent profiles from making progress.
+          AND (job_kind <> 'profile-sync' OR status = 'canceling' OR NOT EXISTS (
+            SELECT 1 FROM history_jobs urgent
+            WHERE urgent.account_id = ${accountId}
+              AND urgent.job_kind = 'catchup'
+              AND urgent.status IN ('queued', 'running')
+              AND urgent.next_run_at <= clock.now_epoch + ${leaseTtl}
+          ))
           AND (
             status = 'canceling'
             OR next_run_at <= clock.now_epoch

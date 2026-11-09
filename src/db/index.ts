@@ -28,11 +28,13 @@ import { AiSummarySchedulesRepo } from './repo/ai-summary-schedules.js';
 import { AiPublicationsRepo } from './repo/ai-publications.js';
 import { AiPromptProfilesRepo } from './repo/ai-prompt-profiles.js';
 import { WeiboEmojiRepo } from './repo/weibo-emojis.js';
+import { QuoteRepairRepo } from './repo/quote-repairs.js';
 
 function createPool(connection: string | Pool): Pool {
   if (connection instanceof Pool) return connection;
   const pool = new Pool({
     connectionString: connection,
+    application_name: `weibogroup-${process.env.SERVICE_NAME || 'app'}`,
     max: Number(process.env.PG_POOL_MAX || 10),
     idleTimeoutMillis: Number(process.env.PG_POOL_IDLE_TIMEOUT_MS || 30_000),
     connectionTimeoutMillis: Number(process.env.PG_POOL_CONNECT_TIMEOUT_MS || 5_000),
@@ -86,6 +88,7 @@ export class ChatDatabase {
   readonly aiPublications: AiPublicationsRepo;
   readonly aiPromptProfiles: AiPromptProfilesRepo;
   readonly emojis: WeiboEmojiRepo;
+  readonly quoteRepairs: QuoteRepairRepo;
 
   private readonly pool: Pool;
 
@@ -119,6 +122,7 @@ export class ChatDatabase {
     this.aiPublications = new AiPublicationsRepo(db);
     this.aiPromptProfiles = new AiPromptProfilesRepo(db);
     this.emojis = new WeiboEmojiRepo(db);
+    this.quoteRepairs = new QuoteRepairRepo(db);
   }
 
   static async open(connection: string | Pool): Promise<ChatDatabase> {
@@ -165,14 +169,15 @@ export class ChatDatabase {
   }
 
   async withTransaction<T>(
-    fn: (repos: Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>) => Promise<T>,
+    fn: (repos: Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'>) => Promise<T>,
   ): Promise<T> {
     const db = createDb(this.pool);
     return db.transaction(async (tx) => {
       const messages = new MessagesRepo(tx as NodePgDatabase<typeof schema>);
       const groups = new GroupsRepo(tx as NodePgDatabase<typeof schema>, messages);
       const alerts = new AlertRepo(tx as NodePgDatabase<typeof schema>, this.pool);
-      return fn({ messages, groups, alerts } as Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'>);
+      const quoteRepairs = new QuoteRepairRepo(tx as NodePgDatabase<typeof schema>);
+      return fn({ messages, groups, alerts, quoteRepairs });
     });
   }
 

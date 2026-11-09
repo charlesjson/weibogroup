@@ -5,11 +5,8 @@ import { alertEvents } from '../schema.js';
 import type * as schema from '../schema.js';
 import { nowEpochSql } from '../shared.js';
 
-interface SqlCommandRow {
-  [column: string]: string | number | boolean | Buffer | null | undefined;
-}
-
 export class AlertRepo {
+  private backfillCursor: [string, string, string] | undefined;
   constructor(
     private db: NodePgDatabase<typeof schema>,
     private pool: Pool,
@@ -31,55 +28,55 @@ export class AlertRepo {
       .execute();
   }
 
-  // Crash-recovery net for the non-transactional gap between persisting a message
-  // and inserting its alert_event. Eligibility is durable policy set at persist
-  // time (messages.alert_eligible, F-A): only rows the realtime/latest pipeline
-  // saved can ever be recovered here, so re-crawled history can never be
-  // re-injected — no wall-clock heuristic needed. The partial index
-  // idx_messages_alert_eligible keeps this scan cheap.
-  //
-  // The json_build_object below is the SQL mirror of
-  // notify/alert-payload.ts#buildAlertEventPayload — same keys, same meaning;
-  // alert-payload.test.ts asserts the two stay identical.
+  // Scan a bounded input page in primary-key order BEFORE testing for missing
+  // outbox rows. LIMIT after the anti-join scans the whole archive when nothing
+  // is missing. Wrap the cursor so old eligibility upgrades and late commits
+  // are eventually revisited. A restart safely repeats work (outbox is unique).
   async backfillAlertEventsFromMessages(limit: number): Promise<number> {
-    const result = await this.pool.query<SqlCommandRow>(
-      `
-        INSERT INTO alert_events (
-          account_id, group_id, message_id, source, payload_json,
-          status, created_at
-        )
-        SELECT
-          m.account_id, m.group_id, m.message_id,
-          m.source,
+    const pageSize = Math.max(1, Math.min(2000, Math.floor(limit)));
+    const result = await this.pool.query<{
+      inserted_count: number; scanned_count: number; cursor: [string, string, string] | null;
+    }>(`
+      WITH candidates AS MATERIALIZED (
+        SELECT account_id, group_id, message_id, alert_eligible, is_deleted
+        FROM messages
+        WHERE ($1::text IS NULL OR (account_id, group_id, message_id) > ($1, $2, $3))
+        ORDER BY account_id, group_id, message_id
+        LIMIT $4
+      ), missing AS MATERIALIZED (
+        SELECT c.account_id, c.group_id, c.message_id FROM candidates c
+        LEFT JOIN LATERAL (
+          SELECT id FROM alert_events ae
+          WHERE ae.account_id = c.account_id AND ae.group_id = c.group_id AND ae.message_id = c.message_id
+          LIMIT 1
+        ) ae ON true
+        WHERE c.alert_eligible = 1 AND c.is_deleted = 0 AND ae.id IS NULL
+      ), inserted AS (
+        INSERT INTO alert_events (account_id, group_id, message_id, source, payload_json, status, created_at)
+        SELECT m.account_id, m.group_id, m.message_id, m.source,
           json_build_object(
-            'content', m.content,
-            'senderUid', m.sender_uid,
+            'content', m.content, 'senderUid', m.sender_uid,
             'senderName', coalesce(m.sender_name, u.screen_name),
-            'messageTime', m.message_time,
-            'groupName', g.name
-          )::text,
-          'pending', m.inserted_at
-        FROM messages m
-        LEFT JOIN alert_events ae
-          ON ae.account_id = m.account_id
-         AND ae.group_id = m.group_id
-         AND ae.message_id = m.message_id
-        LEFT JOIN groups g
-          ON g.account_id = m.account_id
-         AND g.group_id = m.group_id
-        LEFT JOIN users u
-          ON u.account_id = m.account_id
-         AND u.uid = m.sender_uid
-        WHERE ae.id IS NULL
-          AND m.alert_eligible = 1
-          AND coalesce(m.is_deleted, 0) = 0
-        ORDER BY m.inserted_at
-        LIMIT $1
+            'messageTime', m.message_time, 'groupName', g.name
+          )::text, 'pending', m.inserted_at
+        FROM missing c
+        JOIN LATERAL (
+          SELECT * FROM messages m WHERE m.account_id = c.account_id
+            AND m.group_id = c.group_id AND m.message_id = c.message_id LIMIT 1
+        ) m ON true
+        LEFT JOIN groups g ON g.account_id = m.account_id AND g.group_id = m.group_id
+        LEFT JOIN users u ON u.account_id = m.account_id AND u.uid = m.sender_uid
         ON CONFLICT DO NOTHING
-      `,
-      [limit],
-    );
-    return result.rowCount ?? 0;
+        RETURNING 1
+      )
+      SELECT (SELECT count(*)::int FROM inserted) AS inserted_count,
+        (SELECT count(*)::int FROM candidates) AS scanned_count,
+        (SELECT json_build_array(account_id, group_id, message_id) FROM candidates
+          ORDER BY account_id DESC, group_id DESC, message_id DESC LIMIT 1) AS cursor
+    `, [...(this.backfillCursor ?? [null, null, null]), pageSize]);
+    const page = result.rows[0];
+    this.backfillCursor = page.scanned_count === pageSize ? page.cursor ?? undefined : undefined;
+    return page.inserted_count;
   }
 
   async claimPendingAlertEvents(limit: number): Promise<Array<{

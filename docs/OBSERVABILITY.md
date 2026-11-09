@@ -67,6 +67,51 @@ API 错误处理只记录 `errorType`、稳定的 `errorCategory`、安全的错
 
 ## 排查建议
 
+### 补抓慢、资料同步与调度等待
+
+每次领取任务后，`collector quantum started` 和 `collector quantum timing`
+使用 `accountId`、`groupId`、`jobId`、`claimGeneration` 关联同一次执行。
+领取序号随分页、重试递增，不能只按 `jobId` 把不同轮次的耗时相加后当成单页耗时。
+
+| 字段 | 含义 |
+|---|---|
+| `claimMs` | 领取任务的数据库往返耗时 |
+| `scheduledAt` / `queueWaitMs` | 数据库计划执行时间，以及领取时超过计划的时间；后者为秒级精度，包含调度、暂停或离线等待，不等同于微博限流 |
+| `requestMs` | 本页全部请求时间，包含限流等待及空页备用请求 |
+| `governorWaitMs` / `upstreamMs` / `requestAttempts` | 生产限流网关分别报告等待许可、上游调用及请求次数；未接入此观察器的测试/其他网关不提供这三个字段 |
+| `persistMs` | 消息持久化路径，包括头像原值读取、事务获取/提交及入库后排队；并非单条 SQL 时间 |
+| `releaseMs` / `completeMs` / `publishMs` | 分页续跑调度、终态落库与通知、续跑事件发布 |
+| `profileSyncMs` / `profilePhase` / `profileIndex` / `profileNextIndex` | 群成员列表或资料批次耗时及进度，定位是谁占用了账号执行循环 |
+| `nextRunDelaySeconds` | 本次实际安排的下一页等待，包含随机间隔和 governor 倍率 |
+| `elapsedMs` | 领取任务后的本轮执行时间；不含 `claimMs` 和 `queueWaitMs`，子阶段彼此可能有包含关系，不应盲目求和 |
+| `failedPhase` / `errorType` | 报错阶段及类型；不记录错误正文或业务载荷 |
+
+`outcome=returned` 只说明本轮函数正常返回，可能已安排重试；任务是否完成仍看
+`history job finished` 和数据库状态。进程崩溃可能只有 started 没有 timing。
+阶段超过 5 秒，会提前输出一次 `collector phase still running`，附带
+`phase` 和 `phaseElapsedMs`。账号维护超过 5 秒也输出同类记录，使用
+`workKind=maintenance`，正常短维护不逐轮刷屏。领取任务的数据库查询卡住时，以 `workKind=claim`
+输出慢阶段告警，此时尚无可关联的任务 ID。耗时使用单调时钟，不受 NTP 校时影响。
+
+例如读取容器日志并筛选一个任务：
+
+```bash
+docker logs --since 30m YOUR_COLLECTOR_CONTAINER 2>&1 |
+  jq -R 'fromjson? | select(.jobId == 1504)'
+```
+
+先看 `queueWaitMs`：很大时，按相同 `accountId` 查看两轮之间的资料同步或维护；
+再看 `governorWaitMs`、`upstreamMs` 和 `persistMs`，区分限流、网络和数据库路径。
+数据库慢还需结合 `pg_stat_activity` 的等待事件及设备磁盘压力确认，日志本身
+不能证明物理磁盘故障。
+
+调度器在同账号有未来一个租约窗口内到期的补抓时，暂不领取资料同步；默认窗口
+120 秒。资料任务取消仍优先处理，补抓完成、暂停或进入较长退避后资料同步恢复。
+已经执行中的资料批次不会被强行中断。此规则不修改微博限流额度，也不跳过限流。
+补抓配置栏显示“自动调度”，实际分页间隔以 `nextRunDelaySeconds` 为准。
+
+### 其他请求
+
 1. 先按 `SERVICE_NAME`、事件名和 `requestId` 缩小范围，再按 account/group 或
    poller 标识关联同一条流程。
 2. 搜索问题先查看 `search query rejected`、`semantic search falling back to lexical`

@@ -23,6 +23,19 @@ class ManualClock implements GovernorClock {
 }
 
 describe('AccountSessionGovernor', () => {
+  test('gateway timings separate rate-limit waits from upstream time, including failures', async () => {
+    const clock = new ManualClock();
+    const governor = new AccountSessionGovernor({ mode: 'enforce', burst: 1,
+      refillIntervalMs: 1000, latestHeadroom: 0, jitterRatio: 0, clock });
+    await governor.acquire('job');
+    const recorded: Array<{ governorWaitMs: number; upstreamMs: number }> = [];
+    const gateway = withGovernor({ async queryMessages() {
+      clock.advance(75);
+      throw new Error('upstream failed');
+    } }, governor, 'job');
+    await assert.rejects(gateway.queryMessages('group', '0', 20, timing => recorded.push(timing)), /upstream failed/);
+    assert.deepEqual(recorded, [{ governorWaitMs: 1000, upstreamMs: 75 }]);
+  });
   test('enforces burst capacity and refills with an injected clock', async () => {
     const clock = new ManualClock();
     const governor = new AccountSessionGovernor({

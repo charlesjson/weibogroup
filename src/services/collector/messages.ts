@@ -15,8 +15,8 @@ import { prefetchWeiboEmojiAssets } from '../../viewer/services/weibo/emoji-asse
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
-type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts'> & Partial<Pick<ChatDatabase, 'emojis'>>;
-type TransactionalIngestDb = IngestDb & Pick<ChatDatabase, 'withTransaction'>;
+type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'> & Partial<Pick<ChatDatabase, 'emojis'>>;
+type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> & Partial<Pick<ChatDatabase, 'emojis'>>;
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
 
@@ -55,6 +55,7 @@ export async function persistMessages(
   const result = await persistBatch(db, group.accountId, group.id, messages, {
     source,
     alertEligible: !silent,
+    deferQuoteResolution: true,
   });
 
   if (db.emojis && result.emojiFilenames.size > 0) {

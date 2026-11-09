@@ -1,5 +1,6 @@
 import { ref, onUnmounted, type Ref } from 'vue';
-import { listMessages, messageContext, messageWindow } from '../api/messages';
+import { listMessages, messageContext, messageWindow, messagesByKeys } from '../api/messages';
+import { createLatestTask } from '../utils/latest-task';
 import { requestHistoryPage } from '../api/jobs';
 import type { HistoryJobUpdateEvent, Message, SearchMatch, ScrollSnapshot } from '../types';
 import { translate } from '../i18n';
@@ -37,6 +38,7 @@ export interface MessagesComposable {
   loadOlder: (accountId: string, groupId: string) => Promise<LoadOlderResult>;
   handleHistoryJobUpdate: (event: HistoryJobUpdateEvent, accountId: string, groupId: string) => { shouldRefresh: boolean };
   loadNewer: (accountId: string, groupId: string) => Promise<boolean>;
+  refreshQuotes: () => Promise<void>;
 }
 
 function compareMessages(a: Message, b: Message): number {
@@ -67,8 +69,31 @@ export function useMessages(): MessagesComposable {
   // messages into the newly-selected group's list.
   let generation = 0;
   let hintTimer: ReturnType<typeof setTimeout> | null = null;
+  const quoteKey = (message: Message): string => JSON.stringify([message.accountId, message.groupId, message.messageId]);
+  const quoteRefresh = createLatestTask({
+    load: async (signal) => {
+      const keys = messages.value.filter((m) => m.quote).map(({ accountId, groupId, messageId }) => ({ accountId, groupId, messageId }));
+      const refreshed: Message[] = [];
+      for (let offset = 0; offset < keys.length; offset += 200) {
+        if (signal.aborted) break;
+        refreshed.push(...await messagesByKeys(keys.slice(offset, offset + 200), signal));
+      }
+      return refreshed;
+    },
+    commit: (rows) => {
+      const byKey = new Map(rows.map((row) => [quoteKey(row), row]));
+      // Update only derived quotes: preserve loaded history, search highlights,
+      // order and the current scroll position.
+      messages.value = messages.value.map((message) => {
+        const row = byKey.get(quoteKey(message));
+        return row ? { ...message, quote: row.quote } : message;
+      });
+    },
+    error: (error) => { console.error('refresh quotes failed', error); },
+  });
 
   function reset(): void {
+    quoteRefresh.cancel();
     generation += 1;
     // A reset can happen while an older request is still in flight (for
     // example when switching groups quickly). Clear the visible busy state
@@ -98,6 +123,7 @@ export function useMessages(): MessagesComposable {
   }
 
   onUnmounted(() => {
+    quoteRefresh.cancel();
     if (hintTimer !== null) clearTimeout(hintTimer);
   });
 
@@ -269,6 +295,7 @@ export function useMessages(): MessagesComposable {
   }
 
   return {
+    refreshQuotes: quoteRefresh.refresh,
     messages,
     oldestId,
     newestId,

@@ -26,7 +26,7 @@ import type { Account, Group, Message, RealtimeEvent, SearchResult } from '../ty
 
 const { accounts, loadAccounts, handleAccountStatus, reorderAccounts } = useAccounts();
 const { groups, loadGroups, setTracked, reorderGroups } = useGroups();
-const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, handleHistoryJobUpdate } = useMessages();
+const { messages, historyHint, initialLoading, reset, setHint, fetchWindow, loadOlder, loadNewer, refreshQuotes, handleHistoryJobUpdate } = useMessages();
 const outbox = createOutbox(id => accounts.value.find(account => account.accountId === id));
 provide(outboxKey, outbox);
 onUnmounted(outbox.dispose);
@@ -666,6 +666,7 @@ useWebSocket((event: RealtimeEvent) => {
     void loadGroups(event.accountId).catch(() => undefined);
     return;
   }
+  if (event.source === 'quote-repair') void refreshQuotes();
   if (!searchQuery.value && !pendingSearchQuery.value) void onLoadNewer(false);
 });
 

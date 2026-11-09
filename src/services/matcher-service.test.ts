@@ -35,6 +35,7 @@ for (const failure of ['rules', 'reconcile', 'claim', 'slow reconcile'] as const
       return 0;
     });
     t.mock.method(db.activity, 'pruneOlderThan', async () => 0);
+    t.mock.method(db.quoteRepairs, 'runBatch', async () => ({ repaired: 0, deferred: 0 }));
     t.mock.method(db.alerts, 'claimPendingAlertEvents', async () => { checkConnection('claim'); claims++; return []; });
 
     const startup = startMatcher();

@@ -42,6 +42,7 @@ export interface PersistBatchResult {
 export interface IngestPolicy {
   source: string;
   alertEligible: boolean;
+  deferQuoteResolution?: boolean;
 }
 
 async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>): Promise<T> {
@@ -64,7 +65,7 @@ async function boundedDatabaseWrite<T>(context: string, write: () => Promise<T>)
  * (`queryFileMeta`). The caller should iterate `result.fidOwners` afterwards.
  */
 export async function persistBatch(
-  db: Pick<ChatDatabase, 'messages'>,
+  db: Pick<ChatDatabase, 'messages'> & Partial<Pick<ChatDatabase, 'quoteRepairs'>>,
   accountId: string,
   groupId: string,
   rawMessages: WeiboMessage[],
@@ -164,13 +165,22 @@ export async function persistBatch(
   // This catches both new messages that quote existing ones and existing
   // messages whose quoted content was just inserted in this batch.
   if (quoteBatch.length > 0) {
-    try {
-      await db.messages.resolveQuotesForBatch(accountId, groupId, quoteBatch);
-    } catch (error) {
-      log.warn(
-        { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
-        'quote resolution failed for batch',
-      );
+    if (ingest.deferQuoteResolution) {
+      // Durable work is committed together with messages, coverage and outbox.
+      // The matcher repairs links independently, with a separate query budget.
+      if (!db.quoteRepairs) throw new Error('Deferred quote resolution requires the durable repair queue');
+      await db.quoteRepairs.enqueue(accountId, groupId, quoteBatch
+        .filter((item) => item.changed || item.inserted || Boolean(item.quote))
+        .map((item) => item.messageId));
+    } else {
+      try {
+        await db.messages.resolveQuotesForBatch(accountId, groupId, quoteBatch);
+      } catch (error) {
+        log.warn(
+          { accountId, groupId, err: error instanceof Error ? error.message : String(error) },
+          'quote resolution failed for batch',
+        );
+      }
     }
   }
 

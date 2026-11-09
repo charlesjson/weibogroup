@@ -15,6 +15,7 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
   startSubscriber(): Promise<{ available: boolean; close(): Promise<void> }>;
 } {
   const realtimeStateCache = new Map<string, string>();
+  const quoteRevisionCache = new Map<string, number>();
   let lastHistoryJobUpdatedAt = 0;
   const accountLastHeartbeat = new Map<string, number>(); // accountId → ms timestamp
   const socketIdentities = new WeakMap<WebSocket, { ownerUserId: string; sessionTokenHash: string }>();
@@ -86,9 +87,12 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
     const nextSeen = new Set<string>();
     for (const row of await context.db.groups.listGroupRealtimeStates()) {
       const key = `${row.accountId}:${row.groupId}`;
-      const signature = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}`;
+      const quoteRevision = row.quoteRevision ?? 0;
+      const signature = `${row.newestMessageId ?? ''}|${row.lastMessageTime ?? ''}|${row.messageCount ?? 0}|${quoteRevision}`;
       nextSeen.add(key);
       const previous = realtimeStateCache.get(key);
+      const quotesChanged = quoteRevisionCache.has(key) && quoteRevisionCache.get(key) !== quoteRevision;
+      quoteRevisionCache.set(key, quoteRevision);
       if (previous === signature) continue;
       realtimeStateCache.set(key, signature);
       if (previous == null) continue;
@@ -98,12 +102,12 @@ export function createRealtimeBroadcaster(context: ViewerContext): {
         groupId: row.groupId,
         newestMessageId: row.newestMessageId,
         lastMessageTime: row.lastMessageTime,
-        source: 'db-poll',
+        source: quotesChanged ? 'quote-repair' : 'db-poll',
       });
     }
 
     for (const key of [...realtimeStateCache.keys()]) {
-      if (!nextSeen.has(key)) realtimeStateCache.delete(key);
+      if (!nextSeen.has(key)) { realtimeStateCache.delete(key); quoteRevisionCache.delete(key); }
     }
   }
 

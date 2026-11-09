@@ -5,6 +5,8 @@ import AccountCard from './AccountCard.vue';
 import AccountGroupList from './AccountGroupList.vue';
 import LocaleSwitcher from '../components/LocaleSwitcher.vue';
 import { groupDirectoryKey } from '../composables/group-directory';
+import { useWebSocket } from '../composables/useWebSocket';
+import { createLatestTask } from '../utils/latest-task';
 import { localizedError } from '../utils/api';
 import { formatNumber, formatTime } from '../utils/format';
 import {
@@ -134,6 +136,49 @@ const activeAccounts = computed(() => accounts.value.filter((account) => account
 const archivedAccounts = computed(() => accounts.value.filter((account) => account.archivedAt != null));
 const selectedGroups = computed(() => (selectedAccountId.value ? groupsByAccount.value.get(selectedAccountId.value) ?? [] : []));
 
+// Refresh only the selected account's live group data. Replacing accounts here
+// would reset the settings draft through watch(selectedAccount).
+let statusPollTimer: number | undefined;
+let statusEventTimer: number | undefined;
+let groupMutationBusy = false;
+const statusRefresh = createLatestTask({
+  load: async (signal) => {
+    const accountId = selectedAccountId.value;
+    return { accountId, groups: await listAccountGroups(accountId, signal) };
+  },
+  commit: ({ accountId, groups }) => { groupsByAccount.value.set(accountId, groups); },
+  error: () => { /* Preserve the last good state; the next timer/event retries. */ },
+});
+function canRefreshStatus(): boolean {
+  return activeTab.value === 'accounts' && !document.hidden && !groupMutationBusy
+    && Boolean(selectedAccountId.value) && groupsByAccount.value.has(selectedAccountId.value);
+}
+function refreshStatus(): void {
+  if (canRefreshStatus()) void statusRefresh.refresh();
+}
+function cancelStatusRefresh(): void {
+  statusRefresh.cancel();
+  window.clearTimeout(statusEventTimer);
+  statusEventTimer = undefined;
+}
+function onStatusVisibility(): void {
+  if (document.hidden) cancelStatusRefresh();
+  else refreshStatus();
+}
+watch([selectedAccountId, activeTab], () => {
+  cancelStatusRefresh();
+  refreshStatus();
+});
+useWebSocket((event) => {
+  if (event.accountId !== selectedAccountId.value || !canRefreshStatus()) return;
+  if (event.type !== 'group-updated' && event.type !== 'account-status') return;
+  if (statusEventTimer != null) return;
+  statusEventTimer = window.setTimeout(() => {
+    statusEventTimer = undefined;
+    refreshStatus();
+  }, 1000);
+});
+
 watch(selectedAccount, (account) => {
   accountEditLabel.value = account?.label ?? '';
   accountEditProfileDir.value = account?.profileDir ?? '';
@@ -145,6 +190,7 @@ watch(selectedAccount, (account) => {
 }, { immediate: true });
 
 async function loadGroups(account: Account): Promise<void> {
+  cancelStatusRefresh();
   groupsByAccount.value.delete(account.accountId);
   await ensureGroups(account.accountId);
 }
@@ -205,10 +251,14 @@ async function onAccountAdded(accountId: string): Promise<void> {
 }
 
 async function onSetTracked(accountId: string, groupId: string, tracked: boolean): Promise<void> {
-  await setGroupTracked(accountId, groupId, tracked);
-  const account = accounts.value.find((a) => a.accountId === accountId);
-  if (account) await loadGroups(account);
-  groupsByAccount.value = new Map(groupsByAccount.value);
+  groupMutationBusy = true;
+  cancelStatusRefresh();
+  try {
+    await setGroupTracked(accountId, groupId, tracked);
+    const account = accounts.value.find((a) => a.accountId === accountId);
+    if (account) await loadGroups(account);
+    groupsByAccount.value = new Map(groupsByAccount.value);
+  } finally { groupMutationBusy = false; }
 }
 
 async function saveSelectedAccount(): Promise<void> {
@@ -307,6 +357,8 @@ async function onDeleteMessages(accountId: string, groupId: string | null): Prom
 }
 
 onMounted(async () => {
+  statusPollTimer = window.setInterval(refreshStatus, 15_000);
+  document.addEventListener('visibilitychange', onStatusVisibility);
   const mountedTab = tabFromPath(window.location.pathname);
   const normalizedPath = normalizeAdminPath(window.location.pathname);
   const requestedTab = PATH_TABS.get(normalizedPath);
@@ -320,6 +372,9 @@ onMounted(async () => {
   }
 });
 onUnmounted(() => {
+  window.clearInterval(statusPollTimer);
+  cancelStatusRefresh();
+  document.removeEventListener('visibilitychange', onStatusVisibility);
   window.removeEventListener('popstate', syncTabFromLocation);
   window.removeEventListener('keydown', onGlobalKeydown);
 });

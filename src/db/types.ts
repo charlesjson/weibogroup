@@ -209,6 +209,7 @@ export interface GroupRealtimeState {
   newestMessageId?: string;
   lastMessageTime?: number;
   messageCount: number;
+  quoteRevision?: number;
 }
 
 export type HistoryJobStatus = 'queued' | 'running' | 'paused' | 'succeeded' | 'failed' | 'canceling' | 'canceled';

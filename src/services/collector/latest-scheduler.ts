@@ -69,13 +69,18 @@ export function createLatestScheduler(
     for (const group of groups) byId.set(group.id, group);
   }
 
-  async function run(group: ResolvedGroup, reason: string, captureSession = false): Promise<void> {
+  async function run(group: ResolvedGroup, reason: string, captureSession = false, allowQueuedRerun = true): Promise<void> {
     if (running.has(group.id)) {
       pending.add(group.id);
       if (captureSession) pendingSessionCapture.add(group.id);
       return;
     }
 
+    // Carry deferred recovery intent into the next turn, but do not let a hot
+    // group recursively monopolize triggerAll and the maintenance loop.
+    const deferredCapture = pendingSessionCapture.delete(group.id);
+    captureSession = captureSession || deferredCapture;
+    pending.delete(group.id);
     running.add(group.id);
     const gLog = log.child({ group: group.name });
     try {
@@ -97,9 +102,9 @@ export function createLatestScheduler(
       }
     } finally {
       running.delete(group.id);
-      if (pending.delete(group.id)) {
+      if (allowQueuedRerun && pending.has(group.id)) {
         const queuedCapture = pendingSessionCapture.delete(group.id);
-        await run(group, queuedCapture ? 'resume-recovery-queued' : 'queued-update', queuedCapture);
+        await run(group, queuedCapture ? 'resume-recovery-queued' : 'queued-update', queuedCapture, false);
       }
     }
   }

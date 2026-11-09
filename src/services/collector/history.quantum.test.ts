@@ -108,6 +108,77 @@ describe('runHistoryJobQuantum characterization', () => {
     );
   }
 
+  test('catch-up pacing gaps do not admit a long profile batch; profiles resume after catch-up', async () => {
+    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
+    const catchup = await db.groups.enqueueCatchupJob({
+      accountId: account.id, groupId: 'group-1', cursorMid: '300', targetMid: '100', requestCount: 20, sessionId: session.id,
+    });
+    const gateway = new ScriptedWeiboGateway([
+      { messages: [rawWeiboMessage('200', 2000)] },
+      { messages: [rawWeiboMessage('100', 1000)] },
+    ]);
+    let profileCalls = 0;
+    const context = { ...ctx(gateway), catchupIntervalMsRange: [8000, 8000] as const,
+      profileSync: async () => { profileCalls++; return { done: true }; } };
+    await runHistoryJobQuantum(context);
+    assert.equal((await db.groups.getHistoryJob(catchup.id))?.pagesDone, 1);
+    assert.equal(await runHistoryJobQuantum(context), 'idle');
+    assert.equal(profileCalls, 0, 'profile work must not fill the catch-up pacing gap');
+    await forceHistoryJobDue(catchup.id);
+    await runHistoryJobQuantum(context);
+    await runHistoryJobQuantum(context);
+    assert.equal(profileCalls, 1);
+    assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'succeeded');
+  });
+
+  test('deferred profiles can still be canceled and a paused catch-up does not block enrichment', async () => {
+    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
+    const catchup = await db.groups.enqueueCatchupJob({
+      accountId: account.id, groupId: 'group-1', cursorMid: '300', targetMid: '100', requestCount: 20, sessionId: session.id,
+    });
+    await db.groups.requestCancelHistoryJob(profile.id);
+    await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([])));
+    assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'canceled');
+    await db.groups.pauseHistoryJob(catchup.id);
+    const nextProfile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSync: async () => ({ done: true }) });
+    assert.equal((await db.groups.getHistoryJob(nextProfile.id))?.status, 'succeeded');
+  });
+
+  test('a catch-up in long retry backoff leaves room for profile work', async () => {
+    const session = await db.groups.createSession(account.id, 'group-1', '300', '250');
+    await db.groups.enqueueCatchupJob({ accountId: account.id, groupId: 'group-1',
+      cursorMid: '250', targetMid: '100', sessionId: session.id, requestCount: 20, nextRunDelaySeconds: 600 });
+    const profile = await db.groups.enqueueProfileSyncJob(account.id, 'group-1', { intervalSeconds: 60 });
+    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([])), profileSync: async () => ({ done: true }) });
+    assert.equal((await db.groups.getHistoryJob(profile.id))?.status, 'succeeded');
+  });
+
+  test('quantum logs correlate phases and preserve failed request timing without leaking payloads', async () => {
+    const records: Array<Record<string, unknown>> = [];
+    const capture = pino({ level: 'info' }, { write(line) { records.push(JSON.parse(line)); } });
+    const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
+    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([{ messages: [rawWeiboMessage('200', 2000)] }])), log: capture });
+    const summary = records.find(row => row.msg === 'collector quantum timing');
+    assert.equal(summary?.jobId, job.id);
+    assert.equal(summary?.accountId, account.id);
+    assert.equal(typeof summary?.claimGeneration, 'number');
+    for (const field of ['queueWaitMs', 'claimMs', 'requestMs', 'persistMs', 'releaseMs', 'elapsedMs']) {
+      assert.equal(typeof summary?.[field], 'number', field);
+      assert.ok(Number(summary?.[field]) >= 0, field);
+    }
+    records.length = 0;
+    await forceHistoryJobDue(job.id);
+    await runHistoryJobQuantum({ ...ctx(new ScriptedWeiboGateway([new Error('private upstream payload')])), log: capture });
+    const failure = records.find(row => row.msg === 'collector quantum timing');
+    assert.equal(failure?.failedPhase, 'request');
+    assert.equal(failure?.errorType, 'Error');
+    assert.equal(typeof failure?.requestMs, 'number');
+    assert.ok(!JSON.stringify(failure).includes('private upstream payload'));
+  });
+
   test('claims one page, persists it, and releases the manual job for another quantum', async () => {
     const job = await db.groups.enqueueHistoryJob(account.id, 'group-1', 20, 2);
     const gateway = new ScriptedWeiboGateway([

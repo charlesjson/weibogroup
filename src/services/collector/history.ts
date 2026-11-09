@@ -1,3 +1,5 @@
+import { performance } from 'node:perf_hooks';
+import { WorkTiming } from './work-timing.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { HistoryJobRecord } from '../../db/types.js';
@@ -334,19 +336,51 @@ function catchupDelaySeconds(range: readonly [number, number] | undefined): numb
  * errors back off and retry up to HISTORY_JOB_MAX_ATTEMPTS before the job fails.
  */
 export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<HistoryQuantumResult> {
-  const { db, gateway, publisher, account, fidQueue, owner } = ctx;
+  const { db, account, owner } = ctx;
   const acquisitionPaused = ctx.governor?.shouldPauseBackgroundWork() ?? false;
   const futureReclaimGraceSeconds = historyFutureScheduleGraceSeconds();
-  const job = await db.groups.claimDueHistoryJob(
-    account.id,
-    owner,
-    HISTORY_JOB_LEASE_SECONDS,
-    futureReclaimGraceSeconds,
-    acquisitionPaused || ctx.onlyCanceling === true,
-  );
+  const claimStarted = performance.now();
+  const claimTiming = new WorkTiming(ctx.log.child({ accountId: account.id, workKind: 'claim' }));
+  let job: HistoryJobRecord | undefined;
+  try {
+    job = await claimTiming.measure('claim', () => db.groups.claimDueHistoryJob(
+      account.id,
+      owner,
+      HISTORY_JOB_LEASE_SECONDS,
+      futureReclaimGraceSeconds,
+      acquisitionPaused || ctx.onlyCanceling === true,
+    ));
+  } finally {
+    claimTiming.finish('returned', 5000);
+  }
   if (!job) return 'idle';
 
-  const jobLog = ctx.log.child({ jobId: job.id, jobKind: job.jobKind });
+  const jobLog = ctx.log.child({ accountId: account.id, groupId: job.groupId,
+    jobId: job.id, jobKind: job.jobKind, claimGeneration: job.claimGeneration });
+  const timing = new WorkTiming(jobLog);
+  Object.assign(timing.fields, {
+    claimMs: Math.round(performance.now() - claimStarted),
+    // Both timestamps come from PostgreSQL, so host clock skew cannot inflate this.
+    scheduledAt: job.nextRunAt,
+    queueWaitMs: Math.max(0, job.updatedAt - (job.nextRunAt || job.createdAt)) * 1000,
+    page: job.pagesDone + 1,
+  });
+  jobLog.info(timing.fields, 'collector quantum started');
+  let outcome = 'returned';
+  try {
+    return await runClaimedHistoryJobQuantum(ctx, job, jobLog, timing);
+  } catch (error) {
+    outcome = 'threw';
+    throw error;
+  } finally {
+    timing.finish(outcome);
+  }
+}
+
+async function runClaimedHistoryJobQuantum(
+  ctx: HistoryQuantumContext, job: HistoryJobRecord, jobLog: Logger, timing: WorkTiming,
+): Promise<HistoryQuantumResult> {
+  const { db, gateway, publisher, account, fidQueue, owner } = ctx;
 
   // Lease-fencing credential for this quantum's terminal transitions: if our lease
   // expires mid-page and another worker re-claims (bumping the generation), our
@@ -370,7 +404,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     return 'processed';
   }
 
-  const groupRow = await db.groups.getGroup(account.id, job.groupId);
+  const groupRow = await timing.measure('groupRead', () => db.groups.getGroup(account.id, job.groupId));
   const group: ResolvedGroup = {
     accountId: account.id,
     id: job.groupId,
@@ -393,15 +427,18 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       // handles a small fixed batch of profiles. Progress persists in payload_json
       // so a crash/reclaim resumes in the profile list instead of restarting (defect 4).
       const progress = readProfileSyncProgress(job.payloadJson);
-      const outcome = await ctx.profileSync(group, progress, {
+      Object.assign(timing.fields, { profilePhase: progress.phase, profileIndex: progress.index, profileTotal: progress.uids.length });
+      const profileSync = ctx.profileSync;
+      const outcome = await timing.measure('profileSync', () => profileSync(group, progress, {
         // Leave a safety margin for persisting/releasing after the browser work.
         // This remains correct when HISTORY_JOB_LEASE_SEC is configured below
         // the default 120 seconds.
         deadlineMs: Math.max(250, Math.floor(HISTORY_JOB_LEASE_SECONDS * 1_000 * 0.8)),
         shouldCancel: async () => await db.groups.getHistoryJobStatus(job.id) === 'canceling',
-      });
+      }));
       const cancellationRequested = outcome.canceled
         || await db.groups.getHistoryJobStatus(job.id) === 'canceling';
+      Object.assign(timing.fields, { profileNextIndex: outcome.next?.index, profileDone: outcome.done });
       if (cancellationRequested) {
         const stopped = await db.groups.markHistoryJobCanceled(job.id, {
           fetchedCount: job.fetchedCount,
@@ -483,7 +520,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     fetchedCount: number; savedCount: number; exhausted: boolean; cursorMid?: string;
     pagesDone: number; completionReason: NonNullable<HistoryJobRecord['completionReason']>;
     lastMessageTime?: number;
-  }): Promise<void> => {
+  }): Promise<void> => timing.measure('complete', async () => {
+    timing.fields.completionReason = patch.completionReason;
     const completed = await db.withTransaction(async (tx) => {
       const applied = await tx.groups.completeHistoryJob(job.id, patch, fence);
       if (applied && patch.completionReason === 'target-reached' && job.sessionId != null) {
@@ -519,7 +557,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       { fetched: completed.fetchedCount, saved: completed.savedCount, reason: patch.completionReason },
       'history job finished',
     );
-  };
+  });
 
   // A catch-up that hit an empty page or a non-advancing cursor BEFORE reaching its
   // target has NOT filled its gap. Treating that as `succeeded/exhausted` is the
@@ -636,7 +674,13 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
     // Jobs created before the upstream count limit was enforced may still carry
     // 51–100. Clamp durable legacy state instead of creating a retry loop.
     const requestCount = clampQueryMessagesCount(job.requestCount);
-    const page = await fetchHistoryPage(gateway, group.id, cursor, requestCount);
+    const page = await timing.measure('request', () => fetchHistoryPage(gateway, group.id, cursor, requestCount, {
+      onRequestTiming: ({ governorWaitMs, upstreamMs }) => {
+        timing.fields.governorWaitMs = Number(timing.fields.governorWaitMs ?? 0) + Math.round(governorWaitMs);
+        timing.fields.upstreamMs = Number(timing.fields.upstreamMs ?? 0) + Math.round(upstreamMs);
+        timing.fields.requestAttempts = Number(timing.fields.requestAttempts ?? 0) + 1;
+      },
+    }));
     const messages = page.messages;
     if (!messages.length) {
       // Empty upstream page. For a catch-up short of its target this is a stall,
@@ -655,7 +699,7 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
       return 'processed';
     }
 
-    const p = await persistMessagesAtomically(
+    const p = await timing.measure('persist', () => persistMessagesAtomically(
       db,
       group,
       messages,
@@ -676,7 +720,8 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
           });
         }
       },
-    );
+    ));
+    Object.assign(timing.fields, { fetched: messages.length, saved: p.saved });
     ctx.governor?.recordPagePersisted(p.saved);
     const fetchedCount = job.fetchedCount + messages.length;
     const savedCount = job.savedCount + p.saved;
@@ -736,15 +781,18 @@ export async function runHistoryJobQuantum(ctx: HistoryQuantumContext): Promise<
         ? catchupDelaySeconds(ctx.catchupIntervalMsRange)
         : 0;
     const nextRunDelaySeconds = baseNextRunDelaySeconds * (ctx.governor?.queuePacingMultiplier() ?? 1);
-    const released = await db.groups.releaseHistoryJob(job.id, fence, {
+    timing.fields.nextRunDelaySeconds = nextRunDelaySeconds;
+    const released = await timing.measure('release', () => db.groups.releaseHistoryJob(job.id, fence, {
       nextRunAt: 0, nextRunDelaySeconds, fetchedCount, savedCount, pagesDone, attempts: 0, cursorMid: p.oldestMid,
-    });
+    }));
     if (!released) {
       // Lease expired mid-page and someone else took over — their progress wins.
       jobLog.warn('history job lease lost during page; release skipped');
     }
-    const updated = await db.groups.getHistoryJob(job.id);
-    if (updated) await publishHistoryJobUpdate(publisher, updated);
+    await timing.measure('publish', async () => {
+      const updated = await db.groups.getHistoryJob(job.id);
+      if (updated) await publishHistoryJobUpdate(publisher, updated);
+    });
   } catch (error) {
     const summary = summarizeError(error);
     const errorText = formatErrorSummary('history page failed', summary);

@@ -71,7 +71,7 @@ export async function startMatcher(): Promise<void> {
   }
 
   async function backfillOutbox(): Promise<void> {
-    const inserted = await db.alerts.backfillAlertEventsFromMessages(200);
+    const inserted = await db.alerts.backfillAlertEventsFromMessages(2000);
     if (inserted > 0) log.warn({ inserted }, 'matcher backfilled missing alert_events');
   }
 
@@ -112,9 +112,14 @@ export async function startMatcher(): Promise<void> {
   }
 
   const runTick = createSingleFlight(runOnce);
+  const runBackfill = createSingleFlight(backfillOutbox);
+  const runQuoteRepairs = createSingleFlight(async () => {
+    const result = await db.quoteRepairs.runBatch();
+    if (result.deferred > 0) log.warn(result, 'quote repairs deferred; acquisition remains independent');
+  });
   const runReconcile = createSingleFlight(async () => {
     const results = await Promise.allSettled([
-      backfillOutbox(),
+      runBackfill(),
       db.activity.pruneOlderThan(Math.floor(Date.now() / 1000) - 90 * 24 * 60 * 60),
     ]);
     for (const result of results) {
@@ -129,16 +134,28 @@ export async function startMatcher(): Promise<void> {
   const reconcile = () => runReconcile().catch((error: unknown) => {
     log.error({ err: error instanceof Error ? error.message : String(error) }, 'matcher reconcile loop failed');
   });
+  const repairQuotes = () => runQuoteRepairs().catch((error: unknown) => {
+    log.error({ err: error instanceof Error ? error.message : String(error) }, 'quote repair loop failed');
+  });
+  const backfill = () => runBackfill().catch((error: unknown) => {
+    log.error({ err: error instanceof Error ? error.message : String(error) }, 'bounded outbox scan failed');
+  });
   const loop = setInterval(tick, MATCHER_TICK_INTERVAL_MS);
+  // Each pass checks at most 2000 message keys, even at the end of a fully
+  // reconciled archive. Advance regularly instead of one whole-history scan.
+  const backfillLoop = setInterval(backfill, MATCHER_TICK_INTERVAL_MS);
+  const quoteLoop = setInterval(repairQuotes, MATCHER_TICK_INTERVAL_MS);
   const reconcileLoop = setInterval(reconcile, MATCHER_RECONCILE_INTERVAL_MS);
 
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(loop);
+    clearInterval(backfillLoop);
+    clearInterval(quoteLoop);
     clearInterval(reconcileLoop);
     log.info({ signal }, 'matcher shutting down');
-    await Promise.all([runTick.waitForIdle(), runReconcile.waitForIdle()]);
+    await Promise.all([runTick.waitForIdle(), runReconcile.waitForIdle(), runBackfill.waitForIdle(), runQuoteRepairs.waitForIdle()]);
     await db.close();
     process.exit(0);
   }
@@ -148,5 +165,5 @@ export async function startMatcher(): Promise<void> {
 
   // Startup uses the same failure handling as later ticks. Reconciliation is
   // an independent integrity net: a slow/failing scan must not stop matching.
-  await Promise.all([tick(), reconcile()]);
+  await Promise.all([tick(), reconcile(), repairQuotes()]);
 }

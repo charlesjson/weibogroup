@@ -1,0 +1,2 @@
+CREATE INDEX IF NOT EXISTS "idx_message_assets_missing_fid" ON "message_assets" USING btree ("account_id","message_id" DESC) WHERE "message_assets"."asset_type" = 'fid' AND ("message_assets"."url" IS NULL OR "message_assets"."url" = '');--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "idx_messages_outbox_scan" ON "messages" USING btree ("account_id","group_id","message_id","alert_eligible","is_deleted");
