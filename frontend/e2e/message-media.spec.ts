@@ -33,6 +33,67 @@ async function mount(page: Page, rows: Message[]): Promise<void> {
   await assertMountedWithoutErrors(page, '/');
 }
 
+for (const width of [1440, 390]) {
+  test(`shows complete image previews at ${width}px for attachments, shared posts and quotes`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 844 });
+    const dimensions = [
+      { width: 1200, height: 8000 },
+      { width: 8000, height: 1200 },
+      { width: 1600, height: 900 },
+      { width: 900, height: 1600 },
+      { width: 240, height: 120 },
+    ];
+    const imageUrl = (index: number) => `https://wx1.sinaimg.cn/large/sizing-${index}.jpg`;
+    const rows: Message[] = dimensions.map((_, index) => ({
+      ...message({ id: String(5000 + index), media_type: 1, content: '分享图片' }),
+      assets: [{ accountId: 'acc-1', groupId: 'group-1', messageId: String(5000 + index), assetType: 'image', assetKey: imageUrl(index), url: imageUrl(index), title: '分享图片' }],
+    }));
+    rows.push(message({ id: '5010', media_type: 1, fids: ['sizing-fid'] }));
+    rows.push(message({ id: '5011', media_type: 14, url_objects: [{ status: {
+      mid: '101', text: '多图微博', pic_infos: [{ original_pic: imageUrl(0) }, { original_pic: imageUrl(1) }],
+      retweeted_status: { mid: '102', text: '引用微博', original_pic: imageUrl(0) },
+    } }] }));
+    rows.push(message({ id: '5012', media_type: 14, url_objects: [{ status: {
+      mid: '103', text: '单图微博', original_pic: imageUrl(0),
+    } }] }));
+    await installMockApi(page);
+    await page.route((url) => ['/api/ui/messages', '/api/ui/messages/window'].includes(url.pathname), route => route.fulfill({ json: { messages: rows, nextCursor: null } }));
+    await page.route('**/api/ui/assets/proxy?**', route => {
+      const source = new URL(route.request().url()).searchParams.get('url') ?? '';
+      const index = Number(source.match(/sizing-(\d+)/)?.[1] ?? 0);
+      const size = dimensions[index];
+      return route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="${size.width}" height="${size.height}"><rect width="100%" height="100%" fill="#ddd"/><rect y="${size.height - 80}" width="100%" height="80" fill="red"/></svg>`,
+      });
+    });
+    await assertMountedWithoutErrors(page, '/');
+    const images = page.locator('.asset-image');
+    await expect(images).toHaveCount(10);
+    for (const image of await images.all()) {
+      await image.scrollIntoViewIfNeeded();
+      await expect.poll(() => image.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+      const geometry = await image.evaluate((el: HTMLImageElement) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return {
+          ratio: el.clientWidth / el.clientHeight,
+          naturalRatio: el.naturalWidth / el.naturalHeight,
+          width: rect.width, height: rect.height,
+          maxWidth: el.closest('.assets')!.clientWidth,
+          fit: style.objectFit,
+        };
+      });
+      expect(geometry.fit).toBe('contain');
+      expect(geometry.ratio).toBeCloseTo(geometry.naturalRatio, 1);
+      expect(geometry.width).toBeLessThanOrEqual(Math.min(400, geometry.maxWidth) + 1);
+      expect(geometry.height).toBeLessThanOrEqual(281);
+    }
+    await page.locator('#message-5000').screenshot({ path: testInfo.outputPath(`complete-long-image-${width}.png`) });
+    await page.locator('#message-5011').screenshot({ path: testInfo.outputPath(`complete-shared-images-${width}.png`) });
+  });
+}
+
 test('renders sparse shared cards and legacy status placeholders without red-envelope cards', async ({ page }) => {
   const card = message({ id: '4020', media_type: 13, url_objects: [{ info: { url_long: 'https://example.com/share' }, object: { object: { object_type: 'webpage' } } }] });
   const raw = { id: '4021', media_type: 13, url_objects: [{ status: { mid: '123', text: '微博正文', user: { idstr: '456', screen_name: '作者' } } }] };

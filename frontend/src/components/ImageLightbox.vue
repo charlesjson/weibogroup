@@ -50,7 +50,7 @@ function loaded(event: Event): void {
   const image = event.target;
   if (!(image instanceof HTMLImageElement)) return;
   dimensions.value = { width: image.naturalWidth, height: image.naturalHeight };
-  mode.value = shape.value === 'tall' ? 'width' : shape.value === 'wide' ? 'height' : 'fit';
+  mode.value = 'fit';
 }
 
 function setMode(value: 'fit' | 'width' | 'height' | 'actual'): void {

@@ -98,13 +98,10 @@ a.share-author:hover { text-decoration: underline; }
 }
 .share-media :deep(.asset-image-wrap) { width: 100%; min-width: 0; }
 .share-media :deep(.asset-image) {
-  width: 100%;
   max-width: 100%;
-  height: 180px;
-  object-fit: cover;
-  object-position: top;
+  max-height: min(180px, 50dvh);
 }
-.share-media :deep(.asset-image-wrap:only-child .asset-image) { height: 220px; }
+.share-media :deep(.asset-image-wrap:only-child .asset-image) { max-height: min(220px, 50dvh); }
 
 .share-text {
   white-space: pre-wrap;

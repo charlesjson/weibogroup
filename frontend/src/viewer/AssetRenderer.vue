@@ -555,8 +555,10 @@ function onVideoKeydown(event: KeyboardEvent): void {
 
 .asset-image {
   display: block;
+  width: auto;
+  height: auto;
   max-width: min(400px, 100%);
-  max-height: 280px;
+  max-height: min(280px, 50dvh);
   border: 1px solid var(--color-line);
   border-radius: 8px;
   object-fit: contain;
@@ -567,9 +569,8 @@ function onVideoKeydown(event: KeyboardEvent): void {
   border-color: var(--color-line);
 }
 
-.asset-image-wrap.is-long-image { position: relative; width: min(320px, 100%); }
-.is-long-image .asset-image { width: 100%; aspect-ratio: 8 / 7; object-fit: cover; object-position: top left; }
-.long-image-label { position: absolute; right: 8px; bottom: 8px; padding: 3px 7px; border-radius: 4px; color: #fff; background: rgb(0 0 0 / 65%); font-size: 11px; pointer-events: none; }
+/* Keep the label below narrow previews so it never covers image content. */
+.long-image-label { display: block; width: max-content; margin-top: 4px; padding: 3px 7px; border-radius: 4px; color: var(--color-muted); background: var(--color-wash); font-size: 11px; pointer-events: none; }
 
 .asset-missing {
   display: inline-flex;

@@ -13,12 +13,28 @@ async function mountImage(page: Page, width: number, height: number): Promise<vo
   await expect.poll(() => page.locator('.lightbox-img').evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(height);
 }
 
+async function expectCompleteImage(page: Page): Promise<void> {
+  await expect(page.getByRole('button', { name: '适应窗口', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => page.locator('.lightbox-img').evaluate((image: HTMLImageElement) => {
+    const rect = image.getBoundingClientRect();
+    const viewport = image.closest('.lightbox-viewport')!;
+    const bounds = viewport.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      && rect.left >= bounds.left && rect.right <= bounds.right
+      && rect.top >= bounds.top && rect.bottom <= bounds.bottom
+      && viewport.scrollWidth <= viewport.clientWidth + 1
+      && viewport.scrollHeight <= viewport.clientHeight + 1;
+  })).toBe(true);
+}
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
-  test(`long images open at readable width and scroll to their bottom at ${viewport.width}px`, async ({ page }, testInfo) => {
+  test(`long images open completely and can switch to readable width at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport);
     await mountImage(page, 1200, 8000);
     const image = page.locator('.lightbox-img');
     await expect(page.locator('#message-1001 .long-image-label')).toHaveText('长图');
+    await expectCompleteImage(page);
+    await page.getByRole('button', { name: '适应宽度', exact: true }).click();
     await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(viewport.width * 0.75);
     const scroller = page.locator('.lightbox-viewport');
     await expect.poll(() => scroller.evaluate((element) => element.scrollHeight > element.clientHeight * 2)).toBe(true);
@@ -30,18 +46,23 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     });
     expect(bottomIsVisible).toBe(true);
     await page.getByRole('button', { name: '适应窗口', exact: true }).click();
-    await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().height < element.closest('.lightbox-viewport')!.clientHeight)).toBe(true);
+    await expectCompleteImage(page);
+    await page.setViewportSize({ width: viewport.width, height: 500 });
+    await expectCompleteImage(page);
+    await page.setViewportSize(viewport);
     await page.getByRole('button', { name: '适应宽度', exact: true }).click();
     await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(viewport.width * 0.75);
     await page.screenshot({ path: testInfo.outputPath(`long-image-${viewport.width}.png`) });
   });
 }
 
-test('wide images use their height and can scroll horizontally to the end', async ({ page }) => {
+test('wide images open completely and can use their height to scroll horizontally', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await mountImage(page, 8000, 1200);
   const image = page.locator('.lightbox-img');
   await expect(page.locator('#message-1001 .long-image-label')).toHaveText('横向长图');
+  await expectCompleteImage(page);
+  await page.getByRole('button', { name: '适应高度', exact: true }).click();
   await expect.poll(() => image.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThan(600);
   const scroller = page.locator('.lightbox-viewport');
   await expect.poll(() => scroller.evaluate((element) => element.scrollWidth > element.clientWidth * 2)).toBe(true);
