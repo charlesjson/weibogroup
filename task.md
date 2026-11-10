@@ -8,7 +8,7 @@ User authorizes database migrations, API additions/removals, source commits and 
 - [x] Added a bounded text-only word-cloud sample that groups duplicate content in PostgreSQL, preserving sample order, weights and truncation; added optional dates to sender rankings and literal keyword counts.
 - [x] Split plugin configuration, connection/transport, catalog/client, Harness adapter/instructions and synchronized contracts/vendor code. Added reproducible upstream synchronization and hash provenance.
 - [x] Current full backend suite: 1147 passed; 95 API/auth/tenant/database regressions passed; migration metadata and typecheck pass. Real short-keyword plan: 123.179 ms / 107418 buffer reads before, 10.525 ms / 1986 reads after; ranked seven-day sender page: 2.716 ms. Plugin: 8 tests passed.
-- [ ] Commit the database changes, deploy 1.0.25, repeat DSH/22-endpoint pressure coverage with date filters and availability classification, commit the plugin, and verify historical keys/mounts/migration state.
+- [x] Committed database code as a61bfbb, deployed 1.0.25, verified all 18 native tools and 22 external endpoints. Final pressure: 190 requests / concurrency4 / 0 unexpected failures / 10 market-disabled responses; historical 526811 keys and configuration/mount fingerprints unchanged. Plugin 0.2.1 is modularized, tested, installed in desktop/web/headless profiles and committed in its independent repository as 8aeb518. Final 4-concurrency pressure covered all22 operations with190 requests,0 unexpected failures; disabled market responses remain explicit.
 
 # Optimization: bound AI archive lookups and pagination (2026-11-10)
 

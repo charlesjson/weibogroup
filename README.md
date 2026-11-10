@@ -735,7 +735,7 @@ is sufficient for every read operation in the generated OpenAPI document;
 `recallGroupMessage` additionally require `api:write`.
 `api:write` is a separate scope and does not imply `api:read`.
 
-AI-visible endpoints (the `operationId` is also the MCP tool name):
+External AI endpoints (`operationId` is the MCP tool name for JSON-compatible operations; multipart video is REST-only):
 
 | operationId | Endpoint | Purpose |
 |-------------|----------|---------|
