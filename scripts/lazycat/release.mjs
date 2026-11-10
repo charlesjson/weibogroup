@@ -94,6 +94,7 @@ async function main() {
     usage: '全新安装：通过懒猫账号登录，首次由微服管理员初始化。迁移旧数据：安装时开启“先导入已有数据”，等待导入后用原账号关联。',
     application: { subdomain: 'weibogroup', background_task: true, multi_instance: false,
       oidc_redirect_path: '/auth/lazycat/callback',
+      public_path: ['/api/v1/', '/api/docs/json'],
       routes: [`/=http://viewer.${packageId}.lzcapp:8787/`],
     }, services,
   };

@@ -383,9 +383,9 @@ function buildOperation(
   };
   const summary = nonBlankString(operation.summary);
   const outputSchema = responseSchema(root, operation, context);
-  // POST/PUT/PATCH/DELETE operations are writes: they must not be advertised
-  // as read-only or idempotent to MCP clients (e.g. sendGroupMessage).
-  const isWrite = method === 'post' || method === 'put' || method === 'patch' || method === 'delete';
+  // POST batch reads opt in explicitly; HTTP method alone cannot describe side effects.
+  const isWrite = operation['x-mcp-read-only'] !== true
+    && (method === 'post' || method === 'put' || method === 'patch' || method === 'delete');
   const tool: Tool = {
     name: operationId,
     ...(summary ? { title: summary } : {}),
@@ -395,7 +395,7 @@ function buildOperation(
     annotations: {
       ...(summary ? { title: summary } : {}),
       readOnlyHint: !isWrite,
-      destructiveHint: false,
+      destructiveHint: operation['x-mcp-destructive'] === true,
       idempotentHint: !isWrite,
       openWorldHint: false,
     },
@@ -433,6 +433,7 @@ export function buildMcpToolCatalog(document: unknown): McpToolCatalog {
       const rawOperation = pathItem[method];
       if (rawOperation === undefined) continue;
       if (!isRecord(rawOperation)) throw contextError(`${method.toUpperCase()} ${routePath}`, 'operation must be an object');
+      if (rawOperation['x-mcp-enabled'] === false) continue;
       const built = buildOperation(document, routePath, pathItem, method, rawOperation, validatorProvider);
       if (operations.has(built.name)) throw contextError(built.name, 'operationId must be unique');
       operations.set(built.name, built);

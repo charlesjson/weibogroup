@@ -8,6 +8,15 @@ import { USER_PROFILE_FIELDS, type StoredUserProfile } from '../types.js';
 export class UsersRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
 
+  private profileSearch(query?: string): SQL | undefined {
+    if (query === undefined) return undefined;
+    const pattern = `%${query.trim().replace(/[%_\\]/g, '\\$&')}%`;
+    return or(
+      sql`${userProfiles.uid} ILIKE ${pattern} ESCAPE '\\'`,
+      sql`${userProfiles.screenName} ILIKE ${pattern} ESCAPE '\\'`,
+    );
+  }
+
   private membershipScope(accountId?: string, groupId?: string, ownerUserId?: string) {
     if (!accountId && !ownerUserId) return undefined;
     return this.db
@@ -126,7 +135,7 @@ export class UsersRepo {
       .execute();
   }
 
-  async countUserProfiles(options: { groupId?: string; accountId?: string; ownerUserId?: string } = {}): Promise<number> {
+  async countUserProfiles(options: { groupId?: string; accountId?: string; ownerUserId?: string; q?: string } = {}): Promise<number> {
     const { groupId, accountId, ownerUserId } = options;
     const scope = this.membershipScope(accountId, groupId, ownerUserId);
     if (scope) {
@@ -134,10 +143,12 @@ export class UsersRepo {
         .select({ cnt: sql<number>`count(*)` })
         .from(scope)
         .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
+        .where(this.profileSearch(options.q))
         .limit(1);
       return Number(rows[0]?.cnt ?? 0);
     }
-    const rows = await this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles).limit(1);
+    const rows = await this.db.select({ cnt: sql<number>`count(*)` }).from(userProfiles)
+      .where(this.profileSearch(options.q)).limit(1);
     return Number(rows[0]?.cnt ?? 0);
   }
 
@@ -147,6 +158,7 @@ export class UsersRepo {
     ownerUserId?: string;
     limit?: number;
     offset?: number;
+    q?: string;
   } = {}): Promise<Array<Record<string, unknown>>> {
     const { groupId, accountId, ownerUserId, limit = 200, offset = 0 } = options;
     const scope = this.membershipScope(accountId, groupId, ownerUserId);
@@ -155,6 +167,7 @@ export class UsersRepo {
         .select(USER_PROFILE_FIELDS)
         .from(scope)
         .innerJoin(userProfiles, eq(userProfiles.uid, scope.uid))
+        .where(this.profileSearch(options.q))
         .orderBy(desc(scope.lastSeenAt), desc(userProfiles.updatedAt), desc(userProfiles.uid))
         .limit(limit)
         .offset(offset)
@@ -163,6 +176,7 @@ export class UsersRepo {
     return this.db
       .select(USER_PROFILE_FIELDS)
       .from(userProfiles)
+      .where(this.profileSearch(options.q))
       .orderBy(desc(userProfiles.updatedAt), desc(userProfiles.uid))
       .limit(limit)
       .offset(offset)

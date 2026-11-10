@@ -1,3 +1,29 @@
+# Optimization: bound AI archive lookups and pagination (2026-11-10)
+
+## Goal and evidence
+
+Optimize the API and Harness plugin using session-5dd6a2b7-7af2-4d65-8e81-e3d7532c586f as the acceptance scenario. The session requested 2000 full member profiles to locate one nickname, spilled output, attempted inaccessible temporary-file reads, and timed out after 30 seconds on searchMessages(limit=10). Preserve existing tenant isolation, Bearer authentication, search semantics, opaque cursors and amount evidence rules.
+
+## Implementation plan
+
+- [ ] Cover both supplied DSH sessions (member/red-packet lookup and recent-speaker/topic analysis). Run a fresh DSH process with the revised plugin; inspect every external AI API operation, repeat bounded concurrent read calls, and verify write rejection online plus isolated write tests. Commit both backend and plugin sources and update production after validation. User authorizes adding/removing APIs, replacing obsolete configuration, and code changes provided historical data remains intact.
+
+- [x] Baseline the exact member lookup and sender search using read-only requests, recording request count, bytes and duration without message bodies.
+- [x] Add server-side literal nickname/UID filtering to member/profile discovery, sharing one predicate between count and result queries (`src/db/repo/users.ts:17`, `src/viewer/routes/v1.ts:237`, `src/viewer/contracts/v1/routes.ts`). Keep existing unfiltered callers compatible.
+- [x] Bound Harness normal message queries to one REST page. Retain stdio MCP automatic aggregation, remove its extra request after the message budget is reached, size each next page to the remaining budget, and account response bytes incrementally instead of serializing the accumulated history after every page (`src/mcp/http-tools.ts:347`).
+- [x] Mark the three POST batch reads as read-only/idempotent using explicit operation metadata. Keep unsupported multipart uploads out of the JSON-only MCP catalog while retaining the REST endpoint.
+- [ ] Update the Harness schema snapshot, instructions, vendored implementation, tests, package version and desktop installation. Prefer nickname filtering and monthly server counts over full profile/history downloads.
+- [ ] Run focused regressions, existing API/auth/search/performance tests, typecheck and builds. Repeat the session's exact query scenario and compare evidence. Package/deploy and verify before claiming a live change.
+
+## Guardrails and decisions
+
+No archived messages, credentials or settings in test artifacts. Do not send or recall live messages. No model-side shell parsing of spill files for member lookup. No approximation of money or counts. No forced restart of an active user conversation. Preserve prior API ingress changes and all unrelated working-tree edits. Do not replace established search SQL or add persistent caches without evidence.
+
+## Progress
+
+- [x] Read API/contracts/SQL/MCP implementation and the requested DSH session; confirmed query expansion and contract mismatches with local fixtures.
+- [x] Full backend suite: 1143/1143 passed; focused API/auth/search/performance suite: 130/130; typecheck and production builds passed. Synthetic 1000-message MCP walk: 206 ms / 101 requests before, 27 ms / 100 requests after. Read-only live baseline: roster 1074 rows / 817818 bytes / 2312 ms; REST sender page 10 rows / 13266 bytes / 610 ms.
+
 # Feature: render Weibo dynamic emoji links in the Viewer
 
 **Date:** 2026-09-10 · **Branch:** `dev`

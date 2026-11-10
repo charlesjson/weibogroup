@@ -262,6 +262,7 @@ export class GroupsRepo {
   /** Keyset-paginated group listing using the same stable display order. */
   async listGroupsPage(options: {
     accountId?: string;
+    q?: string;
     ownerUserId?: string;
     limit: number;
     cursor?: GroupListCursor;
@@ -280,6 +281,10 @@ export class GroupsRepo {
     const conditions: SQL[] = [];
     if (options.accountId) conditions.push(eq(groups.accountId, options.accountId));
     if (options.ownerUserId) conditions.push(eq(accounts.ownerUserId, options.ownerUserId));
+    if (options.q !== undefined) {
+      const pattern = `%${options.q.trim().replace(/[%_\\]/g, '\\$&')}%`;
+      conditions.push(sql`${groups.name} ILIKE ${pattern} ESCAPE '\\'`);
+    }
     if (options.cursor) {
       const cursorDisplayOrder = options.cursor.displayOrder ?? 2_147_483_647;
       conditions.push(sql`(

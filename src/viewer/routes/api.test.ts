@@ -291,16 +291,75 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 22);
+    assert.equal(catalog.tools.length, 21);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
     assert.ok(catalog.operations.has('getMessagesBatch'));
     assert.ok(catalog.operations.has('sendGroupMessage'));
     assert.ok(catalog.operations.has('sendGroupImage'));
-    assert.ok(catalog.operations.has('sendGroupVideo'));
+    assert.equal(catalog.operations.has('sendGroupVideo'), false, 'multipart uploads are not JSON MCP tools');
     assert.ok(catalog.operations.has('recallGroupMessage'));
     assert.ok(catalog.tools.every((tool) => tool.inputSchema.additionalProperties === false));
+    for (const name of ['getUsersBatch', 'getMessagesBatch', 'getAssetsBatch']) {
+      assert.equal(catalog.operations.get(name)?.tool.annotations?.readOnlyHint, true);
+      assert.equal(catalog.operations.get(name)?.tool.annotations?.idempotentHint, true);
+    }
+    assert.equal(catalog.operations.get('recallGroupMessage')?.tool.annotations?.destructiveHint, true);
+  });
+
+  test('member nickname lookup filters before paging, counts only matches and escapes SQL wildcard characters', async () => {
+    const accountId = 'nickname-lookup-account';
+    const groupId = 'nickname-lookup-group';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/nickname-lookup' });
+    await db.groups.upsertGroup(accountId, groupId, 'Lookup');
+    const profiles = [
+      { uid: 'nickname-u1', screenName: '阿尼亚' },
+      { uid: 'nickname-u2', screenName: '阿尼亚是安妮亞' },
+      { uid: 'nickname-u3', screenName: 'literal%_name' },
+      { uid: 'nickname-u4', screenName: 'ordinary member' },
+    ];
+    for (const profile of [...profiles, { uid: 'nickname-hidden', screenName: '阿尼亚 hidden' }]) {
+      await db.users.upsertUserProfile(profile);
+    }
+    await db.users.upsertGroupMembers(accountId, groupId, profiles.map(profile => profile.uid));
+    const memberUrl = `/api/v1/accounts/${accountId}/groups/${groupId}/members`;
+    const first = await app.inject({ method: 'GET', url: `${memberUrl}?q=${encodeURIComponent('阿尼亚')}&limit=1` });
+    assert.equal(first.statusCode, 200);
+    const page = first.json();
+    assert.equal(page.total, 2);
+    assert.equal(page.members.length, 1);
+    const second = (await app.inject({ method: 'GET', url: `${memberUrl}?q=${encodeURIComponent('阿尼亚')}&limit=1&offset=1` })).json();
+    assert.equal(second.total, 2);
+    assert.notEqual(second.members[0].uid, page.members[0].uid);
+    const literal = (await app.inject({ method: 'GET', url: `${memberUrl}?q=${encodeURIComponent('%_')}` })).json();
+    assert.deepEqual(literal.members.map((member: { uid: string }) => member.uid), ['nickname-u3']);
+    assert.equal(literal.total, 1);
+    const byUid = (await app.inject({ method: 'GET', url: `${memberUrl}?q=NICKNAME-U4` })).json();
+    assert.equal(byUid.members[0].uid, 'nickname-u4');
+    const users = (await app.inject({ method: 'GET', url: `/api/v1/users?q=${encodeURIComponent('阿尼亚')}` })).json();
+    assert.equal(users.total, 2);
+    assert.equal(users.users.some((user: { uid: string }) => user.uid === 'nickname-hidden'), false);
+    const blank = await app.inject({ method: 'GET', url: `${memberUrl}?q=%20%20` });
+    assert.equal(blank.statusCode, 400);
+  });
+
+  test('group-name discovery works across accounts and binds cursors to the name filter', async () => {
+    const accountId = 'group-lookup-account';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/group-lookup' });
+    await db.groups.upsertGroup(accountId, 'find-g1', 'Lookup Alpha');
+    await db.groups.upsertGroup(accountId, 'find-g2', 'Lookup Beta');
+    await db.groups.upsertGroup(accountId, 'find-g3', 'Other group');
+    const first = (await app.inject({ method: 'GET', url: '/api/v1/groups?q=lookup&limit=1' })).json();
+    assert.equal(first.groups.length, 1);
+    assert.equal(first.groups[0].accountId, accountId);
+    assert.ok(first.nextCursor);
+    const next = (await app.inject({ method: 'GET', url: `/api/v1/groups?q=LOOKUP&limit=1&cursor=${first.nextCursor}` })).json();
+    assert.equal(next.groups.length, 1);
+    assert.notEqual(next.groups[0].groupId, first.groups[0].groupId);
+    const changed = await app.inject({ method: 'GET', url: `/api/v1/groups?q=other&cursor=${first.nextCursor}` });
+    assert.equal(changed.statusCode, 400);
+    assert.equal(changed.json().code, 'INVALID_CURSOR');
   });
 
   test('publishes resource-specific opaque cursor guidance and examples', () => {

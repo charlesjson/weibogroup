@@ -68,6 +68,7 @@ import {
   type MessageListQuery,
   type MessageTimelineQuery,
   type MessageWindowQuery,
+  type MemberListQuery,
   type PaginationQuery,
   type Period,
   type QueryRouteBoundary,
@@ -215,42 +216,42 @@ export function registerQueryRoutes(
   });
 
   registerContractRoute<{ Querystring: GroupListRequestQuery }>(app, resolveQueryRouteContract(boundary, listGroupsContract), {}, async (request, reply) => {
-    const { accountId, limit = 200 } = request.query;
+    const { accountId, limit = 200, q } = request.query;
     let cursor: GroupListCursor | undefined;
     try {
-      cursor = decodeGroupCursor(request.query.cursor, accountId);
+      cursor = decodeGroupCursor(request.query.cursor, accountId, q);
     } catch {
       reply.code(400);
       return apiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
     }
     const ownerUserId = requirePrincipal(request).userId;
-    const page = await db.groups.listGroupsPage({ accountId, limit, cursor, ownerUserId });
+    const page = await db.groups.listGroupsPage({ accountId, q, limit, cursor, ownerUserId });
     return {
       groups: await addGroupCrawlHealth(context, page.groups, accountId, ownerUserId),
-      nextCursor: encodeGroupCursor(page.nextCursor, accountId),
+      nextCursor: encodeGroupCursor(page.nextCursor, accountId, q),
     };
   });
 
-  registerContractRoute<{ Params: AccountGroupParams; Querystring: PaginationQuery }>(app, resolveQueryRouteContract(boundary, listGroupMembersContract), {}, async (request) => {
+  registerContractRoute<{ Params: AccountGroupParams; Querystring: MemberListQuery }>(app, resolveQueryRouteContract(boundary, listGroupMembersContract), {}, async (request) => {
     const { accountId, groupId } = request.params;
-    const { limit = 200, offset = 0 } = request.query;
+    const { limit = 200, offset = 0, q } = request.query;
     const ownerUserId = requirePrincipal(request).userId;
-    const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset, ownerUserId });
+    const members = await db.users.listUserProfiles({ accountId, groupId, limit, offset, ownerUserId, q });
     // This endpoint lists scraped profiles, not raw membership rows. Keep the
     // advertised total in the same result domain so clients do not keep paging
     // for members that cannot appear until their profile has been scraped.
-    const total = await db.users.countUserProfiles({ accountId, groupId, ownerUserId });
+    const total = await db.users.countUserProfiles({ accountId, groupId, ownerUserId, q });
     return { members, total };
   });
 
   registerContractRoute<{ Querystring: UserListQuery }>(app, resolveQueryRouteContract(boundary, listUsersContract), {}, async (request, reply) => {
-    const { accountId, groupId, limit = 200, offset = 0 } = request.query;
+    const { accountId, groupId, limit = 200, offset = 0, q } = request.query;
     const scope = parseAccountGroupScope(accountId, groupId);
     if (!scope.ok) {
       reply.code(400);
       return apiError(scope.code, scope.error);
     }
-    const opts = { accountId, groupId, ownerUserId: requirePrincipal(request).userId };
+    const opts = { accountId, groupId, q, ownerUserId: requirePrincipal(request).userId };
     const users = await db.users.listUserProfiles({
       ...opts, limit, offset,
     });

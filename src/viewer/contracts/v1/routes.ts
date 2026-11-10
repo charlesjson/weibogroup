@@ -63,8 +63,9 @@ export interface SendGroupImageBody { image: string; fileName: string }
 export interface RecallGroupMessageParams extends AccountGroupParams { messageId: string }
 export interface PaginationQuery { limit?: number; offset?: number }
 export interface CursorPaginationQuery { limit?: number; cursor?: string }
-export interface GroupListRequestQuery extends CursorPaginationQuery { accountId?: string }
-export interface UserListQuery extends PaginationQuery { accountId?: string; groupId?: string }
+export interface GroupListRequestQuery extends CursorPaginationQuery { accountId?: string; q?: string }
+export interface UserListQuery extends PaginationQuery { accountId?: string; groupId?: string; q?: string }
+export interface MemberListQuery extends PaginationQuery { q?: string }
 export interface MessageContextQuery extends AccountGroupParams {
   messageId: string; before?: number; after?: number; raw?: '0' | '1';
 }
@@ -87,6 +88,12 @@ export interface AssetBatchBody { keys: AssetResourceKey[] }
 
 export const NO_CONTROL_CHARACTERS_PATTERN = '^[^\\u0000-\\u001F\\u007F]*$';
 export const SAFE_IDENTIFIER_PATTERN = '^(?!\\.{1,2}$)(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$';
+
+const nameLookupSchema = {
+  type: 'string', minLength: 1, maxLength: 100,
+  pattern: '^(?=[^\\u0000-\\u001F\\u007F]*\\S)[^\\u0000-\\u001F\\u007F]+$',
+  description: 'Literal case-insensitive nickname or UID substring. Percent and underscore are literal characters, not wildcards.',
+} as const;
 
 export const nonBlankIdentifierSchema = {
   type: 'string', minLength: 1, maxLength: 512, pattern: SAFE_IDENTIFIER_PATTERN,
@@ -133,7 +140,7 @@ const accountCursorSchema = {
 } as const;
 const groupCursorSchema = {
   ...opaqueCursorSchema,
-  description: 'Opaque nextCursor returned by listGroups; pass it back only to listGroups with the same accountId filter. Omit it on the first page; null means pagination is complete.',
+  description: 'Opaque nextCursor returned by listGroups; pass it back only to listGroups with the same accountId and q filters. Omit it on the first page; null means pagination is complete.',
 } as const;
 const messageCursorSchema = {
   ...opaqueCursorSchema,
@@ -193,7 +200,7 @@ const DEFAULT_ACCOUNT_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
 const DEFAULT_GROUP_CURSOR_EXAMPLE = Buffer.from(JSON.stringify({
   version: 1,
   resource: 'groups',
-  filterKey: JSON.stringify(['account-id']),
+  filterKey: JSON.stringify(['account-id', 'example']),
   position: {
     accountId: 'account-id', groupId: 'group-id', name: 'Example group', displayOrder: 0,
   },
@@ -285,11 +292,12 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
   method: 'GET', path: '/groups',
   schema: {
     tags: ['accounts'], summary: 'List groups with message coverage and crawl gap status',
-    description: 'Returns a stable keyset page. Use hasOpenGap/openGapCount before treating a group as complete for summarization.',
+    description: 'Start group discovery here: use q to find a group by name across all owned accounts in one request; each result includes accountId/groupId, so listAccounts is not required first. Use hasOpenGap/openGapCount before completeness-sensitive summaries.',
     querystring: {
       type: 'object', additionalProperties: false,
       properties: {
         accountId: { ...accountIdSchema, description: 'Optional account scope; omit it to list groups for every account.' },
+        q: { ...nameLookupSchema, description: 'Literal case-insensitive group-name substring; use this to resolve a group named by the user.' },
         limit: { type: 'integer', minimum: 1, maximum: 1000, default: 200, description: 'Maximum groups in this page.' },
         cursor: groupCursorSchema,
       },
@@ -309,7 +317,7 @@ export const listGroupsContract = defineAiRouteContract('listGroups', {
     },
   },
   examples: {
-    parameters: { ...parameterExamples('accountId', 'limit'), cursor: DEFAULT_GROUP_CURSOR_EXAMPLE },
+    parameters: { ...parameterExamples('accountId', 'limit'), q: 'Example', cursor: DEFAULT_GROUP_CURSOR_EXAMPLE },
     success: { groups: [groupExample], nextCursor: null },
   },
 });
@@ -318,7 +326,7 @@ export const listGroupMembersContract = defineAiRouteContract('listGroupMembers'
   method: 'GET', path: '/accounts/:accountId/groups/:groupId/members',
   schema: {
     tags: ['users'], summary: 'List a group\'s members',
-    description: 'Returns one offset-based page plus the total number of stored profiles for this account/group pair.',
+    description: 'Find a member by nickname or UID using q and limit=20 before searching their messages. Returns a filtered page and matching total; do not download a full roster just to resolve one person.',
     params: {
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
       properties: { accountId: accountIdSchema, groupId: groupIdSchema },
@@ -326,6 +334,7 @@ export const listGroupMembersContract = defineAiRouteContract('listGroupMembers'
     querystring: {
       type: 'object', additionalProperties: false,
       properties: {
+        q: nameLookupSchema,
         limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum member profiles in this page.' },
         offset: offsetSchema,
       },
@@ -341,7 +350,7 @@ export const listGroupMembersContract = defineAiRouteContract('listGroupMembers'
     },
   },
   examples: {
-    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    parameters: { ...parameterExamples('accountId', 'groupId', 'limit', 'offset'), q: 'Example' },
     success: { members: [userExample], total: 1 },
   },
 });
@@ -350,12 +359,13 @@ export const listUsersContract = defineAiRouteContract('listUsers', {
   method: 'GET', path: '/users',
   schema: {
     tags: ['users'], summary: 'List scraped user profiles',
-    description: 'groupId is scoped by accountId; provide both when filtering to one group.',
+    description: 'Search profiles by nickname or UID with q instead of downloading all profiles. groupId is scoped by accountId; provide both when filtering to one group.',
     querystring: {
       type: 'object', additionalProperties: false,
       properties: {
         accountId: { ...accountIdSchema, description: 'Optional account membership scope; required when groupId is present.' },
         groupId: groupIdSchema,
+        q: listGroupMembersContract.schema.querystring.properties.q,
         limit: { type: 'integer', minimum: 1, maximum: 2000, default: 200, description: 'Maximum user profiles in this page.' },
         offset: offsetSchema,
       },
@@ -369,7 +379,7 @@ export const listUsersContract = defineAiRouteContract('listUsers', {
     },
   },
   examples: {
-    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    parameters: { ...parameterExamples('accountId', 'groupId', 'limit', 'offset'), q: 'Example' },
     success: { users: [userExample], total: 1 },
   },
 });
@@ -377,6 +387,7 @@ export const listUsersContract = defineAiRouteContract('listUsers', {
 export const getUsersBatchContract = defineAiRouteContract('getUsersBatch', {
   method: 'POST', path: '/users/batch',
   schema: {
+    'x-mcp-read-only': true,
     tags: ['users'], summary: 'Fetch multiple scraped user profiles in one request',
     description: 'Returns profiles in the requested UID order and explicitly reports UIDs without a scraped profile.',
     body: {
@@ -468,6 +479,7 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
 export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch', {
   method: 'POST', path: '/messages/batch',
   schema: {
+    'x-mcp-read-only': true,
     tags: ['messages'], summary: 'Fetch multiple messages in one request',
     description: 'Returns non-deleted messages in the requested key order and explicitly reports keys that were not found.',
     body: {
@@ -497,6 +509,7 @@ export const getMessagesBatchContract = defineAiRouteContract('getMessagesBatch'
 export const getAssetsBatchContract = defineAiRouteContract('getAssetsBatch', {
   method: 'POST', path: '/assets/batch',
   schema: {
+    'x-mcp-read-only': true,
     tags: ['messages'], summary: 'Fetch multiple attachment metadata records in one request',
     description: 'Returns attachment metadata in request order. Asset keys are message-scoped and must include assetType.',
     body: {
@@ -686,6 +699,7 @@ export const sendGroupImageContract = defineAiRouteContract('sendGroupImage', {
 export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/video',
   schema: {
+    'x-mcp-enabled': false,
     tags: ['messages'], summary: 'Upload and send a video to a group',
     description: 'Accepts one MP4 video plus optional width, height, and duration multipart fields. Weibo requires videos under 100 MiB '
       + 'and shorter than 5 minutes. A successful response means Weibo accepted the message; archive reconciliation completes '
@@ -724,6 +738,7 @@ export const sendGroupVideoContract = defineAiRouteContract('sendGroupVideo', {
 export const recallGroupMessageContract = defineAiRouteContract('recallGroupMessage', {
   method: 'POST', path: '/accounts/:accountId/groups/:groupId/messages/:messageId/recall',
   schema: {
+    'x-mcp-destructive': true,
     tags: ['messages'], summary: 'Recall a message sent by the current account',
     description: 'Recalls (withdraws) a previously sent group-chat message through the archived account session. '
       + 'Only the message sender can recall their own message. '

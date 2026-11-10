@@ -206,18 +206,18 @@ export function decodeAccountCursor(rawCursor: string | undefined): AccountListC
 }
 
 /** Build the stable group filter key (the account scope, or null). */
-export function groupCursorFilterKey(accountId?: string): string {
-  return JSON.stringify([accountId ?? null]);
+export function groupCursorFilterKey(accountId?: string, q?: string): string {
+  return JSON.stringify(q === undefined ? [accountId ?? null] : [accountId ?? null, q.trim().toLowerCase()]);
 }
 
 /** Encode a group list cursor bound to one account filter. */
-export function encodeGroupCursor(cursor: GroupListCursor | undefined, accountId?: string): string | null {
-  return encodeResourceCursor('groups', groupCursorFilterKey(accountId), cursor);
+export function encodeGroupCursor(cursor: GroupListCursor | undefined, accountId?: string, q?: string): string | null {
+  return encodeResourceCursor('groups', groupCursorFilterKey(accountId, q), cursor);
 }
 
 /** Decode and validate a group list cursor and its account filter binding. */
-export function decodeGroupCursor(rawCursor: string | undefined, accountId?: string): GroupListCursor | undefined {
-  const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId));
+export function decodeGroupCursor(rawCursor: string | undefined, accountId?: string, q?: string): GroupListCursor | undefined {
+  const position = decodeResourceCursor(rawCursor, 'groups', groupCursorFilterKey(accountId, q));
   if (!position) return undefined;
   const displayOrder = position.displayOrder;
   if (

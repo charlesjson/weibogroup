@@ -350,10 +350,49 @@ describe('MCP HTTP tool execution', () => {
     assert.equal(structured.nextCursor, 'cursor-page-2');
     assert.deepEqual(structured.pagination, {
       complete: false,
-      pagesFetched: 2,
+      pagesFetched: 1,
       returnedMessageCount: 100,
       truncated: true,
     });
+    assert.equal(requests.length, 1, 'do not fetch and discard another page after reaching the budget');
+  });
+
+  test('sizes the last request to the remaining message budget', async () => {
+    const limits: number[] = [];
+    let count = 0;
+    const result = await executeMcpTool(buildMcpToolCatalog(openApiFixture), 'searchMessages', { limit: 2 }, {
+      apiBaseUrl: baseUrl, apiToken: 'fixture-token', timeoutMs: 2000,
+      maxResponseBytes: 100000, maxAutoPaginatedMessages: 5,
+      fetch: async (input) => {
+        const limit = Number(new URL(String(input)).searchParams.get('limit'));
+        limits.push(limit);
+        const messages = Array.from({ length: limit }, () => ({ messageId: String(++count) }));
+        return Response.json({ messages, nextCursor: `next-${count}`, search: null,
+          pagination: { complete: false, pagesFetched: 1, returnedMessageCount: limit, truncated: false } });
+      },
+    });
+    assert.deepEqual(limits, [2, 2, 1]);
+    assert.equal((result.structuredContent?.messages as unknown[]).length, 5);
+    assert.equal(result.structuredContent?.nextCursor, 'next-5');
+  });
+
+  test('incremental byte accounting preserves a resumable page at a UTF-8 response boundary', async () => {
+    const first = { messages: [{ messageId: '一', content: '红包 "证据" \\'.repeat(4) }], nextCursor: 'next-1', search: null,
+      pagination: { complete: false, pagesFetched: 1, returnedMessageCount: 1, truncated: false } };
+    const expected = { ...first, pagination: { ...first.pagination, truncated: true } };
+    const budget = Math.max(Buffer.byteLength(JSON.stringify(expected)), Buffer.byteLength(JSON.stringify(first)));
+    let calls = 0;
+    const result = await executeMcpTool(buildMcpToolCatalog(openApiFixture), 'searchMessages', { limit: 1 }, {
+      apiBaseUrl: baseUrl, apiToken: 'fixture-token', timeoutMs: 2000,
+      maxResponseBytes: budget, maxAutoPaginatedMessages: 3,
+      fetch: async () => Response.json(++calls === 1 ? first : {
+        ...first, messages: [{ messageId: '二', content: '继续' }], nextCursor: 'next-2',
+      }),
+    });
+    assert.equal(result.isError, undefined);
+    assert.equal(result.structuredContent?.nextCursor, 'next-1');
+    assert.equal((result.structuredContent?.messages as unknown[]).length, 1);
+    assert.ok(Buffer.byteLength(JSON.stringify(result.structuredContent)) <= budget);
   });
 
   test('keeps relevance searches page-oriented instead of aggregating discovery results', async () => {

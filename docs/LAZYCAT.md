@@ -66,7 +66,17 @@ OAuth 密钥、数据库密码、用户或历史数据。
 `req`、`hmac`、`code`、`state` 参数或会话 Cookie。
 
 本地模拟 OIDC 服务已验证登录流程；真实微服的回调和部署变量需要在安装
-后联调。所有网页保留微服入口认证，未配置 `public_path` 或 TCP 端口暴露。
+后联调。网页、管理后台及 `/api/ui/` 保留微服入口认证，没有暴露 TCP 端口。
+
+### 外部 AI 客户端访问
+
+从 1.0.23 起，`application.public_path` 仅放行 `/api/v1/` 和
+`/api/docs/json`，让 Harness、MCP 等客户端直接读取 API 契约并调用业务
+接口，无需携带懒猫网页登录 Cookie。`/api/v1/` 仍由应用层校验
+`Authorization: Bearer <API Token>`：缺失、无效、过期或已撤销的 Token
+返回 401；权限不足返回 403。问答客户端使用 `api:read` Token 即可。
+网页、`/admin`、`/api/admin/`、`/api/auth/`、`/api/ui/` 和媒体接口未豁免。
+官方 `public_path` 只跳过 HTTP 登录，客户端仍须能连通微服虚拟网络。
 
 ## 持久数据
 

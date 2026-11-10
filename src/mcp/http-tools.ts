@@ -352,6 +352,7 @@ async function executeAutoPaginatedMessageSearch(
   const maximumMessages: number = options.maxAutoPaginatedMessages ?? DEFAULT_MAX_AUTO_PAGINATED_MESSAGES;
   const maximumPages: number = Math.min(MAX_AUTO_PAGINATION_PAGES, Math.max(1, maximumMessages));
   const messages: unknown[] = [];
+  let messageBodyBytes = 0;
   const seenCursors: Set<string> = new Set<string>();
   let requestCursor: string | undefined = typeof initialArgs.cursor === 'string'
     ? initialArgs.cursor
@@ -375,7 +376,8 @@ async function executeAutoPaginatedMessageSearch(
       ? { ...options, timeoutMs: remainingTimeoutMs }
       : options;
     const pageArgs: Record<string, unknown> = { ...initialArgs };
-    if (pageLimit < requestedPageLimit || initialArgs.limit === undefined) pageArgs.limit = pageLimit;
+    const remainingPageLimit = Math.min(pageLimit, maximumMessages - messages.length);
+    if (remainingPageLimit !== initialArgs.limit) pageArgs.limit = remainingPageLimit;
     if (requestCursor === undefined) delete pageArgs.cursor;
     else pageArgs.cursor = requestCursor;
     const pageExecution: ToolPageExecution = await executeSingleMcpTool(operation, pageArgs, pageOptions);
@@ -404,17 +406,20 @@ async function executeAutoPaginatedMessageSearch(
       break;
     }
 
-    const candidateMessages: unknown[] = [...messages, ...page.messages];
-    const candidateNextCursor: string | null = page.nextCursor;
-    const candidate = buildAggregatedMessagePage(
+    // Serialize each page once. Re-serializing the complete accumulated history
+    // on every iteration makes a many-page walk quadratic in output bytes.
+    const pageBodyBytes = Buffer.byteLength(JSON.stringify(page.messages), 'utf8') - 2;
+    const candidateBodyBytes = messageBodyBytes + pageBodyBytes
+      + (messages.length > 0 && page.messages.length > 0 ? 1 : 0);
+    const emptyAggregate = buildAggregatedMessagePage(
       template,
-      candidateMessages,
-      candidateNextCursor,
+      [],
+      page.nextCursor,
       pagesFetched,
       sourceTruncated,
       includePagination,
     );
-    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') > options.maxResponseBytes) {
+    if (Buffer.byteLength(JSON.stringify(emptyAggregate), 'utf8') + candidateBodyBytes > options.maxResponseBytes) {
       if (messages.length === 0) {
         return adapterError(
           operation,
@@ -428,13 +433,14 @@ async function executeAutoPaginatedMessageSearch(
       break;
     }
     messages.push(...page.messages);
+    messageBodyBytes = candidateBodyBytes;
     nextCursor = page.nextCursor;
     if (nextCursor === null) break;
     if (seenCursors.has(nextCursor)) {
       return adapterError(operation, 'MCP_PAGINATION_STALLED', 'REST API returned a repeated message cursor', lastStatus);
     }
     seenCursors.add(nextCursor);
-    if (pagesFetched >= maximumPages) {
+    if (messages.length >= maximumMessages || pagesFetched >= maximumPages) {
       sourceTruncated = true;
       break;
     }

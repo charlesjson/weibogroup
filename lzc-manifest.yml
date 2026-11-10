@@ -4,6 +4,11 @@ application:
   background_task: true
   multi_instance: false
   oidc_redirect_path: /auth/lazycat/callback
+  # External AI clients authenticate with the application's Bearer API token.
+  # Keep the Viewer, UI API, and admin routes behind LazyCat authentication.
+  public_path:
+    - /api/v1/
+    - /api/docs/json
   routes:
     - /=http://viewer.chestnut.app.weibogroup.lzcapp:8787/
 services:

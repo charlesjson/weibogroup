@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-10] — 1.0.24
+
+### Changed
+
+- Find groups across owned accounts by literal name and resolve members/profiles
+  by nickname or UID before fetching message history. Filtered totals and cursor
+  bindings use the same scope as the returned rows.
+- Bound automatic MCP pagination to the remaining message budget, stop without
+  a discarded lookahead request, and account serialized response bytes once per
+  page instead of repeatedly serializing accumulated history.
+- Advertise POST batch reads as read-only and idempotent. Keep multipart video
+  sending available through REST while excluding it from the JSON-only MCP
+  adapter; mark message recall as destructive.
+
+## [2026-11-10] — 1.0.23
+
+### Changed
+
+- Allow external AI clients to access `/api/v1/` and `/api/docs/json` through
+  LazyCat ingress without a platform login cookie. The business API still
+  requires a valid application Bearer token and enforces read/write scopes.
+- Preserve the narrow public-path allowlist when regenerating release manifests.
+
 ## [2026-10-12] — 1.0.14
 
 ### Fixed
