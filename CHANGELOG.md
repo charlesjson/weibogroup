@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-10] — 1.0.25
+
+### Changed
+
+- Add an exact Unicode-bigram GIN prefilter for two-character content searches;
+  retain literal LIKE rechecks, case sensitivity, owner scope and deletion rules.
+  The production index is prepared concurrently before startup migration.
+- Group bounded word-cloud text samples in PostgreSQL, preserving duplicate
+  weights, first occurrence and truncation. Segment text in cooperative batches
+  so other Viewer requests can finish during CPU work.
+- Support inclusive date ranges for literal keyword statistics and sender
+  rankings. Rank the bounded aggregate before joining user profiles; retain
+  maintained lifetime counters when dates are omitted.
+
 ## [2026-11-10] — 1.0.24
 
 ### Changed

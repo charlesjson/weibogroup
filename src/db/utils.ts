@@ -1,4 +1,5 @@
 import { messageIdOrderExpr } from './message-order.js';
+import { literalContentCondition } from './text-search.js';
 export { messageIdOrderExpr } from './message-order.js';
 import { and, asc, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -370,7 +371,7 @@ function searchAtomCandidateKeys(
       select(sql`char_length(${candidateMessages.senderUid}) <= 128 AND strpos(${candidateMessages.senderUid}, ${atom.term}) > 0`).getSQL(),
       select(sql`char_length(${candidateMessages.senderUid}) > 128 AND strpos(${candidateMessages.senderUid}, ${atom.term}) > 0`).getSQL(),
     ];
-    if (atom.kind === 'text') parts.push(select(sql`${candidateMessages.content} LIKE ${pattern} ESCAPE '\\'`).getSQL());
+    if (atom.kind === 'text') parts.push(select(literalContentCondition(candidateMessages.content, atom.term)).getSQL());
     // A message may match several fields; remove overlap before any LIMIT.
     return sql.join(parts.map(part => sql`(${part})`), sql` UNION `);
   };

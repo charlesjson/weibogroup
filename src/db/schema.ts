@@ -673,6 +673,8 @@ export const messages = pgTable(
       .where(sql`${t.isDeleted} = 0 AND char_length(${t.senderName}) > 128`),
     index('idx_messages_sender').on(t.accountId, t.senderUid),
     index('idx_messages_content_trgm').using('gin', t.content.op('gin_trgm_ops')),
+    index('idx_messages_content_bigrams').using('gin', sql`weibogroup_text_bigrams(${t.content})`)
+      .where(sql`${t.isDeleted} = 0 AND ${t.content} IS NOT NULL`),
     index('idx_messages_sender_name_trgm').using('gin', t.senderName.op('gin_trgm_ops')),
     index('idx_messages_sender_uid_trgm').using('gin', t.senderUid.op('gin_trgm_ops')),
     // Quote resolution only needs candidate rows matching one of the source

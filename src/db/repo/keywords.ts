@@ -1,8 +1,9 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gte, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { accounts, messages } from '../schema.js';
 import type * as schema from '../schema.js';
 import { messageTimeBucket, type TimeBucketPeriod } from '../time-bucket.js';
+import { literalContentCondition } from '../text-search.js';
 
 export class KeywordRepo {
   constructor(private db: NodePgDatabase<typeof schema>) {}
@@ -14,15 +15,17 @@ export class KeywordRepo {
     groupId?: string,
     timezone = 'UTC',
     ownerUserId?: string,
+    range: { fromTs?: number; toTs?: number } = {},
   ): Promise<Array<{ label: string; count: number }>> {
     const bucket = messageTimeBucket(period, timezone);
-    const pattern = `%${keyword.replace(/[%_\\]/g, '\\$&')}%`;
     const conditions: SQL[] = [
       eq(messages.isDeleted, 0),
-      sql`${messages.content} LIKE ${pattern} ESCAPE '\\'`,
+      literalContentCondition(messages.content, keyword),
     ];
     if (accountId) conditions.push(eq(messages.accountId, accountId));
     if (groupId) conditions.push(eq(messages.groupId, groupId));
+    if (range.fromTs !== undefined) conditions.push(gte(messages.messageTime, range.fromTs));
+    if (range.toTs !== undefined) conditions.push(lte(messages.messageTime, range.toTs));
     if (ownerUserId) conditions.push(inArray(
       messages.accountId,
       this.db.select({ accountId: accounts.accountId }).from(accounts)

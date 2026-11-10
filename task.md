@@ -1,3 +1,15 @@
+# Follow-up: PostgreSQL query plans and extensible Harness plugin (2026-11-10)
+
+User authorizes database migrations, API additions/removals, source commits and production deployment, while preserving historical data. The plugin serves general archive Q&A; red packets are one example, not its primary domain.
+
+- [x] Deployed and committed 1.0.24 (`b5a07a4`), and launched a real headless DSH. All 18 native read tools were exercised. Its pressure script covered all 22 external endpoints with 62 requests: 0 unexpected failures, 4 expected write rejections, market data explicitly disabled.
+- [x] Captured read-only EXPLAIN ANALYZE/BUFFERS for 11 real query shapes. Accounts SQL takes 0.134 ms; do not misattribute network latency. The two-character keyword scan read 107418 buffer pages in 123.179 ms.
+- [x] Added exact Unicode-bigram GIN prefilter and an additive migration, with concurrent production index prebuild; source data rows are not rewritten. Local 20000-row regression uses the GIN index and inspects 4 matching heap rows.
+- [x] Added a bounded text-only word-cloud sample that groups duplicate content in PostgreSQL, preserving sample order, weights and truncation; added optional dates to sender rankings and literal keyword counts.
+- [x] Split plugin configuration, connection/transport, catalog/client, Harness adapter/instructions and synchronized contracts/vendor code. Added reproducible upstream synchronization and hash provenance.
+- [x] Current full backend suite: 1147 passed; 95 API/auth/tenant/database regressions passed; migration metadata and typecheck pass. Real short-keyword plan: 123.179 ms / 107418 buffer reads before, 10.525 ms / 1986 reads after; ranked seven-day sender page: 2.716 ms. Plugin: 8 tests passed.
+- [ ] Commit the database changes, deploy 1.0.25, repeat DSH/22-endpoint pressure coverage with date filters and availability classification, commit the plugin, and verify historical keys/mounts/migration state.
+
 # Optimization: bound AI archive lookups and pagination (2026-11-10)
 
 ## Goal and evidence

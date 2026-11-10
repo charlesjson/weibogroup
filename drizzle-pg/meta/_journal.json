@@ -540,6 +540,13 @@
       "when": 1793701444166,
       "tag": "0076_ingestion_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1794324461711,
+      "tag": "0077_short_text_search",
+      "breakpoints": true
     }
   ]
 }

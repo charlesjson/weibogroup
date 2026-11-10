@@ -5,7 +5,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-const { values } = parseArgs({ options: { output: { type: 'string' }, 'connection-file': { type: 'string' }, rounds: { type: 'string', default: '3' }, concurrency: { type: 'string', default: '3' } } });
+const { values } = parseArgs({ options: { output: { type: 'string' }, 'connection-file': { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, rounds: { type: 'string', default: '3' }, concurrency: { type: 'string', default: '3' } } });
 const rounds = Number(values.rounds), concurrency = Number(values.concurrency);
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw Error('Use rounds=1..10 and concurrency=1..4');
 const connection = JSON.parse(await readFile(values['connection-file'] ?? join(homedir(), '.config/dsh-weibogroup/connection.json'), 'utf8'));
@@ -22,6 +22,7 @@ async function request(name, path, query = {}, method = 'GET', expected = 200) {
   let value; try { value = JSON.parse(body) } catch { throw Error(`${name}: HTTP ${response.status} non-JSON response`) }
   results.push({ operation: name, status: response.status, ms: Math.round(performance.now() - started), bytes: Buffer.byteLength(body),
     ok: response.status === expected || name === 'marketQuote' && response.status === 503 && /^MARKET_DATA_(DISABLED|NOT_CONFIGURED)$/.test(value.code),
+    unavailable: name === 'marketQuote' && response.status === 503 && /^MARKET_DATA_(DISABLED|NOT_CONFIGURED)$/.test(value.code),
     ...(response.ok ? {} : { code: value.code }) });
   return value;
 }
@@ -40,7 +41,9 @@ if (!message) throw Error('No visible messages');
 const key = { ...scope, messageId: message.messageId };
 const asset = message.assets[0] ?? { ...key, assetType: 'image', assetKey: 'qa-missing-asset' };
 const date = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(value * 1000));
-const range = { from: date((message.messageTime ?? Date.now() / 1000) - 6 * 86400), to: date(message.messageTime ?? Date.now() / 1000) };
+const range = { from: values.from ?? date((message.messageTime ?? Date.now() / 1000) - 6 * 86400), to: values.to ?? date(message.messageTime ?? Date.now() / 1000) };
+await request('listUserMessageStats', '/api/v1/analytics/user-messages', { ...scope, ...range, limit: 3 });
+await request('getKeywordStats', '/api/v1/analytics/keyword-stats', { ...scope, ...range, keyword: 'API' });
 const jobs = [
  ['listAccounts', '/api/v1/accounts', { limit: 10 }],
  ['listGroups', '/api/v1/groups', { q: group.name, limit: 3 }],
@@ -74,9 +77,11 @@ for (const [name, suffix] of [['sendGroupMessage', ''], ['sendGroupImage', '/ima
 const operations = [...new Set(results.map(row => row.operation))].map(operation => {
  const rows = results.filter(row => row.operation === operation), times = rows.map(row => row.ms).filter(Number.isFinite).sort((a, b) => a - b);
  return { operation, calls: rows.length, failures: rows.filter(row => !row.ok).length, statuses: [...new Set(rows.map(row => row.status))],
+   unavailableCalls: rows.filter(row => row.unavailable).length,
    medianMs: times[Math.floor(times.length / 2)], maxMs: times.at(-1), maxBytes: Math.max(...rows.map(row => row.bytes ?? 0)) };
 });
-const report = { at: new Date().toISOString(), rounds, concurrency, totalCalls: results.length, failedCalls: results.filter(row => !row.ok).length, operations, results };
+const report = { at: new Date().toISOString(), rounds, concurrency, totalCalls: results.length, failedCalls: results.filter(row => !row.ok).length,
+  unavailableCalls: results.filter(row => row.unavailable).length, unavailableOperations: [...new Set(results.filter(row => row.unavailable).map(row => row.operation))], operations, results };
 if (values.output) await writeFile(values.output, JSON.stringify(report, null, 2) + '\n');
-console.log(JSON.stringify({ totalCalls: report.totalCalls, failedCalls: report.failedCalls, operations }));
+console.log(JSON.stringify({ totalCalls: report.totalCalls, failedCalls: report.failedCalls, unavailableCalls: report.unavailableCalls, unavailableOperations: report.unavailableOperations, operations }));
 if (report.failedCalls) process.exitCode = 1;

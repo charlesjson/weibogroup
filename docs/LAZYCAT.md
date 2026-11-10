@@ -864,3 +864,14 @@ Telegram 在升级前已 degraded，最近成功轮询约 23 小时前；升级�
 
 Telegram 在升级前已 degraded，本次未将其报告为健康。远程 Git SSH
 认证失败，本次源码提交及部署记录保存在本地仓库。
+
+### 在线短文本索引升级（1.0.25）
+
+升级含 `0077_short_text_search` 的运行镜像前，执行
+`node scripts/lazycat/prepare-short-text-index.mjs`，在目标应用的 PostgreSQL
+中以 `CREATE INDEX CONCURRENTLY` 建立 Unicode 双字 GIN 索引并刷新统计。
+该步骤只增加函数和索引，不改写消息行。随后应用启动迁移会跳过已有索引，
+登记迁移哈希；全新安装仍可直接重放完整迁移链。
+
+线上消息库不要使用 `drizzle-kit push`。用标准源码构建包可完整安装；
+复用设备镜像的升级包仅适用于已准备该镜像的目标设备。

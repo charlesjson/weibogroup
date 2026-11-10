@@ -5,6 +5,7 @@
  * construction is expensive (~100ms), so we create it once and reuse it.
  */
 import { Segment, useDefault } from 'segmentit';
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import type { ChatDatabase } from '../db/index.js';
 import { parseAccountGroupScope } from '../utils/account-group-scope.js';
 
@@ -85,23 +86,23 @@ export async function buildWordCloudResult(
 
   // Frequency counting is order-independent, so sample the most recent messages within the
   // range. This bounds memory/segmentation work regardless of how busy the group is.
-  const probedRows = await db.messages.sampleMessages({
+  const sample = await db.messages.wordCloudContentSample({
     ownerUserId: opts.ownerUserId,
     accountId: opts.accountId,
     groupId: opts.groupId,
     from: opts.fromTs,
     to: opts.toTs,
     senderUid: opts.senderUid,
-    limit: WORDCLOUD_SAMPLE_LIMIT + 1,
+    limit: WORDCLOUD_SAMPLE_LIMIT,
     order: 'desc',
   });
-  const truncated = probedRows.length > WORDCLOUD_SAMPLE_LIMIT;
-  const rows = probedRows.slice(0, WORDCLOUD_SAMPLE_LIMIT);
-
   const seg = segmenter();
   const freq = new Map<string, number>();
 
-  for (const row of rows) {
+  for (const [index, row] of sample.contents.entries()) {
+    // Segmentation is synchronous CPU work. Let concurrent archive requests
+    // finish between small batches instead of blocking the Viewer event loop.
+    if (index > 0 && index % 32 === 0) await yieldToRequests();
     const content = String(row.content ?? '');
     if (!content.trim()) continue;
 
@@ -110,7 +111,7 @@ export async function buildWordCloudResult(
       const clean = (typeof word === 'string' ? word : word.w).trim();
       if (clean.length < MIN_WORD_LEN) continue;
       if (STOP_WORDS.has(clean)) continue;
-      freq.set(clean, (freq.get(clean) ?? 0) + 1);
+      freq.set(clean, (freq.get(clean) ?? 0) + row.count);
     }
   }
 
@@ -119,5 +120,5 @@ export async function buildWordCloudResult(
     .map(([text, count]) => ({ text, count }))
     .sort((a, b) => b.count - a.count)
     .slice(0, limit);
-  return { words, sampleSize: rows.length, sampleLimit: WORDCLOUD_SAMPLE_LIMIT, truncated };
+  return { words, sampleSize: sample.sampleSize, sampleLimit: WORDCLOUD_SAMPLE_LIMIT, truncated: sample.truncated };
 }

@@ -2179,6 +2179,45 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(JSON.parse(exported.body).length, 1);
   });
 
+  test('date-bounded sender ranking and literal keyword counts share strict calendar and deletion filters', async () => {
+    const accountId = 'api-range-ranking';
+    const groupId = 'range-g';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/range-ranking' });
+    await db.groups.upsertGroup(accountId, groupId, 'Range ranking');
+    const before = Date.parse('2026-11-03T23:59:59+08:00') / 1000;
+    const start = Date.parse('2026-11-04T00:00:00+08:00') / 1000;
+    const end = Date.parse('2026-11-10T23:59:59+08:00') / 1000;
+    for (let i = 0; i < 4; i++) await db.messages.upsertMessage({ accountId, groupId,
+      messageId: `old-a-${i}`, messageTime: before, senderUid: 'range-a', senderName: 'Alice', content: '美股 old', rawJson: {} });
+    for (const [messageId, messageTime, senderUid, senderName, content] of [
+      ['in-a', start, 'range-a', 'Alice', '美股 current'],
+      ['in-b1', start, 'range-b', 'Bob', 'current one'],
+      ['in-b2', end, 'range-b', 'Bob', 'current two'],
+      ['anonymous', start, '', '', 'anonymous'],
+    ] as const) await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime, senderUid, senderName, content, rawJson: {} });
+    const scope = `accountId=${accountId}&groupId=${groupId}`;
+    const range = 'from=2026-11-04&to=2026-11-10';
+    const first = await app.inject({ method: 'GET', url: `/api/v1/analytics/user-messages?${scope}&${range}&limit=1` });
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal(first.json().users[0].uid, 'range-b');
+    assert.equal(first.json().users[0].msgCount, 2);
+    assert.equal(first.json().nextOffset, 1);
+    const last = (await app.inject({ method: 'GET', url: `/api/v1/analytics/user-messages?${scope}&${range}&limit=1&offset=1` })).json();
+    assert.equal(last.users[0].uid, 'range-a');
+    assert.equal(last.users[0].msgCount, 1);
+    assert.equal(last.nextOffset, null);
+    const full = (await app.inject({ method: 'GET', url: `/api/v1/analytics/user-messages?${scope}&limit=1` })).json();
+    assert.equal(full.users[0].uid, 'range-a');
+    assert.equal(full.users[0].msgCount, 5);
+    const keyword = (await app.inject({ method: 'GET', url: `/api/v1/analytics/keyword-stats?${scope}&${range}&keyword=${encodeURIComponent('美股')}` })).json();
+    assert.equal(keyword.buckets.reduce((sum: number, row: { count: number }) => sum + row.count, 0), 1);
+    for (const endpoint of ['user-messages', 'keyword-stats']) {
+      const invalid = await app.inject({ method: 'GET', url: `/api/v1/analytics/${endpoint}?${scope}&keyword=x&from=2026-11-10&to=2026-11-04`.replace(endpoint === 'user-messages' ? '&keyword=x' : 'unused', '') });
+      assert.equal(invalid.statusCode, 400);
+      assert.equal(invalid.json().code, 'INVALID_RANGE');
+    }
+  });
+
   test('account-wide word clouds sample every group instead of silently choosing the first', async () => {
     const accountId = 'api-wordcloud-account-wide';
     await db.accounts.upsertAccount({

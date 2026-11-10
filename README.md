@@ -828,13 +828,14 @@ AI-visible endpoints (the `operationId` is also the MCP tool name):
   component scores, a bounded snippet, and exact highlight offsets.
 - Member/user pages default to `limit=200`, `offset=0` (maximum limit 2000).
   Their stable order uses membership/update time plus `uid`. Per-user message
-  stats default to 100 rows (maximum 500), order by count then `uid`, and return
-  `nextOffset`.
+  stats default to 100 rows (maximum 500), order by count then `uid`, return
+  `nextOffset`, and accept optional `from`/`to` for one ranked page over a date
+  range. Omitted dates keep the maintained all-time counters.
 - Context defaults to 30 messages before and after the target (maximum 200 each);
   windows default to 80 messages (maximum 200). Window anchors are message IDs,
   not pagination cursors. Timeline and keyword buckets default to `period=daily`.
-  `getKeywordStats` covers the full visible archive and has no date filter; use
-  `getMessageTimeline` with `q` for date- or sender-bounded keyword counts.
+  `getKeywordStats` supports optional `from`/`to` dates for literal content counts;
+  use `getMessageTimeline` with `q` for expressions or sender-bounded counts.
 - Word-cloud output defaults to 100 words (maximum 200). It samples at most the
   most recent 20,000 matching messages and reports `sampleSize`, `sampleLimit`,
   and `truncated`; do not present it as a complete corpus when `truncated=true`.

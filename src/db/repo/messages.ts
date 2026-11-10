@@ -1491,6 +1491,42 @@ export class MessagesRepo {
     return this.selectExportMessages(opts, rowLimit);
   }
 
+  /** Sample skinny text rows, then fold duplicates before transport/segmentation. */
+  async wordCloudContentSample(opts: SampleMessagesOptions): Promise<{
+    contents: Array<{ content: string | null; count: number }>;
+    sampleSize: number;
+    truncated: boolean;
+  }> {
+    const rowLimit = normalizeExportRowLimit(opts.limit);
+    const direction = opts.order === 'desc' ? desc : asc;
+    const order = [
+      messageTimeOrderExpr, messageIdOrderExpr(messages.messageId), messages.messageId,
+      messages.accountId, messages.groupId,
+    ].map(value => direction(value));
+    const sample = this.db.select({
+      content: messages.content,
+      position: sql<number>`row_number() OVER (ORDER BY ${sql.join(order, sql`, `)})`.as('sample_position'),
+    }).from(messages)
+      .where(and(...this.exportMessageConditions(opts)))
+      .orderBy(...order)
+      .limit(rowLimit + 1)
+      .as('wordcloud_sample');
+    const rows = await this.db.select({
+      content: sample.content,
+      count: sql<number>`count(*) FILTER (WHERE ${sample.position} <= ${rowLimit})::int`,
+      probedCount: sql<number>`count(*)::int`,
+    }).from(sample)
+      .groupBy(sample.content)
+      // Preserve original first-occurrence order, including tied word counts.
+      .orderBy(sql`min(${sample.position}) ASC`);
+    return {
+      contents: rows.filter(row => Number(row.count) > 0)
+        .map(row => ({ content: row.content, count: Number(row.count) })),
+      sampleSize: rows.reduce((total, row) => total + Number(row.count), 0),
+      truncated: rows.reduce((total, row) => total + Number(row.probedCount), 0) > rowLimit,
+    };
+  }
+
   /**
    * Return a chronological head/tail sample for a bounded analysis context.
    * The caller supplies the already-counted total so large ranges do not lose
@@ -1802,10 +1838,39 @@ export class MessagesRepo {
   async getUserMessageStats(
     accountId: string,
     groupId?: string,
-    page: { limit?: number; offset?: number; ownerUserId?: string } = {},
+    page: { limit?: number; offset?: number; ownerUserId?: string; fromTs?: number; toTs?: number } = {},
   ): Promise<Array<{
     uid: string | null; screenName: string | null; msgCount: number; lastMessageTime: number | null;
   }>> {
+    if (page.fromTs !== undefined || page.toTs !== undefined) {
+      // Aggregate the narrow time range first, then enrich only the requested
+      // ranked page. Joining profiles before aggregation repeats that work for
+      // every message and previously forced clients into one query per sender.
+      const count = sql<number>`count(*)::int`;
+      const aggregate = this.db.select({
+        uid: messages.senderUid,
+        msgCount: count.as('message_count'),
+        lastMessageTime: sql<number | null>`max(${messages.messageTime})`.as('last_message_time'),
+        storedName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('stored_name'),
+      }).from(messages)
+        .where(and(sql`nullif(${messages.senderUid}, '') IS NOT NULL`, ...messageReadScopeConditions(this.db, messages, {
+          accountId, groupId, ownerUserId: page.ownerUserId, fromTs: page.fromTs, toTs: page.toTs,
+        })))
+        .groupBy(messages.senderUid)
+        .orderBy(desc(count), asc(messages.senderUid));
+      const ranked = (page.limit === undefined ? aggregate : aggregate
+        .limit(Math.max(1, page.limit)).offset(Math.max(0, page.offset ?? 0)))
+        .as('sender_range_page');
+      const rows = await this.db.select({
+        uid: ranked.uid,
+        screenName: sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${ranked.storedName})`,
+        msgCount: ranked.msgCount,
+        lastMessageTime: ranked.lastMessageTime,
+      }).from(ranked)
+        .leftJoin(users, and(eq(users.accountId, accountId), eq(users.uid, ranked.uid)))
+        .orderBy(desc(ranked.msgCount), asc(ranked.uid));
+      return rows.map(row => ({ ...row, msgCount: Number(row.msgCount) }));
+    }
     const ownerCondition = ownedAccountCondition(this.db, userMessageStats.accountId, page.ownerUserId);
     const base = and(
       eq(userMessageStats.accountId, accountId),

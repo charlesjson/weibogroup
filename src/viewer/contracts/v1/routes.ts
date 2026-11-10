@@ -77,8 +77,8 @@ export interface MessageTimelineQuery {
   period?: Period; accountId?: string; groupId?: string; senderUid?: string;
   q?: string; from?: string; to?: string;
 }
-export interface UserMessageStatsQuery extends PaginationQuery { accountId: string; groupId?: string }
-export interface KeywordStatsQuery { keyword: string; period?: Period; accountId?: string; groupId?: string }
+export interface UserMessageStatsQuery extends PaginationQuery { accountId: string; groupId?: string; from?: string; to?: string }
+export interface KeywordStatsQuery { keyword: string; period?: Period; accountId?: string; groupId?: string; from?: string; to?: string }
 export interface WordCloudRequestQuery extends AccountGroupParams {
   senderUid?: string; from?: string; to?: string; limit?: number;
 }
@@ -790,12 +790,13 @@ export const listUserMessageStatsContract = defineAiRouteContract('listUserMessa
   method: 'GET', path: '/analytics/user-messages',
   schema: {
     tags: ['analytics'], summary: 'Per-user message counts',
-    description: 'Returns one deterministic page ordered by message count descending.',
+    description: 'Returns a ranked sender-count page for the requested inclusive from/to range, or the full archive when dates are omitted. Use this for questions such as who spoke most last week instead of one timeline query per member.',
     querystring: {
       type: 'object', additionalProperties: false, required: ['accountId'],
       properties: {
         accountId: accountIdSchema,
         groupId: groupIdSchema,
+        from: fromDaySchema, to: toDaySchema,
         limit: {
           type: 'integer', minimum: 1, maximum: 500, default: 100,
           description: 'Maximum user-count rows in this page.',
@@ -814,7 +815,7 @@ export const listUserMessageStatsContract = defineAiRouteContract('listUserMessa
     },
   },
   examples: {
-    parameters: parameterExamples('accountId', 'groupId', 'limit', 'offset'),
+    parameters: parameterExamples('accountId', 'groupId', 'from', 'to', 'limit', 'offset'),
     success: {
       users: [{ uid: '1234567890', screenName: 'Example user', msgCount: 42, lastMessageTime: 1_751_846_400 }],
       nextOffset: null,
@@ -826,7 +827,7 @@ export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', 
   method: 'GET', path: '/analytics/keyword-stats',
   schema: {
     tags: ['keywords'], summary: 'Keyword hit counts over time',
-    description: 'Counts literal, case-sensitive keyword matches across the full visible archive scope; this operation has no date filter. For a keyword count restricted by date or sender, use getMessageTimeline with q/from/to/senderUid instead.',
+    description: 'Counts literal, case-sensitive content matches, optionally restricted to inclusive from/to dates. Omitted dates cover the full visible archive. For Boolean expressions or sender filters, use getMessageTimeline instead.',
     querystring: {
       type: 'object', additionalProperties: false, required: ['keyword'],
       properties: {
@@ -838,12 +839,13 @@ export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', 
         period: periodSchema,
         accountId: accountIdSchema,
         groupId: groupIdSchema,
+        from: fromDaySchema, to: toDaySchema,
       },
     },
     response: { 200: arrayEnvelopeSchema('buckets', timeBucketSchema), 400: apiErrorSchema },
   },
   examples: {
-    parameters: parameterExamples('keyword', 'period', 'accountId', 'groupId'),
+    parameters: parameterExamples('keyword', 'period', 'accountId', 'groupId', 'from', 'to'),
     success: { buckets: [{ label: '2026-07-01', count: 3 }] },
   },
 });
