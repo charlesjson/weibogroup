@@ -777,6 +777,8 @@ export class RulesRepo {
   }
 
   async listRecentPushJobs(filters: {
+    from?: number;
+    to?: number;
     ruleId?: number;
     platform?: string;
     channelConfigId?: number;
@@ -786,6 +788,8 @@ export class RulesRepo {
     ownerUserId?: string;
   } = {}): Promise<Array<typeof pushJobs.$inferSelect>> {
     const where: SQL[] = [];
+    if (filters.from != null) where.push(sql`${pushJobs.createdAt} >= ${filters.from}`);
+    if (filters.to != null) where.push(sql`${pushJobs.createdAt} <= ${filters.to}`);
     if (filters.ruleId != null) where.push(eq(pushJobs.ruleId, filters.ruleId));
     if (filters.platform) where.push(eq(pushJobs.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(pushJobs.ownerUserId, filters.ownerUserId));

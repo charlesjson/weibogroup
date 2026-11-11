@@ -1079,3 +1079,38 @@ Tests connect to the database specified by `WEIBO_CHAT_TEST_DATABASE_URL` (defau
 - Login on a GUI machine first, then copy the profile directory.
 - `chromiumArgs: ["--no-sandbox"]` is required when running as root.
 - Transient `AbortError`, `Failed to fetch`, and Bayeux request timeouts are reconnect events, not message loss.
+
+### Crawl tasks, collection status and notification diagnostics for AI clients
+
+OpenAPI 1.5.0 adds the same owner-scoped collector queue used by the management UI:
+`listHistoryJobs`, `getHistoryJob`, `getActiveHistoryJob`, `createHistoryJob`,
+`createHistoryBackfill`, `pauseHistoryJob`, `resumeHistoryJob`, `cancelHistoryJob`,
+`retryHistoryJob` and `requestGroupProfileSync`. Writes require `api:write`; reads
+require `api:read`. History IDs, accounts and groups are checked against the token owner.
+A retry creates a replacement ID, and an active task may be returned instead of a
+new task. Running cancellation waits for the current page. Archive messages are
+preserved. Bounded page crawls take 1–5 pages; longer backfills default to 30 minutes.
+Explicit zero duration walks until exhaustion/cancellation. Neither accepts exact
+`from/to` date stops. `savedCount` counts inserts/updates, not unique new messages.
+
+`getCrawlerStatus` provides safe account heartbeat/session/breaker/queue metadata;
+`getGroupCollectionStatus` provides tracking, cursors and known gaps. A fresh
+heartbeat or no known gap does not establish complete or healthy collection.
+Task `status` is persisted state; compare it with heartbeat and last-success times.
+The shared calculation and lifecycle modules are
+`src/viewer/services/collection-status.ts` and `history-jobs.ts`.
+
+`listNotificationChannels`, `getNotificationStats` and `listNotificationPushJobs`
+provide configuration/poller health, owner-scoped aggregates and fixed failure
+categories. They never return Bot tokens, proxy credentials, raw provider errors,
+payloads or claim fields and do not send test notifications. Telegram command
+polling and outbound delivery are separate; Discord gateway health is unknown in
+this projection. Time filters are inclusive Unix seconds, default to the last
+24 hours, and span at most 31 days. Success rate is null with no jobs; queued or
+in-progress jobs affect the current ratio. No push job is not proof of no match.
+List endpoints use explicit lookahead/offset pagination capped at 10,000. Diagnostic
+channel summaries cap at 100 and report truncation; narrow the platform/channel.
+
+The Harness plugin 0.5.0 exposes these operations with the `collection` write
+capability. Background daily-summary scheduling remains outside the plugin;
+DSH's own optional schedule bundle can invoke the plugin on a recurring rule.

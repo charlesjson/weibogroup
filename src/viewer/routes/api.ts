@@ -1,3 +1,5 @@
+import { registerCollectionApiRoutes } from './collection.js';
+import { registerNotificationDiagnosticRoutes } from './notification-diagnostics.js';
 import type { FastifyInstance } from 'fastify';
 import fastifyMultipart from '@fastify/multipart';
 import type { RealtimeEvent } from '../../types.js';
@@ -131,6 +133,8 @@ export async function registerApiRoutes(
   registerAdminRoutes(app, context);
   registerAiExportRoutes(app, context);
   registerMonitorRoutes(app, context);
+  registerCollectionApiRoutes(app, context, broadcast);
+  registerNotificationDiagnosticRoutes(app, context);
   registerNotifyRoutes(app, context);
   registerQueryRoutes(app, context, broadcast, 'external');
   await app.register(async (uiApp) => {

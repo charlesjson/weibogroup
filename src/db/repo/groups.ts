@@ -408,6 +408,14 @@ export class GroupsRepo {
     } : undefined;
   }
 
+  /** Narrow owner-scoped projection for collection diagnostics. */
+  async getCollectionGroup(accountId: string, groupId: string, ownerUserId: string) {
+    const [row] = await this.db.select({ accountId: groups.accountId, groupId: groups.groupId, tracked: groups.tracked })
+      .from(groups).innerJoin(accounts, eq(accounts.accountId, groups.accountId))
+      .where(and(eq(groups.accountId, accountId), eq(groups.groupId, groupId), eq(accounts.ownerUserId, ownerUserId))).limit(1);
+    return row;
+  }
+
   // ── Crawl Sessions ─────────────────────────────────────────────────────────
 
   async latestSession(accountId: string, groupId: string): Promise<CrawlSessionRecord | undefined> {
@@ -1617,11 +1625,13 @@ export class GroupsRepo {
   }
 
   async listHistoryJobsAdmin(opts: {
-    accountId?: string; status?: string; limit?: number; offset?: number; ownerUserId?: string;
+    accountId?: string; groupId?: string; jobKind?: string; status?: string; limit?: number; offset?: number; ownerUserId?: string;
   }): Promise<{ jobs: Array<HistoryJobRecord & { groupName?: string; accountLabel?: string }>; total: number }> {
     const lim = Math.min(opts.limit ?? 50, 200);
     const off = opts.offset ?? 0;
     const conditions: SQL[] = [];
+    if (opts.groupId) conditions.push(eq(historyJobs.groupId, opts.groupId));
+    if (opts.jobKind) conditions.push(eq(historyJobs.jobKind, opts.jobKind));
     if (opts.accountId) conditions.push(eq(historyJobs.accountId, opts.accountId));
     if (opts.ownerUserId) conditions.push(eq(accounts.ownerUserId, opts.ownerUserId));
     if (opts.status && opts.status !== 'all') conditions.push(eq(historyJobs.status, opts.status as HistoryJobStatus));

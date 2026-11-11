@@ -107,10 +107,10 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
       info: {
         title: 'Weibo Group AI API',
         description: 'Versioned API for querying archived Weibo group messages, users, groups and analytics, '
-          + 'plus background archive exports, existing keyword/sender monitors and notification outcomes, and sending text and image messages to owned groups. Use stable operationId values as AI tool names '
+          + 'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Use stable operationId values as AI tool names '
           + 'or expose them through the bundled MCP stdio adapter. Send API tokens as Bearer credentials; '
           + 'message-send operations require the api:write token scope.',
-        version: '1.4.0',
+        version: '1.5.0',
       },
       servers: [{ url: '/', description: 'Current server' }],
       tags: [
@@ -120,6 +120,8 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
         { name: 'crawler', description: 'Collection completeness and crawl health' },
         { name: 'keywords', description: 'Literal keyword hit statistics' },
         { name: 'analytics', description: 'Bounded analytical queries with truncation metadata' },
+        { name: 'collection', description: 'Owned crawl tasks and collection health' },
+        { name: 'notifications', description: 'Owned notification diagnostics' },
         { name: 'exports', description: 'Owner-scoped background archive exports and authenticated downloads' },
         { name: 'monitor', description: 'Existing keyword/sender monitors, notification targets, hits and delivery outcomes' },
       ],

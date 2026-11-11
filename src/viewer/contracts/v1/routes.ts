@@ -1,3 +1,5 @@
+import { collectionAiContracts } from '../collection.js';
+import { notificationDiagnosticContracts } from '../notification-diagnostics.js';
 import type { MessageSearchMode } from '../../../db/types.js';
 import type { AssetResourceKey, MessageResourceKey } from '../../../db/repo/messages.js';
 import { MAX_MESSAGE_CONTENT_LENGTH } from '../../../types.js';
@@ -916,4 +918,4 @@ export const v1Contracts = [
   recallGroupMessageContract,
 ] as const;
 
-export const aiV1Contracts = [...v1Contracts, ...exportAiContracts, ...monitorAiContracts] as const;
+export const aiV1Contracts = [...v1Contracts, ...exportAiContracts, ...monitorAiContracts, ...collectionAiContracts, ...notificationDiagnosticContracts] as const;
