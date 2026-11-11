@@ -18,7 +18,6 @@ defineProps<{ name: AdminIconName }>();
     <template v-else-if="name === 'shield'"><path d="M12 3 5 6v5c0 4.6 2.5 7.8 7 10 4.5-2.2 7-5.4 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-5"/></template>
     <template v-else-if="name === 'key'"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 2 2m-5 1 2 2"/></template>
     <template v-else-if="name === 'model'"><path d="m12 3 8 4-8 4-8-4 8-4Zm-8 9 8 4 8-4m-16 5 8 4 8-4"/></template>
-    <template v-else-if="name === 'market'"><path d="M4 19V9m5 10V5m5 14v-7m5 7V3M2 19h20"/></template>
   </svg>
 </template>
 

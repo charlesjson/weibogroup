@@ -22,7 +22,6 @@ import { ApiTokensRepo } from './repo/api-tokens.js';
 import { MessageEmbeddingsRepo } from './repo/message-embeddings.js';
 import { AuthRepo } from './repo/auth.js';
 import { LlmSettingsRepo } from './repo/llm-settings.js';
-import { MarketDataSettingsRepo } from './repo/market-data-settings.js';
 import { AiAnalysisJobsRepo } from './repo/ai-analysis-jobs.js';
 import { AiSummarySchedulesRepo } from './repo/ai-summary-schedules.js';
 import { AiPublicationsRepo } from './repo/ai-publications.js';
@@ -82,7 +81,6 @@ export class ChatDatabase {
   readonly heartbeats: HeartbeatsRepo;
   readonly commands: CommandsRepo;
   readonly llmSettings: LlmSettingsRepo;
-  readonly marketDataSettings: MarketDataSettingsRepo;
   readonly aiAnalysisJobs: AiAnalysisJobsRepo;
   readonly aiSummarySchedules: AiSummarySchedulesRepo;
   readonly aiPublications: AiPublicationsRepo;
@@ -116,7 +114,6 @@ export class ChatDatabase {
     this.heartbeats = new HeartbeatsRepo(db);
     this.commands = new CommandsRepo(db);
     this.llmSettings = new LlmSettingsRepo(db);
-    this.marketDataSettings = new MarketDataSettingsRepo(db);
     this.aiAnalysisJobs = new AiAnalysisJobsRepo(db);
     this.aiSummarySchedules = new AiSummarySchedulesRepo(db);
     this.aiPublications = new AiPublicationsRepo(db);

@@ -38,7 +38,6 @@ MCP stdio 适配器的 stdout 保留给 MCP framing，不应向 stdout 写普通
 | 轮询/注册 | poller/bot 标识、连续失败次数、`errorType`、重试时间 | 判断 Telegram 轮询或命令注册是否进入退避 |
 | Profile 抓取 | UID、Weibo failure code、`errorType`、失败计数 | 区分单个资料失败与整批失败 |
 | WebSocket/事件总线 | 客户端数量、账户/群作用域、连接或刷新失败类别 | 判断实时推送和轮询回退是否正常 |
-| 行情工具 | `reason`、`errorType`、稳定的 `MARKET_DATA_*` code、参数长度 | 定位 JSON/参数/Provider 错误，不把完整行情参数写入日志 |
 
 预期的配置或能力降级使用 `debug`；Provider、索引和后台任务失败使用
 `warn`；服务无法继续启动或崩溃使用 `fatal`。日志级别不是业务授权边界，

@@ -283,7 +283,8 @@ test('keeps the complete desktop admin menu reachable in a short viewport', asyn
   await assertMountedWithoutErrors(page, '/admin.html');
 
   const sidebar = page.locator('.admin-sidebar');
-  const lastTab = page.getByRole('tab', { name: '市场数据' });
+  await expect(page.getByRole('tab', { name: '市场数据' })).toHaveCount(0);
+  const lastTab = page.getByRole('tab', { name: '大模型配置' });
   const scrolling = await sidebar.evaluate((element) => ({
     clientHeight: element.clientHeight,
     scrollHeight: element.scrollHeight,
@@ -445,25 +446,6 @@ test('fetches selectable LLM models and reuses a saved API key when saving', asy
   expect(saveRequest).toMatchObject({ name: '第二套配置', provider: 'deepseek', model: 'model-a' });
   expect(saveRequest).not.toHaveProperty('profileId');
   await expect(page.getByText('第二套配置', { exact: true })).toBeVisible();
-});
-
-test('configures read-only market data providers without exposing API keys', async ({ page }) => {
-  const api = await openAdminTab(page, '市场数据');
-  const panel = page.locator('.market-data-panel');
-  await expect(panel.getByRole('heading', { name: '市场数据 Provider' })).toBeVisible();
-  await panel.locator('.market-data-toggle input[type="checkbox"]').first().check();
-  const twelveData = panel.locator('.market-data-provider').filter({ hasText: 'Twelve Data' });
-  await twelveData.locator('input[type="checkbox"]').check();
-  await twelveData.locator('input[type="password"]').fill('td-ui-secret-key');
-  await panel.getByRole('button', { name: '保存行情配置' }).click();
-  await expect.poll(() => api.requestsFor('PATCH', '/api/admin/market-data-settings').length).toBe(1);
-  const request = requestJson(api.requestsFor('PATCH', '/api/admin/market-data-settings')[0]);
-  expect(request).toMatchObject({
-    enabled: true,
-    providers: { twelvedata: { enabled: true, apiKey: 'td-ui-secret-key' } },
-  });
-  await expect(panel.getByText('市场数据配置已保存', { exact: true })).toBeVisible();
-  await expect(panel.getByText(/已保存 API Key：td-u…-key/)).toBeVisible();
 });
 
 test('opens token management directly without loading unrelated account data', async ({ page }) => {

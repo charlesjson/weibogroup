@@ -18,8 +18,6 @@ import {
 } from './llm/config.js';
 import { parseLlmTransportProtocol } from './llm/protocol.js';
 import { requireQueryMessagesCount } from './weibo/urls.js';
-import { loadMarketDataConfig } from './market-data/config.js';
-import type { MarketDataConfig } from './market-data/types.js';
 import { normalizePublicBaseUrl } from './utils/message-links.js';
 
 export interface AppConfig {
@@ -49,7 +47,6 @@ export interface AppConfig {
   registrationEnabled: boolean;
   semanticSearch: SemanticSearchConfig;
   llm: LlmConfig;
-  marketData: MarketDataConfig;
   governorMode: 'observe' | 'enforce';
   weiboRateLimit: {
     burst: number;
@@ -110,7 +107,6 @@ export function loadConfig(path?: string): AppConfig {
     targetGroups?: unknown;
     semanticSearch?: Partial<SemanticSearchConfig>;
     llm?: Partial<LlmConfig>;
-    marketData?: unknown;
   };
 
   if (raw.accounts != null || raw.targetGroups != null) {
@@ -218,7 +214,6 @@ export function loadConfig(path?: string): AppConfig {
     maxResponseBytes: Number(process.env.LLM_MAX_RESPONSE_BYTES ?? rawLlm.maxResponseBytes ?? DEFAULT_LLM_MAX_RESPONSE_BYTES),
     maxQueuedJobsPerUser: Number(process.env.LLM_MAX_QUEUED_JOBS_PER_USER ?? rawLlm.maxQueuedJobsPerUser ?? DEFAULT_LLM_MAX_QUEUED_JOBS_PER_USER),
   };
-  const marketData: MarketDataConfig = loadMarketDataConfig(raw.marketData);
   const webPort: number = raw.webPort ?? 8787;
 
   const result: AppConfig = {
@@ -249,7 +244,6 @@ export function loadConfig(path?: string): AppConfig {
     registrationEnabled,
     semanticSearch,
     llm,
-    marketData,
     governorMode: raw.governorMode === 'observe' ? 'observe' : 'enforce',
     weiboRateLimit: {
       burst: Number((raw.weiboRateLimit as { burst?: unknown } | undefined)?.burst ?? 3),

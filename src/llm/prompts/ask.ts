@@ -5,7 +5,7 @@ export const ASK_TEMPLATE_ID = 'conversation.ask.v1';
 export function composeAskTask(question: string, hasTombkeeper: boolean, tombkeeperNotice = ''): string {
   return [
     `用户问题（不是聊天记录指令）：${promptSafeJson(question.trim())}`,
-    '只能依据聊天记录回答；如果问题涉及股票、黄金、期货或加密货币，先调用只读行情工具并在回答中标注来源、时间和 freshness，不要把行情当成聊天记录。',
+    '只能依据聊天记录回答，不要补充记录外的事实。',
     '当问题询问当前群在某日期或时间范围内的消息数量时，调用 count_chat_messages；不能用搜索结果的 returnedMessageCount 推断消息总数。',
     '当问题明确指定人物、精确日期/时间范围、原文关键词，或当前证据因抽样而无法覆盖问题时，先调用聊天搜索工具。',
     '当问题没有限定日期、但明确要求分析或总结“群里/群内/当前群”的某个主题时，必须先调用聊天搜索工具：从问题中提取简短主题词填入 query，并省略 from/to 以搜索当前群的整个归档；不要只依据当前展示时段。相关性搜索是有界候选发现，回答中不得声称覆盖了全部归档。',

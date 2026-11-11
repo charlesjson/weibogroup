@@ -21,8 +21,7 @@ async function request(name, path, query = {}, method = 'GET', expected = 200) {
   const body = await response.text();
   let value; try { value = JSON.parse(body) } catch { throw Error(`${name}: HTTP ${response.status} non-JSON response`) }
   results.push({ operation: name, status: response.status, ms: Math.round(performance.now() - started), bytes: Buffer.byteLength(body),
-    ok: response.status === expected || name === 'marketQuote' && response.status === 503 && /^MARKET_DATA_(DISABLED|NOT_CONFIGURED)$/.test(value.code),
-    unavailable: name === 'marketQuote' && response.status === 503 && /^MARKET_DATA_(DISABLED|NOT_CONFIGURED)$/.test(value.code),
+    ok: response.status === expected,
     ...(response.ok ? {} : { code: value.code }) });
   return value;
 }
@@ -62,7 +61,6 @@ const jobs = [
  ['listUserMessageStats', '/api/v1/analytics/user-messages', { ...scope, limit: 3 }],
  ['getKeywordStats', '/api/v1/analytics/keyword-stats', { ...scope, keyword: 'API', period: 'monthly' }],
  ['getWordCloud', '/api/v1/analytics/wordcloud', { ...scope, ...range, limit: 10 }],
- ['marketQuote', '/api/v1/market/quote', { assetType: 'crypto', symbol: 'BTCUSDT' }],
 ];
 const queue = Array.from({ length: rounds }, () => jobs).flat();
 await Promise.all(Array.from({ length: concurrency }, async () => {
@@ -77,11 +75,10 @@ for (const [name, suffix] of [['sendGroupMessage', ''], ['sendGroupImage', '/ima
 const operations = [...new Set(results.map(row => row.operation))].map(operation => {
  const rows = results.filter(row => row.operation === operation), times = rows.map(row => row.ms).filter(Number.isFinite).sort((a, b) => a - b);
  return { operation, calls: rows.length, failures: rows.filter(row => !row.ok).length, statuses: [...new Set(rows.map(row => row.status))],
-   unavailableCalls: rows.filter(row => row.unavailable).length,
    medianMs: times[Math.floor(times.length / 2)], maxMs: times.at(-1), maxBytes: Math.max(...rows.map(row => row.bytes ?? 0)) };
 });
 const report = { at: new Date().toISOString(), rounds, concurrency, totalCalls: results.length, failedCalls: results.filter(row => !row.ok).length,
-  unavailableCalls: results.filter(row => row.unavailable).length, unavailableOperations: [...new Set(results.filter(row => row.unavailable).map(row => row.operation))], operations, results };
+  operations, results };
 if (values.output) await writeFile(values.output, JSON.stringify(report, null, 2) + '\n');
-console.log(JSON.stringify({ totalCalls: report.totalCalls, failedCalls: report.failedCalls, unavailableCalls: report.unavailableCalls, unavailableOperations: report.unavailableOperations, operations }));
+console.log(JSON.stringify({ totalCalls: report.totalCalls, failedCalls: report.failedCalls, operations }));
 if (report.failedCalls) process.exitCode = 1;

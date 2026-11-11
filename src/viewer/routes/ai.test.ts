@@ -14,8 +14,6 @@ import type { ViewerContext } from '../context.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAiRoutes } from './ai.js';
 import { registerAdminRoutes } from './admin.js';
-import { loadMarketDataConfig } from '../../market-data/config.js';
-import type { MarketQuoteProvider } from '../../market-data/service.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
 
 function testConfig(baseUrl: string): AppConfig {
@@ -70,7 +68,6 @@ function testConfig(baseUrl: string): AppConfig {
       maxResponseBytes: 2 * 1024 * 1024,
       maxQueuedJobsPerUser: 8,
     },
-    marketData: loadMarketDataConfig({}, {}),
     governorMode: 'enforce',
     weiboRateLimit: { burst: 3, intervalMs: 2000 },
     catchupIntervalMsRange: [3000, 8000],
@@ -112,7 +109,6 @@ describe('AI conversation routes', () => {
         const requestMessages = body.messages as Array<{ role?: string; content?: string }>;
         const prompt: string = requestMessages.find((message) => message.role === 'user')?.content ?? '';
         const hasToolResult: boolean = requestMessages.some((message) => message.role === 'tool');
-        const shouldQuote: boolean = !hasToolResult && prompt.includes('股票行情');
         const searchTools = Array.isArray(body.tools)
           ? (body.tools as Array<{ function?: { name?: unknown; description?: unknown } }>).filter(
             (tool): boolean => tool.function?.name === 'search_chat_messages',
@@ -161,16 +157,6 @@ describe('AI conversation routes', () => {
             : hasCompleteYesterdayTail
               ? '直接回答：已完整覆盖昨天 103 条发言。'
               : '直接回答：昨天发言未完整覆盖。' } }] }
-          : shouldQuote
-          ? {
-            choices: [{ message: {
-              content: null,
-              tool_calls: [{
-                id: 'market-quote-call', type: 'function',
-                function: { name: 'market_quote', arguments: '{"assetType":"stock","symbol":"AAPL"}' },
-              }],
-            } }],
-          }
           : shouldSearch
           ? {
             choices: [{ message: {
@@ -185,9 +171,7 @@ describe('AI conversation routes', () => {
               }],
             } }],
           }
-          : { choices: [{ message: { content: hasToolResult && prompt.includes('股票行情')
-            ? 'AAPL 行情显示价格 200.5，来源为 Twelve Data，asOf 为 2026-08-01T12:00:00.000Z，receivedAt 为 2026-08-01T12:00:05.000Z，freshness 为 latest-available；需结合延迟状态谨慎解释。'
-            : '核心讨论话题\n测试模型回答' } }] };
+          : { choices: [{ message: { content: '核心讨论话题\n测试模型回答' } }] };
         response.statusCode = 200;
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify(responseBody));
@@ -277,16 +261,6 @@ describe('AI conversation routes', () => {
           execution: null,
         }),
       },
-      marketData: {
-        quote: async (): Promise<Awaited<ReturnType<MarketQuoteProvider['quote']>>> => ({
-          source: 'twelvedata', assetType: 'stock', symbol: 'AAPL', instrumentType: 'stock',
-          name: 'Apple Inc.', venue: 'NASDAQ', currency: 'USD', price: 200.5, change: 1,
-          changePercent: 0.5, bid: null, ask: null, volume: 100,
-          asOf: '2026-08-01T12:00:00.000Z', receivedAt: '2026-08-01T12:00:05.000Z',
-          freshness: 'latest-available', isDelayed: true, marketStatus: 'open',
-          note: 'Provider data may be delayed; not investment advice.',
-        }),
-      } satisfies MarketQuoteProvider,
     } as unknown as ViewerContext;
     registerUserSessionAuthHook(app, db);
     registerAiRoutes(app, context);
@@ -371,6 +345,7 @@ describe('AI conversation routes', () => {
     const questionTools = questionInitialRequest.tools as Array<{
       function: { name: string; parameters: { properties: Record<string, unknown> } };
     }>;
+    assert.ok(questionTools.every(tool => tool.function.name !== 'market_quote'));
     const questionTool = questionTools.find((tool) => tool.function.name === 'search_chat_messages');
     assert.ok(questionTool?.function.parameters.properties.from);
     assert.ok(questionTool?.function.parameters.properties.to);
@@ -814,48 +789,6 @@ describe('AI conversation routes', () => {
       headers: { cookie },
     });
     assert.equal(runs.statusCode, 404, runs.body);
-  });
-
-  test('registers market_quote and feeds a stock quote back into a group explanation', async () => {
-    const sessionToken: string = generateSessionToken();
-    await db.auth.createSession({
-      userId: BOOTSTRAP_OWNER_ID,
-      tokenHash: hashSessionToken(sessionToken),
-      expiresAt: Math.floor(Date.now() / 1000) + 3600,
-    });
-    const cookie: string = `${USER_SESSION_COOKIE}=${sessionToken}`;
-    const providerRequestOffset: number = providerRequests.length;
-    const response: LightMyRequestResponse = await app.inject({
-      method: 'POST', url: '/api/ui/ai/ask', headers: { cookie },
-      payload: {
-        accountId: 'ai-account', groupId: 'ai-group', from: '2026-08-01', to: '2026-08-01',
-        question: '请结合股票行情解释 AAPL 最近的表现',
-      },
-    });
-    assert.equal(response.statusCode, 202, response.body);
-    const job: LightMyRequestResponse = await waitForAnalysisJob(app, cookie, response.json().id);
-    assert.equal(job.json().status, 'succeeded', job.body);
-    assert.match(job.json().content, /200\.5/u);
-    assert.match(job.json().content, /Twelve Data/u);
-    assert.match(job.json().content, /2026-08-01T12:00:00\.000Z/u);
-    assert.match(job.json().content, /2026-08-01T12:00:05\.000Z/u);
-    assert.match(job.json().content, /latest-available/u);
-    const initial = providerRequests[providerRequestOffset];
-    const toolNames = (initial?.tools as Array<{ function?: { name?: string } }>).map((tool) => tool.function?.name);
-    assert.ok(toolNames.includes('market_quote'));
-    const continued = providerRequests[providerRequestOffset + 1]?.messages as Array<{ role: string; content: string }>;
-    assert.equal(continued.at(-1)?.role, 'tool');
-    assert.match(continued.at(-1)?.content ?? '', /AAPL|200\.5|twelvedata/u);
-    const quoteEvidence = JSON.parse(continued.at(-1)?.content ?? '{}') as {
-      source?: string;
-      asOf?: string;
-      receivedAt?: string;
-      freshness?: string;
-    };
-    assert.equal(quoteEvidence.source, 'twelvedata');
-    assert.equal(quoteEvidence.asOf, '2026-08-01T12:00:00.000Z');
-    assert.equal(quoteEvidence.receivedAt, '2026-08-01T12:00:05.000Z');
-    assert.equal(quoteEvidence.freshness, 'latest-available');
   });
 
   test('authorizes 昨天 and retrieves the previous local calendar day', async () => {

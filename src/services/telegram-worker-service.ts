@@ -28,7 +28,6 @@ import { matchesAdminOverride, parseAdminOverride } from './telegram/admin-overr
 import { createAgent, toProxyConfig } from './telegram/proxy.js';
 import { databaseLogTarget } from '../utils/connection-string.js';
 import { SemanticSearchService } from '../semantic-search/service.js';
-import { MarketDataService } from '../market-data/service.js';
 import { createAuthRateLimiter } from '../auth/rate-limiter.js';
 import { ConversationAnalysisRuntime } from '../ai-analysis/ai-analysis-runtime.js';
 import { createAiPublicationPump } from './ai-publication-service.js';
@@ -121,11 +120,8 @@ export async function startTelegramWorker(): Promise<void> {
   const config = loadConfig();
   const db = await ChatDatabase.open(config.databaseUrl);
   const semanticSearch = new SemanticSearchService(db, config.semanticSearch);
-  const marketData = new MarketDataService({
-    getConfig: async () => (await db.marketDataSettings.ensure(config.marketData)).config,
-  });
   const authRateLimiter = await createAuthRateLimiter(config.redisUrl, config.redisConnectTimeoutMs);
-  const aiContext = { config, db, semanticSearch, marketData, authRateLimiter };
+  const aiContext = { config, db, semanticSearch, authRateLimiter };
   const aiRuntime = new ConversationAnalysisRuntime(aiContext);
   aiRuntime.start();
   const aiCommands = new TelegramAiCommandService(db, config, aiContext, aiRuntime);

@@ -271,7 +271,7 @@ export default {
       tabs: {
         accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
         keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs', aiSchedules: 'Scheduled digests', aiJobs: 'AI query logs',
-        trash: 'Message trash', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings', marketData: 'Market data',
+        trash: 'Message trash', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings',
       },
       ui: {
         openNav: 'Open navigation',
@@ -388,15 +388,6 @@ export default {
           active: 'Active', activate: 'Activate', activateAfterSave: 'Activate this configuration after saving', saveProfile: 'Save configuration', profileSaved: 'Configuration saved', profileActivated: 'Switched to this configuration', profileDeleted: 'Configuration deleted', confirmDeleteProfile: 'Delete configuration “{name}”? This cannot be undone.',
           fetchModels: 'Fetch models', chooseFetchedModel: 'Choose a fetched model', modelsLoading: 'Fetching models…', modelsLoaded: '{count} models loaded', modelsFailed: 'Could not fetch models. Check the Base URL and API key.',
           testConnection: 'Test connection', connectionTesting: 'Testing…', connectionSucceeded: 'Connection test succeeded', connectionFailed: 'Connection test failed. Check the Base URL, model, and API key.', keyNeededForCheck: 'Required to fetch models or test the connection',
-        },
-        marketData: {
-          kicker: 'Market tool configuration', title: 'Market data providers', description: 'Configure read-only market sources for group-chat AI: stocks, gold, futures, and crypto. Results include source, timestamps, and freshness.',
-          readOnly: 'Read-only', enabled: 'Enabled', disabled: 'Disabled', routes: 'Asset routes', providers: 'Data providers',
-          stock: 'Stocks', gold: 'Gold (XAU/USD spot)', future: 'Futures', crypto: 'Cryptocurrency',
-          providerEnabled: 'Provider enabled', providerDisabled: 'Provider disabled', baseUrl: 'Base URL', apiKey: 'API key',
-          keyStored: 'Saved API key: {hint} (leave blank to reuse)', keyStoredPlaceholder: 'Saved key {hint} · leave blank to reuse', keyPlaceholder: 'Enter an API key if this provider requires one', clearKey: 'Clear saved key', keepKey: 'Keep saved key', keyWillBeCleared: 'The saved API key will be cleared when you save',
-          help: 'Twelve Data suits stocks and XAU/USD spot, Massive suits futures, and Binance suits crypto. Data may be delayed and is not investment advice; the full API key stays on the server.',
-          saving: 'Saving…', save: 'Save market configuration', saved: 'Market data settings saved', loadFailed: 'Failed to load market data settings. Try again.', saveFailed: 'Failed to save market data settings. Try again.',
         },
         trash: {
           kicker: 'Data lifecycle', title: 'Message trash', description: 'Restore or permanently delete messages and attachments.',

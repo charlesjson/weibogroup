@@ -24,7 +24,6 @@ import {
   userProfileSchema,
   wordEntrySchema,
 } from './resources.js';
-import { marketQuoteContract } from '../market-data.js';
 import { monitorAiContracts } from '../monitor.js';
 import { exportAiContracts } from '../exports.js';
 
@@ -911,7 +910,6 @@ export const v1Contracts = [
   listUserMessageStatsContract,
   getKeywordStatsContract,
   getWordCloudContract,
-  marketQuoteContract,
   sendGroupMessageContract,
   sendGroupImageContract,
   sendGroupVideoContract,

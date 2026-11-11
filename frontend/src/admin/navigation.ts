@@ -1,11 +1,11 @@
 import type { AuthUser } from '../api/auth';
 
 export type AdminIconName = 'account' | 'job' | 'trash' | 'people' | 'chart' | 'keyword'
-  | 'cloud' | 'export' | 'ai' | 'notify' | 'shield' | 'key' | 'model' | 'market';
+  | 'cloud' | 'export' | 'ai' | 'notify' | 'shield' | 'key' | 'model';
 
 export type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats'
   | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiSchedules' | 'aiJobs' | 'trash' | 'telegram'
-  | 'apiTokens' | 'llmSettings' | 'marketData';
+  | 'apiTokens' | 'llmSettings';
 
 export interface AdminNavigationItem {
   id: TabId;
@@ -29,7 +29,7 @@ export const TAB_PATHS: Record<TabId, string> = {
   wordcloud: '/admin/wordcloud', export: '/admin/export', jobs: '/admin/jobs',
   aiSchedules: '/admin/ai-schedules', aiJobs: '/admin/ai-jobs',
   trash: '/admin/trash', telegram: '/admin/telegram', apiTokens: '/admin/api-tokens',
-  llmSettings: '/admin/llm-settings', marketData: '/admin/market-data',
+  llmSettings: '/admin/llm-settings',
 };
 
 const GROUPS: AdminNavigationGroup[] = [
@@ -63,7 +63,6 @@ const GROUPS: AdminNavigationGroup[] = [
       { id: 'security', labelKey: 'admin.tabs.security', icon: 'shield', lazy: true },
       { id: 'apiTokens', labelKey: 'admin.tabs.apiTokens', icon: 'key', lazy: true },
       { id: 'llmSettings', labelKey: 'admin.tabs.llmSettings', icon: 'model', adminOnly: true, lazy: true },
-      { id: 'marketData', labelKey: 'admin.tabs.marketData', icon: 'market', adminOnly: true, lazy: true },
     ],
   },
 ];

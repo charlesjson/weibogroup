@@ -271,7 +271,7 @@ export default {
       tabs: {
         accounts: '账号管理', applicationUsers: '注册用户', security: '账户安全', users: '用户数据库', stats: '消息统计', userstats: '用户发言',
         keywords: '关键词统计', wordcloud: '词云', export: '导出数据', jobs: '抓取日志', aiSchedules: '定时日报', aiJobs: 'AI问答日志',
-        trash: '消息回收站', telegram: '通知系统', apiTokens: 'AI API Token', llmSettings: '大模型配置', marketData: '市场数据',
+        trash: '消息回收站', telegram: '通知系统', apiTokens: 'AI API Token', llmSettings: '大模型配置',
       },
       ui: {
         openNav: '打开导航',
@@ -388,15 +388,6 @@ export default {
           active: '当前生效', activate: '启用', activateAfterSave: '保存后立即启用这套配置', saveProfile: '保存配置', profileSaved: '配置已保存', profileActivated: '已切换到该配置', profileDeleted: '已删除配置', confirmDeleteProfile: '确认删除配置「{name}」？此操作无法撤销。',
           fetchModels: '获取模型', chooseFetchedModel: '选择已获取的模型', modelsLoading: '正在获取模型…', modelsLoaded: '已获取 {count} 个模型', modelsFailed: '获取模型失败，请确认 Base URL 和 API Key。',
           testConnection: '测试连接', connectionTesting: '正在测试…', connectionSucceeded: '连接测试成功', connectionFailed: '连接测试失败，请确认 Base URL、模型和 API Key。', keyNeededForCheck: '填写后可获取模型或测试连接',
-        },
-        marketData: {
-          kicker: '行情工具配置', title: '市场数据 Provider', description: '为群聊 AI 配置只读行情来源，支持股票、黄金、期货和加密货币。结果会带来源、时间和延迟状态。',
-          readOnly: '只读', enabled: '已启用', disabled: '已停用', routes: '资产路由', providers: '数据来源',
-          stock: '股票', gold: '黄金（XAU/USD 现货）', future: '期货', crypto: '加密货币',
-          providerEnabled: 'Provider 已启用', providerDisabled: 'Provider 已停用', baseUrl: 'Base URL', apiKey: 'API Key',
-          keyStored: '已保存 API Key：{hint}（留空将复用）', keyStoredPlaceholder: '已保存 {hint}，留空将复用', keyPlaceholder: '需要 API Key 的 Provider 请填写', clearKey: '清除已保存 Key', keepKey: '保留已保存 Key', keyWillBeCleared: '保存后将清除已保存 API Key',
-          help: 'Twelve Data 适合股票和 XAU/USD 现货，Massive 适合期货，Binance 适合加密货币。数据可能延迟，不构成投资建议；完整 API Key 只保留在服务端。',
-          saving: '保存中…', save: '保存行情配置', saved: '市场数据配置已保存', loadFailed: '加载市场数据配置失败，请重试。', saveFailed: '保存市场数据配置失败，请重试。',
         },
         trash: {
           kicker: '数据生命周期', title: '消息回收站', description: '恢复或永久删除消息及附件。',

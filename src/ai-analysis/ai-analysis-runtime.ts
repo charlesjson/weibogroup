@@ -31,7 +31,6 @@ import {
   type ConversationSearchToolOptions,
 } from '../viewer/services/ai-search-tool.js';
 import { createConversationSendTool, type ConversationMessageSender } from '../viewer/services/ai-send-tool.js';
-import { createMarketQuoteTool } from '../viewer/services/market-data-tool.js';
 
 export interface ResolvedLlmConfig extends LlmConfig {
   configured: boolean;
@@ -199,7 +198,6 @@ async function executeConversationAnalysis(options: {
         }));
       }
       tools.push(createConversationMessageCountTool(loaded.searchScope, context, searchOptions));
-      if (context.marketData) tools.push(createMarketQuoteTool(context.marketData));
       if (options.allowSend && options.sendToolContext) {
         tools.push(createConversationSendTool(options.sendToolContext, loaded.searchScope, options.beforeSend, options.sendMessage));
       }

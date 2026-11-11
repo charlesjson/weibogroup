@@ -3,14 +3,13 @@
 > 审查日期：2026-07-31；2026-08-01、2026-08-04、2026-08-05 完成 MCP/内置 AI 证据链复核
 >
 > 范围：当前 `dev` 分支的 Fastify REST、OpenAPI、API Token 和 MCP stdio 适配层。
-> 结论：**AI 可见的 22 个操作（18 个查询 + 4 个写操作）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。市场行情工具只读、带来源/时间/新鲜度并受 Provider 配置和 bounded fetch 约束。消息写操作包括发送文本/图片/视频以及撤回（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage`），均要求 `api:write` scope 且只能作用于 Token owner 名下的群。发送或撤回响应表示微博已接受，归档同步随后由 collector 后台完成。剩余问题主要是分页和查询成本等中优先级改进。**
+> 结论：**AI 可见的 21 个操作（17 个查询 + 4 个写操作）总体设计成熟；`/api/v1` 无条件要求归属于注册用户的 API Token，Viewer 与管理后台共用可撤销的数据库 Session。所有账户、消息、任务、Token 和通知资源均按 owner 查询，双用户回归覆盖了猜测 ID、全局查询和 WebSocket 事件隔离。消息写操作包括发送文本/图片/视频以及撤回（`sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage`），均要求 `api:write` scope 且只能作用于 Token owner 名下的群。发送或撤回响应表示微博已接受，归档同步随后由 collector 后台完成。剩余问题主要是分页和查询成本等中优先级改进。**
 
 ## 2026-08-01 / 2026-08-04 follow-up
 
 - 查询 scope 公共 parser 的错误结果现在统一映射为 `{code,error}`；不会把内部的
   `ok:false` 判别字段泄漏到声明为 `additionalProperties:false` 的 REST error
-  envelope。REST 行情 handler 也复用 `market-data/request.ts` 的 canonical parser，
-  与内置 `market_quote` 工具保持同一输入边界。
+  envelope。
 - 通知中心 API 的写入/import payload 类型移入 `frontend/src/api/notify-types.ts`；
   `notify.ts` 不再依赖 `admin/telegram/model.ts`，页面模型只 re-export 兼容类型。
 - `listAccounts`、`listGroups`、`searchMessages` 不再复用错误的 message
@@ -31,8 +30,6 @@
   `raw` 类型差异、relevance 排序及 message ID/window 与 pagination cursor 的区别。
 - 内置 Viewer AI 仍是隐藏的 `/api/ui` 能力，不进入 MCP tools；对话工具
   `send_chat_message` 可直接向当前分析群发送文本（账号/群由服务端固定）。
-  市场报价也有同样的 session-protected `/api/ui/market/quote` 适配器，而群聊 AI 直接在
-  服务端注册 `market_quote`。它现在将
   日报检索锁在选定范围；提问可按自然语言时间要求调用 Viewer 内部的
   MCP-equivalent 同群历史搜索。`昨天/前天` 和常见显式日期会先归一化为批准范围，
   且模型省略日期参数时仍默认使用该范围；模糊表达锁回选定范围，其他明确的
@@ -46,7 +43,7 @@
 
 | 边界 | 路径 | 鉴权 | 是否进入 AI OpenAPI/MCP |
 |---|---|---|---|
-| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 22 个未 `hide` 的操作进入：18 个查询（`api:read`）+ 4 个写操作（`api:write`） |
+| AI/query API | `/api/v1/*` | 始终强制 Bearer API Token | 21 个未 `hide` 的操作进入：17 个查询（`api:read`）+ 4 个写操作（`api:write`） |
 | 注册/登录 API | `/api/auth/*` | status/login/register 公开；me/logout/change-password 要求 `wg_session` | 否 |
 | 浏览器 Viewer API | `/api/ui/*` | 注册用户的 opaque HttpOnly `wg_session` | 否；整个 namespace 隐藏 |
 | 管理 API | `/api/admin/*` | 与 Viewer 相同的注册用户 Session；业务资源按当前用户隔离，`/application-users*` 额外要求 admin 角色 | 否 |
@@ -73,7 +70,7 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 `X-Forwarded-For` 不能改写限速所见 IP；WebSocket 还要求 Origin 与代理后的
 请求 origin 一致。
 
-## 2. AI 可见的 22 个操作
+## 2. AI 可见的 21 个操作
 
 | operationId | HTTP | 用途 | 分页/上限 |
 |---|---|---|---|
@@ -94,7 +91,6 @@ scrypt 验证，降低用户名存在性的时序差异；登录、注册、退�
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | 按用户消息量排名 | offset + `nextOffset`，最大 500 |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | 字面量、大小写敏感关键词时序 | daily/weekly/monthly |
 | `getWordCloud` | `GET /api/v1/analytics/wordcloud` | 有界词频样本 | 最多 200 词、20,000 条消息样本 |
-| `marketQuote` | `GET /api/v1/market/quote` | 单个股票、XAU/USD 现货、期货合约或加密货币报价 | 单一 symbol；只读 `api:read` |
 | `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | 向 Token owner 名下的群发送文本消息 | 写操作，需 `api:write` |
 | `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | 上传 base64 图片并发送到 Token owner 名下的群 | 写操作，需 `api:write`；图片 ≤ 25 MiB |
 | `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | 上传 MP4 并发送到 Token owner 名下的群 | 写操作，需 `api:write`；视频 < 100 MiB 且 < 5 分钟 |
@@ -118,12 +114,11 @@ listAccounts
 - 每个 AI operation 有稳定且唯一的 `operationId`，直接作为 MCP tool name。
 - 所有可见操作有 summary、description、tag、参数说明和非真实示例。
 - query/path/body 均使用严格 JSON Schema，`additionalProperties: false`；未知字段不会被静默忽略并扩大查询。
-- `src/viewer/contracts/contracts.test.ts` 固定检查 22 个 operation、method/path
+- `src/viewer/contracts/contracts.test.ts` 固定检查 21 个 operation、method/path
   和 operationId 唯一、成功 Schema/示例完整，并禁止 route adapter 重新内联
   URL 或 Schema。
 - MCP 在本地再次用相同 schema 验证参数（`src/mcp/openapi-tools.ts:336-408`），不是把任意模型输入直接拼到 URL。
 - 路径 placeholder、`$ref`、参数覆盖、扁平字段碰撞和危险 dot segment 都在 catalog 构建或执行前拒绝。
-- `marketQuote` 只接受一个有界 symbol；gold 只归一到 XAU/USD 现货，future 要求带月份和到期年份的合约符号；Provider/API Key 管理由隐藏 admin API 负责，响应仅返回脱敏 hint。
 - Twelve Data 使用 `Authorization: apikey`，Massive 使用 `Authorization: Bearer`，Binance 只读 ticker 不要求 key；上游错误不会把原文或 key 回显给浏览器/模型。
 
 ### 3.2 分页和作用域基本正确
@@ -160,7 +155,7 @@ listAccounts
 - `api:read` 与 `api:write` 分开；三个批量读取虽使用 POST，但显式配置为 read scope。
 - Token 只存 hash，raw secret 只显示一次；请求状态、耗时、operationId、account/group 和 error code 有审计。
 - 运行服务使用结构化 Pino 日志；搜索校验只记录 endpoint、查询长度和失败类别，
-  语义/行情/轮询失败只记录资源标识、错误类型和计数，不记录查询正文、消息内容、
+  语义/轮询失败只记录资源标识、错误类型和计数，不记录查询正文、消息内容、
   Token、Cookie 或 Provider 密钥。字段和排查入口见 [运行日志与可观测性](OBSERVABILITY.md)。
 
 ## 4. 本次确认并修复的功能缺陷
@@ -214,7 +209,7 @@ AI Token 与 browser session 仍然是两种凭据，但都映射到同一个 ow
 - deep backfill、cancel、pause、resume、retry 迁到 `/api/admin/history/jobs/*`。
 - 旧 `/api/history/*` 路径全部移除并由契约测试确认返回 404。
 - 媒体代理从 `/api/assets/proxy` 迁到 `/api/ui/assets/proxy`，旧路径返回 404。
-- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 注册 18 个只读查询 + 4 个显式写操作（发送文本/图片/视频和撤回，均需 `api:write`）。
+- onboarding 与 export 的隐藏 `/api/v1` mirrors 被删除，只保留 `/api/admin` 实现；外部 v1 namespace 注册 17 个只读查询 + 4 个显式写操作（发送文本/图片/视频和撤回，均需 `api:write`）。
 
 ## 6. 中优先级改进建议
 
@@ -293,7 +288,7 @@ stdio MCP 调用。
 2026-07-31 经 Nginx HTTPS 入口对当前 Compose 服务执行只读检查：
 
 - `/api/docs/json`：HTTP 200；该次 2026-07-31 探针记录了当时的 18 个 operation，
-  随后的行情、视频发送和撤回能力已纳入当前 22 个 operation 契约；
+  后续视频发送和撤回能力已纳入基础契约；行情功能现已移除；
 - `/api/v1/accounts` 无 Token：HTTP 401 `API_TOKEN_REQUIRED`；
 - `/health/ready`：HTTP 200 `{"ok":true}`；
 - Viewer `/` 与管理后台 `/admin.html`：HTTP 200。

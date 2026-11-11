@@ -118,7 +118,6 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/ai-analysis-jobs.ts` | AI 分析任务持久化、读写能力位、owner-scoped 状态迁移、活动任务去重/每用户队列上限，以及 PostgreSQL 锁串行化的集群级并发 claim；持久 claim token/run attempts 防止 stale worker 覆盖新执行者，并让只读 worker 跳过写能力任务。 |
 | `src/db/repo/ai-summary-schedules.ts` | owner-scoped 每日总结定义与 logical run/retry 状态；事务锁和 `(schedule_id, run_date)` 约束保证多 Viewer 实例只创建一次日报。 |
 | `src/db/repo/ai-publications.ts` | Telegram 会话默认微博群与 AI publication outbox：owner/channel 原子订阅、仅选择已登记私聊的管理员收件箱、`sending→delivering` 渠道栅栏、分段游标和 retry/sent/dead 状态。 |
-| `src/db/repo/market-data-settings.ts` | 单例市场数据配置的初始化、事务锁更新、Provider/API Key 持久化和 fallback 合并。 |
 
 对应测试：
 
@@ -131,15 +130,6 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/db/repo/notify.test.ts` | Discord/target/rule/whitelist/push job/activity repo 的集成行为。 |
 | `src/db/repo/onboarding.test.ts` | onboarding 状态机、同 owner 顺序/并发 session supersede、code/resend/人工验证和终态。 |
 
-### 4.3 Market data domain `src/market-data/`
-
-| 文件 | 作用 |
-|---|---|
-| `src/market-data/types.ts` | 资产类别、兼容 Provider 路由、统一 quote/freshness 类型和后台配置 patch 类型。 |
-| `src/market-data/request.ts` | REST 与 LLM `market_quote` 共用的请求 schema、字段校验和输入解析 seam。 |
-| `src/market-data/config.ts` | 环境/YAML 配置解析、Base URL 校验、兼容路由合并和存储配置的密钥清除语义。 |
-| `src/market-data/service.ts` | Twelve Data/Massive/Binance 只读报价适配、统一字段映射、Bearer/header 认证、bounded fetch、缓存和 single-flight。 |
-| `src/market-data/service.test.ts` | 股票、XAU/USD 现货、期货合约、加密货币、字段/认证、缓存和 fail-closed 回归。 |
 
 ## 5. Weibo 领域与传输 `src/weibo/`
 
@@ -338,8 +328,7 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `assets.ts` | UI 媒体代理 Contract。 |
 | `crawler-status.ts` | live/ready 和 crawler 状态 Contract。 |
 | `v1/resources.ts` | AI v1 公开资源、复合 key、分页 envelope 的严格 response JSON Schema。 |
-| `v1/routes.ts` | 22 个 AI 操作（18 个查询 + `sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage` 写操作）的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
-| `market-data.ts` | 市场行情 query、统一 quote response、管理员 Provider 配置和 `marketQuote` OpenAPI/MCP Contract。 |
+| `v1/routes.ts` | 21 个基础 AI 操作（17 个查询 + `sendGroupMessage`/`sendGroupImage`/`sendGroupVideo`/`recallGroupMessage` 写操作）的完整 Contract、request types、operationId 与 OpenAPI 示例。 |
 | `contracts.test.ts` | 架构护栏：method/path 和 operationId 唯一、AI 请求严格、成功 Schema/示例完整、密码常量单一来源，以及 route adapter 不再内联 path/Schema。 |
 
 ### 9.3 Route Adapter `src/viewer/routes/`
@@ -352,7 +341,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `auth.ts` | `/api/auth/status|register|login|me|logout|change-password`；首注册原子激活 admin，注册/登录限速，登录使用 dummy hash 降低用户名时序差异，并在签发 Session 前事务性复核 password hash。 |
 | `application-users.ts` | admin-only 注册用户管理：列表/创建、用户名/角色/状态修改、密码重置、全 Session 撤销和安全审计；事务内复核 active admin，禁止自我变更和零管理员状态。 |
 | `v1.ts` | 以 `external`/`browser` 边界模式注册查询 handler：账户、群、成员、用户、消息搜索/batch/context/window/timeline 和分析；声明来自 `contracts/v1/routes.ts`。 |
-| `market-data.ts` | 管理员市场 Provider 配置及 `/api/v1`、隐藏 `/api/ui` 的只读 `marketQuote` handler；领域合并和校验委托给 `src/market-data/config.ts`，REST/LLM 请求均经过 `src/market-data/request.ts`。 |
 | `api-tokens.ts` | 管理端创建、列出、审计、撤销和销毁 AI API Token。 |
 | `accounts.ts` | 管理端账户新增/更新/归档/恢复/永久删除、群 tracked 状态和显示顺序；创建与 onboarding 共用 UID lease，删除使用 owner row lock + 可恢复 Profile tombstone。 |
 | `admin.ts` | 管理统计、导出、历史任务列表、消息回收站和批量消息删除；`/api/admin/stats/users` 读取持久化用户计数，账号/群筛选通过 scope 校验，管理端不传分页参数。 |
@@ -370,7 +358,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `application-users.test.ts` | 普通用户 403，admin 创建/修改/停用/重置/撤销用户，重名/自我变更，以及 admin-only 安全审计。 |
 | `crawler-status.test.ts` | liveness/readiness、admin auth 和 stale heartbeat。 |
 | `ai.test.ts` | 日报固定日期范围、问题显式/相对日期与无日期群内主题的历史检索、工具 schema/结果和后台 job 轮询。 |
-| `services/market-data-tool.test.ts` | `market_quote` 严格输入、统一 quote 输出和结构化错误。 |
 | `services/common.test.ts` | account/group scope 的跨字段校验和稳定错误码。 |
 
 ### 9.4 Viewer 服务辅助
@@ -392,7 +379,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-analysis-context.ts` | HTTP/定时任务/Telegram 共用的最小 AI Runtime 依赖端口，避免后台 worker 构造 Fastify 假对象。 |
 | `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置（合并活动 saved profile 后解析模型预算）、集群 claim、heartbeat/recovery、按服务端问题范围策略装配搜索工具、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
-| `src/viewer/services/market-data-tool.ts` | 内置群聊 AI 的只读 `market_quote` 函数工具；拒绝未知/非法输入并把 Provider 错误转成稳定结构化结果。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
@@ -400,7 +386,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/services/verification-action.ts` | 解析 onboarding 人工验证的 click/drag 坐标动作，拒绝隐式数值转换。 |
 | `src/services/wordcloud.ts` | 对有界消息样本分词、停用词过滤、计数和 truncation metadata。 |
 
-对应测试：共享的 `src/services/account-profile.test.ts`、`src/market-data/request.test.ts`，以及本目录的
+对应测试：共享的 `src/services/account-profile.test.ts`，以及本目录的
 `export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、
 `weibo/client.test.ts`，分别验证文件边界/崩溃恢复、导出安全、搜索展示、
 代理 SSRF/大小限制、viewer→collector command 行为，以及发送快路径不等待后台同步但在持久化后通知刷新。
@@ -509,7 +495,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `notify-types.ts` | 通知 API 的平台、实体和写入 payload wire types；与 Telegram 页面模型解耦，避免 API 层反向依赖 UI。 |
 | `apiTokens.ts` | API Token 管理和审计类型/调用。 |
 | `semanticSearch.ts` | 语义索引状态、run/reindex。 |
-| `marketData.ts` | 市场数据设置读取/保存、兼容资产路由和 Provider/API Key hint 类型。 |
 | `trash.ts` | 消息回收站列表、恢复和永久删除。 |
 
 ### 13.3 Composables
@@ -575,7 +560,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `jobs/model.ts` | 任务状态 label、active 集合和时间/时长格式化。 |
 | `TrashManager.vue` | 软删除消息筛选、选择、恢复和永久删除。 |
 | `ApiTokenManager.vue` | Token 创建/一次性 secret 展示、撤销/销毁、审计和语义索引管理。 |
-| `MarketDataSettings.vue` | 管理员市场数据开关、资产路由、Provider Base URL、API Key 复用/清除和脱敏状态。 |
 | `NotificationCenter.vue` | 通知中心薄壳，挂载统一 Telegram/Discord 工作区与全局样式。 |
 | `telegram/NotifyPhase1.vue` | 通知中心容器：按当前平台/渠道装载状态、编排 mutation 和 modal；渠道、目标、权限、规则与统计视图均下沉。 |
 | `telegram/ChannelSection.vue` | Telegram/Discord 渠道卡片、管理员收件箱和渠道动作。 |
@@ -685,7 +669,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `meta/_journal.json` | Drizzle 迁移顺序真相。 |
 | `meta/0000_snapshot.json`、`0001_snapshot.json`、`0002_snapshot.json` | 早期 Drizzle schema snapshots。 |
 | `meta/0033_snapshot.json` | 注册用户完整性迁移后的完整 schema snapshot。 |
-| `0042_brave_nightmare.sql` | 新增 `market_data_settings` 单例表，持久化市场数据 Provider 路由和 API Key 配置。 |
+| `0042_brave_nightmare.sql` | 历史行情配置表迁移；功能代码已移除，保留迁移记录。 |
 | `meta/0042_snapshot.json` | 当前完整 Drizzle schema snapshot；在既有 schema 基础上增加市场数据配置表。 |
 | `meta/0034_snapshot.json` | 注册用户完整性之后的历史 schema snapshot；市场数据表见 `meta/0042_snapshot.json`。 |
 | `0048_familiar_vivisector.sql` | 为 `accounts` 增加 `display_order` 字段和索引，支持账号拖放排序。 |

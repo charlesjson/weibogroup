@@ -37,7 +37,6 @@ const WordCloud = defineAsyncComponent(() => import('./WordCloud.vue'));
 const NotificationCenter = defineAsyncComponent(() => import('./NotificationCenter.vue'));
 const ApiTokenManager = defineAsyncComponent(() => import('./ApiTokenManager.vue'));
 const LlmSettings = defineAsyncComponent(() => import('./LlmSettings.vue'));
-const MarketDataSettings = defineAsyncComponent(() => import('./MarketDataSettings.vue'));
 const ApplicationUserManager = defineAsyncComponent(() => import('./ApplicationUserManager.vue'));
 const AccountSecurity = defineAsyncComponent(() => import('./AccountSecurity.vue'));
 const TrashManager = defineAsyncComponent(() => import('./TrashManager.vue'));
@@ -635,7 +634,6 @@ watch(activeTab, (tab) => {
 
         <LlmSettings v-else-if="activeTab === 'llmSettings' && currentUser.role === 'admin'" />
 
-        <MarketDataSettings v-else-if="activeTab === 'marketData' && currentUser.role === 'admin'" />
       </main>
     </div>
 

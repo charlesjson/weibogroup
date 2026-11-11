@@ -4,11 +4,9 @@ import Fastify from 'fastify';
 import type { ViewerContext } from '../context.js';
 import { listApplicationUsersContract } from '../contracts/application-users.js';
 import { getLlmSettingsContract } from '../contracts/llm-settings.js';
-import { getMarketDataSettingsContract } from '../contracts/market-data.js';
 import { reindexSemanticSearchContract, runSemanticSearchIndexContract } from '../contracts/semantic-search.js';
 import { registerApplicationUserRoutes } from './application-users.js';
 import { registerLlmSettingsRoutes } from './llm-settings.js';
-import { registerMarketDataRoutes } from './market-data.js';
 import { registerSemanticSearchRoutes } from './semantic-search.js';
 
 test('administrator routes consistently reject ordinary users before accessing protected services', async t => {
@@ -21,12 +19,10 @@ test('administrator routes consistently reject ordinary users before accessing p
   const context = {} as ViewerContext;
   registerApplicationUserRoutes(app, context);
   registerLlmSettingsRoutes(app, context);
-  registerMarketDataRoutes(app, context);
   registerSemanticSearchRoutes(app, context);
   for (const contract of [
     listApplicationUsersContract,
     getLlmSettingsContract,
-    getMarketDataSettingsContract,
     runSemanticSearchIndexContract,
     reindexSemanticSearchContract,
   ]) {

@@ -1,7 +1,6 @@
 import type { AppConfig } from '../config.js';
 import type { ChatDatabase } from '../db/index.js';
 import type { AuthRateLimiter } from '../auth/rate-limiter.js';
-import type { MarketQuoteProvider } from '../market-data/service.js';
 import type { SemanticSearchService } from '../semantic-search/service.js';
 
 /**
@@ -14,5 +13,4 @@ export interface AiAnalysisContext {
   db: ChatDatabase;
   semanticSearch: SemanticSearchService;
   authRateLimiter?: AuthRateLimiter;
-  marketData?: MarketQuoteProvider;
 }

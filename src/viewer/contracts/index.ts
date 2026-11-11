@@ -12,7 +12,6 @@ import { notifyContracts } from './notify.js';
 import { onboardingContracts } from './onboarding.js';
 import { semanticSearchContracts } from './semantic-search.js';
 import { llmSettingsContracts } from './llm-settings.js';
-import { marketDataContracts } from './market-data.js';
 import {
   aiV1Contracts,
   v1Contracts,
@@ -26,7 +25,6 @@ export const absoluteViewerContracts = [
   ...apiTokenContracts,
   ...semanticSearchContracts,
   ...llmSettingsContracts,
-  ...marketDataContracts,
   ...crawlerStatusContracts,
   ...accountContracts,
   ...onboardingContracts,
