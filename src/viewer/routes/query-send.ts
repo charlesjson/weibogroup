@@ -1,0 +1,154 @@
+import type { FastifyInstance } from 'fastify';
+import { rootLogger } from '../../logger.js';
+import type { RealtimeEvent } from '../../types.js';
+import type { ViewerContext } from '../context.js';
+import { registerContractRoute } from '../contracts/common.js';
+import {
+  recallGroupMessageContract,
+  resolveQueryRouteContract,
+  sendGroupImageContract,
+  sendGroupMessageContract,
+  sendGroupVideoContract,
+  type AccountGroupParams,
+  type QueryRouteBoundary,
+  type SendGroupImageBody,
+  type SendGroupMessageBody,
+} from '../contracts/v1/routes.js';
+import { apiError } from '../services/common.js';
+import {
+  recallGroupMessage,
+  sendGroupImageMessage,
+  sendGroupTextMessage,
+  sendGroupVideoMessage,
+  uploadGroupImage,
+  uploadGroupVideo,
+} from '../services/weibo/client.js';
+import { requirePrincipal } from '../user-auth.js';
+
+const MAX_IMAGE_BYTES = 25 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
+const MAX_VIDEO_DURATION_SECONDS = 300;
+
+export function registerSendQueryRoutes(
+  app: FastifyInstance,
+  context: ViewerContext,
+  boundary: QueryRouteBoundary,
+  broadcast: (payload: RealtimeEvent | { type: 'ready' }) => void,
+): void {
+  const db = context.db;
+  registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupMessageBody }>(
+    app,
+    resolveQueryRouteContract(boundary, sendGroupMessageContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId } = request.params;
+      const { content } = request.body;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
+      const event = await sendGroupTextMessage(context, accountId, groupId, content, undefined, broadcast);
+      return { ok: true, event };
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams; Body: SendGroupImageBody }>(
+    app,
+    resolveQueryRouteContract(boundary, sendGroupImageContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId } = request.params;
+      const { image, fileName } = request.body;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      const buffer = Buffer.from(image, 'base64');
+      if (buffer.length === 0) {
+        return reply.code(400).send(apiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
+      }
+      if (buffer.length > MAX_IMAGE_BYTES) {
+        return reply
+          .code(413)
+          .send(apiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
+      }
+      rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
+      const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
+      const event = await sendGroupImageMessage(context, accountId, groupId, fid, undefined, broadcast);
+      return { ok: true, event };
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams }>(
+    app,
+    resolveQueryRouteContract(boundary, sendGroupVideoContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId } = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      if (!request.isMultipart()) {
+        return reply.code(400).send(apiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
+      }
+      const file = await request.file({
+        limits: { files: 1, fields: 3, parts: 4, fileSize: MAX_VIDEO_BYTES },
+      });
+      if (!file) {
+        return reply.code(400).send(apiError('NO_FILE', 'No video file provided'));
+      }
+      if (
+        file.fieldname !== 'video' ||
+        file.mimetype !== 'video/mp4' ||
+        !file.filename.toLowerCase().endsWith('.mp4')
+      ) {
+        file.file.resume();
+        return reply.code(400).send(apiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
+      }
+      const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
+      const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);
+      const duration: number = Number((file.fields.duration as { value?: unknown } | undefined)?.value);
+      const metadata =
+        Number.isFinite(width) &&
+        width > 0 &&
+        Number.isFinite(height) &&
+        height > 0 &&
+        Number.isFinite(duration) &&
+        duration > 0 &&
+        duration < MAX_VIDEO_DURATION_SECONDS
+          ? { width, height, duration }
+          : undefined;
+      const uploaded = await uploadGroupVideo(
+        context,
+        accountId,
+        groupId,
+        file.file,
+        file.filename,
+        file.mimetype,
+        metadata,
+      );
+      try {
+        rootLogger.info({ accountId, groupId, bytes: uploaded.bytes, name: file.filename }, 'UI video send');
+        const fid = await uploaded.send();
+        const event = await sendGroupVideoMessage(context, accountId, groupId, fid, undefined, broadcast);
+        return { ok: true, event };
+      } finally {
+        await uploaded.cleanup();
+      }
+    },
+  );
+
+  registerContractRoute<{ Params: AccountGroupParams & { messageId: string } }>(
+    app,
+    resolveQueryRouteContract(boundary, recallGroupMessageContract),
+    {},
+    async (request, reply) => {
+      const { accountId, groupId, messageId } = request.params;
+      if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
+        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+      }
+      rootLogger.info({ accountId, groupId, messageId }, 'UI message recall');
+      const event = await recallGroupMessage(context, accountId, groupId, messageId, undefined, broadcast);
+      return { ok: true, event };
+    },
+  );
+}

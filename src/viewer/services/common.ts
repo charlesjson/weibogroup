@@ -18,3 +18,12 @@ export function withActiveFlag(context: ViewerContext, rows: Array<Record<string
     };
   });
 }
+
+/** Stable public error envelope shared by the resource route adapters. */
+export function apiError(code: string, error: string): { code: string; error: string } {
+  return { code, error };
+}
+
+export function parseTimeBucketPeriod(value: string | undefined): 'daily' | 'weekly' | 'monthly' {
+  return value === 'weekly' || value === 'monthly' ? value : 'daily';
+}

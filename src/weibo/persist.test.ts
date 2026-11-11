@@ -22,10 +22,10 @@ async function makeDb(): Promise<ChatDatabase> {
 }
 
 function rawPool(db: ChatDatabase): {
-  query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
+  query: (text: string | { text: string }, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }>;
 } {
   return (db as unknown as {
-    pool: { query: (text: string, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
+    pool: { query: (text: string | { text: string }, values?: unknown[]) => Promise<{ rows: Array<Record<string, unknown>> }> };
   }).pool;
 }
 
@@ -488,7 +488,7 @@ describe('persistBatch quote linking', () => {
     await db.close();
   });
 
-  test('a new repeated reply does not expand reverse resolution into earlier quote sources', async () => {
+  test('a new repeated reply does not expand reverse resolution into earlier quote sources', async (t) => {
     const db = await makeDb();
     try {
       await seedAccount(db);
@@ -516,17 +516,22 @@ describe('persistBatch quote linking', () => {
         quote: { sender: 'Latest', text: 'later reply', quotedContent: 'renew', nested: null },
       });
 
-      const loadedIds: string[] = [];
-      const loadByIds = db.messages['loadQuoteSourceRowsByIds'].bind(db.messages);
-      db.messages['loadQuoteSourceRowsByIds'] = async (accountId, groupId, ids) => {
-        loadedIds.push(...ids);
-        return loadByIds(accountId, groupId, ids);
-      };
+      // Observe database reads rather than coupling the test to private helpers.
+      const selectedParameters: unknown[] = [];
+      const pool = rawPool(db);
+      const query = pool.query.bind(pool);
+      const reads = t.mock.method(pool, 'query', async (statement: string | { text: string }, values?: unknown[]) => {
+        const text = typeof statement === 'string' ? statement : statement.text;
+        if (/^\s*select\b/iu.test(text)) selectedParameters.push(...values ?? []);
+        return query(statement, values);
+      });
       await persistBatch(db, 'acc1', 'g1', [rawMsg(
         '2000', 2000, 'latest', 'Latest', `「fresh original」${sep}renew`,
       )]);
 
-      assert.deepEqual(loadedIds.filter(id => historicalSourceIds.has(id)), [],
+      reads.mock.restore();
+      assert.ok(selectedParameters.includes('2000'), 'the recorder must observe the new message lookup');
+      assert.deepEqual(selectedParameters.filter(value => typeof value === 'string' && historicalSourceIds.has(value)), [],
         'earlier replies cannot reference the new source and must not fan out into historical lookups');
       const rows = await db.messages.listMessages({ accountId: 'acc1', groupId: 'g1', limit: 100 });
       assert.equal(normalizeApiQuote(rows.find(row => row.messageId === '3000')?.quote)?.messageId, '2000');

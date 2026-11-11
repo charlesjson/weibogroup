@@ -24,6 +24,19 @@ fan out through multiple Telegram Bots and chats, while Bot command grants stay
 independent from notification targets. See
 [Telegram notification design](docs/TELEGRAM_NOTIFICATIONS.md).
 
+The shared HTTP entry point is `src/viewer/routes/v1.ts`. Its resource modules
+are `query-accounts.ts` (accounts, groups and members), `query-messages.ts`
+(search, context, batches and timeline), `query-send.ts` (message writes) and
+`query-analytics.ts` (aggregate statistics). Routes use the contracts in
+`src/viewer/contracts/v1/` for both the Viewer and external API surfaces.
+
+AI search execution stays in `src/viewer/services/ai-search-tool.ts`; input and
+date access rules live in `ai-search/policy.ts`, and scoped cursor validation
+lives in `ai-search/cursor.ts`. Keep both search and count tools on the same
+date policy. Message quote repair lives in `src/db/repo/message-quotes.ts`;
+`MessagesRepo.resolveQuotesForBatch` remains the entry point for ingestion and
+durable repair jobs, including their existing transaction and time budgets.
+
 ```mermaid
 flowchart LR
     subgraph Weibo["Weibo"]

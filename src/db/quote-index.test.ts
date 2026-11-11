@@ -5,6 +5,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { sql } from 'drizzle-orm';
 import { legacyQuoteVisibleTextSql } from './quote-index.js';
 import { parseQuoteContent } from '../weibo/quote-parser.js';
+import { normalizeApiQuote } from '../weibo/quote-tree.js';
 import { createTestDatabase } from './testing.js';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 
@@ -42,15 +43,22 @@ test('batched indexed lookups preserve exact, legacy, Unicode and escaped-prefix
         messageTime: i + 1, senderUid: 'sender', senderName: 'sender', content: contents[i]!, rawJson: {} });
     }
     const exact = [...contents.slice(0, 40), contents[40]!, 'legacy tail'];
-    const batch = await db.messages['loadQuoteSourceRowsByTexts']('a', 'g', exact, ['100%_\\']);
-    const ids = new Set<string>();
-    for (const text of exact) {
-      for (const source of await db.messages['loadQuoteSourceRowsByTexts']('a', 'g', [text], [])) ids.add(source.messageId);
+    // Exercise the public repair operation, including its batched source lookups.
+    const references = [...exact, '100%_\\…'];
+    const batch = references.map((quotedContent, index) => ({
+      messageId: String(1000 + index), messageTime: 1000 + index,
+      content: `reply-${index}`, inserted: true, changed: true,
+      quote: { sender: '', text: `reply-${index}`, quotedContent, nested: null },
+    }));
+    for (const row of batch) {
+      await db.messages.upsertMessage({ accountId: 'a', groupId: 'g', ...row, rawJson: {} });
     }
-    for (const source of await db.messages['loadQuoteSourceRowsByTexts']('a', 'g', [], ['100%_\\'])) ids.add(source.messageId);
-    assert.deepEqual(batch.map(r => r.messageId).sort(), [...ids].sort());
-    assert.equal(ids.size, 43);
-    assert.ok(!ids.has('42')); // same first 256 Unicode code points, different full text
-    assert.ok(!ids.has('44')); // percent and underscore must remain literal
+    assert.equal((await db.messages.resolveQuotesForBatch('a', 'g', batch)).forwardLinked, 43);
+    const rows = await db.messages.listMessages({ accountId: 'a', groupId: 'g', limit: 100 });
+    const expectedIds = [...Array.from({ length: 40 }, (_, index) => String(index + 1)), '41', '45', '43'];
+    for (const [index, reference] of batch.entries()) {
+      const row = rows.find(item => item.messageId === reference.messageId);
+      assert.equal(normalizeApiQuote(row?.quote)?.messageId, expectedIds[index], reference.quote.quotedContent);
+    }
   } finally { await db.close(); }
 });
