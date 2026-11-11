@@ -1115,3 +1115,24 @@ channel summaries cap at 100 and report truncation; narrow the platform/channel.
 The Harness plugin 0.5.0 exposes these operations with the `collection` write
 capability. Background daily-summary scheduling remains outside the plugin;
 DSH's own optional schedule bundle can invoke the plugin on a recurring rule.
+
+### Owned archive image reads for AI clients
+
+`GET /api/v1/messages/image` accepts the exact account/group/message/asset key from
+message discovery, plus an optional `imageIndex`. It requires `api:read` and rejects
+foreign, missing and soft-deleted resources. It is not an arbitrary-URL proxy:
+only stored picture fields on known image CDN/MSS/emoji paths are resolved. The
+existing account-aware proxy supplies Weibo cookies and bounded fetching; failed,
+partial or non-raster responses do not become complete image-cache entries.
+
+The endpoint returns PNG/JPEG/WebP/GIF bytes up to20 MiB with resource binding,
+source digest, candidate count and explicit thumbnail metadata. The generic JSON
+MCP catalog excludes this binary operation. Harness plugin0.6.0 registers the
+native `weibo_readMessageImage` adapter: it verifies the binary response and uses
+the Host's MCP image bridge to admit durable model image content. An active route
+must declare image input; unsupported routes or failed image admission produce an
+unavailable diagnostic, never an invented description. GIF admission may retain
+only a static frame. Raw provider errors, account cookies and API tokens remain
+outside model content. Public examples and run summaries use placeholder data.
+
+User message rankings exclude system messages and unknown sender UIDs in both ranged and all-date queries. Raw timeline/export totals retain their own record scope; align the system/sender filters before comparing counts.

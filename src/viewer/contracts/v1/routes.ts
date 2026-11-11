@@ -1,3 +1,4 @@
+import { imageAiContracts } from '../images.js';
 import { collectionAiContracts } from '../collection.js';
 import { notificationDiagnosticContracts } from '../notification-diagnostics.js';
 import type { MessageSearchMode } from '../../../db/types.js';
@@ -793,7 +794,7 @@ export const listUserMessageStatsContract = defineAiRouteContract('listUserMessa
   method: 'GET', path: '/analytics/user-messages',
   schema: {
     tags: ['analytics'], summary: 'Per-user message counts',
-    description: 'Returns a ranked sender-count page for the requested inclusive from/to range, or the full archive when dates are omitted. Use this for questions such as who spoke most last week instead of one timeline query per member.',
+    description: 'Counts non-deleted, non-system messages with a known sender UID in every date mode. Returns a ranked sender-count page for the inclusive from/to range, or all archived dates when omitted. Raw message timelines/exports can include system messages and unknown senders; align filters before comparing totals. Use this for questions such as who spoke most last week instead of one timeline query per member.',
     querystring: {
       type: 'object', additionalProperties: false, required: ['accountId'],
       properties: {
@@ -918,4 +919,4 @@ export const v1Contracts = [
   recallGroupMessageContract,
 ] as const;
 
-export const aiV1Contracts = [...v1Contracts, ...exportAiContracts, ...monitorAiContracts, ...collectionAiContracts, ...notificationDiagnosticContracts] as const;
+export const aiV1Contracts = [...v1Contracts, ...exportAiContracts, ...monitorAiContracts, ...collectionAiContracts, ...notificationDiagnosticContracts, ...imageAiContracts] as const;

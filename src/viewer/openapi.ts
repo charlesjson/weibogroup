@@ -110,10 +110,11 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
           + 'plus background archive exports, existing keyword/sender monitors, owned collection tasks and notification diagnostics, and sending text and image messages to owned groups. Use stable operationId values as AI tool names '
           + 'or expose them through the bundled MCP stdio adapter. Send API tokens as Bearer credentials; '
           + 'message-send operations require the api:write token scope.',
-        version: '1.5.0',
+        version: '1.6.0',
       },
       servers: [{ url: '/', description: 'Current server' }],
       tags: [
+        { name: 'assets', description: 'Owner-bound archived image reads' },
         { name: 'accounts', description: 'Monitored Weibo accounts and account-scoped groups' },
         { name: 'messages', description: 'Archived group messages, search, context and timelines' },
         { name: 'users', description: 'Group members and scraped user profiles' },

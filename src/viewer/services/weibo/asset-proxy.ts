@@ -471,7 +471,7 @@ export async function proxyAsset(
     };
   }
 
-  if (cacheable && isImage) {
+  if (cacheable && isImage && !isPartial) {
     const cacheWrite = context.assetCache.set(
       rawUrl,
       accountId,

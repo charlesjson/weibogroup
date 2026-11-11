@@ -409,3 +409,12 @@ test('applies an export image limit to cache hits as well as new downloads', asy
   await assert.rejects(proxyAsset(context, 'a', 'https://wx1.sinaimg.cn/cached.png', { maxBytes: 4096 }),
     (error: unknown) => error instanceof AssetProxyError && error.statusCode === 413);
 });
+
+
+test('partial image responses are never committed as complete cached rasters', async () => {
+  const context = testContext(); let cacheWrites = 0;
+  context.assetCache.set = async () => { cacheWrites++; };
+  globalThis.fetch = async () => new Response(Buffer.from('partial'), {status:206,headers:{'content-type':'image/jpeg','content-range':'bytes 0-6/1000'}});
+  const result = await proxyAsset(context,'a','https://wx1.sinaimg.cn/large/partial.jpg');
+  assert.equal(result.status,206); assert.equal(cacheWrites,0);
+});

@@ -1,3 +1,4 @@
+import { registerImageReadRoutes } from './images.js';
 import { registerCollectionApiRoutes } from './collection.js';
 import { registerNotificationDiagnosticRoutes } from './notification-diagnostics.js';
 import type { FastifyInstance } from 'fastify';
@@ -135,6 +136,7 @@ export async function registerApiRoutes(
   registerMonitorRoutes(app, context);
   registerCollectionApiRoutes(app, context, broadcast);
   registerNotificationDiagnosticRoutes(app, context);
+  registerImageReadRoutes(app, context);
   registerNotifyRoutes(app, context);
   registerQueryRoutes(app, context, broadcast, 'external');
   await app.register(async (uiApp) => {

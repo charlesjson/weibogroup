@@ -827,12 +827,13 @@ export class MessagesRepo {
         rawJson: messageAssets.rawJson,
       })
       .from(messageAssets)
+      .innerJoin(messages, and(eq(messages.accountId, messageAssets.accountId), eq(messages.groupId, messageAssets.groupId), eq(messages.messageId, messageAssets.messageId)))
       .where(and(
         sql`(
           ${messageAssets.accountId}, ${messageAssets.groupId}, ${messageAssets.messageId},
           ${messageAssets.assetType}, ${messageAssets.assetKey}
         ) IN (${tuples})`,
-        ownedAccountCondition(this.db, messageAssets.accountId, ownerUserId),
+        ...messageReadScopeConditions(this.db, messages, { ownerUserId }),
       ))
       .execute();
     const byKey = new Map(rows.filter(row => !isIdentityAsset(row)).map((row) => [
@@ -1410,7 +1411,7 @@ export class MessagesRepo {
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`.as('last_message_time'),
         storedName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('stored_name'),
       }).from(messages)
-        .where(and(sql`nullif(${messages.senderUid}, '') IS NOT NULL`, ...messageReadScopeConditions(this.db, messages, {
+        .where(and(eq(messages.isSystem, 0), sql`nullif(${messages.senderUid}, '') IS NOT NULL`, ...messageReadScopeConditions(this.db, messages, {
           accountId, groupId, ownerUserId: page.ownerUserId, fromTs: page.fromTs, toTs: page.toTs,
         })))
         .groupBy(messages.senderUid)

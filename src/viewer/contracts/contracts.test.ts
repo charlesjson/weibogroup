@@ -22,7 +22,7 @@ describe('viewer HTTP contracts', () => {
     assert.equal(new Set(routeKeys).size, routeKeys.length);
 
     const operationIds = aiV1Contracts.map((contract) => contract.operationId);
-    assert.equal(operationIds.length, 49);
+    assert.equal(operationIds.length, 50);
     assert.equal(new Set(operationIds).size, operationIds.length);
   });
 
@@ -42,7 +42,7 @@ describe('viewer HTTP contracts', () => {
       }
       const responses = schemaObject(contractSchema.response);
       assert.ok(Object.keys(responses ?? {}).some(status => /^2\d\d$/.test(status)), `${contract.operationId} must declare a success response`);
-      if (contract.operationId === 'downloadExportFile') {
+      if (schemaObject(responses?.['200'])?.format === 'binary') {
         assert.equal(schemaObject(responses?.['200'])?.format, 'binary');
       } else {
         assert.ok('success' in contract.examples, `${contract.operationId} must declare a success example`);

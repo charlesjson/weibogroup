@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Bounded, read-only production probes. Write routes receive invalid resource
-// identifiers and empty payloads, so even an auth regression cannot send/recall.
+// identifiers and empty payloads; enable --verify-read-only-token only when using
+// a read-only token. A configured write token must not be misreported as an auth regression.
 import { readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-const { values } = parseArgs({ options: { output: { type: 'string' }, 'connection-file': { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, rounds: { type: 'string', default: '3' }, concurrency: { type: 'string', default: '3' } } });
+const { values } = parseArgs({ options: { output: { type: 'string' }, 'connection-file': { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, rounds: { type: 'string', default: '3' }, concurrency: { type: 'string', default: '3' }, 'verify-read-only-token': { type: 'boolean', default: false } } });
 const rounds = Number(values.rounds), concurrency = Number(values.concurrency);
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 10 || !Number.isInteger(concurrency) || concurrency < 1 || concurrency > 4) throw Error('Use rounds=1..10 and concurrency=1..4');
 const connection = JSON.parse(await readFile(values['connection-file'] ?? join(homedir(), '.config/dsh-weibogroup/connection.json'), 'utf8'));
@@ -69,7 +70,7 @@ await Promise.all(Array.from({ length: concurrency }, async () => {
     try { await request(...job) } catch (error) { results.push({ operation: job[0], ok: false, error: error.message }) }
   }
 }));
-for (const [name, suffix] of [['sendGroupMessage', ''], ['sendGroupImage', '/image'], ['sendGroupVideo', '/video'], ['recallGroupMessage', '/qa-missing-message/recall']]) {
+if (values['verify-read-only-token']) for (const [name, suffix] of [['sendGroupMessage', ''], ['sendGroupImage', '/image'], ['sendGroupVideo', '/video'], ['recallGroupMessage', '/qa-missing-message/recall']]) {
   await request(name, `/api/v1/accounts/qa-nonexistent-account/groups/qa-nonexistent-group/messages${suffix}`, {}, 'POST', 403);
 }
 const operations = [...new Set(results.map(row => row.operation))].map(operation => {
