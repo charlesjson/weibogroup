@@ -105,7 +105,7 @@ export class NotificationDiagnostics {
               : 0,
           nextRetryAt:
             typeof counters.nextRetryAt === 'number' && Number.isSafeInteger(counters.nextRetryAt)
-              ? counters.nextRetryAt
+              ? Math.floor(counters.nextRetryAt / 1000)
               : null,
         };
       }),

@@ -304,7 +304,7 @@ describe('external collection and notification operations', () => {
       sessionStatus: 'degraded',
       breakerState: 'open',
       lastBeatAt: now,
-      countersJson: { consecutiveFailures: 2, nextRetryAt: now + 60, lastError: secret },
+      countersJson: { consecutiveFailures: 2, nextRetryAt: (now + 60) * 1000, lastError: secret },
     });
     const target = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -361,6 +361,7 @@ describe('external collection and notification operations', () => {
     assert.equal(channels.json().channels[0].id, channelId);
     assert.equal(channels.json().channels[0].pollerState, 'degraded');
     assert.equal(channels.json().channels[0].consecutiveFailures, 2);
+    assert.equal(channels.json().channels[0].nextRetryAt, now + 60, 'public retry timestamps use epoch seconds');
     assert.ok(!channels.body.includes('botToken'));
     assert.ok(!channels.body.includes(secret));
     const stats = await call('GET', '/api/v1/notifications/stats');

@@ -1104,7 +1104,8 @@ The shared calculation and lifecycle modules are
 provide configuration/poller health, owner-scoped aggregates and fixed failure
 categories. They never return Bot tokens, proxy credentials, raw provider errors,
 payloads or claim fields and do not send test notifications. Telegram command
-polling and outbound delivery are separate; Discord gateway health is unknown in
+polling and outbound delivery are separate; channel retry timestamps are normalized
+from worker milliseconds to public Unix seconds; Discord gateway health is unknown in
 this projection. Time filters are inclusive Unix seconds, default to the last
 24 hours, and span at most 31 days. Success rate is null with no jobs; queued or
 in-progress jobs affect the current ratio. No push job is not proof of no match.
