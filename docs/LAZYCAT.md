@@ -923,3 +923,42 @@ desktop/web/headless，三个安装位置的编译文件与源码构建一致。
 账号/群和 300 秒冷却；修改关键词后路由保留；命中/投递均为 0；最后删除并确认
 列表为空。全程未启用测试规则，未测试真实通知发送。证据保存在
 `release/monitor-dsh-qa/` 和 `release/weibogroup-1.0.27-deployment.json`。
+
+### 1.0.29 抓取任务、采集状态与通知诊断（2026-11-11）
+
+已部署至 `chestnut` 的 `chestnut.app.weibogroup`。接口实现提交 `5307888`，
+重试时间单位修复提交 `6f374d7`。OpenAPI 1.5.0 共49个操作，新增15个操作，
+复用后台任务队列、状态转换和统计查询。API结果不含任务载荷、租约/claim、
+Bot/代理密钥及原始提供方错误。没有新增数据库迁移或归档删除。
+
+运行镜像为 `sha256:59cba84f8b7207be4083056703f4f8638635e65c627efbcadd29a39084e63577`。
+升级包 `release/weibogroup-1.0.29-upgrade.lpk` 的 SHA-256 为
+`b987f4cefc45aea2b0f60337c77599836d04b3b24498c806054c7f659c78ecc2`。
+目标设备专用包只有图标、manifest 和 package；沿用安装参数，五个业务镜像之外的
+服务环境、路由、持久挂载及 PostgreSQL/Redis 镜像保持一致。
+
+后端全量1142项、插件18项测试通过；针对毫秒转Unix秒的修复再次通过5项集成测试，
+类型检查、生产构建和镜像内字体/证书/导出worker/Chrome检查通过。
+线上8个新只读操作共24次请求（并发2、每项3次）全部成功，观测中位耗时95–149ms，
+最大151ms。这是小规模在线复查，不代表持续高负载容量。
+
+真实DSH会话 `session-1644f168-26ac-45e4-8f55-a434170a2d52` 完成17次原生插件调用，
+创建测试群 `tt` 的有限页任务1517，验证暂停、恢复、取消，最终状态为canceled、
+savedCount=0。没有改动既有任务，未执行长回填、重试或资料同步的线上写入，
+这些状态路径由隔离PostgreSQL集成测试验证；未发送提供方测试通知。
+缺失时间戳只表示未记录/未知，不能据此断言从未抓取。Telegram命令轮询与推送投递
+分别判断，当前目标开关不能证明历史窗口内的配置。轮询器原有degraded状态仍存在，
+本次没有把它报告为恢复正常。
+
+Web profile 已从固定GitHub标签安装插件
+`github:charlesjson/dsh-weibogroup#v0.5.1`（提交 `51ddf1a`），共45个原生工具。
+同时启用官方 `@deepseek-ai/dsh-experimental-schedule-bundle@0.2.0-rc.2`，
+Schedule服务、任务页面及时间上下文已通过配置组合和隔离Web启动检查。
+未创建实际定时任务，也未开放后台定时日报；定时执行由保持运行的DSH Web宿主负责。
+
+补丁升级前后用户/账号/群/迁移数量保持1/2/4/79，消息计数527839→527841，
+两个采集账号均为active且心跳在线；七个容器运行、重启计数0，readiness/login/root
+探针均返回200。这里核对的是配置摘要、挂载和计数，未做全部历史消息内容哈希比对。
+证据位于 `release/weibogroup-1.0.29-deployment.json`、前后快照、
+`release/operations-full-tests.log`、`release/operations-api-pressure.json` 与
+`release/operations-dsh-qa/`。
