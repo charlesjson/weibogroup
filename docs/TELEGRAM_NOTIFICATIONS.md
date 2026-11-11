@@ -136,6 +136,25 @@ User 拥有的微博群；`/usegroup` 将当前 Telegram 会话的默认群保�
 
 ## 兼容与迁移
 
+### 开放接口的代码位置
+
+`/api/v1/monitor-rules` 与通知目标接口复用后台规则和通知队列，代码按职责维护：
+
+| 位置 | 职责 |
+| --- | --- |
+| `src/viewer/contracts/monitor.ts` | 8 个外部操作的契约、权限能力元数据及契约集合 |
+| `src/viewer/contracts/monitor/types.ts` | 请求参数和请求体类型 |
+| `src/viewer/contracts/monitor/schemas.ts` | 输入校验、响应资源与分页结构 |
+| `src/viewer/contracts/monitor/examples.ts` | 契约示例 |
+| `src/viewer/routes/monitor.ts` | HTTP 输入输出和当前用户身份适配 |
+| `src/viewer/services/monitor.ts` | 按用户隔离的查询和写入、分页、校验及稳定错误码 |
+
+新增接口时在契约声明读写能力，在 MonitorService 复用现有 intake/repository，
+然后执行 API/契约测试。插件通过 `sync-api` 同步生成的 OpenAPI；不要直接修改
+插件内的协议快照或 vendor 文件。
+
+### 既有数据迁移
+
 迁移 `0053_fat_junta.sql` 将旧 `monitor_rules.target_id/template/push_strategy` 原样复制为
 `monitor_rule_destinations`，保留原 Rule ID、Rule Hit 和 Push Job。旧客户端仍可提交单个
 `targetId`；新客户端使用 `targetIds` 或 `destinations`。读取结果统一返回 `destinations`，
