@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   getKeywordStatsContract,
   getPlatformStatsContract,
@@ -14,7 +14,6 @@ import {
   type WordCloudRequestQuery,
 } from '../contracts/v1/routes.js';
 import {
-  apiError,
   parseAccountGroupScope,
   parseDayRange,
   parseTimeBucketPeriod,
@@ -41,7 +40,7 @@ export function registerAnalyticsQueryRoutes(
     async (request, reply) => {
       const { accountId, groupId, from, to, limit: pageSize = 100, offset: pageOffset = 0 } = request.query;
       const range = parseDayRange(from, to, context.config.timezone);
-      if (!range.ok) return reply.code(400).send(apiError(range.code, range.error));
+      if (!range.ok) return reply.code(400).send(createApiError(range.code, range.error));
       const rows = await db.messages.getUserMessageStats(accountId, groupId, {
         limit: pageSize + 1,
         offset: pageOffset,
@@ -63,16 +62,16 @@ export function registerAnalyticsQueryRoutes(
       const scope = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
-        return apiError(scope.code, scope.error);
+        return createApiError(scope.code, scope.error);
       }
       const normalizedKeyword = keyword?.trim() ?? '';
       if (!normalizedKeyword) {
         reply.code(400);
-        return apiError('INVALID_KEYWORD', 'keyword must contain at least one non-whitespace character');
+        return createApiError('INVALID_KEYWORD', 'keyword must contain at least one non-whitespace character');
       }
       const p = parseTimeBucketPeriod(period);
       const range = parseDayRange(from, to, context.config.timezone);
-      if (!range.ok) return reply.code(400).send(apiError(range.code, range.error));
+      if (!range.ok) return reply.code(400).send(createApiError(range.code, range.error));
       return {
         buckets: await db.keywords.getKeywordTimeSeries(
           normalizedKeyword,
@@ -100,20 +99,20 @@ export function registerAnalyticsQueryRoutes(
       const scope = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
-        return apiError(scope.code, scope.error);
+        return createApiError(scope.code, scope.error);
       }
       if (!accountId || !groupId) {
         reply.code(400);
-        return apiError('ACCOUNT_GROUP_REQUIRED', 'accountId and groupId are required');
+        return createApiError('ACCOUNT_GROUP_REQUIRED', 'accountId and groupId are required');
       }
       if (request.validationError) {
         reply.code(400);
-        return apiError('INVALID_REQUEST', request.validationError.message);
+        return createApiError('INVALID_REQUEST', request.validationError.message);
       }
       const range = parseDayRange(from, to, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
-        return apiError(range.code, range.error);
+        return createApiError(range.code, range.error);
       }
       return buildWordCloudResult(db, {
         ownerUserId: requirePrincipal(request).userId,

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { AccountListCursor } from '../../db/repo/accounts.js';
 import type { GroupListCursor } from '../../db/repo/groups.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   getUserProfileContract,
   getUsersBatchContract,
@@ -20,7 +20,7 @@ import {
   type UserListQuery,
   type UserParams,
 } from '../contracts/v1/routes.js';
-import { apiError, parseAccountGroupScope, withActiveFlag } from '../services/common.js';
+import { parseAccountGroupScope, withActiveFlag } from '../services/common.js';
 import {
   decodeAccountCursor,
   decodeGroupCursor,
@@ -77,7 +77,7 @@ export function registerAccountsQueryRoutes(
         cursor = decodeAccountCursor(request.query.cursor);
       } catch {
         reply.code(400);
-        return apiError('INVALID_CURSOR', 'cursor is not a valid account-page cursor');
+        return createApiError('INVALID_CURSOR', 'cursor is not a valid account-page cursor');
       }
       const page = await db.accounts.listAccountsPage({
         limit: request.query.limit ?? 100,
@@ -105,7 +105,7 @@ export function registerAccountsQueryRoutes(
         cursor = decodeGroupCursor(request.query.cursor, accountId, q);
       } catch {
         reply.code(400);
-        return apiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
+        return createApiError('INVALID_CURSOR', 'cursor is not a valid group-page cursor for these filters');
       }
       const ownerUserId = requirePrincipal(request).userId;
       const page = await db.groups.listGroupsPage({ accountId, q, limit, cursor, ownerUserId });
@@ -142,7 +142,7 @@ export function registerAccountsQueryRoutes(
       const scope = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
-        return apiError(scope.code, scope.error);
+        return createApiError(scope.code, scope.error);
       }
       const opts = { accountId, groupId, q, ownerUserId: requirePrincipal(request).userId };
       const users = await db.users.listUserProfiles({
@@ -177,7 +177,7 @@ export function registerAccountsQueryRoutes(
       const profile = await db.users.getUserProfile(uid, requirePrincipal(request).userId);
       if (!profile) {
         reply.code(404);
-        return apiError('USER_NOT_FOUND', 'User not found');
+        return createApiError('USER_NOT_FOUND', 'User not found');
       }
       return { user: profile };
     },

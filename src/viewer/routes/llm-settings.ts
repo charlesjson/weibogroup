@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { LLM_PROVIDERS, LLM_PROVIDER_PRESETS, type LlmProvider } from '../../llm/config.js';
 import type { LlmTransportProtocol } from '../../llm/protocol.js';
 import type {
@@ -14,7 +14,7 @@ import {
   llmTransportErrorCode,
   OpenAiChatClient,
 } from '../../llm/chat-client.js';
-import { isAdministrator, requirePrincipal } from '../user-auth.js';
+import { requireAdministrator, requirePrincipal } from '../user-auth.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
@@ -35,12 +35,6 @@ import {
   type LlmSettingsResponse,
   type UpdateLlmSettingsBody,
 } from '../contracts/llm-settings.js';
-
-function requireAdministrator(request: FastifyRequest, reply: FastifyReply): boolean {
-  if (isAdministrator(request)) return true;
-  void reply.code(403).send({ code: 'ADMINISTRATOR_REQUIRED', error: 'Administrator role is required' });
-  return false;
-}
 
 function validateHttpUrl(value: string): string | undefined {
   try {

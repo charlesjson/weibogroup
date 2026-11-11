@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { registerContractRoute } from '../contracts/common.js';
 import {
   hashPassword, isValidPassword, isValidUsername, normalizeUsername,
@@ -21,15 +21,7 @@ import {
   SelfUserManagementError, UsernameTakenError,
 } from '../../db/repo/auth.js';
 import type { ViewerContext } from '../context.js';
-import { isAdministrator, requirePrincipal } from '../user-auth.js';
-
-function requireAdministrator(request: FastifyRequest, reply: FastifyReply): boolean {
-  if (isAdministrator(request)) return true;
-  void reply.code(403).send({
-    code: 'ADMINISTRATOR_REQUIRED', error: 'Administrator role is required',
-  });
-  return false;
-}
+import { requireAdministrator, requirePrincipal } from '../user-auth.js';
 
 function managementError(error: unknown, reply: FastifyReply): unknown {
   if (error instanceof UsernameTakenError) {

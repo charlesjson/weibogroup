@@ -186,13 +186,25 @@ describe('notify db repos', () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0].chatType, 'supergroup');
 
-    await db.targets.backfillTelegramTargetMetadata({
+    // The shared update must keep all three resource dimensions bound.
+    for (const scope of [
+      { platform: 'discord' as const, channelConfigId: telegramChannelId, chatId: '-10011' },
+      { platform: 'telegram' as const, channelConfigId: telegramChannelId + 10000, chatId: '-10011' },
+      { platform: 'telegram' as const, channelConfigId: telegramChannelId, chatId: '-different-chat' },
+    ]) {
+      await db.targets.backfillTargetMetadata({ ...scope, displayName: 'Unrelated target' });
+      assert.equal((await db.targets.getTarget(created.id))?.displayName, 'New name');
+    }
+    await db.targets.backfillTargetMetadata({
+      platform: 'telegram',
       channelConfigId: telegramChannelId,
       chatId: '-10011',
       displayName: 'Backfilled',
       username: 'backfilled',
     });
     assert.equal((await db.targets.getTarget(created.id))?.displayName, 'Backfilled');
+    assert.equal((await db.targets.getTarget(created.id))?.chatType, '');
+    assert.equal((await db.targets.getTarget(created.id))?.enabled, 0);
 
     const discordTarget = await db.targets.upsertTarget({
       ownerUserId: BOOTSTRAP_OWNER_ID,
@@ -201,7 +213,8 @@ describe('notify db repos', () => {
       chatId: '123456789012345678',
       source: 'manual',
     });
-    await db.targets.backfillDiscordTargetMetadata({
+    await db.targets.backfillTargetMetadata({
+      platform: 'discord',
       channelConfigId: discordChannelId,
       chatId: '123456789012345678',
       chatType: 'guild_text',

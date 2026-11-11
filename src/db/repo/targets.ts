@@ -113,7 +113,8 @@ export class TargetsRepo {
     return rows.length > 0;
   }
 
-  async backfillTelegramTargetMetadata(input: {
+  async backfillTargetMetadata(input: {
+    platform: 'telegram' | 'discord';
     channelConfigId: number;
     chatId: string;
     chatType?: string;
@@ -129,30 +130,7 @@ export class TargetsRepo {
         updatedAt: nowEpochSql,
       })
       .where(and(
-        eq(pushTargets.platform, 'telegram'),
-        eq(pushTargets.channelConfigId, input.channelConfigId),
-        eq(pushTargets.chatId, input.chatId),
-      ))
-      .execute();
-  }
-
-  async backfillDiscordTargetMetadata(input: {
-    channelConfigId: number;
-    chatId: string;
-    chatType?: string;
-    displayName?: string;
-    username?: string;
-  }): Promise<void> {
-    await this.db
-      .update(pushTargets)
-      .set({
-        chatType: input.chatType ?? '',
-        displayName: input.displayName ?? '',
-        username: input.username ?? '',
-        updatedAt: nowEpochSql,
-      })
-      .where(and(
-        eq(pushTargets.platform, 'discord'),
+        eq(pushTargets.platform, input.platform),
         eq(pushTargets.channelConfigId, input.channelConfigId),
         eq(pushTargets.chatId, input.chatId),
       ))

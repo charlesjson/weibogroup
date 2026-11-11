@@ -9,7 +9,7 @@ import { mergeMarketDataSettings } from '../../market-data/config.js';
 import { MarketQuoteRequestError, parseMarketQuoteRequest } from '../../market-data/request.js';
 import { MarketDataError, MarketDataService, type MarketQuoteProvider } from '../../market-data/service.js';
 import type { ViewerContext } from '../context.js';
-import { isAdministrator, requirePrincipal } from '../user-auth.js';
+import { requireAdministrator, requirePrincipal } from '../user-auth.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import { resolveQueryRouteContract } from '../contracts/v1/routes.js';
 import {
@@ -94,13 +94,13 @@ async function handleMarketQuote(
 
 export function registerMarketDataRoutes(app: FastifyInstance, context: ViewerContext): void {
   registerContractRoute(app, getMarketDataSettingsContract, {}, async (request, reply) => {
-    if (!isAdministrator(request)) return reply.code(403).send(createApiError('ADMINISTRATOR_REQUIRED', 'Administrator role is required'));
+    if (!requireAdministrator(request, reply)) return reply;
     const settings = await context.db.marketDataSettings.ensure(context.config.marketData);
     return publicSettings(settings.config, settings.updatedAt);
   });
 
   registerContractRoute<{ Body: UpdateMarketDataSettingsBody }>(app, updateMarketDataSettingsContract, {}, async (request, reply) => {
-    if (!isAdministrator(request)) return reply.code(403).send(createApiError('ADMINISTRATOR_REQUIRED', 'Administrator role is required'));
+    if (!requireAdministrator(request, reply)) return reply;
     let saved: { config: MarketDataConfig; updatedAt: number };
     try {
       saved = await context.db.marketDataSettings.update(context.config.marketData, (current) => {

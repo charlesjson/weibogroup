@@ -213,7 +213,8 @@ export class DiscordProvider implements NotificationProvider {
     for (const target of targets) {
       try {
         const channel = await this.fetchChannel(target.chatId);
-        await this.db.targets.backfillDiscordTargetMetadata({
+        await this.db.targets.backfillTargetMetadata({
+          platform: 'discord',
           channelConfigId: this.options.id,
           chatId: target.chatId,
           chatType: channel?.type != null ? String(channel.type) : '',

@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { rootLogger } from '../../logger.js';
 import type { RealtimeEvent } from '../../types.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   recallGroupMessageContract,
   resolveQueryRouteContract,
@@ -14,7 +14,6 @@ import {
   type SendGroupImageBody,
   type SendGroupMessageBody,
 } from '../contracts/v1/routes.js';
-import { apiError } from '../services/common.js';
 import {
   recallGroupMessage,
   sendGroupImageMessage,
@@ -44,7 +43,7 @@ export function registerSendQueryRoutes(
       const { accountId, groupId } = request.params;
       const { content } = request.body;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       rootLogger.info({ accountId, groupId, len: content.length }, 'UI message send');
       const event = await sendGroupTextMessage(context, accountId, groupId, content, undefined, broadcast);
@@ -60,16 +59,16 @@ export function registerSendQueryRoutes(
       const { accountId, groupId } = request.params;
       const { image, fileName } = request.body;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       const buffer = Buffer.from(image, 'base64');
       if (buffer.length === 0) {
-        return reply.code(400).send(apiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
+        return reply.code(400).send(createApiError('INVALID_IMAGE', 'Image payload is empty or not valid base64'));
       }
       if (buffer.length > MAX_IMAGE_BYTES) {
         return reply
           .code(413)
-          .send(apiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
+          .send(createApiError('IMAGE_TOO_LARGE', `Image exceeds the ${MAX_IMAGE_BYTES} byte limit`));
       }
       rootLogger.info({ accountId, groupId, bytes: buffer.length, fileName }, 'UI image send');
       const fid = await uploadGroupImage(context, accountId, groupId, buffer, fileName);
@@ -85,16 +84,16 @@ export function registerSendQueryRoutes(
     async (request, reply) => {
       const { accountId, groupId } = request.params;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       if (!request.isMultipart()) {
-        return reply.code(400).send(apiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
+        return reply.code(400).send(createApiError('INVALID_CONTENT_TYPE', 'Expected multipart/form-data'));
       }
       const file = await request.file({
         limits: { files: 1, fields: 3, parts: 4, fileSize: MAX_VIDEO_BYTES },
       });
       if (!file) {
-        return reply.code(400).send(apiError('NO_FILE', 'No video file provided'));
+        return reply.code(400).send(createApiError('NO_FILE', 'No video file provided'));
       }
       if (
         file.fieldname !== 'video' ||
@@ -102,7 +101,7 @@ export function registerSendQueryRoutes(
         !file.filename.toLowerCase().endsWith('.mp4')
       ) {
         file.file.resume();
-        return reply.code(400).send(apiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
+        return reply.code(400).send(createApiError('INVALID_VIDEO', 'Weibo chat only supports MP4 video files'));
       }
       const width: number = Number((file.fields.width as { value?: unknown } | undefined)?.value);
       const height: number = Number((file.fields.height as { value?: unknown } | undefined)?.value);
@@ -144,7 +143,7 @@ export function registerSendQueryRoutes(
     async (request, reply) => {
       const { accountId, groupId, messageId } = request.params;
       if (!(await db.accounts.getAccount(accountId, requirePrincipal(request).userId))) {
-        return reply.code(404).send(apiError('ACCOUNT_NOT_FOUND', 'Account not found'));
+        return reply.code(404).send(createApiError('ACCOUNT_NOT_FOUND', 'Account not found'));
       }
       rootLogger.info({ accountId, groupId, messageId }, 'UI message recall');
       const event = await recallGroupMessage(context, accountId, groupId, messageId, undefined, broadcast);

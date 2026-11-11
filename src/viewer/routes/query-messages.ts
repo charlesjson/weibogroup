@@ -8,7 +8,7 @@ import {
   type SearchMessagesResult,
 } from '../../semantic-search/service.js';
 import type { ViewerContext } from '../context.js';
-import { registerContractRoute } from '../contracts/common.js';
+import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   findFirstMessageInRangeContract,
   getAssetsBatchContract,
@@ -28,7 +28,6 @@ import {
   type QueryRouteBoundary,
 } from '../contracts/v1/routes.js';
 import {
-  apiError,
   compactMessages,
   parseAccountGroupScope,
   parseDayRange,
@@ -47,10 +46,10 @@ import { requirePrincipal } from '../user-auth.js';
 function validateExpressionSearch(
   endpoint: 'messages' | 'timeline',
   rawQuery: string | undefined,
-): ReturnType<typeof apiError> | undefined {
+): ReturnType<typeof createApiError> | undefined {
   const reject = (reason: 'blank' | 'syntax', message: string) => {
     rootLogger.warn({ endpoint, queryLength: rawQuery?.length ?? 0, reason }, 'search query rejected');
-    return apiError('INVALID_SEARCH', message);
+    return createApiError('INVALID_SEARCH', message);
   };
   if (rawQuery !== undefined && !rawQuery.trim()) {
     return reject('blank', 'q must contain at least one non-whitespace character');
@@ -118,32 +117,32 @@ export function registerMessagesQueryRoutes(
       if (searchError) return reply.code(400).send(searchError);
       if (query.sort === 'relevance' && query.q === undefined) {
         reply.code(400);
-        return apiError('SEARCH_QUERY_REQUIRED', 'q is required when sort is relevance');
+        return createApiError('SEARCH_QUERY_REQUIRED', 'q is required when sort is relevance');
       }
       if (query.sort === 'relevance' && query.order === 'asc') {
         reply.code(400);
-        return apiError('INVALID_SEARCH_ORDER', 'relevance sorting only supports descending score order');
+        return createApiError('INVALID_SEARCH_ORDER', 'relevance sorting only supports descending score order');
       }
       if (query.searchMode !== undefined && query.searchMode !== 'lexical' && query.sort !== 'relevance') {
         reply.code(400);
-        return apiError(
+        return createApiError(
           'SEARCH_MODE_REQUIRES_RELEVANCE',
           'semantic and hybrid searchMode require sort=relevance',
         );
       }
       if (query.searchMode !== undefined && query.searchMode !== 'lexical' && query.q === undefined) {
         reply.code(400);
-        return apiError('SEARCH_QUERY_REQUIRED', 'q is required for semantic and hybrid searchMode');
+        return createApiError('SEARCH_QUERY_REQUIRED', 'q is required for semantic and hybrid searchMode');
       }
       const scope = parseAccountGroupScope(query.accountId, query.groupId);
       if (!scope.ok) {
         reply.code(400);
-        return apiError(scope.code, scope.error);
+        return createApiError(scope.code, scope.error);
       }
       const range = parseDayRange(query.from, query.to, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
-        return apiError(range.code, range.error);
+        return createApiError(range.code, range.error);
       }
       let parsed: { pageQuery: MessagePageQuery; raw: boolean; cursorScope: MessageCursorScope };
       try {
@@ -151,7 +150,7 @@ export function registerMessagesQueryRoutes(
       } catch {
         rootLogger.warn({ endpoint: 'messages', reason: 'invalid_cursor' }, 'message search cursor rejected');
         reply.code(400);
-        return apiError('INVALID_CURSOR', 'cursor is not a valid message-page cursor');
+        return createApiError('INVALID_CURSOR', 'cursor is not a valid message-page cursor');
       }
       parsed.pageQuery.ownerUserId = requirePrincipal(request).userId;
       let result: SearchMessagesResult;
@@ -171,7 +170,7 @@ export function registerMessagesQueryRoutes(
             'semantic search cursor rejected',
           );
           reply.code(400);
-          return apiError('INVALID_CURSOR', error.message);
+          return createApiError('INVALID_CURSOR', error.message);
         }
         if (error instanceof SemanticSearchUnavailableError) {
           rootLogger.warn(
@@ -183,7 +182,7 @@ export function registerMessagesQueryRoutes(
             'semantic search unavailable',
           );
           reply.code(503);
-          return apiError(
+          return createApiError(
             'SEMANTIC_SEARCH_UNAVAILABLE',
             'Semantic search is temporarily unavailable; retry this cursor later',
           );
@@ -279,7 +278,7 @@ export function registerMessagesQueryRoutes(
       });
       if (messages.length === 0) {
         reply.code(404);
-        return apiError('MESSAGE_NOT_FOUND', 'target message was not found');
+        return createApiError('MESSAGE_NOT_FOUND', 'target message was not found');
       }
       return {
         messages: compactMessages(messages, raw === '1'),
@@ -296,7 +295,7 @@ export function registerMessagesQueryRoutes(
       const { accountId, groupId, limit = 80, beforeMessageId, afterMessageId, senderUid } = request.query;
       if (beforeMessageId && afterMessageId) {
         reply.code(400);
-        return apiError('AMBIGUOUS_CURSOR', 'beforeMessageId and afterMessageId are mutually exclusive');
+        return createApiError('AMBIGUOUS_CURSOR', 'beforeMessageId and afterMessageId are mutually exclusive');
       }
       return {
         messages: compactMessages(
@@ -323,7 +322,7 @@ export function registerMessagesQueryRoutes(
       const range = parseDayRange(fromDay, toDay, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
-        return apiError(range.code, range.error);
+        return createApiError(range.code, range.error);
       }
       const messageId = await db.messages.findFirstMessageInRange(
         accountId,
@@ -347,12 +346,12 @@ export function registerMessagesQueryRoutes(
       const scope = parseAccountGroupScope(accountId, groupId);
       if (!scope.ok) {
         reply.code(400);
-        return apiError(scope.code, scope.error);
+        return createApiError(scope.code, scope.error);
       }
       const range = parseDayRange(from, to, context.config.timezone);
       if (!range.ok) {
         reply.code(400);
-        return apiError(range.code, range.error);
+        return createApiError(range.code, range.error);
       }
       const p = parseTimeBucketPeriod(period);
       return {

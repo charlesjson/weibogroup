@@ -650,7 +650,8 @@ export async function startTelegramWorker(): Promise<void> {
       const bot = botCache.get(job.channelConfigId);
       if (!bot) return;
       const metadata = await fetchTelegramChatMetadata(bot.botToken, job.targetChat, bot.proxy, bot.apiRoot);
-      await db.targets.backfillTelegramTargetMetadata({
+      await db.targets.backfillTargetMetadata({
+      platform: 'telegram',
         channelConfigId: job.channelConfigId,
         chatId: job.targetChat,
         chatType: metadata.chatType,

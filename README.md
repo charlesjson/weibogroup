@@ -29,6 +29,9 @@ are `query-accounts.ts` (accounts, groups and members), `query-messages.ts`
 (search, context, batches and timeline), `query-send.ts` (message writes) and
 `query-analytics.ts` (aggregate statistics). Routes use the contracts in
 `src/viewer/contracts/v1/` for both the Viewer and external API surfaces.
+Use `requireAdministrator` in `src/viewer/user-auth.ts` for administrator-only
+handlers and `createApiError` in `src/viewer/contracts/common.ts` for stable
+REST error envelopes.
 
 AI search execution stays in `src/viewer/services/ai-search-tool.ts`; input and
 date access rules live in `ai-search/policy.ts`, and scoped cursor validation

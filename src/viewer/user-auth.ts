@@ -1,4 +1,5 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { createApiError } from './contracts/common.js';
 import type { ChatDatabase } from '../db/index.js';
 import { cookieValue, hashSessionToken, USER_SESSION_COOKIE } from '../auth/session.js';
 import { rootLogger } from '../logger.js';
@@ -66,6 +67,13 @@ export function requirePrincipal(request: FastifyRequest): NonNullable<FastifyRe
 
 export function isAdministrator(request: FastifyRequest): boolean {
   return requirePrincipal(request).role === 'admin';
+}
+
+/** Send the shared denial response before any administrator-only work runs. */
+export function requireAdministrator(request: FastifyRequest, reply: FastifyReply): boolean {
+  if (isAdministrator(request)) return true;
+  void reply.code(403).send(createApiError('ADMINISTRATOR_REQUIRED', 'Administrator role is required'));
+  return false;
 }
 
 export function registerUserSessionAuthHook(app: FastifyInstance, db: ChatDatabase): void {
