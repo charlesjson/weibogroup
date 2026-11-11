@@ -895,3 +895,31 @@ desktop/web/headless，三个安装位置的编译文件与源码构建一致。
 附件存储；文件大小和 SHA-256 均核验通过。这是小样本功能验收，未宣称导出
 持续负载或大规模媒体渲染压测。完整证据保存在 `release/export-dsh-qa/` 和
 `release/weibogroup-1.0.26-deployment.json`。
+
+### 现有关键词监控开放给插件（1.0.27，2026-11-11）
+
+后端提交 `b344e76`、插件实现提交 `6eedd60`。运行镜像为
+`sha256:a351fa55a4204dd40379ea762c922c416588e005eaa2b151be8b1043bb095d9e`，
+已安装 `release/weibogroup-1.0.27-upgrade.lpk`，线上版本为 1.0.27。
+插件 0.4.0 已安装到 desktop/web/headless；发布源码位于
+`https://github.com/charlesjson/dsh-weibogroup`，安装引用固定为
+`github:charlesjson/dsh-weibogroup#v0.4.0`。已运行的桌面实例需要重启加载新包。
+
+后端 1153 项、插件 16 项测试通过，类型检查、迁移元数据、生产构建和运行镜像内
+字体/证书/导出 worker/Chrome 检查通过。线上 35 个 OpenAPI 操作与插件契约一致
+（文档版本 1.4.0），31 个 Harness 工具包括附件下载。无需迁移数据库。七个业务/
+基础服务容器运行、无重启，PostgreSQL/Redis 健康，就绪、登录和首页返回 200。
+配置摘要、持久挂载和基础服务镜像与升级前一致，用户/账号/群/迁移数保持
+1/2/4/79，消息计数从 527233 增至 527242；这不是全部历史内容的哈希比对。
+原有 Telegram 轮询 degraded 状态仍存在，本次没有宣称修复其上游轮询。
+
+第一次升级误带安装参数表，平台要求重新填写参数，应用未自动启动。初次 DSH
+探针因此失败，未创建任何规则。移除升级包内的 `lzc-deploy-params.yml` 后重新
+安装，用 `lzc-cli project start` 恢复应用；保持原 manifest 中固定的迁移模式。
+目标设备专用升级包保持不含安装参数表，通用分发包保留其原参数配置。
+
+恢复后的 DSH 会话 `session-a59b7e43-da4b-4f6b-9a72-b52cc2560408` 用 11 次原生
+调用验证全部 8 个新增操作，零调用错误。在 tt 群创建临时停用规则 7，回读确认
+账号/群和 300 秒冷却；修改关键词后路由保留；命中/投递均为 0；最后删除并确认
+列表为空。全程未启用测试规则，未测试真实通知发送。证据保存在
+`release/monitor-dsh-qa/` 和 `release/weibogroup-1.0.27-deployment.json`。
