@@ -21,6 +21,7 @@ import { generateSessionToken, hashSessionToken, USER_SESSION_COOKIE } from '../
 import { BOOTSTRAP_OWNER_ID } from '../../db/repo/auth.js';
 import { stageAccountProfileDirectory } from '../../services/account-profile.js';
 import { loadMarketDataConfig } from '../../market-data/config.js';
+import { buildRuleMatch } from '../../notify/rules.js';
 
 const originalFetch = globalThis.fetch;
 
@@ -291,7 +292,7 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 25);
+    assert.equal(catalog.tools.length, 33);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
@@ -492,7 +493,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 27, 'AI OpenAPI includes the five shared export operations');
+    assert.equal(operations.length, 35, 'AI OpenAPI includes shared exports and existing monitor management');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
@@ -2843,5 +2844,119 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(grantOverview.json().grant.chatId, '-100777');
     assert.equal(grantOverview.json().rules.length, 1);
     assert.equal(grantOverview.json().pushes.length, 1);
+  });
+
+  async function monitorFixture(suffix: string) {
+    const bot = await db.telegram.upsertTelegramBot({ ownerUserId: BOOTSTRAP_OWNER_ID, label: `Monitor ${suffix}`, botToken: `monitor-secret-${suffix}` });
+    const target = await db.targets.upsertTarget({ ownerUserId: BOOTSTRAP_OWNER_ID, platform: 'telegram', channelConfigId: bot.id, chatId: `-monitor-${suffix}`, displayName: `Monitor target ${suffix}` });
+    return { bot, target, payload: { platform: 'telegram', name: `Monitor ${suffix}`, keywords: ['apple', 'banana'], enabled: false,
+      destinations: [{ targetId: target.id, template: '{content}', pushStrategy: { throttleSec: 60 } }] } };
+  }
+
+  test('monitor API and management UI share rules, routes and the actual matcher', async () => {
+    const { payload, target } = await monitorFixture('shared');
+    const create = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload });
+    assert.equal(create.statusCode, 201, create.body);
+    const rule = create.json().rule;
+    assert.equal(rule.destinations[0].targetId, target.id);
+    assert.equal(rule.destinations[0].pushStrategy.throttleSec, 60);
+    assert.deepEqual(rule.ingestSources, ['realtime', 'latest-poll']);
+    assert.ok(!('ownerUserId' in rule));
+    const ui = await app.inject({ method: 'GET', url: '/api/admin/rules?q=Monitor%20shared' });
+    assert.equal(ui.json().rules[0].id, rule.id);
+    const uiUpdate = await app.inject({ method: 'PATCH', url: `/api/admin/rules/${rule.id}`, payload: { enabled: true, sourceSenderUids: ['watch-uid'] } });
+    assert.equal(uiUpdate.statusCode, 200, uiUpdate.body);
+    const current = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${rule.id}` });
+    assert.equal(current.json().rule.enabled, 1);
+    const matcherRule = (await db.rules.listEnabledRulesForMatcher(BOOTSTRAP_OWNER_ID)).find(item => item.id === rule.id)!;
+    const event = { id: 1, accountId: 'owned', groupId: 'group', messageId: 'message', source: 'realtime' };
+    assert.deepEqual(buildRuleMatch(matcherRule, event, { content: 'APPLE banana', senderUid: 'watch-uid' })?.matchedKeywords, ['apple', 'banana']);
+    assert.equal(buildRuleMatch(matcherRule, event, { content: 'APPLE banana', senderUid: 'someone-else' }), undefined);
+    const update = await app.inject({ method: 'PATCH', url: `/api/v1/monitor-rules/${rule.id}`, payload: { enabled: false, keywords: [], sourceSenderUids: ['watch-uid'] } });
+    assert.equal(update.statusCode, 200, update.body);
+    assert.deepEqual(update.json().rule.keywords, []);
+    assert.equal(update.json().rule.destinations[0].targetId, target.id, 'partial patch preserves destinations');
+    const targets = await app.inject({ method: 'GET', url: '/api/v1/notification-targets?q=Monitor%20target%20shared' });
+    assert.equal(targets.statusCode, 200, targets.body);
+    assert.equal(targets.json().targets[0].id, target.id);
+    assert.doesNotMatch(targets.body, /botToken|monitor-secret|ownerUserId/);
+    const deletion = await app.inject({ method: 'DELETE', url: `/api/v1/monitor-rules/${rule.id}` });
+    assert.equal(deletion.statusCode, 200, deletion.body);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${rule.id}` })).statusCode, 404);
+  });
+
+  test('monitor writes enforce scopes, ownership and strict input without altering existing rules', async () => {
+    const { payload } = await monitorFixture('scope');
+    const create = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload });
+    assert.equal(create.statusCode, 201, create.body);
+    const id = create.json().rule.id;
+    const readToken = generateApiToken();
+    await db.apiTokens.create({ ownerUserId: BOOTSTRAP_OWNER_ID, name: 'monitor read', tokenHash: hashApiToken(readToken), prefix: apiTokenPrefix(readToken), scopes: ['api:read'] });
+    const headers = { authorization: `Bearer ${readToken}` };
+    for (const method of ['POST', 'PATCH', 'DELETE'] as const) {
+      const response = await app.inject({ method, url: method === 'POST' ? '/api/v1/monitor-rules' : `/api/v1/monitor-rules/${id}`, headers, ...(method === 'DELETE' ? {} : { payload }) });
+      assert.equal(response.statusCode, 403, response.body);
+    }
+    const other = await db.auth.register({ username: 'monitor-other', passwordHash: 'test-only', registrationEnabled: true });
+    const token = generateApiToken();
+    await db.apiTokens.create({ ownerUserId: other.id, name: 'monitor other', tokenHash: hashApiToken(token), prefix: apiTokenPrefix(token), scopes: ['api:read', 'api:write'] });
+    const foreignHeaders = { authorization: `Bearer ${token}` };
+    for (const suffix of ['', '/hits', '/push-jobs']) {
+      assert.equal((await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${id}${suffix}`, headers: foreignHeaders })).statusCode, 404);
+    }
+    for (const method of ['PATCH', 'DELETE'] as const) {
+      assert.equal((await app.inject({ method, url: `/api/v1/monitor-rules/${id}`, headers: foreignHeaders, ...(method === 'PATCH' ? { payload: { enabled: true } } : {}) })).statusCode, 404);
+    }
+    const foreignCreate = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', headers: foreignHeaders, payload });
+    assert.equal(foreignCreate.statusCode, 400, foreignCreate.body);
+    assert.equal(foreignCreate.json().code, 'MONITOR_TARGET_SCOPE');
+    assert.deepEqual((await app.inject({ method: 'GET', url: '/api/v1/notification-targets', headers: foreignHeaders })).json().targets, []);
+    for (const bad of [
+      { ...payload, ownerUserId: other.id }, { ...payload, keywords: [], sourceSenderUids: [] },
+      { ...payload, matchType: 'regex', keywords: ['['] }, { ...payload, matchType: 'regex', keywords: ['a'.repeat(201)] },
+      { ...payload, sourceAccounts: ['not-owned'] }, { ...payload, ingestSources: ['unknown'] },
+      { ...payload, destinations: [...payload.destinations, ...payload.destinations] },
+      { ...payload, destinations: [{ targetId: payload.destinations[0].targetId, pushStrategy: { silentFrom: '23:00' } }] },
+    ]) {
+      const invalid = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload: bad });
+      assert.equal(invalid.statusCode, 400, invalid.body);
+    }
+    const emptyPatch = await app.inject({ method: 'PATCH', url: `/api/v1/monitor-rules/${id}`, payload: { keywords: [] } });
+    assert.equal(emptyPatch.statusCode, 400, emptyPatch.body);
+    assert.equal((await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${id}` })).json().rule.enabled, 0);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/monitor-rules/9999999999' })).statusCode, 404);
+  });
+
+  test('monitor pages, hit rows and redacted push outcomes have explicit coverage', async () => {
+    const { payload, bot } = await monitorFixture('pages');
+    const ids: number[] = [];
+    for (let index = 0; index < 3; index++) {
+      const created = await app.inject({ method: 'POST', url: '/api/v1/monitor-rules', payload: { ...payload, name: `Monitor pages ${index}` } });
+      assert.equal(created.statusCode, 201, created.body); ids.push(created.json().rule.id);
+    }
+    const first = await app.inject({ method: 'GET', url: '/api/v1/monitor-rules?q=Monitor%20pages&limit=2' });
+    assert.equal(first.json().rules.length, 2);
+    assert.deepEqual(first.json().pagination, { nextOffset: 2, truncated: true });
+    const second = await app.inject({ method: 'GET', url: '/api/v1/monitor-rules?q=Monitor%20pages&limit=2&offset=2' });
+    assert.equal(second.json().rules.length, 1);
+    assert.deepEqual(second.json().pagination, { nextOffset: null, truncated: false });
+    assert.equal(new Set([...first.json().rules, ...second.json().rules].map((item: { id: number }) => item.id)).size, 3);
+    const eventId = await createAlertEvent('monitor-pages');
+    await db.rules.recordRuleHits(['apple', 'banana'].map(matchedKeyword => ({ ruleId: ids[0], accountId: 'api-acc-monitor-pages', groupId: 'api-grp-monitor-pages', messageId: 'api-msg-monitor-pages', matchedKeyword, messageTime: 100 })));
+    await db.rules.insertPushJobs([{ ownerUserId: BOOTSTRAP_OWNER_ID, alertEventId: eventId, platform: 'telegram', channelConfigId: bot.id, ruleId: ids[0], targetChat: '-monitor-pages', ruleHitIds: [], alertJson: '{"content":"private payload"}' }]);
+    const hits = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}/hits?limit=1` });
+    assert.equal(hits.statusCode, 200, hits.body);
+    assert.equal(hits.json().hits.length, 1); assert.equal(hits.json().pagination.nextOffset, 1);
+    const detail = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}` });
+    assert.equal(detail.json().rule.hitCount, 2, 'two keyword hit rows are not two messages');
+    const pushes = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[0]}/push-jobs` });
+    assert.equal(pushes.statusCode, 200, pushes.body); assert.equal(pushes.json().jobs.length, 1);
+    assert.doesNotMatch(pushes.body, /alertJson|private payload|claimToken|lastError/);
+    const unrelated = await app.inject({ method: 'GET', url: `/api/v1/monitor-rules/${ids[1]}/push-jobs` });
+    assert.deepEqual(unrelated.json().jobs, []);
+    const catalog = buildMcpToolCatalog(app.swagger());
+    assert.equal(catalog.operations.get('createMonitorRule')?.tool.annotations?.readOnlyHint, false);
+    assert.equal(catalog.operations.get('deleteMonitorRule')?.tool.annotations?.destructiveHint, true);
+    assert.equal(catalog.operations.get('updateMonitorRule')?.tool._meta?.['weibogroup/capability'], 'monitor');
   });
 });

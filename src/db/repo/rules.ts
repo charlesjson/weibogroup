@@ -279,6 +279,7 @@ export class RulesRepo {
   }
 
   async listRules(filters: {
+    id?: number;
     platform?: string;
     channelConfigId?: number;
     targetId?: number;
@@ -289,6 +290,7 @@ export class RulesRepo {
     ownerUserId?: string;
   } = {}): Promise<RuleWithDestinations[]> {
     const where: SQL[] = [];
+    if (filters.id != null) where.push(eq(monitorRules.id, filters.id));
     if (filters.platform) where.push(eq(monitorRules.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(monitorRules.ownerUserId, filters.ownerUserId));
     if (filters.channelConfigId != null) where.push(sql`exists (
@@ -775,13 +777,16 @@ export class RulesRepo {
   }
 
   async listRecentPushJobs(filters: {
+    ruleId?: number;
     platform?: string;
     channelConfigId?: number;
     status?: string;
     limit?: number;
+    offset?: number;
     ownerUserId?: string;
   } = {}): Promise<Array<typeof pushJobs.$inferSelect>> {
     const where: SQL[] = [];
+    if (filters.ruleId != null) where.push(eq(pushJobs.ruleId, filters.ruleId));
     if (filters.platform) where.push(eq(pushJobs.platform, filters.platform));
     if (filters.ownerUserId) where.push(eq(pushJobs.ownerUserId, filters.ownerUserId));
     if (filters.channelConfigId != null) where.push(eq(pushJobs.channelConfigId, filters.channelConfigId));
@@ -792,6 +797,7 @@ export class RulesRepo {
       .where(where.length ? and(...where) : undefined)
       .orderBy(desc(pushJobs.createdAt), desc(pushJobs.id))
       .limit(filters.limit ?? 50)
+      .offset(filters.offset ?? 0)
       .execute();
   }
 
@@ -1097,7 +1103,7 @@ export class RulesRepo {
       .execute();
   }
 
-  async listRuleHitsForAdmin(ruleId: number, limit = 20, ownerUserId?: string): Promise<Array<{
+  async listRuleHitsForAdmin(ruleId: number, limit = 20, ownerUserId?: string, offset = 0): Promise<Array<{
     id: number;
     accountId: string;
     groupId: string;
@@ -1128,6 +1134,7 @@ export class RulesRepo {
       ))
       .orderBy(desc(ruleHits.createdAt), desc(ruleHits.id))
       .limit(limit)
+      .offset(offset)
       .execute();
   }
 }

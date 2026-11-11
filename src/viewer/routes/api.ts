@@ -12,6 +12,7 @@ import { registerOnboardingRoutes } from './onboarding.js';
 import { registerNotifyRoutes } from './notify.js';
 import { registerQueryRoutes } from './v1.js';
 import { registerAiExportRoutes } from './exports.js';
+import { registerMonitorRoutes } from './monitor.js';
 import { registerApiTokenRoutes } from './api-tokens.js';
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
@@ -131,6 +132,7 @@ export async function registerApiRoutes(
   registerEmojiRoutes(app, context);
   registerAdminRoutes(app, context);
   registerAiExportRoutes(app, context);
+  registerMonitorRoutes(app, context);
   registerNotifyRoutes(app, context);
   registerQueryRoutes(app, context, broadcast, 'external');
   await app.register(async (uiApp) => {

@@ -783,6 +783,48 @@ The binary endpoint is documented in OpenAPI and excluded from the JSON MCP
 catalog. Export generation advertises the explicit `export` capability, while
 remaining a non-read-only operation. Original archived messages are unchanged.
 
+### Existing keyword monitors for AI clients
+
+The Token API and management UI share the existing rules, destinations,
+validation, matcher and durable notification queue. Read operations require
+`api:read`; creation, updates and deletion require `api:write`.
+
+| operationId | Endpoint |
+| --- | --- |
+| `listNotificationTargets` | `GET /api/v1/notification-targets` |
+| `listMonitorRules` | `GET /api/v1/monitor-rules` |
+| `getMonitorRule` | `GET /api/v1/monitor-rules/:id` |
+| `createMonitorRule` | `POST /api/v1/monitor-rules` |
+| `updateMonitorRule` | `PATCH /api/v1/monitor-rules/:id` |
+| `deleteMonitorRule` | `DELETE /api/v1/monitor-rules/:id` |
+| `listMonitorRuleHits` | `GET /api/v1/monitor-rules/:id/hits` |
+| `listMonitorRulePushJobs` | `GET /api/v1/monitor-rules/:id/push-jobs` |
+
+Discover an existing target and a source account/group before creating a rule.
+`platform` and `destinations: [{ targetId, template?, pushStrategy?, enabled? }]`
+are required on creation; keywords and sender UIDs cannot both be empty.
+Keyword alternatives use OR, sender UIDs use OR, and the two conditions use AND.
+Matching supports the existing contains/exact/regex behavior; regex input is
+checked for syntax and the existing 200-character limit. The API uses stable
+sender UIDs; legacy sender-name filters remain readable and are preserved by
+partial updates. Account/group arrays are independent filters, not pairs.
+
+The default event sources are realtime/latest-poll; existing history is not
+automatically replayed. `enabled` defaults to true. A PATCH changes only supplied
+fields, except that `destinations` replaces the entire route list. Per-route
+policies support `throttleSec`, `maxPerHour`, `silentFrom` and `silentTo` in the
+application timezone. List responses have bounded limit/offset pagination and
+explicit `nextOffset`/`truncated`; they are a live view, not a snapshot.
+
+Existing lifecycle semantics are preserved: pausing stops new matching after
+the roughly ten-second matcher cache refresh, while already queued deliveries
+may continue. Deleting a rule removes its destinations and stored hit records;
+push jobs remain with their rule/destination links cleared and may still send.
+Use pause when history should be retained. No archive messages are modified.
+Hit counts represent rule/message/keyword rows, not distinct messages or sent
+notifications. Provider errors, queue claim data and Bot credentials are not
+included in the external response.
+
 ### AI calling rules
 
 - Resolve a named group directly with `listGroups(q=<literal name>)` across

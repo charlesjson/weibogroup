@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-11] — 1.0.27
+
+### Added
+
+- Eight Token API operations for existing keyword/sender monitors: target
+  discovery, rule list/detail/create/update/delete, stored hits and delivery
+  outcomes. Reuses admin intake, repositories, matcher and push queue.
+- Strict write contracts, owner/scope checks, bounded pagination, and a monitor
+  capability for Harness. Delivery results exclude provider errors and secrets.
+- Shared UI/API and real matcher regressions, permission/ownership checks,
+  partial updates, input failures, pagination and notification output checks.
+
+### Changed
+
+- Removed the unused legacy keyword-alert client, mock and translated copy.
+- Existing pause/delete semantics remain explicit: the matcher cache refreshes
+  within about ten seconds, queued notifications may continue, and deleting a
+  rule removes hit records but retains unlinked push jobs and archive messages.
+
 ## [2026-11-11] — 1.0.26
 
 ### Added

@@ -25,6 +25,7 @@ import {
   wordEntrySchema,
 } from './resources.js';
 import { marketQuoteContract } from '../market-data.js';
+import { monitorAiContracts } from '../monitor.js';
 import { exportAiContracts } from '../exports.js';
 
 export type Period = 'daily' | 'weekly' | 'monthly';
@@ -917,4 +918,4 @@ export const v1Contracts = [
   recallGroupMessageContract,
 ] as const;
 
-export const aiV1Contracts = [...v1Contracts, ...exportAiContracts] as const;
+export const aiV1Contracts = [...v1Contracts, ...exportAiContracts, ...monitorAiContracts] as const;

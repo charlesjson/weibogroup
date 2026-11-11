@@ -58,6 +58,8 @@ export class TargetsRepo {
   }
 
   async listTargets(filters: {
+    limit?: number;
+    offset?: number;
     platform?: string;
     channelConfigId?: number;
     enabled?: boolean;
@@ -78,6 +80,8 @@ export class TargetsRepo {
       .from(pushTargets)
       .where(where.length ? and(...where) : undefined)
       .orderBy(asc(pushTargets.platform), asc(pushTargets.channelConfigId), asc(pushTargets.chatId))
+      .limit(filters.limit ?? 2_147_483_647)
+      .offset(filters.offset ?? 0)
       .execute();
   }
 
