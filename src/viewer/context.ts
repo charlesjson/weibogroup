@@ -7,6 +7,7 @@ import type { SemanticSearchService } from '../semantic-search/service.js';
 import type { AuthRateLimiter } from '../auth/rate-limiter.js';
 import type { MarketQuoteProvider } from '../market-data/service.js';
 import type { LazycatOidc } from '../auth/lazycat-oidc.js';
+import type { ExportService } from './services/export-service.js';
 
 export interface ViewerContext {
   app: FastifyInstance;
@@ -19,5 +20,6 @@ export interface ViewerContext {
   marketData?: MarketQuoteProvider;
   publicDir: string;
   exportJobsDir?: string;
+  exportService?: ExportService;
   websocketClients: Set<WebSocket>;
 }

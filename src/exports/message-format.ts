@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import type { SupportedLocale } from '../i18n/locale.js';
 import { serverText } from '../i18n/server.js';
 import { formatZonedDateTime } from '../time.js';
+import type { ExportJobResult } from './types.js';
 
 export type ExportFormat = 'csv' | 'xlsx' | 'json';
 
@@ -19,6 +20,7 @@ export interface ExportArtifact {
   filename: string;
   /** UTF-8 string (CSV, with BOM) or binary buffer (XLSX). */
   body: string | Buffer;
+  result?: ExportJobResult;
 }
 
 export interface BoundedMessageExport {

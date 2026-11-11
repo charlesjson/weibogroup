@@ -54,7 +54,11 @@ function enrichAiOpenApiDocument(document: unknown): void {
       if (!isRecord(operation.responses)) continue;
       for (const [status, response] of Object.entries(operation.responses)) {
         if (!isRecord(response)) continue;
-        const responseMetadata = contract?.examples.errors?.[status] ?? ERROR_RESPONSE_METADATA[status];
+        const scope = method === 'get' || method === 'head' || operation['x-mcp-read-only'] === true ? 'api:read' : 'api:write';
+        const responseMetadata = contract?.examples.errors?.[status] ?? (status === '403' ? {
+          description: `The API token does not have the ${scope} scope.`,
+          example: { code: 'API_TOKEN_SCOPE_REQUIRED', error: `The API token requires the ${scope} scope` },
+        } : ERROR_RESPONSE_METADATA[status]);
         response.description = responseMetadata?.description
           ?? (status === '200'
             ? `Successful ${typeof operation.summary === 'string' ? operation.summary.toLowerCase() : 'operation'} response.`
@@ -63,7 +67,12 @@ function enrichAiOpenApiDocument(document: unknown): void {
         if (!isRecord(response.content)) continue;
         const jsonMedia = response.content['application/json'];
         if (!isRecord(jsonMedia)) continue;
-        if (status === '200' && contract?.examples.success !== undefined) {
+        if (/^2\d\d$/.test(status) && isRecord(jsonMedia.schema)
+          && jsonMedia.schema.type === 'string' && jsonMedia.schema.format === 'binary') {
+          response.content = { 'application/octet-stream': jsonMedia };
+          continue;
+        }
+        if (/^2\d\d$/.test(status) && contract?.examples.success !== undefined) {
           jsonMedia.example = contract.examples.success;
         } else if (responseMetadata) {
           jsonMedia.example = responseMetadata.example;
@@ -98,10 +107,10 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
       info: {
         title: 'Weibo Group AI API',
         description: 'Versioned API for querying archived Weibo group messages, users, groups and analytics, '
-          + 'plus sending text and image messages to owned groups. Use stable operationId values as AI tool names '
+          + 'plus background archive exports and sending text and image messages to owned groups. Use stable operationId values as AI tool names '
           + 'or expose them through the bundled MCP stdio adapter. Send API tokens as Bearer credentials; '
           + 'message-send operations require the api:write token scope.',
-        version: '1.2.0',
+        version: '1.3.0',
       },
       servers: [{ url: '/', description: 'Current server' }],
       tags: [
@@ -112,6 +121,7 @@ export function createOpenApiOptions(): fastifySwagger.FastifyDynamicSwaggerOpti
         { name: 'keywords', description: 'Literal keyword hit statistics' },
         { name: 'analytics', description: 'Bounded analytical queries with truncation metadata' },
         { name: 'market', description: 'Read-only stock, gold, futures and cryptocurrency quotes' },
+        { name: 'exports', description: 'Owner-scoped background archive exports and authenticated downloads' },
       ],
       components: {
         securitySchemes: {

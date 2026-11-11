@@ -1,3 +1,30 @@
+# Feature: reuse background exports from external AI API and Harness (2026-11-11)
+
+## Goal and evidence
+
+Expose existing export generation through Token-authenticated AI operations and deliver real downloadable files in Harness. The backend already has CSV/XLSX/JSON message exports and PDF/ZIP per-user exports (`src/viewer/routes/admin.ts:182-258`), a persisted owner-scoped queue (`src/viewer/services/export-jobs.ts:20`), bounded worker/render functions, a shared admission slot and private download headers. Harness currently discovers only read tools (`src/api/catalog.ts`) and has no export workflow.
+
+## Design
+
+- Reuse one ExportJobs/ExportService instance per Viewer context for the admin UI and AI API. Share validation, tenant ownership, artifact builders, queue quota, retention and cancellation; do not add an alternate renderer or queue.
+- Add two JSON creation endpoints (messages and user), list/status JSON endpoints, and a Bearer-protected binary download endpoint. Export creation requires api:write; status/list/download require api:read. Keep binary download outside the JSON-only MCP compiler.
+- Preserve useful result metadata (rows/limit/truncated/assets) in queued jobs. Old persisted jobs with absent metadata remain readable.
+- Advertise artifact generation as an explicit export capability, not as a read-only operation. Harness enables that capability while keeping real Weibo sends/recalls outside its tool catalog.
+- Stream authenticated downloads into the native Harness attachment store. Return a durable file attachment; keep Token and binary content out of model arguments/context. Bound byte size, lifetime, redirects and response identity, and propagate cancellation.
+
+## Implementation and validation
+
+- [x] Extract/share the export service and add result metadata to existing queue/artifact types.
+- [x] Add AI contracts/routes using the existing body schemas, strict result schemas and owner checks; keep admin behavior using the same service.
+- [x] Extend MCP capability metadata and synchronize the plugin contract/shared modules.
+- [x] Add plugin export operations and a streaming attachment download tool, with workflow instructions for queued/running/ready/failed and truncation.
+- [x] Verify shared UI/API visibility, cross-owner denial, read/write scopes, input validation, queue failures, all five existing formats, cancellation and truncated exports.
+- [x] Backend full suite 1150 passed; focused contracts/API/queue tests and five formats passed; plugin streaming/native attachment tests passed.
+- [x] Backend typecheck/migration check, full1150 tests and final focused89 tests pass; no database migration is needed for this feature.
+- [ ] Finish committed build and delivery; commit, deploy, install desktop/web/headless, and exercise real exports via DSH on the tt test group. Confirm historical messages remain intact.
+
+No changes to original archive messages, no sending to real groups, no raw Token or binary output in chat/logs. Reuse existing read/write Token configured for Harness; preserve original source changes. User authorization for commits/deployment and the tt test group persists from earlier turns.
+
 # Follow-up: PostgreSQL query plans and extensible Harness plugin (2026-11-10)
 
 User authorizes database migrations, API additions/removals, source commits and production deployment, while preserving historical data. The plugin serves general archive Q&A; red packets are one example, not its primary domain.

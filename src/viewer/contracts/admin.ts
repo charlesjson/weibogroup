@@ -17,6 +17,8 @@ export interface AdminWordCloudQuery extends AdminStatsScopeQuery {
 export interface AdminExportQuery {
   accountId: string;
   groupId: string;
+  senderUid?: string;
+  order?: 'asc' | 'desc';
   from?: string;
   to?: string;
   keyword?: string;
@@ -142,6 +144,8 @@ export const exportMessagesContract = defineRouteContract({
       type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
       properties: {
         accountId: accountIdSchema, groupId: groupIdSchema,
+        senderUid: { type: 'string', minLength: 1, maxLength: 512, pattern: '^\\S+$', description: 'Optional sender UID obtained from a member/message response.' },
+        order: { type: 'string', enum: ['asc', 'desc'], default: 'asc', description: 'asc exports oldest-first; desc exports newest-first. Use desc with limit for the latest N matching messages.' },
         from: daySchema, to: daySchema,
         keyword: { type: 'string', minLength: 1, maxLength: 1000 },
         format: { type: 'string', enum: ['csv', 'xlsx', 'json'] },

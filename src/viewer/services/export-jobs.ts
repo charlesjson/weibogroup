@@ -13,7 +13,10 @@ const MAX_SAVED_JOBS = 200;
 const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
 
 interface StoredJob extends ExportJob { ownerUserId: string }
-export class ExportQueueFullError extends Error {}
+export class ExportQueueFullError extends Error {
+  readonly statusCode = 429;
+  readonly code = 'EXPORT_QUEUE_FULL';
+}
 
 export class ExportJobs {
   private readonly jobs = new Map<string, StoredJob>();
@@ -121,6 +124,7 @@ export class ExportJobs {
           job.filename = artifact.filename;
           job.contentType = artifact.contentType;
           job.size = body.length;
+          job.result = artifact.result;
           job.status = 'ready';
           job.errorCode = null;
         } catch (error) {

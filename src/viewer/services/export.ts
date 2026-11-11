@@ -37,13 +37,16 @@ export async function buildMessageExportArtifact(
   ownerUserId: string,
   signal: AbortSignal,
 ): Promise<{ artifact: ExportArtifact; exported: BoundedMessageExport }> {
-  const { accountId, groupId, from, to, format = 'csv', limit, locale = 'zh-CN' } = input;
+  const { accountId, groupId, senderUid, from, to, format = 'csv', limit, locale = 'zh-CN' } = input;
   const exported = await context.db.messages.exportMessagesResult({
     ownerUserId, accountId, groupId, from: resolved.fromTs, to: resolved.toTs,
     keyword: resolved.keyword, limit,
+    senderUid,
+    order: input.order,
   });
   const artifact = await serializeMessages(
-    exported.rows, format, exportFilenameBase(groupId, from, to, resolved.keyword),
+    exported.rows, format, exportFilenameBase(groupId, from, to, resolved.keyword)
+      + (senderUid ? `_sender_${senderUid.replace(/[^\w.-]/gu, '_').slice(0, 64)}` : ''),
     context.config.timezone, locale, signal,
   );
   return { artifact, exported };

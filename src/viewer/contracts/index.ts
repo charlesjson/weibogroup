@@ -15,6 +15,7 @@ import { llmSettingsContracts } from './llm-settings.js';
 import { marketDataContracts } from './market-data.js';
 import {
   aiV1Contracts,
+  v1Contracts,
   resolveQueryRouteContract,
 } from './v1/routes.js';
 
@@ -42,7 +43,7 @@ export const viewerRouteRegistrations = [
     ...resolveQueryRouteContract('external', contract),
     boundary: 'external' as const,
   })),
-  ...aiV1Contracts.map((contract) => ({
+  ...v1Contracts.map((contract) => ({
     ...resolveQueryRouteContract('browser', contract),
     boundary: 'browser' as const,
   })),

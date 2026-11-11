@@ -761,6 +761,28 @@ External AI endpoints (`operationId` is the MCP tool name for JSON-compatible op
 | `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | Upload and send an MP4 video to a group owned by the Token user (requires `api:write`; under 100 MiB and 5 minutes). |
 | `recallGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/:messageId/recall` | Recall a message sent by the current account (requires `api:write`). |
 
+### Background exports for AI clients
+
+The external API reuses the admin UI's export queue and renderers. `POST
+/api/v1/exports/messages` creates CSV/XLSX/JSON, with optional dates, sender UID,
+keywords and order; `order=desc` plus `limit` selects the newest matching rows.
+Keywords are comma/semicolon/newline-separated literal alternatives, not the
+Boolean search expression syntax. `POST /api/v1/exports/user` creates a sender
+PDF or Markdown/images ZIP. Creation requires `api:write`.
+
+Use `GET /api/v1/exports` or `GET /api/v1/exports/:id` to inspect jobs, then
+`GET /api/v1/exports/:id/download` for a ready binary file, all with `api:read`.
+Jobs belong to the application user, so that user's UI and API jobs are visible
+on both surfaces. Check `result.messageCount`, `rowLimit`, `truncated` and asset
+failure counts; old jobs without result metadata have unknown coverage.
+
+Harness exposes the JSON job operations and streams the downloaded file into
+its native attachment store. The business Token stays in an Authorization
+header, and files are not copied into the model context as base64/chat dumps.
+The binary endpoint is documented in OpenAPI and excluded from the JSON MCP
+catalog. Export generation advertises the explicit `export` capability, while
+remaining a non-read-only operation. Original archived messages are unchanged.
+
 ### AI calling rules
 
 - Resolve a named group directly with `listGroups(q=<literal name>)` across

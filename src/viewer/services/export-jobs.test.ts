@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXPORT_RETENTION_MS, ExportJobs } from './export-jobs.js';
+import { EXPORT_RETENTION_MS, ExportJobs, ExportQueueFullError } from './export-jobs.js';
 
 async function waitForReady(jobs: ExportJobs, id: string): Promise<void> {
   for (let attempt = 0; attempt < 50; attempt++) {
@@ -19,7 +19,7 @@ test('export jobs persist, isolate owners, and remove expired files', async () =
   try {
     const created = await jobs.submit('owner-a', {
       kind: 'messages', accountId: 'account-a', groupId: 'group-a', format: 'csv',
-    }, async () => ({ body: 'message,hello\n', filename: 'messages.csv', contentType: 'text/csv' }));
+    }, async () => ({ body: 'message,hello\n', filename: 'messages.csv', contentType: 'text/csv', result: { messageCount: 1, rowLimit: 10, truncated: false } }));
     await waitForReady(jobs, created.id);
     const ready = await jobs.get(created.id, 'owner-a');
     assert.equal(ready?.filename, 'messages.csv');
@@ -32,6 +32,7 @@ test('export jobs persist, isolate owners, and remove expired files', async () =
     const restored = new ExportJobs(directory);
     try {
       assert.equal((await restored.get(created.id, 'owner-a'))?.status, 'ready');
+      assert.deepEqual((await restored.get(created.id, 'owner-a'))?.result, { messageCount: 1, rowLimit: 10, truncated: false });
       await restored.cleanup(ready!.expiresAt! + 1);
       assert.equal(await restored.get(created.id, 'owner-a'), null);
       assert.deepEqual(await readdir(directory), []);
@@ -64,4 +65,21 @@ test('jobs interrupted by a restart are visible as failed', async () => {
     await jobs.close();
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('the shared queue enforces its active/pending limit before starting more work', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-quota-'));
+  const jobs = new ExportJobs(directory);
+  try {
+    const render = (signal: AbortSignal): Promise<never> => new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+    for (let index = 0; index < 6; index++) {
+      await jobs.submit('owner-a', { kind: 'messages', accountId: 'a', groupId: 'g', format: 'csv' }, render);
+    }
+    await assert.rejects(jobs.submit('owner-b', { kind: 'messages', accountId: 'a', groupId: 'g', format: 'csv' }, render), error => (
+      error instanceof ExportQueueFullError && error.statusCode === 429 && error.code === 'EXPORT_QUEUE_FULL'
+    ));
+  } finally { await jobs.close(); await rm(directory, { recursive: true, force: true }); }
 });

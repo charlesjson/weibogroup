@@ -25,6 +25,7 @@ import {
   wordEntrySchema,
 } from './resources.js';
 import { marketQuoteContract } from '../market-data.js';
+import { exportAiContracts } from '../exports.js';
 
 export type Period = 'daily' | 'weekly' | 'monthly';
 export type QueryRouteBoundary = 'external' | 'browser';
@@ -891,7 +892,7 @@ export const getWordCloudContract = defineAiRouteContract('getWordCloud', {
   },
 });
 
-export const aiV1Contracts = [
+export const v1Contracts = [
   listAccountsContract,
   listGroupsContract,
   listGroupMembersContract,
@@ -916,4 +917,4 @@ export const aiV1Contracts = [
   recallGroupMessageContract,
 ] as const;
 
-export const v1Contracts = [...aiV1Contracts] as const;
+export const aiV1Contracts = [...v1Contracts, ...exportAiContracts] as const;

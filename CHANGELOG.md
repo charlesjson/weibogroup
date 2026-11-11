@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented here.
 
+## [2026-11-11] — 1.0.26
+
+### Added
+
+- Token-authenticated message and sender export creation, job listing/status,
+  and binary downloads, reusing the admin UI's queue, renderers and admission
+  limits. CSV/XLSX/JSON exports now optionally filter by sender UID.
+- Persisted row-limit/truncation and asset-result metadata for newly generated
+  files. Legacy jobs remain accessible with unknown coverage metadata.
+
+### Changed
+
+- UI and external API exports share one owner-scoped ExportService and queue.
+  File creation requires api:write; status/list/download require api:read.
+- Expose artifact-generation capability metadata for Harness without enabling
+  social message sends/recalls. Binary download stays outside the JSON MCP catalog.
+
 ## [2026-11-10] — 1.0.25
 
 ### Changed

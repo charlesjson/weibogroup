@@ -291,7 +291,7 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 21);
+    assert.equal(catalog.tools.length, 25);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
@@ -492,7 +492,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 22, 'AI OpenAPI tool count stays stable');
+    assert.equal(operations.length, 27, 'AI OpenAPI includes the five shared export operations');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
@@ -512,9 +512,10 @@ describe('viewer API + OpenAPI', () => {
     assert.ok(operations.every((operation) => Object.values(operation.responses ?? {}).every(
       (response) => response.description?.trim(),
     )), 'all AI responses explain their semantics');
-    assert.ok(operations.every((operation) => (
-      operation.responses?.['200']?.content?.['application/json']?.example !== undefined
-    )), 'all AI success responses include an envelope example');
+    assert.ok(operations.every((operation) => Object.entries(operation.responses ?? {}).some(([status, response]) => (
+      /^2\d\d$/.test(status) && (response.content?.['application/json']?.example !== undefined
+        || response.content?.['application/octet-stream']?.schema?.format === 'binary')
+    ))), 'all AI JSON successes include examples and binary downloads declare their media schema');
     const accountExample = spec.paths['/api/v1/accounts']?.get
       ?.responses?.['200']?.content?.['application/json']?.example as {
         accounts?: Array<Record<string, unknown>>;
@@ -533,7 +534,7 @@ describe('viewer API + OpenAPI', () => {
       }), `all AI ${status} responses include a representative ${code} example`);
     }
     assert.ok(operations.every((operation) => Object.entries(operation.responses ?? {}).every(
-      ([status, response]) => status === '200'
+      ([status, response]) => /^2\d\d$/.test(status)
         || isRecord(response.content?.['application/json']?.example),
     )), 'all AI error responses include a machine-readable example');
 
@@ -1697,9 +1698,11 @@ describe('viewer API + OpenAPI', () => {
   });
 
   test('POST export job returns immediately and serves its finished file', async () => {
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'async-export-account', profileDir: '/tmp/async-export-account' });
+    await db.groups.upsertGroup('async-export-account', 'async-export-group', 'Async export');
     const submitted = await app.inject({
       method: 'POST', url: '/api/admin/export/jobs/messages',
-      payload: { accountId: 'a', groupId: 'g', format: 'json' },
+      payload: { accountId: 'async-export-account', groupId: 'async-export-group', format: 'json' },
     });
     assert.equal(submitted.statusCode, 202);
     const id = submitted.json().job.id as string;
@@ -1721,6 +1724,116 @@ describe('viewer API + OpenAPI', () => {
       method: 'GET', url: `/api/admin/export/jobs/${id}/download`, headers: { 'x-test-no-auto-auth': '1' },
     });
     assert.equal(unauthenticated.statusCode, 401);
+  });
+
+  test('AI exports reuse the admin queue and files, enforce owner/scopes, and disclose truncation', async () => {
+    const accountId = 'ai-export-account';
+    const groupId = 'ai-export-group';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/ai-export-account' });
+    await db.groups.upsertGroup(accountId, groupId, 'AI exports');
+    for (const [messageId, senderUid, content] of [['1', 'export-alice', '=SUM(1,2)'], ['2', 'export-bob', 'second message']] as const) {
+      await db.messages.upsertMessage({ accountId, groupId, messageId, messageTime: 1751328000,
+        senderUid, senderName: senderUid, content, rawJson: {} });
+    }
+    const readonlyToken = generateApiToken();
+    await db.apiTokens.create({ ownerUserId: BOOTSTRAP_OWNER_ID, name: 'export read',
+      tokenHash: hashApiToken(readonlyToken), prefix: apiTokenPrefix(readonlyToken), scopes: ['api:read'] });
+    const readonlyHeaders = { authorization: `Bearer ${readonlyToken}` };
+    const denied = await app.inject({ method: 'POST', url: '/api/v1/exports/messages', headers: readonlyHeaders,
+      payload: { accountId, groupId, format: 'csv' } });
+    assert.equal(denied.statusCode, 403);
+    const other = await db.auth.register({ username: 'export-other-user', passwordHash: 'test-only-hash', registrationEnabled: true });
+    const otherToken = generateApiToken();
+    await db.apiTokens.create({ ownerUserId: other.id, name: 'export foreign', tokenHash: hashApiToken(otherToken),
+      prefix: apiTokenPrefix(otherToken), scopes: ['api:read', 'api:write'] });
+    const otherHeaders = { authorization: `Bearer ${otherToken}` };
+    const foreignCreate = await app.inject({ method: 'POST', url: '/api/v1/exports/messages', headers: otherHeaders,
+      payload: { accountId, groupId, format: 'json' } });
+    assert.equal(foreignCreate.statusCode, 404);
+    const submitted = await app.inject({ method: 'POST', url: '/api/v1/exports/messages',
+      payload: { accountId, groupId, format: 'json', limit: 1, order: 'desc' } });
+    assert.equal(submitted.statusCode, 202, submitted.body);
+    const id = submitted.json().job.id;
+    let ready;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const status = await app.inject({ method: 'GET', url: `/api/v1/exports/${id}`, headers: readonlyHeaders });
+      assert.equal(status.statusCode, 200);
+      ready = status.json().job;
+      if (ready.status === 'ready' || ready.status === 'failed') break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(ready.status, 'ready');
+    assert.deepEqual(ready.result, { messageCount: 1, rowLimit: 1, truncated: true });
+    const uiList = (await app.inject({ method: 'GET', url: '/api/admin/export/jobs' })).json();
+    assert.ok(uiList.jobs.some((job: { id: string }) => job.id === id));
+    const fromApi = await app.inject({ method: 'GET', url: `/api/v1/exports/${id}/download`, headers: readonlyHeaders });
+    const fromUi = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
+    assert.equal(fromApi.statusCode, 200);
+    assert.equal(fromApi.body, fromUi.body, 'UI and API serve the exact same persisted file');
+    assert.equal(JSON.parse(fromApi.body)[0].messageId, '2', 'latest-N export selects newest records before applying the limit');
+    assert.equal(Buffer.byteLength(fromApi.body), ready.size);
+    assert.match(String(fromApi.headers['content-disposition']), /attachment/);
+    assert.equal(fromApi.headers['cache-control'], 'private, no-store');
+    for (const suffix of ['', '/download']) {
+      const foreignRead = await app.inject({ method: 'GET', url: `/api/v1/exports/${id}${suffix}`, headers: otherHeaders });
+      assert.equal(foreignRead.statusCode, 404);
+    }
+    const foreignList = (await app.inject({ method: 'GET', url: '/api/v1/exports', headers: otherHeaders })).json();
+    assert.equal(foreignList.jobs.length, 0);
+    const badDates = await app.inject({ method: 'POST', url: '/api/v1/exports/messages',
+      payload: { accountId, groupId, from: '2026-11-10', to: '2026-11-04' } });
+    assert.equal(badDates.statusCode, 400);
+    assert.equal(badDates.json().code, 'INVALID_RANGE');
+    const invalidId = await app.inject({ method: 'POST', url: '/api/v1/exports/messages', payload: { accountId, groupId, senderUid: ' ' } });
+    assert.equal(invalidId.statusCode, 400);
+    const unknownQuery = await app.inject({ method: 'GET', url: `/api/v1/exports/${id}?unexpected=1` });
+    assert.equal(unknownQuery.statusCode, 400);
+    const failed = await app.inject({ method: 'POST', url: '/api/v1/exports/user',
+      payload: { accountId, groupId, senderUid: 'no-such-export-sender', format: 'zip' } });
+    assert.equal(failed.statusCode, 202);
+    const failedId = failed.json().job.id;
+    let failedJob;
+    for (let attempt = 0; attempt < 100; attempt++) {
+      failedJob = (await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}` })).json().job;
+      if (failedJob.status === 'failed') break;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.equal(failedJob.status, 'failed');
+    assert.equal(failedJob.errorCode, 'NO_MESSAGES');
+    assert.equal((await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}/download` })).statusCode, 409);
+  });
+
+  test('all five existing formats are available through the shared export service', async () => {
+    const accountId = 'export-formats-account', groupId = 'formats-g', senderUid = 'formats-user';
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/export-formats-account' });
+    await db.groups.upsertGroup(accountId, groupId, 'Formats');
+    await db.messages.upsertMessage({ accountId, groupId, messageId: 'f1', messageTime: 1751328000,
+      senderUid, senderName: 'Formats User', content: 'Export text only', rawJson: {} });
+    const service = context.exportService!;
+    const previousPublicDir = context.publicDir;
+    context.publicDir = process.cwd() + '/frontend/public';
+    try {
+    for (const format of ['csv', 'xlsx', 'json', 'pdf', 'zip'] as const) {
+      const job = format === 'pdf' || format === 'zip'
+        ? await service.createUser(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format })
+        : await service.createMessages(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format });
+      let ready;
+      for (let attempt = 0; attempt < 200; attempt++) {
+        ready = await service.get(job.id, BOOTSTRAP_OWNER_ID);
+        if (ready?.status === 'ready' || ready?.status === 'failed') break;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.equal(ready?.status, 'ready', `${format}: ${ready?.errorCode}`);
+      assert.equal(ready?.result?.messageCount, 1);
+      assert.equal(ready?.result?.truncated, false);
+      const download = await app.inject({ method: 'GET', url: `/api/v1/exports/${job.id}/download` });
+      assert.equal(download.statusCode, 200);
+      assert.ok(download.rawPayload.length > 0);
+      assert.ok(ready?.filename?.endsWith(`.${format}`));
+      if (format === 'pdf') assert.equal(download.rawPayload.subarray(0, 5).toString(), '%PDF-');
+      if (format === 'zip' || format === 'xlsx') assert.equal(download.rawPayload.subarray(0, 2).toString(), 'PK');
+    }
+    } finally { context.publicDir = previousPublicDir; }
   });
 
   test('GET /api/admin/export filters message content by keyword', async () => {

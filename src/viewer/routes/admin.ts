@@ -4,9 +4,8 @@ import { rootLogger } from '../../logger.js';
 import { parseAccountGroupScope, parseDayRange } from '../services/common.js';
 import { buildAccountWorkerHealth } from '../services/crawler-health.js';
 import { buildMessageExportArtifact, resolveMessageExport, sendMessageExport } from '../services/export.js';
-import { runBackgroundExport, withExportAdmission } from '../services/export-admission.js';
-import { ExportJobs, ExportQueueFullError } from '../services/export-jobs.js';
-import type { ExportJob } from '../../exports/types.js';
+import { withExportAdmission } from '../services/export-admission.js';
+import { getExportService } from '../services/export-service.js';
 import { buildUserMessagesExport } from '../../exports/user-export.js';
 import { sendExportDownload } from '../services/export-download.js';
 import { buildWordCloudResult } from '../../services/wordcloud.js';
@@ -56,16 +55,6 @@ import {
   type TimeSeriesPeriod,
 } from '../contracts/admin.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
-
-async function sendQueuedExport(reply: FastifyReply, create: () => Promise<ExportJob>): Promise<FastifyReply> {
-  try { return reply.code(202).send({ job: await create() }); }
-  catch (error) {
-    if (error instanceof ExportQueueFullError) {
-      return reply.code(429).send({ code: 'EXPORT_QUEUE_FULL', error: error.message });
-    }
-    throw error;
-  }
-}
 
 function parseTrashTarget(body: AdminTrashMutationBody):
   | { ok: true; target: MessageTrashTarget }
@@ -121,8 +110,7 @@ function publicAdminAiAnalysisJob(job: AiAnalysisJob): AdminAiAnalysisJobRespons
 }
 
 export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext): void {
-  const exportJobs = new ExportJobs(context.exportJobsDir ?? join(process.cwd(), 'data', 'exports'));
-  app.addHook('onClose', async () => exportJobs.close());
+  const exportJobs = getExportService(context);
   // Stats
   registerContractRoute(app, getAdminStatsContract, {}, async (request) => context.db.messages.getAdminStats(requirePrincipal(request).userId));
 
@@ -214,34 +202,13 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     });
   }));
 
-  registerContractRoute<{ Body: AdminExportQuery }>(app, createMessageExportJobContract, {}, async (request, reply) => {
-    const input = request.body;
-    const resolved = resolveMessageExport(input, context.config.timezone);
-    if (!resolved.ok) return reply.code(400).send({ code: resolved.code, error: resolved.error });
-    const { accountId, groupId, format = 'csv' } = input;
-    const ownerUserId = requirePrincipal(request).userId;
-    return sendQueuedExport(reply, () => exportJobs.submit(ownerUserId, { kind: 'messages', accountId, groupId, format },
-      (signal) => runBackgroundExport(async (activeSignal) => {
-        const result = await buildMessageExportArtifact(context, input, resolved, ownerUserId, activeSignal);
-        return result.artifact;
-      }, signal)));
-  });
+  registerContractRoute<{ Body: AdminExportQuery }>(app, createMessageExportJobContract, {}, async (request, reply) => (
+    reply.code(202).send({ job: await exportJobs.createMessages(requirePrincipal(request).userId, request.body) })
+  ));
 
-  registerContractRoute<{ Body: AdminUserExportQuery }>(app, createUserExportJobContract, {}, async (request, reply) => {
-    const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.body;
-    const range = parseDayRange(from, to, context.config.timezone);
-    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
-    const ownerUserId = requirePrincipal(request).userId;
-    return sendQueuedExport(reply, () => exportJobs.submit(ownerUserId, { kind: 'user', accountId, groupId, format },
-      (signal) => runBackgroundExport(async (activeSignal) => {
-        const result = await buildUserMessagesExport(context, {
-          accountId, groupId, senderUid, from, to, format, locale,
-          fromTs: range.fromTs, toTs: range.toTs, signal: activeSignal,
-        }, ownerUserId);
-        if (!result) throw new Error('NO_MESSAGES');
-        return result;
-      }, signal)));
-  });
+  registerContractRoute<{ Body: AdminUserExportQuery }>(app, createUserExportJobContract, {}, async (request, reply) => (
+    reply.code(202).send({ job: await exportJobs.createUser(requirePrincipal(request).userId, request.body) })
+  ));
 
   registerContractRoute(app, listExportJobsContract, {}, async (request, reply) => {
     reply.header('cache-control', 'no-store');
