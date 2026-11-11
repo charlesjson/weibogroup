@@ -21,7 +21,7 @@ Expose existing export generation through Token-authenticated AI operations and 
 - [x] Verify shared UI/API visibility, cross-owner denial, read/write scopes, input validation, queue failures, all five existing formats, cancellation and truncated exports.
 - [x] Backend full suite 1150 passed; focused contracts/API/queue tests and five formats passed; plugin streaming/native attachment tests passed.
 - [x] Backend typecheck/migration check, full1150 tests and final focused89 tests pass; no database migration is needed for this feature.
-- [ ] Finish committed build and delivery; commit, deploy, install desktop/web/headless, and exercise real exports via DSH on the tt test group. Confirm historical messages remain intact.
+- [x] Backend implementation committed as c4f1861; compiled runtime deployed as 1.0.26. Plugin 0.3.0 installed in desktop/web/headless; compiled files match all three installations. Real DSH session session-9fd0c669-a639-4a0f-b350-5f47f91729d6 generated and downloaded all five formats on tt. Attachment hashes and byte counts verified. No database migration or archive-message write is part of this feature; production mounts/configuration match before deployment and message counts increased from 527074 to 527123. Counts are not a full historical-content hash. Evidence: release/export-dsh-qa and release/weibogroup-1.0.26-deployment.json.
 
 No changes to original archive messages, no sending to real groups, no raw Token or binary output in chat/logs. Reuse existing read/write Token configured for Harness; preserve original source changes. User authorization for commits/deployment and the tt test group persists from earlier turns.
 

@@ -875,3 +875,23 @@ Telegram 在升级前已 degraded，本次未将其报告为健康。远程 Git 
 
 线上消息库不要使用 `drizzle-kit push`。用标准源码构建包可完整安装；
 复用设备镜像的升级包仅适用于已准备该镜像的目标设备。
+
+### 后台导出供 Harness 复用（1.0.26，2026-11-11）
+
+源码提交 `c4f1861` 已编译并安装至 chestnut，运行镜像为
+`sha256:7139c523b8057bb1172756449686c7ade092a1ea0db66c5ccdea32cb79ba1ece`。
+升级包为 `release/weibogroup-1.0.26-upgrade.lpk`，线上版本核对为 1.0.26。
+七个容器运行且无重启，PostgreSQL/Redis 健康，就绪、登录和首页均返回 200。
+配置摘要、持久挂载、前端资源和基础服务镜像与升级前一致；无需数据库迁移。
+用户/账号/群/迁移数保持 1/2/4/79，采集中的消息数由 527074 增至 527123。
+此处核对的是计数和挂载，没有对全部历史消息做升级前后内容哈希比对。
+Telegram 轮询在升级前已 degraded，本次没有将它报告为正常。
+
+后台 UI 与外部 API 共用 ExportService、队列、渲染器及配额；导出创建用
+`api:write`，查询/下载用 `api:read`。Harness 插件 0.3.0 已安装至
+desktop/web/headless，三个安装位置的编译文件与源码构建一致。
+验收会话 `session-9fd0c669-a639-4a0f-b350-5f47f91729d6` 在 tt 群通过原生工具
+生成 CSV/XLSX/JSON（各 3 条）及 PDF/ZIP（各 1 条），全部 ready 并下载到原生
+附件存储；文件大小和 SHA-256 均核验通过。这是小样本功能验收，未宣称导出
+持续负载或大规模媒体渲染压测。完整证据保存在 `release/export-dsh-qa/` 和
+`release/weibogroup-1.0.26-deployment.json`。
