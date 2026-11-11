@@ -782,9 +782,6 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
     if (path === '/api/admin/stats/wordcloud') {
       return route.fulfill({ json: { words: [{ text: '微博', count: 10 }, { text: '群聊', count: 5 }] } });
     }
-    if (path === '/api/admin/keyword-alerts') {
-      return route.fulfill({ json: { keywords: [{ id: 7, keyword: '故障', enabled: 1, hitCount: 4, createdAt: 1_700_000_000, updatedAt: 1_700_000_000 }] } });
-    }
     if (path === '/api/admin/history-jobs') {
       return route.fulfill({ json: { jobs: [{
         id: 21, accountId: 'acc-1', accountLabel: '测试账号', groupId: 'group-1', groupName: '产品群',

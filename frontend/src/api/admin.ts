@@ -1,8 +1,10 @@
-// Typed client for admin analytics, keyword alerts, and account onboarding.
+// Typed client for admin analytics, exports, and account onboarding.
 import { fetchBlob, fetchJson, type BlobResponse } from '../utils/api';
 import type { ExportJob } from '@backend/exports/types';
 
 export type { ExportJob } from '@backend/exports/types';
+
+const JSON_HEADERS = { 'content-type': 'application/json' } as const;
 
 // ── Analytics ────────────────────────────────────────────────────────────────
 // Bucket/row shapes vary per view; the view supplies its row type.
@@ -61,37 +63,6 @@ export async function listExportJobs(): Promise<ExportJob[]> {
 
 export async function downloadExportJob(id: string): Promise<BlobResponse> {
   return fetchBlob(`/api/admin/export/jobs/${encodeURIComponent(id)}/download`, { timeoutMs: 10 * 60 * 1000 });
-}
-
-// ── Keyword alerts ───────────────────────────────────────────────────────────
-
-export interface KeywordAlert {
-  id: number;
-  keyword: string;
-  enabled: number;
-  createdAt: number;
-  updatedAt: number;
-  hitCount: number;
-}
-
-const JSON_HEADERS = { 'content-type': 'application/json' } as const;
-
-export async function listKeywordAlerts(): Promise<KeywordAlert[]> {
-  return (await fetchJson<{ keywords: KeywordAlert[] }>('/api/admin/keyword-alerts')).keywords ?? [];
-}
-
-export async function createKeywordAlert(keyword: string): Promise<void> {
-  await fetchJson('/api/admin/keyword-alerts', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ keyword }) });
-}
-
-export async function updateKeywordAlert(id: number, patch: { enabled?: boolean }): Promise<void> {
-  await fetchJson(`/api/admin/keyword-alerts/${encodeURIComponent(id)}`, {
-    method: 'PATCH', headers: JSON_HEADERS, body: JSON.stringify(patch),
-  });
-}
-
-export async function deleteKeywordAlert(id: number): Promise<void> {
-  await fetchJson(`/api/admin/keyword-alerts/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 // ── Onboarding (QR / SMS account login) ──────────────────────────────────────

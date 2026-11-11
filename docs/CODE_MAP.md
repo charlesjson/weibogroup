@@ -503,7 +503,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `accounts.ts` | 通过 `/api/ui` 读取账户/群/成员/用户，通过 `/api/admin` 执行统计、归档和群管理。 |
 | `messages.ts` | 通过 `/api/ui` 调消息列表/search/context/window/jump/send。 |
 | `jobs.ts` | `/api/ui` 有界历史页请求、既有 `/api/admin/history-jobs` 列表，以及 `/api/admin/history/jobs/*` 的 backfill/cancel/pause/resume/retry。 |
-| `admin.ts` | 管理分析、导出、旧关键词提醒兼容接口和 onboarding；用户发言 client 调用 `/api/admin/stats/users`。 |
+| `admin.ts` | 管理分析、导出和 onboarding；用户发言 client 调用 `/api/admin/stats/users`。 |
 | `llmSettings.ts` | 管理端 LLM provider、模型列表、连接测试和 effort 配置的 typed HTTP client。 |
 | `notify.ts` | 通知中心 channel/target/grant/rule/stats/import 的 typed HTTP adapter；页面不直接拼通知 endpoint。 |
 | `notify-types.ts` | 通知 API 的平台、实体和写入 payload wire types；与 Telegram 页面模型解耦，避免 API 层反向依赖 UI。 |
