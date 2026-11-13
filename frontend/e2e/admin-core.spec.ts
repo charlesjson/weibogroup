@@ -49,7 +49,7 @@ test('account status coalesces realtime events and stops refreshes on another ma
   await page.clock.fastForward(1000);
   await expect(page.locator('.group-row').filter({ hasText: '产品群' }).locator('.fetch-badge')).toHaveText('● 采集中');
   expect(reads).toBe(before + 1);
-  await page.getByRole('tab', { name: '消息统计', exact: true }).click();
+  await page.getByRole('tab', { name: '数据统计', exact: true }).click();
   const after = reads;
   await page.clock.fastForward(30_000);
   expect(reads).toBe(after);
@@ -137,21 +137,46 @@ test('changes the current password and shows administrator security audit events
 });
 
 test('renders message, user and keyword analytics', async ({ page }) => {
-  await openAdminTab(page, '消息统计');
+  await openAdminTab(page, '数据统计');
+  await expect(page.getByRole('tab', { name: '用户发言', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '关键词统计', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: '词云', exact: true })).toHaveCount(0);
   await expect(page.locator('.chart-svg')).toBeVisible();
   await expect(page.getByText(/共 5 条消息/)).toBeVisible();
 
-  await page.getByRole('tab', { name: '用户发言' }).click();
+  await page.getByRole('button', { name: '用户发言', exact: true }).click();
   await page.locator('.user-stats select').first().selectOption('acc-1');
   await expect(page.getByText('9', { exact: true })).toBeVisible();
 
-  await page.getByRole('tab', { name: '关键词统计' }).click();
+  await page.getByRole('button', { name: '关键词统计', exact: true }).click();
   await page.getByPlaceholder('输入关键词搜索趋势…').fill('故障');
   await expect(page.locator('.kw-stats .chart-svg')).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/stats\?view=keywords$/);
+  await page.goBack();
+  await expect(page.getByRole('button', { name: '用户发言', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await page.goForward();
+  await expect(page.getByRole('button', { name: '关键词统计', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
+for (const [path, section, canonical] of [
+  ['/admin/userstats/', '用户发言', '/admin/stats?view=users'],
+  ['/admin/keywords', '关键词统计', '/admin/stats?view=keywords'],
+  ['/admin/stats?view=users', '用户发言', '/admin/stats?view=users'],
+] as const) {
+  test(`opens and reloads statistics bookmark ${path}`, async ({ page }) => {
+    await installMockApi(page);
+    await assertMountedWithoutErrors(page, path);
+    await expect(page).toHaveURL(`http://127.0.0.1:5173${canonical}`);
+    await expect(page.getByRole('tab', { name: '数据统计', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(page.getByRole('button', { name: section, exact: true })).toHaveAttribute('aria-pressed', 'true');
+  });
+}
+
 test('refreshes user activity when the selected group receives a realtime update', async ({ page }) => {
-  const api = await openAdminTab(page, '用户发言');
+  const api = await openAdminTab(page, '数据统计');
+  await page.getByRole('button', { name: '用户发言', exact: true }).click();
   api.delayNextUserStatsResponse(250);
   await page.locator('.user-stats select').first().selectOption('acc-1');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(1);
@@ -165,21 +190,6 @@ test('refreshes user activity when the selected group receives a realtime update
   });
   await expect(page.locator('.msg-count').first()).toHaveText('10');
   await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/users').length).toBe(2);
-});
-
-test('generates word cloud with account and date filters', async ({ page }) => {
-  const api = await openAdminTab(page, '词云');
-  await page.locator('.wordcloud-view select').first().selectOption('acc-1');
-  const dates = page.locator('.wordcloud-view input[type="date"]');
-  await dates.nth(0).fill('2026-07-10');
-  await dates.nth(1).fill('2026-07-01');
-  await expect(page.getByText('结束日期不能早于开始日期')).toBeVisible();
-  await expect(page.getByRole('button', { name: '生成词云' })).toBeDisabled();
-  expect(api.requestsFor('GET', '/api/admin/stats/wordcloud')).toHaveLength(0);
-  await page.getByRole('button', { name: '近7天' }).click();
-  await page.getByRole('button', { name: '生成词云' }).click();
-  await expect(page.getByText('微博', { exact: true })).toBeVisible();
-  await expect.poll(() => api.requestsFor('GET', '/api/admin/stats/wordcloud').length).toBe(1);
 });
 
 test('queues a selected group CSV and downloads it from export history', async ({ page }) => {
@@ -214,7 +224,7 @@ test('user exports validate dates, recover after a rejected submission and avoid
   await form.locator('select').nth(1).selectOption('group-1');
   await form.getByRole('button', { name: '手动输入 UID' }).click();
   await form.getByPlaceholder('输入微博 UID').fill('80001');
-  await form.getByRole('button', { name: 'PDF 文档' }).click();
+  await expect(form.getByRole('button', { name: 'PDF 文档' })).toHaveCount(0);
   const dates = form.locator('input[type="date"]');
   await dates.nth(0).fill('2026-07-10');
   await dates.nth(1).fill('2026-07-01');
@@ -245,9 +255,9 @@ test('user exports validate dates, recover after a rejected submission and avoid
     expect(attempts).toBe(2);
     release();
     await expect(form.getByText('导出任务已提交，完成后可在下方下载。')).toBeVisible();
-    await expect(page.getByText('messages.pdf', { exact: true })).toBeVisible();
+    await expect(page.getByText('messages.zip', { exact: true })).toBeVisible();
     expect(requestJson(api.requestsFor('POST', '/api/admin/export/jobs/user')[0])).toMatchObject({
-      accountId: 'acc-1', groupId: 'group-1', senderUid: '80002', format: 'pdf',
+      accountId: 'acc-1', groupId: 'group-1', senderUid: '80002', format: 'zip',
       from: '2026-07-10', to: '2026-07-31',
     });
   } finally { release(); }
@@ -590,7 +600,7 @@ test('renders the initial API error instead of a blank admin shell', async ({ pa
 });
 
 test('statistics keep the newest filter when an older response arrives late', async ({ page }) => {
-  await openAdminTab(page, '消息统计');
+  await openAdminTab(page, '数据统计');
   let release!: () => void;
   const delayed = new Promise<void>((resolve) => { release = resolve; });
   let markStarted!: () => void;

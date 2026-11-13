@@ -1,17 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import { buildWordCloudResult } from '../../services/wordcloud.js';
 import type { ViewerContext } from '../context.js';
 import { createApiError, registerContractRoute } from '../contracts/common.js';
 import {
   getKeywordStatsContract,
   getPlatformStatsContract,
-  getWordCloudContract,
   listUserMessageStatsContract,
   resolveQueryRouteContract,
   type KeywordStatsQuery,
   type QueryRouteBoundary,
   type UserMessageStatsQuery,
-  type WordCloudRequestQuery,
 } from '../contracts/v1/routes.js';
 import {
   parseAccountGroupScope,
@@ -83,46 +80,6 @@ export function registerAnalyticsQueryRoutes(
           range,
         ),
       };
-    },
-  );
-
-  registerContractRoute<{ Querystring: WordCloudRequestQuery }>(
-    app,
-    resolveQueryRouteContract(boundary, getWordCloudContract),
-    {
-      // Let the handler turn required-field validation into the stable API error
-      // envelope instead of Fastify's framework-specific validation response.
-      attachValidation: true,
-    },
-    async (request, reply) => {
-      const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
-      const scope = parseAccountGroupScope(accountId, groupId);
-      if (!scope.ok) {
-        reply.code(400);
-        return createApiError(scope.code, scope.error);
-      }
-      if (!accountId || !groupId) {
-        reply.code(400);
-        return createApiError('ACCOUNT_GROUP_REQUIRED', 'accountId and groupId are required');
-      }
-      if (request.validationError) {
-        reply.code(400);
-        return createApiError('INVALID_REQUEST', request.validationError.message);
-      }
-      const range = parseDayRange(from, to, context.config.timezone);
-      if (!range.ok) {
-        reply.code(400);
-        return createApiError(range.code, range.error);
-      }
-      return buildWordCloudResult(db, {
-        ownerUserId: requirePrincipal(request).userId,
-        accountId,
-        groupId,
-        senderUid,
-        fromTs: range.fromTs,
-        toTs: range.toTs,
-        limit,
-      });
     },
   );
 }

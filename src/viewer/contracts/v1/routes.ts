@@ -25,7 +25,6 @@ import {
   timeBucketSchema,
   userMessageStatSchema,
   userProfileSchema,
-  wordEntrySchema,
 } from './resources.js';
 import { monitorAiContracts } from '../monitor.js';
 import { exportAiContracts } from '../exports.js';
@@ -83,9 +82,6 @@ export interface MessageTimelineQuery {
 }
 export interface UserMessageStatsQuery extends PaginationQuery { accountId: string; groupId?: string; from?: string; to?: string }
 export interface KeywordStatsQuery { keyword: string; period?: Period; accountId?: string; groupId?: string; from?: string; to?: string }
-export interface WordCloudRequestQuery extends AccountGroupParams {
-  senderUid?: string; from?: string; to?: string; limit?: number;
-}
 export interface MessageBatchBody { keys: MessageResourceKey[]; raw?: boolean }
 export interface UserBatchBody { uids: string[] }
 export interface AssetBatchBody { keys: AssetResourceKey[] }
@@ -854,47 +850,6 @@ export const getKeywordStatsContract = defineAiRouteContract('getKeywordStats', 
   },
 });
 
-export const getWordCloudContract = defineAiRouteContract('getWordCloud', {
-  method: 'GET', path: '/analytics/wordcloud',
-  schema: {
-    tags: ['analytics'], summary: 'Top words in a group',
-    description: 'Returns frequency results plus explicit sample-size and truncation metadata.',
-    querystring: {
-      type: 'object', additionalProperties: false, required: ['accountId', 'groupId'],
-      properties: {
-        accountId: accountIdSchema,
-        groupId: groupIdSchema,
-        senderUid: userIdSchema,
-        from: fromDaySchema,
-        to: toDaySchema,
-        limit: {
-          type: 'integer', minimum: 1, maximum: 200, default: 100,
-          description: 'Maximum number of distinct words returned after frequency ranking.',
-        },
-      },
-    },
-    response: {
-      200: {
-        type: 'object', additionalProperties: false,
-        required: ['words', 'sampleSize', 'sampleLimit', 'truncated'],
-        properties: {
-          words: { type: 'array', items: wordEntrySchema },
-          sampleSize: { type: 'integer', description: 'Number of archived messages examined for this word-frequency result.' },
-          sampleLimit: { type: 'integer', description: 'Maximum archived messages the operation is allowed to examine.' },
-          truncated: { type: 'boolean', description: 'True when the message sample hit sampleLimit, so word frequencies may be incomplete.' },
-        },
-      },
-      400: apiErrorSchema,
-    },
-  },
-  examples: {
-    parameters: parameterExamples('accountId', 'groupId', 'senderUid', 'from', 'to', 'limit'),
-    success: {
-      words: [{ text: '故障', count: 3 }], sampleSize: 42, sampleLimit: 20_000, truncated: false,
-    },
-  },
-});
-
 export const v1Contracts = [
   listAccountsContract,
   listGroupsContract,
@@ -912,7 +867,6 @@ export const v1Contracts = [
   getPlatformStatsContract,
   listUserMessageStatsContract,
   getKeywordStatsContract,
-  getWordCloudContract,
   sendGroupMessageContract,
   sendGroupImageContract,
   sendGroupVideoContract,

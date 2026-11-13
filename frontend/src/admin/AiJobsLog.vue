@@ -29,7 +29,6 @@ const status = ref<AiAnalysisJobStatus | ''>('');
 const page = ref(0);
 const expandedId = ref<string | null>(null);
 const exportingJobId = ref<string | null>(null);
-const exportingFormat = ref<'md' | 'pdf' | null>(null);
 const PAGE_SIZE = 50;
 let loadRevision: number = 0;
 const { t } = useI18n({ useScope: 'global' });
@@ -144,11 +143,11 @@ function exportDocument(job: AiAnalysisJobLogRow): AnswerExportDocument {
   };
 }
 
-function exportFilename(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): string {
+function exportFilename(job: AiAnalysisJobLogRow): string {
   const kind: string = job.kind === 'summary' ? 'summary' : 'answer';
   const dateRange: string = dateRangeValue(job.fromDate, job.toDate, '-');
   const safeId: string = job.id.replace(/[^a-zA-Z0-9_-]+/gu, '-').slice(0, 48) || 'job';
-  return `ai-${kind}-${dateRange}-${safeId}.${extension}`;
+  return `ai-${kind}-${dateRange}-${safeId}.md`;
 }
 
 function exportLabels(): Partial<AnswerExportLabels> {
@@ -166,39 +165,26 @@ function exportLabels(): Partial<AnswerExportLabels> {
   };
 }
 
-async function exportJob(job: AiAnalysisJobLogRow, extension: 'md' | 'pdf'): Promise<void> {
+async function exportJob(job: AiAnalysisJobLogRow): Promise<void> {
   if (!job.content || exportingJobId.value) return;
   exportingJobId.value = job.id;
-  exportingFormat.value = extension;
   try {
-    if (extension === 'md') {
-      await ensureFullContent(job);
+    await ensureFullContent(job);
     const document: AnswerExportDocument = exportDocument(job);
-      const labels: Partial<AnswerExportLabels> = exportLabels();
-      const answer: string = renderMessageReferencesMarkdown(
-        document.answer,
-        (messageId: string): string => buildMessageUrl(job.accountId, job.groupId, messageId),
-      );
-      const blob: Blob = new Blob(
-        [buildAnswerMarkdown({ ...document, answer }, labels)],
-        { type: 'text/markdown;charset=utf-8' },
-      );
-      downloadBlob(blob, exportFilename(job, extension));
-    } else {
-      const baseUrl: string = encodeURIComponent(window.location.origin);
-      const response: Response = await fetch(
-        `/api/admin/ai-jobs/${encodeURIComponent(job.id)}/export-pdf?baseUrl=${baseUrl}`,
-        { credentials: 'include' },
-      );
-      if (!response.ok) throw new Error(await response.text());
-      const blob: Blob = await response.blob();
-      downloadBlob(blob, exportFilename(job, extension));
-    }
+    const labels: Partial<AnswerExportLabels> = exportLabels();
+    const answer: string = renderMessageReferencesMarkdown(
+      document.answer,
+      (messageId: string): string => buildMessageUrl(job.accountId, job.groupId, messageId),
+    );
+    const blob: Blob = new Blob(
+      [buildAnswerMarkdown({ ...document, answer }, labels)],
+      { type: 'text/markdown;charset=utf-8' },
+    );
+    downloadBlob(blob, exportFilename(job));
   } catch (error) {
     errorMsg.value = localizedError(error, 'admin.ui.aiJobs.exportFailed');
   } finally {
     exportingJobId.value = null;
-    exportingFormat.value = null;
   }
 }
 
@@ -309,14 +295,8 @@ onUnmounted(() => {
                       type="button"
                       class="detail-btn export-btn"
                       :disabled="Boolean(exportingJobId)"
-                      @click="exportJob(job, 'md')"
-                    >{{ exportingJobId === job.id && exportingFormat === 'md' ? $t('admin.ui.aiJobs.exporting') : $t('admin.ui.aiJobs.exportMarkdown') }}</button>
-                    <button
-                      type="button"
-                      class="detail-btn export-btn"
-                      :disabled="Boolean(exportingJobId)"
-                      @click="exportJob(job, 'pdf')"
-                    >{{ exportingJobId === job.id && exportingFormat === 'pdf' ? $t('admin.ui.aiJobs.exporting') : $t('admin.ui.aiJobs.exportPdf') }}</button>
+                      @click="exportJob(job)"
+                    >{{ exportingJobId === job.id ? $t('admin.ui.aiJobs.exporting') : $t('admin.ui.aiJobs.exportMarkdown') }}</button>
                   </div>
                 </div>
                 <dl class="job-detail-grid">

@@ -3,7 +3,6 @@ import { test } from 'node:test';
 import type { Pool } from 'pg';
 import { BOOTSTRAP_OWNER_ID } from './ownership.js';
 import { createTestDatabase } from './testing.js';
-import { buildWordCloudResult } from '../services/wordcloud.js';
 
 interface PlanNode { 'Index Name'?: string; 'Relation Name'?: string; 'Actual Rows': number; 'Actual Loops': number; 'Rows Removed by Filter'?: number; Plans?: PlanNode[] }
 const nodes = (node: PlanNode): PlanNode[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
@@ -53,39 +52,5 @@ test('short Unicode literals use GIN candidate keys and retain literal wildcard/
       assert.equal(count.reduce((sum, row) => sum + row.count, 0), 1, term);
     }
     assert.deepEqual(await db.keywords.getKeywordTimeSeries('美股', 'daily', 'bigram', 'g', 'UTC', 'missing-owner'), []);
-  } finally { await db.close(); }
-});
-
-test('folded word-cloud samples retain duplicate weights, first occurrence order and the exact truncation boundary', async () => {
-  const db = await createTestDatabase();
-  try {
-    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'cloud-fold', profileDir: '/tmp/cloud-fold' });
-    await db.groups.upsertGroup('cloud-fold', 'g', 'Fold');
-    for (const [messageId, content] of [['1', 'alpha beta'], ['2', 'alpha beta'], ['3', 'gamma'], ['4', 'alpha beta']] as const) {
-      await db.messages.upsertMessage({ accountId: 'cloud-fold', groupId: 'g', messageId, messageTime: Number(messageId), content, rawJson: {} });
-    }
-    const opts = { ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'cloud-fold', groupId: 'g', order: 'desc' as const, limit: 3 };
-    const sample = await db.messages.wordCloudContentSample(opts);
-    assert.deepEqual(sample, { contents: [{ content: 'alpha beta', count: 2 }, { content: 'gamma', count: 1 }], sampleSize: 3, truncated: true });
-    const full = await db.messages.wordCloudContentSample({ ...opts, limit: 4 });
-    assert.deepEqual(full.contents, [{ content: 'alpha beta', count: 3 }, { content: 'gamma', count: 1 }]);
-    assert.equal(full.truncated, false);
-    const hidden = await db.messages.wordCloudContentSample({ ...opts, ownerUserId: 'missing-owner' });
-    assert.deepEqual(hidden, { contents: [], sampleSize: 0, truncated: false });
-  } finally { await db.close(); }
-});
-
-test('word-cloud segmentation yields to concurrent requests between batches', async () => {
-  const db = await createTestDatabase();
-  try {
-    let handled = false;
-    db.messages.wordCloudContentSample = async () => {
-      setImmediate(() => { handled = true; });
-      return { contents: Array.from({ length: 64 }, (_, index) => ({ content: `alpha beta ${index}`, count: 1 })), sampleSize: 64, truncated: false };
-    };
-    const result = await buildWordCloudResult(db, { limit: 10 });
-    assert.equal(result.sampleSize, 64);
-    assert.equal(handled, true, 'other requests must run before all synchronous segmentation completes');
-    assert.equal(result.words.find(word => word.text === 'alpha')?.count, 64);
   } finally { await db.close(); }
 });

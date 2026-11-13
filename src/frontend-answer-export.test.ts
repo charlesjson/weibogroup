@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildAnswerMarkdown,
-  buildAnswerText,
   type AnswerExportDocument,
 } from '../frontend/src/utils/answer-export.js';
 
@@ -18,12 +17,10 @@ const document: AnswerExportDocument = {
   answer: '核心讨论话题\n测试回答',
 };
 
-test('answer exports share metadata while PDF uses readable plain text', () => {
+test('Markdown answer export retains the question, metadata and content', () => {
   const markdown: string = buildAnswerMarkdown(document);
-  const text: string = buildAnswerText(document);
   assert.match(markdown, /^# 提问 · 总结昨天\n/u);
   assert.match(markdown, /测试回答/u);
-  assert.match(text, /^提问 · 总结昨天\n/u);
-  assert.doesNotMatch(text, /^\|/mu);
-  assert.doesNotMatch(text, /^#/mu);
+  assert.match(markdown, /总结昨天群内发言/u);
+  assert.match(markdown, /test-model/u);
 });

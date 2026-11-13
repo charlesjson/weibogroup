@@ -39,7 +39,6 @@ export const EXTERNAL = [
   'sharp',
   'canvas',
   'pino-pretty',
-  'pdfkit',
   // Telegram's polling stack currently reaches node-fetch v2 and its
   // abort-controller polyfill. Keep all three packages in node_modules so
   // npm prune in the worker image preserves the runtime resolution boundary.

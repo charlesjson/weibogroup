@@ -1,0 +1,75 @@
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import { afterEach, beforeEach, test } from 'node:test';
+import type { BrowserContext, Page } from 'playwright';
+import pino from 'pino';
+import type { AppConfig } from '../../config.js';
+import type { ChatDatabase } from '../../db/index.js';
+import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
+import { createTestDatabase } from '../../db/testing.js';
+import { createPublisherStub } from '../../testing/fake-weibo.js';
+import { AccountSessionGovernor } from './governor.js';
+import { createAccountMaintenance } from './maintenance.js';
+import type { LatestTriggerOptions } from './latest-scheduler.js';
+
+let db: ChatDatabase;
+const account = { id: 'maintenance', configId: 'maintenance', ownerUserId: BOOTSTRAP_OWNER_ID,
+  label: 'Maintenance', profileDir: '/tmp/maintenance', enabled: true };
+beforeEach(async () => {
+  db = await createTestDatabase();
+  await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: account.id, profileDir: account.profileDir });
+});
+afterEach(async () => { await db.close(); });
+
+function fixture(triggerAll: (reason: string, options?: LatestTriggerOptions) => Promise<void>) {
+  return createAccountMaintenance({
+    db, account, config: { pollIntervalMs: 15_000, contactSyncIntervalMs: 1_000_000_000 } as AppConfig,
+    // No browser or upstream I/O: an unavailable refresh page is a supported session-refresh failure.
+    context: { cookies: async () => [], newPage: async () => { throw new Error('refresh page unavailable'); } } as unknown as BrowserContext,
+    page: { evaluate: async () => ({ contacts: [] }) } as unknown as Page,
+    scheduler: { triggerAll, refreshGroups: async () => {}, trigger: async () => {}, has: () => false, groups: () => [] },
+    governor: new AccountSessionGovernor({ mode: 'observe' }), publisher: createPublisherStub(), log: pino({ level: 'silent' }),
+  });
+}
+
+test('maintenance advances heartbeat freshness only after a successful sweep', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  let fail = true;
+  let calls = 0;
+  const maintenance = fixture(async () => { calls++; if (fail) throw new Error('partial sweep'); });
+  now = 15_000;
+  await maintenance.runPass();
+  assert.equal(maintenance.lastSuccessfulPollAt(), undefined);
+  fail = false;
+  now = 30_000;
+  await maintenance.runPass();
+  const successful = maintenance.lastSuccessfulPollAt();
+  assert.equal(typeof successful, 'number');
+  fail = true;
+  now = 45_000;
+  await maintenance.runPass();
+  assert.equal(maintenance.lastSuccessfulPollAt(), successful);
+  assert.equal(calls, 3);
+});
+
+test('maintenance retains suspend recovery across a failed pass and clears it after success', async t => {
+  let mono = 0, wall = 1_000_000;
+  t.mock.method(performance, 'now', () => mono);
+  t.mock.method(Date, 'now', () => wall);
+  let fail = true;
+  const calls: Array<{ reason: string; capture?: boolean }> = [];
+  const maintenance = fixture(async (reason, options) => {
+    calls.push({ reason, capture: options?.captureSession });
+    if (fail) throw new Error('recovery failed');
+  });
+  mono += 1_000; wall += 600_000;
+  await maintenance.runPass();
+  assert.equal(maintenance.lastSuccessfulPollAt(), undefined);
+  fail = false;
+  mono += 1_000; wall += 1_000;
+  await maintenance.runPass();
+  await maintenance.runPass();
+  assert.deepEqual(calls, Array(2).fill({ reason: 'resume-recovery', capture: true }));
+  assert.equal(typeof maintenance.lastSuccessfulPollAt(), 'number');
+});

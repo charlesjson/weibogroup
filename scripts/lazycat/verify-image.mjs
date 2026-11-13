@@ -30,8 +30,6 @@ for (const service of ['viewer','collector','matcher','telegram-worker','discord
   assert.ok(!fs.readFileSync(bundle, 'utf8').includes('sourceMappingURL='), 'Source-map reference: ' + service);
 }
 assert.ok(fs.existsSync(process.env.WEIBO_WEBIM_CA_PATH));
-assert.ok(fs.existsSync('/app/public/fonts/NotoSansSC-Regular.ttf'));
-assert.ok(fs.existsSync('/app/public/fonts/NotoSansSC-Bold.ttf'));
 assert.ok(fs.existsSync('/app/drizzle-pg/meta/_journal.json'));
 require('pg'); require('@fastify/static'); require('telegraf'); require('discord.js');
 (async () => {
@@ -46,10 +44,10 @@ require('pg'); require('@fastify/static'); require('telegraf'); require('discord
     content: 'Runtime export verification', messageKind: 'user_message', isSystem: false, isRecalled: false, quote: null, assets: [] };
   const table = await render('message', { rows: [message], format: 'xlsx', filename: 'check', timeZone: 'Asia/Shanghai', locale: 'zh-CN' });
   assert.equal(Buffer.from(table.body).subarray(0, 2).toString(), 'PK');
-  const document = await render('user', { input: { accountId: 'a', groupId: 'g', senderUid: 'u', format: 'pdf', locale: 'zh-CN' },
+  const document = await render('user', { input: { accountId: 'a', groupId: 'g', senderUid: 'u', format: 'zip', locale: 'zh-CN' },
     loaded: { messages: [message], truncated: false, accountLabel: 'a', groupName: 'g', senderName: '测试' },
-    publicDir: '/app/public', timeZone: 'Asia/Shanghai', fetched: new Map(), failed: new Map() });
-  assert.equal(Buffer.from(document.body).subarray(0, 5).toString(), '%PDF-');
+    timeZone: 'Asia/Shanghai', fetched: new Map(), failed: new Map() });
+  assert.equal(Buffer.from(document.body).subarray(0, 2).toString(), 'PK');
   const { chromium } = require('playwright');
   const browser = await chromium.launch({ executablePath: process.env.WEIBO_CHROME_EXECUTABLE,
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
@@ -57,7 +55,7 @@ require('pg'); require('@fastify/static'); require('telegraf'); require('discord
   await page.setContent('<h1>Compiled runtime</h1>');
   assert.equal(await page.locator('h1').textContent(), 'Compiled runtime');
   await browser.close();
-  console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, fonts, certificate, XLSX/PDF workers, and Chrome');
+  console.log('PASS: compiled bundles, no application sources/maps/secrets/dev dependencies, certificate, XLSX/ZIP workers, and Chrome');
 })().catch(error => { console.error(error); process.exitCode=1; });
 `;
 execFileSync('docker', ['run', '--rm', '--network', 'none', '--user', '0:0', '--env', 'HOME=/home/node', '--entrypoint', 'node', image, '-e', check], { stdio: 'inherit' });

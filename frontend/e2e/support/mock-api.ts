@@ -739,9 +739,6 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       return route.fulfill({ json: { users: [{ uid: '80001', screenName: '张三', msgCount: messageCount, lastMessageTime: 1_700_000_300 }] } });
     }
-    if (path === '/api/admin/stats/wordcloud') {
-      return route.fulfill({ json: { words: [{ text: '微博', count: 10 }, { text: '群聊', count: 5 }] } });
-    }
     if (path === '/api/admin/history-jobs') {
       return route.fulfill({ json: { jobs: [{
         id: 21, accountId: 'acc-1', accountLabel: '测试账号', groupId: 'group-1', groupName: '产品群',
@@ -761,14 +758,6 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         promptProfileId: null, promptProfileVersion: null, promptProfileName: null,
         createdAt: 1_700_000_000, startedAt: 1_700_000_001, finishedAt: 1_700_000_005,
       }], total: 1 } });
-    }
-    if (/^\/api\/admin\/ai-jobs\/[^/]+\/export-pdf$/u.test(path)) {
-      return route.fulfill({
-        status: 200,
-        contentType: 'application/pdf',
-        headers: { 'content-disposition': 'attachment; filename="ai-answer.pdf"' },
-        body: '%PDF-1.4\n% mocked PDF\n',
-      });
     }
     if (/^\/api\/history\/jobs\/\d+\/(pause|resume|retry|cancel)$/.test(path) && request.method() === 'POST') {
       return route.fulfill({ json: { ok: true } });
@@ -845,7 +834,7 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}): 
         accountId: input.accountId, groupId: input.groupId, format: input.format,
         status: 'ready', createdAt: Date.now(), finishedAt: Date.now(),
         expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
-        filename: path.endsWith('/user') ? 'messages.pdf' : 'messages.csv', size: 27, errorCode: null,
+        filename: path.endsWith('/user') ? 'messages.zip' : 'messages.csv', size: 27, errorCode: null,
       };
       exportJobs.unshift(job);
       return route.fulfill({ status: 202, json: { job } });

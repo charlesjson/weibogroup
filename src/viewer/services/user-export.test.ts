@@ -286,37 +286,20 @@ describe('buildUserMessagesExport (zip)', () => {
   });
 });
 
-describe('buildUserMessagesExport (pdf)', () => {
-  test('renders a PDF document with embedded images', async () => {
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input instanceof Request ? input.url : input);
-      if (url.includes('abc123.jpg')) return fakeImageResponse(TINY_PNG);
-      throw new Error(`unexpected fetch: ${url}`);
-    }) as typeof fetch;
-
-    const result = await buildUserMessagesExport(context, {
-      accountId: ACCOUNT_ID,
-      groupId: GROUP_ID,
-      senderUid: SENDER_UID,
-      format: 'pdf',
-      locale: 'zh-CN',
-    }, BOOTSTRAP_OWNER_ID);
-
-    assert.ok(result);
-    assert.equal(result.contentType, 'application/pdf');
-    assert.match(result.filename, /\.pdf$/);
-    assert.ok(result.body.subarray(0, 5).equals(Buffer.from('%PDF-', 'ascii')), 'PDF magic header');
-    assert.ok(result.body.byteLength > 1000);
-    assert.equal(result.messageCount, 4);
-  });
-});
-
 describe('GET /api/admin/export/user', () => {
+  test('rejects PDF on both direct and background export requests', async () => {
+    const input = { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'pdf' };
+    const direct = await app.inject({ method: 'GET', url: `/api/admin/export/user?${new URLSearchParams(input)}` });
+    const queued = await app.inject({ method: 'POST', url: '/api/admin/export/jobs/user', payload: input });
+    assert.equal(direct.statusCode, 400);
+    assert.equal(queued.statusCode, 400);
+  });
+
   test('background user export becomes downloadable', async () => {
     globalThis.fetch = (async () => fakeImageResponse(TINY_PNG)) as typeof fetch;
     const submitted = await app.inject({
       method: 'POST', url: '/api/admin/export/jobs/user',
-      payload: { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'pdf' },
+      payload: { accountId: ACCOUNT_ID, groupId: GROUP_ID, senderUid: SENDER_UID, format: 'zip' },
     });
     assert.equal(submitted.statusCode, 202);
     const id = submitted.json().job.id as string;
@@ -330,8 +313,8 @@ describe('GET /api/admin/export/user', () => {
     assert.equal(status, 'ready');
     const downloaded = await app.inject({ method: 'GET', url: `/api/admin/export/jobs/${id}/download` });
     assert.equal(downloaded.statusCode, 200);
-    assert.match(downloaded.headers['content-type'] ?? '', /application\/pdf/);
-    assert.equal(downloaded.rawPayload.subarray(0, 5).toString(), '%PDF-');
+    assert.match(downloaded.headers['content-type'] ?? '', /application\/zip/);
+    assert.equal(downloaded.rawPayload.subarray(0, 2).toString(), 'PK');
   });
 
   test('streams the zip attachment with metadata headers', async () => {

@@ -1,3 +1,119 @@
+# Organize collector modules (2026-11-13)
+
+## Goal and design
+
+The user authorizes restructuring crawler components. `collector-service.ts` currently combines process bootstrap, account lifecycle, browser maintenance timers, recovery policy, fair scheduling and startup collection. Establish explicit ownership without changing queue schemas or request pacing.
+
+- Keep collector-service as process composition root: configuration, shared DB/event publisher, supervisor, onboarding and process shutdown.
+- Move account lease/browser/background-task lifetime into collector/account-runtime.ts; expose runAccountWorker to the supervisor.
+- Extract browser maintenance into collector/maintenance.ts. It owns poll/contact/session timers, suspend detection and recovery state, exposing runPass plus last successful poll time for heartbeat reporting.
+- Move fairness into acquisition-scheduler.ts and startup/one-shot passes into collection.ts. Runtime and tests use these same interfaces.
+- Place session recovery policy in existing session.ts and clock calculations in existing work-timing.ts. Avoid forwarding exports through the old root.
+- Move existing tests to the modules they exercise, preserve every assertion, and add a maintenance behavior check if needed for the new seam. Preserve all prior edits, transaction boundaries, 2:1 fairness, cancellation and group failure isolation.
+
+## Steps
+
+- [x] Extract process/account/maintenance responsibilities and update imports.
+- [x] Consolidate policy and collection ownership; migrate tests to their real module interfaces.
+- [x] Update architecture documentation and verify imports do not cycle back to the process entry.
+- [x] Run relevant collector/ingestion/CLI regressions, typecheck and builds; review final diff.
+
+## Results
+
+- Process root reduced from 760 lines to 94. Account resource lifetime lives in account-runtime (352 lines); maintenance owns browser timers/recovery (172 lines); collection and fairness have dedicated small modules. Session recovery and clock calculations live in the existing session/work-timing modules.
+- Removed the old collector-service test container and moved all 17 existing describe/test descriptions to their owning modules. No forwarding exports remain in the process root; only the application entry imports it.
+- Runtime one-shot collection now calls the same collection interface exercised by tests, with separate startup/job and latest gateways. The test verifies both request routes and saved messages/tasks.
+- Added two maintenance integration regressions for freshness on partial failure and suspend-recovery retries. All 155 related collector/CLI/ingestion/gateway/realtime/profile tests pass using an ephemeral database. Typecheck, server build, compiled collector syntax check and git diff whitespace checks pass.
+- README includes the component dependency diagram; CODE_MAP lists the new owners and test locations. No deployment, migration or production-data mutation. Temporary database cleaned up after verification.
+
+# Remove collector redundancy (2026-11-13)
+
+## Goal and evidence
+
+Clean up unnecessary crawler code following the approved architecture fixes, retaining their behavior. `latest-scheduler.ts:52` receives a Playwright Page only to forward it to `accounts.ts:67`, which never uses it. `messages.ts:43` exposes a non-atomic ingest path used only by tests, and duplicates emoji/FID work already owned by the post-commit path. `collector-service.ts:602` repeats the same error-to-idle handler for three quanta.
+
+## Design and scope
+
+- Remove the unused browser dependency from latest scheduling, inline the single-caller tracked-group mapping, and pass only account ID instead of an entire RuntimeAccount. Remove the forwarding-only refreshGroups wrapper and obsolete observe-mode comment.
+- Make transaction-scoped message persistence private and database-only. Keep one public atomic ingest entry point; queue emoji/FID/avatar enrichment only after commit. Update policy tests to use the production atomic interface, including instrumenting transactional alert inserts rather than bypassing the transaction.
+- Share the local quantum failure handler while preserving the existing log messages and idle result. Retain distinct scheduler state sets, account failure classification, partial-sweep reporting, cancellation priority and 2:1 fairness.
+- Preserve earlier work, configuration, durable schema and historical messages. No deployment or feature removal.
+
+## Steps and validation
+
+- [x] Simplify scheduler dependencies and single-caller group lookup; update callers and fixtures.
+- [x] Remove non-atomic ingest export and duplicate enrichment path; migrate existing regressions to the atomic interface.
+- [x] Deduplicate local quantum error handling and update affected documentation.
+- [x] Run collector, history, ingestion, realtime and command regressions against an isolated database; run typecheck, build and diff checks.
+- [x] Review the incremental cleanup and record results.
+
+## Results
+
+- Removed unused Playwright Page and RuntimeAccount dependencies from latest scheduling, deleted the single-caller group lookup wrapper, and exposed refreshGroups directly.
+- Removed the exported non-atomic ingest path and its duplicate emoji/FID scheduling. Transaction-scoped persistence is now private and accepts database capabilities only; production callers and policy regressions use the same atomic interface.
+- Shared three identical quantum error handlers while retaining their log messages. Production code is 32 lines shorter than at the start of this cleanup (25 added / 57 removed); necessary scheduler/recovery state remains explicit.
+- 153 collector, history, ingestion-performance, CLI history, command, governor, realtime, gateway and profile regressions passed against a dedicated temporary database. The added enrichment regression proves exactly-once queueing after commit and no queueing after rollback.
+- Typecheck, server production build and diff whitespace checks passed. Updated the source entry-point comment and code map. No deployment, migration or production-data mutation. Temporary test database is removed after validation.
+
+# Collector fairness and group failure isolation (2026-11-13)
+
+## Goal and evidence
+
+Implement the first two crawler architecture improvements approved in this chat. In local minimal reproductions, `latest-scheduler.ts:123` stopped a two-group fallback sweep after the first group threw, and `collector-service.ts:95` gave history zero turns across 100 ready-command ticks.
+
+## Design and guardrails
+
+- Keep per-group polling sequential and coalesced; catch group-local failures, continue the sweep, then reject the partial sweep so account freshness/outage recovery never records incomplete work as success. Explicit authentication, risk, rate-limit/malformed session failures and a paused governor stop the account sweep immediately.
+- Failed groups are retried by the next scheduled sweep, using existing pacing. Preserve deferred session-capture intent after failed recovery attempts. No new concurrency, retry loops, configuration or durable queue is needed.
+- Replace the stateless acquisition tick with an account-owned scheduler whose small `runTick()` interface hides a bounded command streak. Allow at most two command quanta before offering history the next turn. If history is idle, immediately fall back to a command; if commands are idle, immediately offer history. Cancellation retains unconditional priority and governor pauses preserve the fairness state.
+- Keep startup/one-shot behavior, leases/fencing, ingestion transactions, upstream limits and prior analytics/export edits intact. No deployment or historical archive mutation.
+
+## Implementation and validation
+
+- [x] Add regressions demonstrating partial sweep continuation/failure reporting, session failure short-circuiting, and recovery retry intent.
+- [x] Add regressions demonstrating bounded history/command waiting, idle queue fallback, cancellation priority and governor pause/resume.
+- [x] Implement group isolation and encapsulated per-account fairness state, and wire the runtime to retain the scheduler across ticks.
+- [x] Run focused collector/governor/history/realtime/command integration tests against an isolated database; run typecheck, server build and diff checks.
+- [x] Review final source changes and record results.
+
+## Results
+
+- Reproduced the original failures before implementation: the second group was never polled after the first group's timeout, and continuous commands starved history.
+- 145 collector, history quantum/fencing, governor, command, realtime, gateway, profile-sync and startup/one-shot regressions passed against a dedicated ephemeral PostgreSQL/pgvector database.
+- Typecheck, compiled server build and `git diff --check` passed. No frontend behavior changed in this follow-up.
+- Partial sweeps now finish healthy groups then reject with collected failures; account-wide errors stop immediately. Failed recovery captures keep their intent and paused accounts do not execute coalesced retries.
+- The account runtime retains a 2:1 command/history scheduler across ticks. Idle queues yield immediately, cancellation remains first, and paused accounts retain the history turn owed to them. The guarantee is in work quanta, not elapsed seconds.
+- Updated README and code map. No deployment or database migration; original archive data and earlier analytics/export edits are preserved. The ephemeral test container is removed after checks.
+
+# Simplify analytics and exports (2026-11-13)
+
+## Goal and scope
+
+Implement the three priorities approved in this chat: remove word clouds, consolidate statistics under one navigation entry, and remove new PDF generation. Keep archive ingestion, search, notifications, CSV/XLSX/JSON message exports, Markdown/images ZIP exports, and Markdown answer exports. No deployment, database migration or historical-data mutation is required.
+
+## Evidence and design
+
+- `frontend/src/admin/navigation.ts:35` exposes separate statistics, sender rankings, keywords and word-cloud entries. Replace the three useful statistics entries with one statistics view containing local sections; map old statistics URLs to the corresponding section and canonical URL so bookmarks/history remain usable.
+- `frontend/src/admin/AdminApp.vue:36` mounts WordCloud; admin and external analytics routes/contracts expose word-cloud generation. Remove the UI, routes/contracts, segmentation service, unused sampling method and dependencies together, and update discovery/docs/probes.
+- `src/exports/user-export.ts:22` accepts PDF/ZIP; `src/viewer/routes/admin.ts:258` exports AI answers as PDF. Restrict new user exports to ZIP, preserve existing ready artifacts and job metadata (including legacy PDF jobs), remove PDF rendering/UI/routes and dependencies. API callers requesting PDF receive validation errors.
+- Keep the existing statistics components and queries under one lazy-loaded view rather than change search semantics or member/profile data joins. Browser regression uncovered Vite serving Viewer for direct admin URLs; match the production admin fallback in development so bookmarks and reloads can be verified.
+
+## Implementation
+
+- [x] Consolidate navigation and implement accessible local statistics sections with legacy URL/history support.
+- [x] Remove word-cloud feature from frontend, backend, API discovery and dependencies.
+- [x] Remove PDF creation; retain other exports and legacy downloadable jobs; synchronize contracts, UI, packaging and docs.
+- [x] Update meaningful existing regressions and cover removed endpoints/formats plus consolidated navigation/deep links.
+- [x] Run typecheck, focused backend/frontend regressions and production builds; inspect changes and record results.
+
+## Validation results
+
+- Backend: all test files covered, 1,150 passing tests. The first full run was interrupted after 659 passes (no test failures); resumed the remaining 53 files for another 491 passes, with zero failures or cancellations in the resumed run. Database integration tests ran against a dedicated temporary pgvector container, not production.
+- Browser: 52 passing admin/core/operations/responsive regressions, including consolidated navigation, legacy bookmarks/reloads, history, ZIP submissions, Markdown answers and absence of removed export controls.
+- Typecheck, frontend/server production builds, `git diff --check`, and explicit compiled XLSX/ZIP worker smoke checks passed. Inspected desktop/mobile statistics rendering and checked mobile elements stay within the viewport.
+- Removed five direct dependencies (68 installed packages including transitive dependencies), PDF-only fonts (~12 MB), and obsolete renderer/segmentation code. Preserved existing ready PDF job metadata and downloads until their normal expiry; new PDF requests fail validation and removed generation endpoints return 404.
+- No database migration, deployment or historical archive mutation was performed. Temporary QA processes and database are cleaned up after validation.
+
 # Feature: reuse background exports from external AI API and Harness (2026-11-11)
 
 ## Goal and evidence

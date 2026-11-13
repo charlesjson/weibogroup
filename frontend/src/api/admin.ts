@@ -21,10 +21,6 @@ export async function statsUsers<T>(params: URLSearchParams, signal?: AbortSigna
   return (await fetchJson<{ users: T[] }>(`/api/admin/stats/users?${params}`, { signal })).users ?? [];
 }
 
-export async function statsWordCloud<T>(params: URLSearchParams, signal?: AbortSignal): Promise<T[]> {
-  return (await fetchJson<{ words: T[] }>(`/api/admin/stats/wordcloud?${params}`, { signal })).words ?? [];
-}
-
 export interface ExportMessagesInput {
   accountId: string;
   groupId: string;
@@ -39,7 +35,7 @@ export interface ExportUserMessagesInput {
   accountId: string;
   groupId: string;
   senderUid: string;
-  format: 'pdf' | 'zip';
+  format: 'zip';
   locale: string;
   from?: string;
   to?: string;

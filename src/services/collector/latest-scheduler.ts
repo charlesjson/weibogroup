@@ -1,15 +1,15 @@
-import type { Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
-import { ChatDatabase } from '../../db/index.js';
+import type { ChatDatabase } from '../../db/index.js';
 import type { Logger } from '../../logger.js';
 import type { EventPublisher } from '../../event-bus.js';
 import type { WeiboGateway } from '../../weibo/gateway.js';
-import { trackedGroups } from './accounts.js';
 import type { FidWorkQueue } from './fid-queue.js';
 import { pollLatest } from './messages.js';
-import type { ResolvedGroup, RuntimeAccount } from './types.js';
-import type { AccountSessionGovernor } from './governor.js';
+import type { ResolvedGroup } from './types.js';
+import { GovernorPausedError, type AccountSessionGovernor } from './governor.js';
 import { initSessionAndQueueGapFills } from './history.js';
+import { WeiboApiError } from '../../weibo/api.js';
+import { errorSummaryLogFields, summarizeError } from '../../utils/error-summary.js';
 
 export interface LatestTriggerOptions {
   /** Persist a new session boundary and queue any gap to the prior boundary. */
@@ -49,12 +49,11 @@ export async function triggerFallbackPollWithRecovery(
 
 export function createLatestScheduler(
   db: ChatDatabase,
-  page: Page,
   gateway: WeiboGateway,
   config: AppConfig,
   publisher: EventPublisher,
   fidQueue: FidWorkQueue,
-  account: RuntimeAccount,
+  accountId: string,
   log: Logger,
   governor?: AccountSessionGovernor,
 ): LatestScheduler {
@@ -63,8 +62,18 @@ export function createLatestScheduler(
   const pending = new Set<string>();
   const pendingSessionCapture = new Set<string>();
 
+  function accountMustPause(error: unknown): boolean {
+    return error instanceof GovernorPausedError
+      || Boolean(governor?.shouldPauseBackgroundWork())
+      || (error instanceof WeiboApiError
+        && ['auth', 'risk-control', 'rate-limit', 'malformed'].includes(error.code));
+  }
+
   async function refreshGroups(): Promise<void> {
-    const groups = await trackedGroups(db, page, account, log);
+    const groups = (await db.groups.trackedGroups(accountId)).map(group => ({
+      accountId, id: group.groupId, name: group.name,
+    }));
+    log.info({ count: groups.length, groups: groups.map(group => group.name) }, 'tracked groups resolved');
     byId.clear();
     for (const group of groups) byId.set(group.id, group);
   }
@@ -83,6 +92,7 @@ export function createLatestScheduler(
     pending.delete(group.id);
     running.add(group.id);
     const gLog = log.child({ group: group.name });
+    let accountPaused = false;
     try {
       gLog.info({ reason }, 'latest refresh triggered');
       if (captureSession) {
@@ -100,9 +110,15 @@ export function createLatestScheduler(
       } else {
         await pollLatest(db, gateway, config, publisher, group, reason, fidQueue, gLog, governor);
       }
+    } catch (error) {
+      // Recovery intent must survive a failed request/transaction, even if the
+      // next trigger is an ordinary fallback or realtime refresh.
+      if (captureSession) pendingSessionCapture.add(group.id);
+      accountPaused = accountMustPause(error);
+      throw error;
     } finally {
       running.delete(group.id);
-      if (allowQueuedRerun && pending.has(group.id)) {
+      if (!accountPaused && allowQueuedRerun && pending.has(group.id)) {
         const queuedCapture = pendingSessionCapture.delete(group.id);
         await run(group, queuedCapture ? 'resume-recovery-queued' : 'queued-update', queuedCapture, false);
       }
@@ -110,9 +126,7 @@ export function createLatestScheduler(
   }
 
   return {
-    async refreshGroups(): Promise<void> {
-      await refreshGroups();
-    },
+    refreshGroups,
     has(groupId: string): boolean {
       return byId.has(groupId);
     },
@@ -122,7 +136,20 @@ export function createLatestScheduler(
     },
     async triggerAll(reason: string, options: LatestTriggerOptions = {}): Promise<void> {
       await refreshGroups();
-      for (const group of byId.values()) await run(group, reason, options.captureSession);
+      const failures: unknown[] = [];
+      for (const group of byId.values()) {
+        try {
+          await run(group, reason, options.captureSession);
+        } catch (error) {
+          if (accountMustPause(error)) throw error;
+          failures.push(error);
+          log.warn({ groupId: group.id, reason, ...errorSummaryLogFields(summarizeError(error)) },
+            'latest group refresh failed; continuing sweep');
+        }
+      }
+      // A partial sweep must not advance account-level lastPollOk or clear
+      // outage recovery; successful groups have already committed independently.
+      if (failures.length) throw new AggregateError(failures, `Latest refresh failed for ${failures.length} group(s)`);
     },
     groups(): ResolvedGroup[] {
       return [...byId.values()];

@@ -15,7 +15,7 @@ import { prefetchWeiboEmojiAssets } from '../../viewer/services/weibo/emoji-asse
 export type { IngestSource } from '../../notify/ingest-sources.js';
 
 /** Capability the ingest pipeline actually needs from the database. */
-type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'> & Partial<Pick<ChatDatabase, 'emojis'>>;
+type IngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'quoteRepairs'>;
 type TransactionalIngestDb = Pick<ChatDatabase, 'messages' | 'groups' | 'alerts' | 'withTransaction'> & Partial<Pick<ChatDatabase, 'emojis'>>;
 
 const collectorLog: Logger = rootLogger.child({ module: 'collector' });
@@ -40,13 +40,12 @@ export interface IngestOptions {
   alertPolicy?: 'standard' | 'silent-bulk';
 }
 
-export async function persistMessages(
+async function persistInTransaction(
   db: IngestDb,
   group: ResolvedGroup,
   messages: WeiboMessage[],
-  fidQueue: FidWorkQueue | undefined,
   source: IngestSource,
-  options: IngestOptions = {},
+  options: IngestOptions,
 ): Promise<PersistBatchResult> {
   const live = LIVE_SOURCES.has(source);
   const silent = options.alertPolicy === 'silent-bulk';
@@ -57,16 +56,6 @@ export async function persistMessages(
     alertEligible: !silent,
     deferQuoteResolution: true,
   });
-
-  if (db.emojis && result.emojiFilenames.size > 0) {
-    void prefetchWeiboEmojiAssets(db.emojis, result.emojiFilenames);
-  }
-
-  if (fidQueue && result.fidOwners.size > 0) {
-    for (const [fid, messageIds] of result.fidOwners) {
-      fidQueue.enqueue(group.accountId, group.id, fid, messageIds);
-    }
-  }
 
   if (live) {
     await db.groups.updateState(group.accountId, group.id, {
@@ -139,7 +128,7 @@ export async function persistMessagesAtomically(
   const previousAvatarByUid = new Map(previousAvatars.map(({ uid, avatarUrl }) => [uid, avatarUrl]));
 
   const result = await db.withTransaction(async (tx) => {
-    const persisted = await persistMessages(tx, group, messages, undefined, source, options);
+    const persisted = await persistInTransaction(tx, group, messages, source, options);
     await afterPersist?.(tx, persisted);
     return persisted;
   });

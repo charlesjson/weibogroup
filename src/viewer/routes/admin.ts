@@ -8,16 +8,12 @@ import { withExportAdmission } from '../services/export-admission.js';
 import { getExportService } from '../services/export-service.js';
 import { buildUserMessagesExport } from '../../exports/user-export.js';
 import { sendExportDownload } from '../services/export-download.js';
-import { buildWordCloudResult } from '../../services/wordcloud.js';
-import { createAiSummaryPdfStream } from '../services/pdf-export.js';
-import { join } from 'node:path';
 import type { ViewerContext } from '../context.js';
 import type { MessageTrashTarget } from '../../db/repo/messages.js';
 import { compactMessages } from '../../utils/helpers.js';
 import { requirePrincipal } from '../user-auth.js';
 import {
   deleteMessagesContract,
-  exportAdminAiAnalysisJobPdfContract,
   exportMessagesContract,
   exportUserMessagesContract,
   createMessageExportJobContract,
@@ -28,7 +24,6 @@ import {
   getAdminStatsContract,
   getAdminTimeSeriesContract,
   getAdminUserStatsContract,
-  getAdminWordCloudContract,
   listAdminAiAnalysisJobsContract,
   listAdminHistoryJobsContract,
   listTrashMessagesContract,
@@ -39,8 +34,6 @@ import {
   type AdminExportQuery,
   type AdminUserExportQuery,
   type AdminExportJobParams,
-  type AdminAiAnalysisJobParams,
-  type AdminAiAnalysisJobPdfQuery,
   type AdminAiAnalysisJobsQuery,
   type AdminAiAnalysisJobResponse,
   type AdminHistoryJobsQuery,
@@ -49,7 +42,6 @@ import {
   type AdminTimeSeriesQuery,
   type AdminTrashMutationBody,
   type AdminTrashQuery,
-  type AdminWordCloudQuery,
   type DeleteMessagesParams,
   type DeleteMessagesQuery,
   type TimeSeriesPeriod,
@@ -152,20 +144,6 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     ) };
   });
 
-  registerContractRoute<{ Querystring: AdminWordCloudQuery }>(app, getAdminWordCloudContract, {}, async (request, reply) => {
-    const { accountId, groupId, senderUid, from, to, limit = 100 } = request.query;
-    const scope = parseAccountGroupScope(accountId, groupId);
-    if (!scope.ok) return reply.code(400).send({ code: scope.code, error: scope.error });
-    const range = parseDayRange(from, to, context.config.timezone);
-    if (!range.ok) return reply.code(400).send({ code: range.code, error: range.error });
-    return buildWordCloudResult(context.db, {
-      ownerUserId: requirePrincipal(request).userId,
-      accountId, groupId, senderUid,
-      fromTs: range.fromTs, toTs: range.toTs,
-      limit,
-    });
-  });
-
   // Export
   registerContractRoute<{ Querystring: AdminExportQuery }>(app, exportMessagesContract, {}, async (request, reply) => withExportAdmission(reply, async (signal) => {
     const resolved = resolveMessageExport(request.query, context.config.timezone);
@@ -176,7 +154,7 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
     return sendMessageExport(reply, result);
   }));
 
-  // Per-user export: all messages of one sender as PDF or a Markdown+images zip.
+  // Per-user export: all messages of one sender as a Markdown+images zip.
   registerContractRoute<{ Querystring: AdminUserExportQuery }>(app, exportUserMessagesContract, {}, async (request, reply) => withExportAdmission(reply, async (signal) => {
     const { accountId, groupId, senderUid, from, to, format = 'zip', locale = 'zh-CN' } = request.query;
     const range = parseDayRange(from, to, context.config.timezone);
@@ -254,30 +232,6 @@ export function registerAdminRoutes(app: FastifyInstance, context: ViewerContext
       jobs: result.jobs.map((job) => ({ ...publicAdminAiAnalysisJob(job), contentIsPreview: true })),
     };
   });
-
-  registerContractRoute<{ Params: AdminAiAnalysisJobParams; Querystring: AdminAiAnalysisJobPdfQuery }>(
-    app, exportAdminAiAnalysisJobPdfContract, {}, async (request, reply) => {
-      const ownerUserId: string = requirePrincipal(request).userId;
-      const { id } = request.params;
-      const job = await context.db.aiAnalysisJobs.getForOwner(id, ownerUserId);
-      if (!job) { reply.code(404).send({ code: 'NOT_FOUND', error: 'Job not found' }); return; }
-      if (!job.content) { reply.code(409).send({ code: 'NO_CONTENT', error: 'Job has no content to export' }); return; }
-      // An explicitly configured publicBaseUrl always wins; the browser
-      // origin is only a fallback for the default server-local value, so PDF
-      // citations stay clickable out of the box. Only http(s) origins count.
-      const configuredBaseUrl: string = context.config.publicBaseUrl;
-      const isDefaultFallback: boolean = configuredBaseUrl === `http://localhost:${context.config.webPort}/`;
-      const browserBaseUrl: string | undefined = request.query.baseUrl?.trim();
-      const publicBaseUrl: string = !isDefaultFallback
-        || !browserBaseUrl
-        || !/^https?:\/\//iu.test(browserBaseUrl)
-        ? configuredBaseUrl
-        : browserBaseUrl;
-      const fontsDir: string = join(context.publicDir, 'fonts');
-      const { stream, filename } = createAiSummaryPdfStream(job, fontsDir, { publicBaseUrl });
-      return sendExportDownload(reply, { filename, contentType: 'application/pdf', body: stream });
-    },
-  );
 
   registerContractRoute<{ Querystring: AdminTrashQuery }>(app, listTrashMessagesContract, {}, async (request, reply) => {
     const { accountId, groupId, limit = 50, offset = 0 } = request.query;

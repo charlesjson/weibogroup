@@ -22,25 +22,25 @@ import {
   isAdminOnlyTab,
   navigationFor,
   navigationItem,
+  statisticsPath,
+  statisticsSection,
+  type StatisticsSection,
   type TabId,
 } from './navigation';
 
 const AddAccountModal = defineAsyncComponent(() => import('./AddAccountModal.vue'));
 const UsersView = defineAsyncComponent(() => import('./UsersView.vue'));
-const StatsChart = defineAsyncComponent(() => import('./StatsChart.vue'));
+const StatisticsView = defineAsyncComponent(() => import('./StatisticsView.vue'));
 const ExportPanel = defineAsyncComponent(() => import('./ExportPanel.vue'));
-const KeywordStats = defineAsyncComponent(() => import('./KeywordStats.vue'));
 const JobsLog = defineAsyncComponent(() => import('./JobsLog.vue'));
 const AiSummarySchedules = defineAsyncComponent(() => import('./AiSummarySchedules.vue'));
 const AiJobsLog = defineAsyncComponent(() => import('./AiJobsLog.vue'));
-const WordCloud = defineAsyncComponent(() => import('./WordCloud.vue'));
 const NotificationCenter = defineAsyncComponent(() => import('./NotificationCenter.vue'));
 const ApiTokenManager = defineAsyncComponent(() => import('./ApiTokenManager.vue'));
 const LlmSettings = defineAsyncComponent(() => import('./LlmSettings.vue'));
 const ApplicationUserManager = defineAsyncComponent(() => import('./ApplicationUserManager.vue'));
 const AccountSecurity = defineAsyncComponent(() => import('./AccountSecurity.vue'));
 const TrashManager = defineAsyncComponent(() => import('./TrashManager.vue'));
-const UserStats = defineAsyncComponent(() => import('./UserStats.vue'));
 
 const props = defineProps<{ currentUser: AuthUser }>();
 
@@ -55,6 +55,7 @@ const NAV_GROUPS = computed(() => navigationFor(props.currentUser.role));
 const TABS = computed(() => NAV_GROUPS.value.flatMap((group) => group.items));
 function isLazyTab(tab: TabId): boolean { return Boolean(navigationItem(tab).lazy); }
 const activeTab = ref<TabId>(tabFromPath(window.location.pathname));
+const activeStatisticsSection = ref(statisticsSection(window.location.pathname, window.location.search));
 const sidebarOpen = ref(false);
 const selectedAccountId = ref('');
 const showAddAccount = ref(false);
@@ -82,26 +83,34 @@ function isAdminRootPath(normalized: string): boolean {
 function tabFromPath(pathname: string): TabId {
   const normalized = normalizeAdminPath(pathname);
   if (isAdminRootPath(normalized)) return DEFAULT_TAB;
+  if (normalized === '/admin/userstats' || normalized === '/admin/keywords') return 'stats';
   const tab = PATH_TABS.get(normalized) ?? DEFAULT_TAB;
   return isAdminOnlyTab(tab) && props.currentUser.role !== 'admin' ? DEFAULT_TAB : tab;
 }
 
 function tabHref(tab: TabId): string {
-  return TAB_PATHS[tab];
+  return tab === 'stats' ? statisticsPath(activeStatisticsSection.value) : TAB_PATHS[tab];
 }
 
 function setActiveTab(tab: TabId, mode: 'push' | 'replace' | 'silent' = 'push'): void {
   activeTab.value = tab;
   if (mode === 'silent') return;
-  const path = TAB_PATHS[tab];
+  const path = tabHref(tab);
   const current = window.location.pathname + window.location.search + window.location.hash;
   if (current === path) return;
   window.history[mode === 'replace' ? 'replaceState' : 'pushState']({ adminTab: tab }, '', path);
 }
 
 function syncTabFromLocation(): void {
+  activeStatisticsSection.value = statisticsSection(window.location.pathname, window.location.search);
   activeTab.value = tabFromPath(window.location.pathname);
+  if (activeTab.value === 'stats') setActiveTab('stats', 'replace');
   sidebarOpen.value = false;
+}
+
+function setStatisticsSection(section: StatisticsSection): void {
+  activeStatisticsSection.value = section;
+  setActiveTab('stats');
 }
 
 function onTabClick(e: MouseEvent, tab: TabId): void {
@@ -590,20 +599,11 @@ watch(activeTab, (tab) => {
           <UsersView :accounts="activeAccounts" />
         </div>
 
-        <div v-else-if="activeTab === 'userstats'" class="users-panel">
-          <UserStats :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
-        </div>
-
         <div v-else-if="activeTab === 'stats'" class="users-panel">
-          <StatsChart :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
-        </div>
-
-        <div v-else-if="activeTab === 'keywords'" class="users-panel">
-          <KeywordStats :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
-        </div>
-
-        <div v-else-if="activeTab === 'wordcloud'" class="users-panel">
-          <WordCloud :accounts="activeAccounts" :groups-by-account="groupsByAccount" />
+          <StatisticsView
+            :accounts="activeAccounts" :groups-by-account="groupsByAccount"
+            :section="activeStatisticsSection" @update:section="setStatisticsSection"
+          />
         </div>
 
         <div v-else-if="activeTab === 'export'" class="users-panel">

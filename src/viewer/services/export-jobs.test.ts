@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXPORT_RETENTION_MS, ExportJobs, ExportQueueFullError } from './export-jobs.js';
@@ -12,6 +12,31 @@ async function waitForReady(jobs: ExportJobs, id: string): Promise<void> {
   }
   assert.fail('export never became ready');
 }
+
+test('previously generated PDF artifacts remain downloadable after a restart', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'weibogroup-legacy-pdf-'));
+  const id = '12345678-1234-1234-1234-123456789abc';
+  const body = '%PDF-1.4\nlegacy export';
+  await writeFile(join(directory, `${id}.json`), JSON.stringify({
+    id, ownerUserId: 'owner-a', kind: 'user', accountId: 'a', groupId: 'g', format: 'pdf',
+    status: 'ready', createdAt: Date.now(), finishedAt: Date.now(), expiresAt: Date.now() + EXPORT_RETENTION_MS,
+    filename: 'messages.pdf', contentType: 'application/pdf', size: Buffer.byteLength(body), errorCode: null,
+  }));
+  await writeFile(join(directory, `${id}.bin`), body);
+  const jobs = new ExportJobs(directory);
+  try {
+    assert.equal((await jobs.list('owner-a'))[0].format, 'pdf');
+    assert.equal(await jobs.open(id, 'owner-b'), null);
+    const download = await jobs.open(id, 'owner-a');
+    assert.ok(download);
+    let downloaded = '';
+    for await (const chunk of download.stream) downloaded += chunk.toString();
+    assert.equal(downloaded, body);
+  } finally {
+    await jobs.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test('export jobs persist, isolate owners, and remove expired files', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'weibogroup-export-test-'));

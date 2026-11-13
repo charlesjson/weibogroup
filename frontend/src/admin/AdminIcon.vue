@@ -10,8 +10,6 @@ defineProps<{ name: AdminIconName }>();
     <template v-else-if="name === 'job'"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4m8-4v4M8 11h8m-8 4h5"/></template>
     <template v-else-if="name === 'trash'"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></template>
     <template v-else-if="name === 'chart'"><path d="M4 20V10m6 10V4m6 16v-7m4 7H2"/></template>
-    <template v-else-if="name === 'keyword'"><path d="M4 7h10m-10 5h16M4 17h8"/><circle cx="17" cy="7" r="2"/></template>
-    <template v-else-if="name === 'cloud'"><path d="M6 17h11a4 4 0 0 0 .4-8A6 6 0 0 0 6 10.5 3.3 3.3 0 0 0 6 17Z"/></template>
     <template v-else-if="name === 'export'"><path d="M12 3v12m-4-4 4 4 4-4M5 18v2h14v-2"/></template>
     <template v-else-if="name === 'ai'"><path d="m12 3 1.4 4.1L17.5 8.5l-4.1 1.4L12 14l-1.4-4.1-4.1-1.4 4.1-1.4L12 3Z"/><path d="m18 14 .8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8L18 14Z"/></template>
     <template v-else-if="name === 'notify'"><path d="M6 9a6 6 0 0 1 12 0c0 6 2 6 2 8H4c0-2 2-2 2-8m4 11h4"/></template>

@@ -102,6 +102,13 @@ deduplicated `sync-latest` crawl command; Viewer broadcasts `group-updated` only
 after collector persistence completes, so clients refresh against committed data
 without keeping the composer blocked for the collector round trip.
 
+Admin analytics share one Statistics entry with message trends, sender activity,
+and keyword trends. Existing `/admin/userstats` and `/admin/keywords` bookmarks
+open the corresponding section. Word-cloud generation has been removed.
+New exports support CSV/XLSX/JSON messages, Markdown/images ZIP archives, and
+Markdown AI answers. PDF generation has been removed; previously generated
+files remain downloadable until their existing expiry time.
+
 The Viewer AI sidebar can be resized by dragging its left edge and collapsed
 using its header button or the toolbar's AI button. Width and desktop collapse
 preferences are remembered in the browser. Double-click the divider to restore
@@ -586,6 +593,35 @@ npm run dev                    # viewer + Vite dev server for frontend
 
 Open `http://localhost:8787`.
 
+### Collector module ownership
+
+`collector-service.ts` owns process startup, shared connections, supervision and
+shutdown. Each account runs through `collector/account-runtime.ts`, which owns
+its browser, lease, governor, realtime listener and watchdog lifetime.
+
+```mermaid
+flowchart TD
+    Process[collector-service: process lifecycle] --> Supervisor[supervisor: enabled accounts]
+    Supervisor --> Runtime[account-runtime: one account]
+    Runtime --> Collection[collection: startup and one-shot passes]
+    Runtime --> Acquisition[acquisition-scheduler: command/history turns]
+    Acquisition --> Commands[commands]
+    Acquisition --> History[history]
+    Runtime --> Maintenance[maintenance: polling and recovery timers]
+    Runtime --> Realtime[realtime-worker]
+    Maintenance --> Latest[latest-scheduler: group refreshes]
+    Realtime --> Latest
+    Maintenance --> Session[session: login and recovery]
+    Latest --> Ingest[messages: atomic ingestion]
+    Commands --> Ingest
+    History --> Ingest
+```
+
+Maintenance exposes its last successful poll timestamp to the runtime for
+heartbeats; it owns the associated timers and recovery state. The watchdog runs
+independently of browser maintenance. Tests live beside the module that owns the
+behavior, and internal modules do not import the process entry point.
+
 ### History job scheduling (single-page quantum)
 
 History work (manual pages, deep backfills, initial backfills, profile syncs,
@@ -599,6 +635,18 @@ Transient Weibo errors retry with exponential backoff (up to
 `HISTORY_JOB_MAX_ATTEMPTS`, default 5) before a job is marked failed, and every
 terminal job records a `completion_reason`
 (`exhausted | target-reached | page-limit | duration | operator | error`).
+
+Each account retains its own acquisition scheduler. Cancellation is checked
+first, including while the governor is paused. When commands and history are
+both ready, two command quanta are followed by one history quantum; an empty
+queue yields its turn immediately. These are execution opportunities, not a
+wall-clock latency guarantee: existing request pacing and timeouts still apply.
+
+Latest-message sweeps isolate group-local failures and continue polling the
+remaining groups. Failed groups are retried on the next scheduled sweep, and a
+partial sweep remains failed for account freshness/outage recovery. Account-wide
+authentication, risk, rate-limit or malformed session failures stop the sweep;
+failed session captures retain their recovery intent for a later trigger.
 
 Message writes record their **ingestion source** and enter the durable alert
 outbox exactly once. Each monitor rule selects which sources may match it;
@@ -744,7 +792,6 @@ External AI endpoints (`operationId` is the MCP tool name for JSON-compatible op
 | `getPlatformStats` | `GET /api/v1/analytics/stats` | Return archive totals for the Token owner's accounts. |
 | `listUserMessageStats` | `GET /api/v1/analytics/user-messages` | Deterministic offset pages of per-user message counts. |
 | `getKeywordStats` | `GET /api/v1/analytics/keyword-stats` | Literal keyword counts by daily/weekly/monthly bucket. |
-| `getWordCloud` | `GET /api/v1/analytics/wordcloud` | Bounded group word sample with explicit truncation metadata. |
 | `sendGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages` | Send a text message to a group owned by the Token user (requires `api:write`). |
 | `sendGroupImage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/image` | Upload and send a base64 image to a group owned by the Token user (requires `api:write`). |
 | `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | Upload and send an MP4 video to a group owned by the Token user (requires `api:write`; under 100 MiB and 5 minutes). |
@@ -757,7 +804,7 @@ The external API reuses the admin UI's export queue and renderers. `POST
 keywords and order; `order=desc` plus `limit` selects the newest matching rows.
 Keywords are comma/semicolon/newline-separated literal alternatives, not the
 Boolean search expression syntax. `POST /api/v1/exports/user` creates a sender
-PDF or Markdown/images ZIP. Creation requires `api:write`.
+Markdown/images ZIP. Creation requires `api:write`.
 
 Use `GET /api/v1/exports` or `GET /api/v1/exports/:id` to inspect jobs, then
 `GET /api/v1/exports/:id/download` for a ready binary file, all with `api:read`.
@@ -889,9 +936,6 @@ included in the external response.
   not pagination cursors. Timeline and keyword buckets default to `period=daily`.
   `getKeywordStats` supports optional `from`/`to` dates for literal content counts;
   use `getMessageTimeline` with `q` for expressions or sender-bounded counts.
-- Word-cloud output defaults to 100 words (maximum 200). It samples at most the
-  most recent 20,000 matching messages and reports `sampleSize`, `sampleLimit`,
-  and `truncated`; do not present it as a complete corpus when `truncated=true`.
 - Prefer `getUsersBatch`, `getMessagesBatch`, and `getAssetsBatch` after a
   search page instead of issuing N+1 calls. Batch keys are typed composite keys;
   preserve `accountId` and `groupId` because message/group IDs are scoped.
@@ -926,7 +970,6 @@ curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages?accountId=<aid>&groupId=<gid>&senderUid=<uid>&from=2026-07-01&to=2026-07-09'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/context?accountId=<aid>&groupId=<gid>&messageId=<mid>&before=20&after=20'
 curl "${AUTH[@]}" 'http://localhost:8787/api/v1/messages/timeline?accountId=<aid>&groupId=<gid>&q=<term>&from=2026-07-01&to=2026-07-09&period=daily'
-curl "${AUTH[@]}" 'http://localhost:8787/api/v1/analytics/wordcloud?accountId=<aid>&groupId=<gid>&limit=100'
 
 curl -X POST "${AUTH[@]}" -H 'Content-Type: application/json' \
   -d '{"uids":["<uid-1>","<uid-2>"]}' \

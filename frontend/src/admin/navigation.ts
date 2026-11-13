@@ -1,10 +1,10 @@
 import type { AuthUser } from '../api/auth';
 
-export type AdminIconName = 'account' | 'job' | 'trash' | 'people' | 'chart' | 'keyword'
-  | 'cloud' | 'export' | 'ai' | 'notify' | 'shield' | 'key' | 'model';
+export type AdminIconName = 'account' | 'job' | 'trash' | 'people' | 'chart'
+  | 'export' | 'ai' | 'notify' | 'shield' | 'key' | 'model';
 
-export type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats' | 'userstats'
-  | 'keywords' | 'wordcloud' | 'export' | 'jobs' | 'aiSchedules' | 'aiJobs' | 'trash' | 'telegram'
+export type TabId = 'accounts' | 'applicationUsers' | 'security' | 'users' | 'stats'
+  | 'export' | 'jobs' | 'aiSchedules' | 'aiJobs' | 'trash' | 'telegram'
   | 'apiTokens' | 'llmSettings';
 
 export interface AdminNavigationItem {
@@ -25,8 +25,8 @@ export interface AdminNavigationGroup {
 export const DEFAULT_TAB: TabId = 'accounts';
 export const TAB_PATHS: Record<TabId, string> = {
   accounts: '/admin/accounts', applicationUsers: '/admin/application-users', security: '/admin/security',
-  users: '/admin/users', stats: '/admin/stats', userstats: '/admin/userstats', keywords: '/admin/keywords',
-  wordcloud: '/admin/wordcloud', export: '/admin/export', jobs: '/admin/jobs',
+  users: '/admin/users', stats: '/admin/stats',
+  export: '/admin/export', jobs: '/admin/jobs',
   aiSchedules: '/admin/ai-schedules', aiJobs: '/admin/ai-jobs',
   trash: '/admin/trash', telegram: '/admin/telegram', apiTokens: '/admin/api-tokens',
   llmSettings: '/admin/llm-settings',
@@ -43,10 +43,7 @@ const GROUPS: AdminNavigationGroup[] = [
   {
     id: 'data', labelKey: 'admin.navGroups.data', items: [
       { id: 'users', labelKey: 'admin.tabs.users', icon: 'people' },
-      { id: 'userstats', labelKey: 'admin.tabs.userstats', icon: 'chart', needsGroups: true },
       { id: 'stats', labelKey: 'admin.tabs.stats', icon: 'chart', needsGroups: true },
-      { id: 'keywords', labelKey: 'admin.tabs.keywords', icon: 'keyword', needsGroups: true },
-      { id: 'wordcloud', labelKey: 'admin.tabs.wordcloud', icon: 'cloud', needsGroups: true },
       { id: 'export', labelKey: 'admin.tabs.export', icon: 'export', needsGroups: true },
     ],
   },
@@ -66,6 +63,20 @@ const GROUPS: AdminNavigationGroup[] = [
     ],
   },
 ];
+
+export type StatisticsSection = 'messages' | 'users' | 'keywords';
+
+export function statisticsSection(pathname: string, search: string): StatisticsSection {
+  const path = pathname.replace(/\/+$/, '');
+  if (path === '/admin/userstats') return 'users';
+  if (path === '/admin/keywords') return 'keywords';
+  const section = new URLSearchParams(search).get('view');
+  return section === 'users' || section === 'keywords' ? section : 'messages';
+}
+
+export function statisticsPath(section: StatisticsSection): string {
+  return TAB_PATHS.stats + (section === 'messages' ? '' : `?view=${section}`);
+}
 
 export function navigationFor(role: AuthUser['role']): AdminNavigationGroup[] {
   return GROUPS.map((group) => ({

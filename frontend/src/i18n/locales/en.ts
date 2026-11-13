@@ -269,11 +269,12 @@ export default {
       deleteAccountMessages: 'Delete account messages',
       confirmDelete: 'Delete all collected messages for “{label}”?',
       tabs: {
-        accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Message stats', userstats: 'User activity',
-        keywords: 'Keyword stats', wordcloud: 'Word cloud', export: 'Export', jobs: 'Collection logs', aiSchedules: 'Scheduled digests', aiJobs: 'AI query logs',
+        accounts: 'Accounts', applicationUsers: 'Registered users', security: 'Account security', users: 'User database', stats: 'Statistics', userstats: 'User activity',
+        keywords: 'Keyword stats', export: 'Export', jobs: 'Collection logs', aiSchedules: 'Scheduled digests', aiJobs: 'AI query logs',
         trash: 'Message trash', telegram: 'Notifications', apiTokens: 'AI API Tokens', llmSettings: 'LLM settings',
       },
       ui: {
+        statistics: { messages: 'Message trends' },
         openNav: 'Open navigation',
         security: {
           kicker: 'Identity security', title: 'Account and password', description: 'Signed in as {username}. Changing your password signs out other Sessions.',
@@ -398,7 +399,7 @@ export default {
         },
         allAccounts: 'All accounts', allGroups: 'All groups', selectAccount: 'Select an account', selectGroup: 'Select a group',
         today: 'Today', last7Days: 'Last 7 days', loading: 'Loading…', noData: 'No data', refresh: 'Refresh',
-        previous: 'Previous', next: 'Next', totalItems: '{count} total', account: 'Account', group: 'Group', filters: 'Filters', search: 'Search', dateRange: 'Date range', quickRange: 'Quick range', wordLimit: 'Word count', dateRangeInvalid: 'End date cannot be before start date',
+        previous: 'Previous', next: 'Next', totalItems: '{count} total', account: 'Account', group: 'Group', filters: 'Filters', search: 'Search', dateRange: 'Date range', quickRange: 'Quick range', dateRangeInvalid: 'End date cannot be before start date',
         activeCollecting: 'Collecting · {count}', pendingCollecting: 'Pending · {count}', notCollecting: 'Not tracked',
         accountSettings: 'Account settings', accountLabel: 'Label', accountProfileDir: 'Profile directory', saveAccount: 'Save account', accountSaved: 'Account settings saved', accountSaveFailed: 'Failed to save account settings', archivedAccounts: 'Archived accounts', archiveAccount: 'Archive account', restoreAccount: 'Restore account', permanentlyDeleteAccount: 'Delete permanently', confirmArchiveAccount: 'Archive “{label}”? Collection stops, but data is kept.', confirmPermanentAccountDelete: 'This permanently deletes the account, related data, and profile. Enter account ID “{accountId}” to confirm:', accountArchived: 'Account archived', accountArchiveFailed: 'Failed to archive account', accountRestored: 'Account restored but disabled; enable it after review', accountRestoreFailed: 'Failed to restore account', accountDeleteFailed: 'Failed to permanently delete account', accountArchivedTitle: 'This account is archived', accountArchivedAt: 'Archived at: {time}', accountArchivedHelp: 'Restore it to continue, or permanently delete data after the collector stops.', accountArchivedShort: 'Archived',
         groupStat: '{groups} groups', messageStat: '{messages} messages', collecting: '● Collecting', pending: '◌ Pending', notTracked: '○ Not tracked',
@@ -407,9 +408,8 @@ export default {
         accountSection: 'Accounts', groupSection: 'Groups', fromDate: 'Start date', toDate: 'End date', format: 'Format', unlimited: 'Any time',
         exportMessages: 'Export messages', exportRequired: 'Select an account and group', downloadFailed: 'Download failed ({status})', networkError: 'Network error. Try again.',
         exportDataKicker: 'MESSAGE ARCHIVE', exportDataDescription: 'Export readable data by account, group, date, and keyword.', exportAllMessages: 'All messages', exportFilteredMessages: 'Filters active', resetExportFilters: 'Reset filters', exportKeyword: 'Keywords (optional)', exportKeywordPlaceholder: 'Enter keywords; separate multiple with commas or new lines', exportKeywordHint: 'Leave blank to export all messages. With multiple keywords, a message matching any one is exported.', exportKeywordPreview: 'Matching terms', exportHint: 'Fields: message ID, time, sender UID/name, type, and content. Excel/WPS opens directly; CSV is UTF-8.',
-        userExportTitle: 'Export messages by user', userExportKicker: 'SPEAKER ARCHIVE', userExportDescription: 'Package one sender’s Markdown, images, or PDF export.', userExportSender: 'Sender', userExportSenderSearch: 'Search name / UID…', userExportSenderUid: 'Sender UID', userExportSenderUidPlaceholder: 'Enter a Weibo UID', userExportNoSenders: 'No senders yet', userExportSenderRequired: 'Select or enter a sender', userExportFormatZip: 'Archive (.zip, Markdown + images)', userExportFormatPdf: 'PDF document', userExportDownload: 'Export this user', userExportEnterUid: 'Enter UID manually', userExportPickFromList: 'Pick from list', userExportHint: 'Export every message one sender posted in the group: the zip archive contains a Markdown file plus an assets folder with the images referenced by relative paths; the PDF is a single formatted file. Images are downloaded from the Weibo CDN on demand, so large exports may take a while.',
+        userExportTitle: 'Export messages by user', userExportKicker: 'SPEAKER ARCHIVE', userExportDescription: 'Package one sender’s Markdown and images.', userExportSender: 'Sender', userExportSenderSearch: 'Search name / UID…', userExportSenderUid: 'Sender UID', userExportSenderUidPlaceholder: 'Enter a Weibo UID', userExportNoSenders: 'No senders yet', userExportSenderRequired: 'Select or enter a sender', userExportDownload: 'Export this user', userExportEnterUid: 'Enter UID manually', userExportPickFromList: 'Pick from list', userExportHint: 'Export every message one sender posted in the group: the zip archive contains a Markdown file plus an assets folder with the images referenced by relative paths. Images are downloaded from the Weibo CDN on demand, so large exports may take a while.',
         exportQueued: 'Export queued. Download it below when ready.', exportSubmitting: 'Submitting…', exportCreate: 'Create {format} export', exportJobsTitle: 'Export history', exportJobsHint: 'Finished files remain available here for 7 days.', exportJobsEmpty: 'No exports yet', exportRefresh: 'Refresh', exportExpires: 'Expires: {time}', exportDownloading: 'Downloading…', exportDownload: 'Download', exportNoMessages: 'No matching messages', exportStatus: { queued: 'Queued', running: 'Generating', ready: 'Ready', failed: 'Failed' },
-        analyze: 'Analyzing…', generateWordCloud: 'Generate word cloud', wordCount: '{word}: {count} occurrences', wordCloudEmpty: 'Choose a date range, then select “Generate word cloud”.',
         onboarding: {
           title: 'Add Weibo account', label: 'Label (optional)', labelPlaceholder: 'Name this account', qrLogin: 'QR code', qrHelp: 'Scan with the Weibo app', smsLogin: 'SMS code', smsHelp: 'Sign in with a phone number and code',
           phone: 'Phone number', phonePlaceholder: 'Phone number', back: 'Back', sendCode: 'Send code', qrAlt: 'Login QR code', qrHint: 'Open Weibo → Scan', code: 'SMS code', codePlaceholder: 'Enter the code', submitCode: 'Submit code', resendCode: 'Resend', resendIn: 'Resend in {count}s',
@@ -438,7 +438,7 @@ export default {
           statusQueued: 'Queued', statusRunning: 'Running', statusSucceeded: 'Succeeded', statusFailed: 'Failed', waiting: 'Waiting to start',
           createdTime: 'Created', status: 'Status', question: 'Question', range: 'Date range', progress: 'Chunk progress', model: 'Model', result: 'Result',
           dailySummary: 'Scheduled/daily summary', details: 'Details', collapse: 'Collapse', detailKicker: 'Answer details', jobId: 'Job ID', accountGroup: 'Account / group', messages: 'Messages', finishedTime: 'Finished', answer: 'Answer', unknown: '—', records: 'records',
-          exportAnswer: 'Export answer', exportMarkdown: 'Export Markdown', exportPdf: 'Export PDF', exporting: 'Exporting…', exportFailed: 'Failed to export the answer. Please try again.',
+          exportAnswer: 'Export answer', exportMarkdown: 'Export Markdown', exporting: 'Exporting…', exportFailed: 'Failed to export the answer. Please try again.',
           empty: 'No AI query records', loadFailed: 'Failed to load AI query logs',
           promptMetadata: 'Prompt template / profile',
         },

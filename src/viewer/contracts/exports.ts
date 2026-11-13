@@ -12,7 +12,7 @@ export const exportJobSchema = {
   properties: {
     id: jobIdSchema, kind: { type: 'string', enum: ['messages', 'user'] },
     accountId: { type: 'string' }, groupId: { type: 'string' },
-    format: { type: 'string', enum: ['csv', 'xlsx', 'json', 'pdf', 'zip'] },
+    format: { type: 'string', enum: ['csv', 'xlsx', 'json', 'pdf', 'zip'], description: 'Includes legacy PDF artifacts; new user exports support ZIP only.' },
     status: { type: 'string', enum: ['queued', 'running', 'ready', 'failed'] },
     createdAt: { type: 'integer', description: 'Unix epoch milliseconds.' },
     finishedAt: { ...nullableIntegerSchema, description: 'Unix epoch milliseconds, or null before completion.' },
@@ -64,8 +64,8 @@ export const createMessageExportContract = defineAiRouteContract('createMessageE
 export const createUserExportContract = defineAiRouteContract('createUserExport', {
   method: 'POST', path: '/exports/user',
   schema: {
-    tags: ['exports'], summary: 'Create a sender PDF or ZIP export', 'x-weibogroup-capability': 'export',
-    description: 'Generate a sender PDF or Markdown/images ZIP through the existing owner-scoped background renderer. This personal-reading export uses the admin renderer\'s rules to omit recognized system/platform notices; use CSV/XLSX/JSON message export for raw message-kind records. Requires api:write. Use discovered accountId/groupId/senderUid and dates. Poll getExportJob, then download; inspect truncated and failedAssetCount. It never sends messages or changes the archive.',
+    tags: ['exports'], summary: 'Create a sender Markdown/images ZIP export', 'x-weibogroup-capability': 'export',
+    description: 'Generate a sender Markdown/images ZIP through the existing owner-scoped background renderer. This personal-reading export uses the admin renderer\'s rules to omit recognized system/platform notices; use CSV/XLSX/JSON message export for raw message-kind records. Requires api:write. Use discovered accountId/groupId/senderUid and dates. Poll getExportJob, then download; inspect truncated and failedAssetCount. It never sends messages or changes the archive.',
     body: { ...exportUserMessagesContract.schema.querystring, properties: {
       ...exportUserMessagesContract.schema.querystring.properties,
       accountId: resourceId, groupId: resourceId, senderUid: resourceId,

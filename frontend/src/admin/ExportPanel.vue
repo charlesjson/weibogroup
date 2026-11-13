@@ -80,7 +80,6 @@ const manualUidMode = ref(false);
 const manualUid = ref('');
 const userFromDate = ref('');
 const userToDate = ref('');
-const userFormat = ref<'pdf' | 'zip'>('zip');
 const {
   submitting: userSubmitting, feedback: userFeedback, feedbackIsError: userFeedbackIsError,
   clearFeedback: clearUserFeedback, submit: submitUser,
@@ -114,7 +113,7 @@ watch([userAccountId, userGroupId], () => {
   void loadSenders();
 });
 
-watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate, userFormat], clearUserFeedback);
+watch([senderUid, manualUid, manualUidMode, userFromDate, userToDate], clearUserFeedback);
 
 async function loadSenders(): Promise<void> {
   const accountId = userAccountId.value;
@@ -155,7 +154,7 @@ async function onUserSubmit(): Promise<void> {
     accountId: userAccountId.value,
     groupId: userGroupId.value,
     senderUid: effectiveSenderUid.value,
-    format: userFormat.value,
+    format: 'zip',
     locale: String(locale.value),
     from: userFromDate.value || undefined,
     to: userToDate.value || undefined,
@@ -328,14 +327,6 @@ async function onUserSubmit(): Promise<void> {
           <span class="admin-field-label">{{ $t('admin.ui.toDate') }}</span>
           <input v-model="userToDate" type="date" class="form-input admin-control" :min="userFromDate || undefined" :aria-invalid="userDateRangeInvalid" />
         </label>
-
-        <fieldset class="admin-fieldset format-field">
-          <legend>{{ $t('admin.ui.format') }}</legend>
-          <div class="format-switch admin-segmented">
-            <button type="button" :class="{ active: userFormat === 'zip' }" :aria-pressed="userFormat === 'zip'" @click="userFormat = 'zip'">{{ $t('admin.ui.userExportFormatZip') }}</button>
-            <button type="button" :class="{ active: userFormat === 'pdf' }" :aria-pressed="userFormat === 'pdf'" @click="userFormat = 'pdf'">{{ $t('admin.ui.userExportFormatPdf') }}</button>
-          </div>
-        </fieldset>
       </div>
 
       <p v-if="userDateRangeInvalid" class="admin-feedback error" role="alert">{{ $t('admin.ui.dateRangeInvalid') }}</p>

@@ -61,7 +61,6 @@ const jobs = [
  ['getPlatformStats', '/api/v1/analytics/stats', {}],
  ['listUserMessageStats', '/api/v1/analytics/user-messages', { ...scope, limit: 3 }],
  ['getKeywordStats', '/api/v1/analytics/keyword-stats', { ...scope, keyword: 'API', period: 'monthly' }],
- ['getWordCloud', '/api/v1/analytics/wordcloud', { ...scope, ...range, limit: 10 }],
 ];
 const queue = Array.from({ length: rounds }, () => jobs).flat();
 await Promise.all(Array.from({ length: concurrency }, async () => {

@@ -165,10 +165,9 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `src/services/collector-service.ts` | collector composition root：加载账户、supervisor、浏览器/session、公平 acquisition tick、独立 watchdog、一次性模式和优雅退出；持有账户 lease 后恢复中断 purge 留下的 Profile tombstone。 |
+| `src/services/collector-service.ts` | 进程入口：配置、共享数据库/事件发布器、账号 supervisor、onboarding 和进程退出。账号资源生命周期交给 `collector/account-runtime.ts`。 |
 | `src/services/account-profile.ts` | 账户 Profile 路径安全、永久删除 tombstone 的 stage/restore/discard，以及进程崩溃后的旧 owner 清理/回滚恢复。 |
 | `src/services/account-profile.test.ts` | Profile root 越界防护、tombstone 原子切换、精确回滚与 crash-recovery 清理。 |
-| `src/services/collector-service.test.ts` | `--once`、fair scheduling、needs-login、取消优先、主机 suspend 和 watchdog 隔离。 |
 | `src/services/collector/types.ts` | collector 内部的运行账户和已解析群类型。 |
 | `src/services/collector/supervisor.ts` | 动态增删账户 worker，保证每个启用账户最多一个 runtime。 |
 
@@ -176,11 +175,15 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 
 | 文件 | 作用 |
 |---|---|
-| `accounts.ts` | 从数据库加载 runtime accounts、同步联系人/群列表、筛选 tracked groups。 |
+| `account-runtime.ts` | 每账号运行时：拥有租约、浏览器、限速器、实时监听、独立 watchdog 和退出清理；调用调度与维护模块。 |
+| `maintenance.ts` | 浏览器周期维护：拥有轮询/联系人/会话刷新时钟、休眠恢复状态，提供 `runPass()` 与成功轮询时间给运行时读取。 |
+| `acquisition-scheduler.ts` | 拥有每账号命令连续执行计数，提供 `runTick()`；2:1 公平调度、取消优先和暂停恢复。 |
+| `collection.ts` | 首次快照与任务排队、单次运行；使用分别受控的启动与最新消息 gateway。 |
+| `accounts.ts` | 从数据库加载 runtime accounts、同步联系人/群列表。 |
 | `session.ts` | 登录检测、primary info 摘要、cookie/profile 同步和 session 刷新。 |
 | `governor.ts` | 每账户限速、请求优先级、circuit breaker、session degraded/needs-login 状态机。 |
-| `messages.ts` | latest poll、原子消息+alert+cursor 持久化以及实时更新发布。 |
-| `latest-scheduler.ts` | 合并重复 latest trigger，启动/恢复/长中断时建立抓取 session 和 gap。 |
+| `messages.ts` | latest poll、原子消息+alert+cursor 持久化以及实时更新发布；唯一落库入口为 `persistMessagesAtomically`，附件补全在提交后入队。 |
+| `latest-scheduler.ts` | 合并重复 latest trigger；逐群隔离失败，账号级错误停止轮询，部分失败不更新账号健康时间；失败的 session capture 保留恢复意图。 |
 | `history.ts` | 历史任务 quantum、lease/fence、catch-up、backfill、profile sync、重试、时钟修复和 gap reconciler。 |
 | `commands.ts` | 执行 viewer 发来的 sync-latest/fetch-older/repair-fids command quantum。 |
 | `fid-queue.ts` | 缺失附件 fid 元数据的有界去重队列与 deadline drain。 |
@@ -193,7 +196,11 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 - `fid-queue.test.ts`：去重、容量淘汰和 deadline。
 - `governor.test.ts`：令牌桶、优先级、breaker、risk/auth 状态。
 - `history.test.ts`：纯边界函数；`history.quantum.test.ts`：任务完整状态机、fence、stall、gap 和 profile batch。
-- `latest-scheduler.test.ts`：single-flight、恢复 session 和 outage gap。
+- `latest-scheduler.test.ts`：single-flight、恢复 session、outage gap 和逐群故障隔离。
+- `acquisition-scheduler.test.ts`：2:1 调度、空队列让位、取消优先与账号独立状态。
+- `maintenance.test.ts`：部分失败不更新时间、休眠恢复失败后重试及成功后清除恢复状态。
+- `collection.test.ts`：单次运行的启动任务排队与分别受控的 latest 请求。
+- `session-recovery.test.ts`：探针恢复、并发风控和 cooldown；`account-runtime.test.ts`：watchdog 独立执行。
 - `messages.test.ts`：ingest policy 与事务回滚。
 - `onboarding.test.ts`：profile swap lease 安全。
 - `realtime-worker.test.ts`：认证失败和普通网络失败的不同处理。
@@ -369,7 +376,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/crawler-health.ts` | 根据 heartbeat、lease 和账户信息构造 worker online/health。 |
 | `src/viewer/services/asset-cache.ts` | PostgreSQL 或 Redis-backed 代理媒体缓存；cache key 包含 account namespace，防止用户间资产命中，并负责过期清理。 |
 | `src/viewer/services/export.ts` | CSV/XLSX/JSON 构建、公式注入防护、文件名清洗和 Fastify reply。 |
-| `src/viewer/services/pdf-export.ts` | 服务端 AI 日报/问答 PDF 导出：pdfkit + Noto Sans SC 子集字体，内容解析器区分标题/章节/话题/列表等样式，自动分页和页码；配置 `publicBaseUrl` 时消息引用 `[msgid]` 渲染为可点击的 PDF 超链接。 |
 | `src/viewer/services/search-presentation.ts` | 将内部 lexical/semantic 分数转成纯文本 snippet、highlight offset 和公开 search 字段。 |
 | `src/viewer/services/ai-question-range.ts` | 将 `昨天/前天` 与常见显式日期写法按所选范围末日解析成稳定的服务端批准范围；另识别无日期但明确要求分析/总结群内主题的全群归档意图，模糊/无效表达仍保持 fail-closed 或交给受限模型换算。 |
 | `src/viewer/services/ai-search-tool.ts` | 内置 AI 的 MCP-equivalent 群内证据检索工具；日报固定范围，问答允许有界同群历史，已解析日期继续强制批准范围；全群主题模式强制精简 `query`，省略日期时只扩大到当前 owner/account/group 的完整归档；绑定 cursor/filter 并返回本地时间和实际筛选元数据。 |
@@ -384,7 +390,6 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/weibo/cookies.ts` | 重新导出共享 cookie helper，避免 route 深入 Weibo 目录。 |
 | `src/viewer/services/weibo/webimTransport.ts` | 发送消息所需 WebIM handshake transport。 |
 | `src/services/verification-action.ts` | 解析 onboarding 人工验证的 click/drag 坐标动作，拒绝隐式数值转换。 |
-| `src/services/wordcloud.ts` | 对有界消息样本分词、停用词过滤、计数和 truncation metadata。 |
 
 对应测试：共享的 `src/services/account-profile.test.ts`，以及本目录的
 `export.test.ts`、`search-presentation.test.ts`、`weibo/asset-proxy.test.ts`、
@@ -554,7 +559,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `WordCloud.vue` | 词云过滤、快捷日期和展示。 |
 | `ExportPanel.vue` | 选择账户/群/日期/格式并下载导出。 |
 | `JobsLog.vue` | 历史任务过滤、分页和操作编排；仅在页面可见且存在活动任务时轮询，并丢弃过期筛选响应。 |
-| `AiJobsLog.vue` | AI 分析任务过滤、分页、结果导出和详情展示；页面隐藏时暂停活动任务轮询，重新可见时按需刷新；PDF 导出请求携带浏览器会话。 |
+| `StatisticsView.vue` | 单一数据统计入口内切换消息趋势、用户发言和关键词趋势；旧统计 URL 保持兼容。 |
+| `AiJobsLog.vue` | AI 分析任务过滤、分页、结果导出和详情展示；页面隐藏时暂停活动任务轮询，重新可见时按需刷新；支持 Markdown 导出。 |
 | `jobs/BackfillForm.vue` | 创建 backfill job 的表单。 |
 | `jobs/JobsTable.vue` | 历史任务表格与动作按钮。 |
 | `jobs/model.ts` | 任务状态 label、active 集合和时间/时长格式化。 |

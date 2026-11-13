@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChatDatabase } from '../../db/index.js';
 import { createTestDatabase } from '../../db/testing.js';
-import { persistMessages, persistMessagesAtomically, type IngestSource } from './messages.js';
+import { persistMessagesAtomically, type IngestSource } from './messages.js';
 import { rawWeiboMessage } from '../../testing/fake-weibo.js';
 
 const SOURCES: Array<{ source: IngestSource; live: boolean }> = [
@@ -17,7 +17,7 @@ const SOURCES: Array<{ source: IngestSource; live: boolean }> = [
   { source: 'viewer-older', live: false },
 ];
 
-describe('persistMessages ingest policy characterization', () => {
+describe('atomic message ingest policy characterization', () => {
   let db: ChatDatabase;
 
   beforeEach(async () => {
@@ -35,7 +35,7 @@ describe('persistMessages ingest policy characterization', () => {
     for (const [index, entry] of SOURCES.entries()) {
       const groupId = `group-policy-${index + 1}`;
       await db.groups.upsertGroup('acc-policy', groupId, `Policy Group ${index + 1}`);
-      const result = await persistMessages(
+      const result = await persistMessagesAtomically(
         db,
         { accountId: 'acc-policy', id: groupId, name: `Policy Group ${index + 1}` },
         [rawWeiboMessage(`mid-${index + 1}`, 1_000 + index)],
@@ -59,12 +59,13 @@ describe('persistMessages ingest policy characterization', () => {
 
   test('silent-bulk policy persists rows non-eligible and skips the outbox', async () => {
     await db.groups.upsertGroup('acc-policy', 'group-bulk', 'Bulk Group');
-    const result = await persistMessages(
+    const result = await persistMessagesAtomically(
       db,
       { accountId: 'acc-policy', id: 'group-bulk', name: 'Bulk Group' },
       [rawWeiboMessage('bulk-1', 2000)],
       undefined,
       'backfill',
+      undefined,
       { alertPolicy: 'silent-bulk' },
     );
     assert.equal(result.saved, 1);
@@ -96,24 +97,41 @@ describe('persistMessages ingest policy characterization', () => {
     assert.deepEqual(await db.groups.getState('acc-policy', 'group-policy'), {});
   });
 
+  test('FID enrichment is queued once after commit and never for a rolled-back page', async () => {
+    const queued: string[] = [];
+    const queue = { enqueue(_account: string, _group: string, fid: string) { queued.push(fid); }, async drain() {} };
+    const group = { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' };
+    await persistMessagesAtomically(db, group,
+      [rawWeiboMessage('committed-fid', 1000, { fids: ['fid-committed'] })], queue, 'realtime',
+      async () => { assert.deepEqual(queued, [], 'enrichment must wait for commit'); });
+    assert.deepEqual(queued, ['fid-committed']);
+    await assert.rejects(persistMessagesAtomically(db, group,
+      [rawWeiboMessage('rolled-back-fid', 2000, { fids: ['fid-rolled-back'] })], queue, 'realtime',
+      async () => { throw new Error('rollback before enrichment'); }), /rollback before enrichment/);
+    assert.deepEqual(queued, ['fid-committed']);
+    assert.equal(await db.messages.newestMessageId(group.accountId, group.id), 'committed-fid');
+  });
+
   test('multi-message persist sequences alert inserts', async () => {
-    type InsertAlertEvent = typeof db.alerts.insertAlertEvent;
-    const originalInsertAlertEvent: InsertAlertEvent = db.alerts.insertAlertEvent.bind(db.alerts);
+    const originalTransaction = db.withTransaction.bind(db);
     let inFlight = 0;
     let maxInFlight = 0;
-    const instrumentedInsertAlertEvent: InsertAlertEvent = async (input) => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
-      try {
-        await new Promise<void>((resolve) => setImmediate(resolve));
-        return await originalInsertAlertEvent(input);
-      } finally {
-        inFlight -= 1;
-      }
-    };
-    db.alerts.insertAlertEvent = instrumentedInsertAlertEvent;
+    db.withTransaction = action => originalTransaction(async tx => {
+      const insertAlert = tx.alerts.insertAlertEvent.bind(tx.alerts);
+      tx.alerts.insertAlertEvent = async input => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          return await insertAlert(input);
+        } finally {
+          inFlight -= 1;
+        }
+      };
+      return action(tx);
+    });
     try {
-      await persistMessages(
+      await persistMessagesAtomically(
         db,
         { accountId: 'acc-policy', id: 'group-policy', name: 'Policy Group' },
         Array.from({ length: 20 }, (_, index) => rawWeiboMessage(`parallel-${index}`, 3_000 + index)),
@@ -122,7 +140,7 @@ describe('persistMessages ingest policy characterization', () => {
       );
       assert.equal(maxInFlight, 1);
     } finally {
-      db.alerts.insertAlertEvent = originalInsertAlertEvent;
+      db.withTransaction = originalTransaction;
     }
   });
 });

@@ -332,16 +332,6 @@ export const userMessageStatSchema = {
   },
 } as const;
 
-export const wordEntrySchema = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['text', 'count'],
-  properties: {
-    text: { type: 'string' },
-    count: { type: 'integer' },
-  },
-} as const;
-
 interface ArrayItemSchema {
   readonly type: 'array';
   readonly items: Record<string, unknown>;

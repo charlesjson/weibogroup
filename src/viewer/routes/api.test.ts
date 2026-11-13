@@ -13,7 +13,6 @@ import { isRecord } from '../../utils/helpers.js';
 import { apiTokenPrefix, generateApiToken, hashApiToken } from '../../api-token.js';
 import { registerApiTokenAuthHook } from '../api-token-auth.js';
 import { AI_BEARER_SECURITY_SCHEME, createOpenApiOptions } from '../openapi.js';
-import { buildWordCloudResult } from '../../services/wordcloud.js';
 import { SemanticSearchService } from '../../semantic-search/service.js';
 import type { EmbeddingProvider } from '../../semantic-search/embedding-client.js';
 import { buildMcpToolCatalog } from '../../mcp/openapi-tools.js';
@@ -212,7 +211,7 @@ describe('viewer API + OpenAPI', () => {
 
   test('generated AI OpenAPI compiles into MCP tools without contract ambiguity', () => {
     const catalog = buildMcpToolCatalog(app.swagger());
-    assert.equal(catalog.tools.length, 47);
+    assert.equal(catalog.tools.length, 46);
     assert.equal(catalog.tools.length, catalog.operations.size);
     assert.ok(catalog.operations.has('listAccounts'));
     assert.ok(catalog.operations.has('searchMessages'));
@@ -346,10 +345,6 @@ describe('viewer API + OpenAPI', () => {
     assert.match(String(messageOutput.nextCursor.description ?? ''), /null.*complete/iu);
     assert.match(String(messageOutput.search.description ?? ''), /fallback/iu);
 
-    const wordCloudOutput = propertiesOf(outputOf('getWordCloud'));
-    assert.match(String(wordCloudOutput.sampleSize.description ?? ''), /messages/iu);
-    assert.match(String(wordCloudOutput.truncated.description ?? ''), /incomplete|limit/iu);
-
     const membersOutput = propertiesOf(outputOf('listGroupMembers'));
     assert.match(String(membersOutput.total.description ?? ''), /scraped profiles/iu);
   });
@@ -413,7 +408,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(spec.components?.securitySchemes?.[AI_BEARER_SECURITY_SCHEME]?.scheme, 'bearer');
 
     const operations = Object.values(spec.paths).flatMap((path) => Object.values(path));
-    assert.equal(operations.length, 50, 'AI OpenAPI includes shared exports and existing monitor management');
+    assert.equal(operations.length, 49, 'AI OpenAPI includes shared exports and existing monitor management');
     const operationIds = operations.map((operation) => operation.operationId);
     assert.ok(operationIds.every((operationId): operationId is string => typeof operationId === 'string' && operationId.length > 0));
     assert.equal(new Set(operationIds).size, operationIds.length, 'operationId values are unique');
@@ -1724,7 +1719,25 @@ describe('viewer API + OpenAPI', () => {
     assert.equal((await app.inject({ method: 'GET', url: `/api/v1/exports/${failedId}/download` })).statusCode, 409);
   });
 
-  test('all five existing formats are available through the shared export service', async () => {
+  test('removed word-cloud and answer PDF endpoints are absent from routing and discovery', async () => {
+    const paths = [
+      '/api/v1/analytics/wordcloud', '/api/ui/analytics/wordcloud', '/api/admin/stats/wordcloud',
+      '/api/admin/ai-jobs/12345678-1234-1234-1234-123456789abc/export-pdf',
+    ];
+    for (const url of paths) {
+      assert.equal((await app.inject({ method: 'GET', url })).statusCode, 404, url);
+      assert.equal(app.hasRoute({ method: 'GET', url }), false, url);
+    }
+    assert.equal(buildMcpToolCatalog(app.swagger()).tools.some(tool => tool.name === 'getWordCloud'), false);
+  });
+
+  test('external export creation rejects PDF', async () => {
+    const response = await app.inject({ method: 'POST', url: '/api/v1/exports/user',
+      payload: { accountId: 'a', groupId: 'g', senderUid: 'u', format: 'pdf' } });
+    assert.equal(response.statusCode, 400);
+  });
+
+  test('all four supported formats are available through the shared export service', async () => {
     const accountId = 'export-formats-account', groupId = 'formats-g', senderUid = 'formats-user';
     await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: '/tmp/export-formats-account' });
     await db.groups.upsertGroup(accountId, groupId, 'Formats');
@@ -1734,8 +1747,8 @@ describe('viewer API + OpenAPI', () => {
     const previousPublicDir = context.publicDir;
     context.publicDir = process.cwd() + '/frontend/public';
     try {
-    for (const format of ['csv', 'xlsx', 'json', 'pdf', 'zip'] as const) {
-      const job = format === 'pdf' || format === 'zip'
+    for (const format of ['csv', 'xlsx', 'json', 'zip'] as const) {
+      const job = format === 'zip'
         ? await service.createUser(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format })
         : await service.createMessages(BOOTSTRAP_OWNER_ID, { accountId, groupId, senderUid, format });
       let ready;
@@ -1751,7 +1764,6 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(download.statusCode, 200);
       assert.ok(download.rawPayload.length > 0);
       assert.ok(ready?.filename?.endsWith(`.${format}`));
-      if (format === 'pdf') assert.equal(download.rawPayload.subarray(0, 5).toString(), '%PDF-');
       if (format === 'zip' || format === 'xlsx') assert.equal(download.rawPayload.subarray(0, 2).toString(), 'PK');
     }
     } finally { context.publicDir = previousPublicDir; }
@@ -1794,7 +1806,6 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages?from=2026-02-31',
       '/api/v1/messages/jump?accountId=a&groupId=g&from=2026-02-31&to=2026-03-01',
       '/api/v1/messages/timeline?from=2026-13-01',
-      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&to=2026-00-10',
     ];
     for (const url of invalidRequests) {
       const response = await app.inject({ method: 'GET', url });
@@ -1812,7 +1823,6 @@ describe('viewer API + OpenAPI', () => {
 
   test('admin date filters reject invalid dates instead of dropping the filter', async () => {
     for (const url of [
-      '/api/admin/stats/wordcloud?accountId=a&from=2026-02-31',
       '/api/admin/export?accountId=a&groupId=g&from=2026-02-31',
     ]) {
       const response = await app.inject({ method: 'GET', url });
@@ -1931,7 +1941,6 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages?groupId=g',
       '/api/v1/messages/timeline?groupId=g',
       '/api/v1/analytics/keyword-stats?groupId=g&keyword=x',
-      '/api/v1/analytics/wordcloud?groupId=g',
     ];
     for (const url of requests) {
       const response = await app.inject({ method: 'GET', url });
@@ -1984,7 +1993,6 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages/window?accountId=a&groupId=g&afterMessageId=',
       '/api/v1/messages/window?accountId=a&groupId=g&senderUid=',
       '/api/v1/messages/window?accountId=a&groupId=g&senderUid=%20',
-      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&senderUid=%20',
     ]) {
       const blankFilter = await app.inject({ method: 'GET', url });
       assert.equal(blankFilter.statusCode, 400, url);
@@ -2029,7 +2037,6 @@ describe('viewer API + OpenAPI', () => {
       '/api/v1/messages?accountID=typo',
       '/api/v1/analytics/stats?unexpected=1',
       '/api/v1/users?groupID=typo',
-      '/api/v1/analytics/wordcloud?accountId=a&groupId=g&unexpected=1',
     ]) {
       const response = await app.inject({ method: 'GET', url });
       assert.equal(response.statusCode, 400, url);
@@ -2043,13 +2050,11 @@ describe('viewer API + OpenAPI', () => {
       '/api/admin/stats/users?accountID=typo',
       '/api/admin/stats/timeseries?perod=daily',
       '/api/admin/stats/keyword?keyword=x&groupID=typo',
-      '/api/admin/stats/wordcloud?accountID=typo',
       '/api/admin/export?accountId=a&groupId=g&formt=json',
       '/api/admin/stats/overview?platfrom=telegram',
       '/api/admin/stats/by-chat?chatID=1',
       '/api/admin/stats/by-rule?channelId=',
       '/api/admin/stats/by-keyword?chatId=',
-      '/api/admin/stats/wordcloud?senderUid=',
       '/api/admin/history-jobs?accountID=typo',
       '/api/admin/channels?platfrom=telegram',
       '/api/admin/targets?channelId=',
@@ -2175,7 +2180,7 @@ describe('viewer API + OpenAPI', () => {
     assert.equal(second.json().nextOffset, null);
   });
 
-  test('word cloud and export responses disclose sampling/truncation metadata', async () => {
+  test('export responses disclose truncation metadata', async () => {
     const accountId = 'api-acc-truncation';
     const groupId = 'api-grp-truncation';
     await db.accounts.upsertAccount({
@@ -2192,15 +2197,6 @@ describe('viewer API + OpenAPI', () => {
         rawJson: {},
       });
     }
-
-    const cloud = await app.inject({
-      method: 'GET',
-      url: `/api/v1/analytics/wordcloud?accountId=${accountId}&groupId=${groupId}`,
-    });
-    assert.equal(cloud.statusCode, 200);
-    assert.equal(cloud.json().sampleSize, 2);
-    assert.equal(cloud.json().sampleLimit, 20_000);
-    assert.equal(cloud.json().truncated, false);
 
     const exported = await app.inject({
       method: 'GET',
@@ -2250,18 +2246,6 @@ describe('viewer API + OpenAPI', () => {
       assert.equal(invalid.statusCode, 400);
       assert.equal(invalid.json().code, 'INVALID_RANGE');
     }
-  });
-
-  test('account-wide word clouds sample every group instead of silently choosing the first', async () => {
-    const accountId = 'api-wordcloud-account-wide';
-    await db.accounts.upsertAccount({
-      ownerUserId: BOOTSTRAP_OWNER_ID, accountId, profileDir: `/tmp/${accountId}` });
-    for (const [groupId, messageId] of [['g1', 'm1'], ['g2', 'm2']] as const) {
-      await db.groups.upsertGroup(accountId, groupId, groupId);
-      await db.messages.upsertMessage({ accountId, groupId, messageId, content: 'account wide sample', rawJson: {} });
-    }
-    const result = await buildWordCloudResult(db, { accountId, limit: 10 });
-    assert.equal(result.sampleSize, 2);
   });
 
   test('POST /api/admin/onboarding creates a session; GET polls it', async () => {

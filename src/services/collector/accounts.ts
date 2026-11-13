@@ -1,10 +1,10 @@
 import type { Page } from 'playwright';
-import { ChatDatabase } from '../../db/index.js';
+import type { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
 import { queryContacts } from '../../weibo/api.js';
 import { isRecord } from '../../utils/helpers.js';
 import type { AccountSessionGovernor } from './governor.js';
-import type { ResolvedGroup, RuntimeAccount } from './types.js';
+import type { RuntimeAccount } from './types.js';
 import { BoundedOperationalError } from '../../utils/error-summary.js';
 
 export async function loadRuntimeAccounts(
@@ -62,14 +62,4 @@ export async function syncContactGroups(
   } catch (error) {
     throw new BoundedOperationalError(`contact group persistence failed for ${account.id}`, error);
   }
-}
-
-export async function trackedGroups(db: ChatDatabase, page: Page, account: RuntimeAccount, log: Logger): Promise<ResolvedGroup[]> {
-  const groups = (await db.groups.trackedGroups(account.id)).map((group) => ({
-    accountId: account.id,
-    id: group.groupId,
-    name: group.name,
-  }));
-  log.info({ count: groups.length, groups: groups.map((g) => g.name) }, 'tracked groups resolved');
-  return groups;
 }

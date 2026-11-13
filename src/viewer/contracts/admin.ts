@@ -11,9 +11,6 @@ export type TimeSeriesPeriod = (typeof TIME_SERIES_PERIODS)[number];
 export interface AdminStatsScopeQuery { accountId?: string; groupId?: string }
 export interface AdminTimeSeriesQuery extends AdminStatsScopeQuery { period?: TimeSeriesPeriod }
 export interface AdminKeywordStatsQuery extends AdminTimeSeriesQuery { keyword: string }
-export interface AdminWordCloudQuery extends AdminStatsScopeQuery {
-  senderUid?: string; from?: string; to?: string; limit?: number;
-}
 export interface AdminExportQuery {
   accountId: string;
   groupId: string;
@@ -32,7 +29,7 @@ export interface AdminUserExportQuery {
   senderUid: string;
   from?: string;
   to?: string;
-  format?: 'pdf' | 'zip';
+  format?: 'zip';
   locale?: SupportedLocale;
 }
 export interface AdminExportJobParams { id: string }
@@ -43,8 +40,6 @@ export interface AdminAiAnalysisJobsQuery {
   limit?: number;
   offset?: number;
 }
-export interface AdminAiAnalysisJobParams { id: string }
-export interface AdminAiAnalysisJobPdfQuery { baseUrl?: string }
 export interface AdminAiAnalysisJobResponse extends AiAnalysisJobResponse {
   accountId: string;
   groupId: string;
@@ -122,21 +117,6 @@ export const getAdminKeywordStatsContract = defineRouteContract({
   },
 });
 
-export const getAdminWordCloudContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/stats/wordcloud',
-  schema: {
-    querystring: {
-      type: 'object', additionalProperties: false,
-      properties: {
-        accountId: accountIdSchema, groupId: groupIdSchema,
-        senderUid: { type: 'string', minLength: 1 },
-        from: daySchema, to: daySchema,
-        limit: { type: 'integer', minimum: 1, maximum: 200, default: 100 },
-      },
-    },
-  },
-});
-
 export const exportMessagesContract = defineRouteContract({
   method: 'GET', path: '/api/admin/export',
   schema: {
@@ -166,7 +146,7 @@ export const exportUserMessagesContract = defineRouteContract({
         accountId: accountIdSchema, groupId: groupIdSchema,
         senderUid: { type: 'string', minLength: 1 },
         from: daySchema, to: daySchema,
-        format: { type: 'string', enum: ['pdf', 'zip'], default: 'zip' },
+        format: { type: 'string', enum: ['zip'], default: 'zip' },
         locale: { type: 'string', enum: ['zh-CN', 'en'], default: 'zh-CN' },
       },
     },
@@ -255,25 +235,6 @@ export const listAdminAiAnalysisJobsContract = defineRouteContract({
   },
 });
 
-export const exportAdminAiAnalysisJobPdfContract = defineRouteContract({
-  method: 'GET', path: '/api/admin/ai-jobs/:id/export-pdf',
-  schema: {
-    hide: true,
-    params: {
-      type: 'object', additionalProperties: false, required: ['id'],
-      properties: { id: { type: 'string', format: 'uuid' } },
-    },
-    querystring: {
-      type: 'object', additionalProperties: false,
-      properties: { baseUrl: { type: 'string' } },
-    },
-    response: {
-      404: apiErrorSchema,
-      409: apiErrorSchema,
-    },
-  },
-});
-
 export const listTrashMessagesContract = defineRouteContract({
   method: 'GET', path: '/api/admin/messages/trash',
   schema: {
@@ -353,7 +314,6 @@ export const adminContracts = [
   getAdminUserStatsContract,
   getAdminTimeSeriesContract,
   getAdminKeywordStatsContract,
-  getAdminWordCloudContract,
   exportMessagesContract,
   exportUserMessagesContract,
   createMessageExportJobContract,
@@ -362,7 +322,6 @@ export const adminContracts = [
   downloadExportJobContract,
   listAdminHistoryJobsContract,
   listAdminAiAnalysisJobsContract,
-  exportAdminAiAnalysisJobPdfContract,
   listTrashMessagesContract,
   restoreTrashMessagesContract,
   purgeTrashMessagesContract,

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import pino from 'pino';
-import { WorkTiming } from './work-timing.js';
+import { WorkTiming, detectHostSuspendMs } from './work-timing.js';
 
 test('slow phases emit before completion and clear timers on failure', async () => {
   const records: Array<Record<string, unknown>> = [];
@@ -24,4 +24,18 @@ test('slow phases emit before completion and clear timers on failure', async () 
   assert.ok(!JSON.stringify(records).includes('secret'));
   await delay(20);
   assert.equal(records.length, 2);
+});
+
+test('host suspend detection separates wall-clock sleep from event-loop delay', () => {
+  const before = { wallMs: 1_000_000, monotonicMs: 50_000 };
+
+  assert.equal(detectHostSuspendMs(before, {
+    wallMs: 1_030_000,
+    monotonicMs: 80_000,
+  }, 120_000), undefined, 'equal wall/monotonic delay is not a suspend');
+
+  assert.equal(detectHostSuspendMs(before, {
+    wallMs: 1_000_000 + (9 * 60 * 60 * 1000),
+    monotonicMs: 65_000,
+  }, 120_000), (9 * 60 * 60 * 1000) - 15_000);
 });

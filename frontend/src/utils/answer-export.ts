@@ -101,27 +101,3 @@ export function buildAnswerMarkdown(
     '',
   ].join('\n');
 }
-
-export function buildAnswerText(
-  document: AnswerExportDocument,
-  labels: Partial<AnswerExportLabels> = {},
-): string {
-  const resolved: ResolvedAnswerDocument = resolveAnswerDocument(document, labels);
-  const { labels: resolvedLabels } = resolved;
-  return [
-    resolved.title,
-    '',
-    `${resolvedLabels.kind}: ${resolved.kind}`,
-    `${resolvedLabels.question}: ${resolved.question}`,
-    `${resolvedLabels.range}: ${resolved.range}`,
-    `${resolvedLabels.status}: ${resolved.status}`,
-    `${resolvedLabels.model}: ${resolved.model}`,
-    `${resolvedLabels.createdAt}: ${resolved.createdAt}`,
-    `${resolvedLabels.finishedAt}: ${resolved.finishedAt}`,
-    '',
-    `${resolvedLabels.answer}:`,
-    '',
-    resolved.answer,
-    '',
-  ].join('\n');
-}

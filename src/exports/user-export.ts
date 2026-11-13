@@ -1,11 +1,10 @@
-import { join } from 'node:path';
 import type { ChatDatabase } from '../db/index.js';
 import type { AssetCache } from '../viewer/services/asset-cache.js';
 import { runExportWorker } from './runtime.js';
 
 export interface UserExportContext {
   db: Pick<ChatDatabase, 'accounts' | 'groups' | 'messages' | 'users'>;
-  assetCache: AssetCache; publicDir: string; config: { timezone: string };
+  assetCache: AssetCache; config: { timezone: string };
 }
 import type { SupportedLocale } from '../i18n/locale.js';
 import { serverText } from '../i18n/server.js';
@@ -19,7 +18,7 @@ import { rootLogger } from '../logger.js';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
-export type UserExportFormat = 'pdf' | 'zip';
+export type UserExportFormat = 'zip';
 
 type UserExportQuote = ApiQuote;
 
@@ -62,7 +61,7 @@ export interface UserExportResolvedRange {
 export interface UserExportResult {
   contentType: string;
   filename: string;
-  /** Binary payload (PDF or ZIP). */
+  /** ZIP payload. */
   body: Buffer;
   messageCount: number;
   assetCount: number;
@@ -73,10 +72,8 @@ export interface UserExportResult {
 
 // ── Limits ───────────────────────────────────────────────────────────────────
 
-/** Concurrent image fetches during one export (ZIP or PDF). */
+/** Concurrent image fetches during one ZIP export. */
 const IMAGE_FETCH_CONCURRENCY = 4;
-/** Skip embedding an image into the PDF above this buffer size. */
-const PDF_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
 const ZIP_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const TOTAL_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
 const IMAGE_FETCH_MAX_ATTEMPTS = 3;
@@ -510,7 +507,7 @@ async function fetchOneExportImage(
   let lastReason = 'unknown error';
   for (let attempt = 1; attempt <= IMAGE_FETCH_MAX_ATTEMPTS; attempt += 1) {
     try {
-      const response = await proxyAsset(context, input.accountId, item.fetchUrl, { ownerUserId, signal: input.signal, maxBytes: Math.min(remainingBytes, input.format === 'pdf' ? PDF_IMAGE_MAX_BYTES : ZIP_IMAGE_MAX_BYTES) });
+      const response = await proxyAsset(context, input.accountId, item.fetchUrl, { ownerUserId, signal: input.signal, maxBytes: Math.min(remainingBytes, ZIP_IMAGE_MAX_BYTES) });
       const contentType = response.headers['content-type'] ?? '';
       if ((response.status === 200 || response.status === 206) && contentType.startsWith('image/')) {
         return { item, ok: true, buffer: response.body, contentType };
@@ -585,254 +582,66 @@ export async function buildUserMessagesExport(
   const { fetched, failed } = await fetchExportImages(context, input, planned, ownerUserId);
   const { signal, ...renderInput } = input;
   return runExportWorker<UserExportResult>('user', {
-    input: renderInput, loaded, publicDir: context.publicDir, timeZone: context.config.timezone,
+    input: renderInput, loaded, timeZone: context.config.timezone,
     fetched, failed,
   }, signal);
 }
 
 export interface UserRenderInput {
-  input: UserExportInput; loaded: LoadedExport; publicDir: string; timeZone: string;
+  input: UserExportInput; loaded: LoadedExport; timeZone: string;
   fetched: Map<string, MarkdownAssetPlan>; failed: Map<string, string>;
 }
 
 /** Runs in the export worker, with no database, HTTP application or account credentials. */
-export async function renderUserExport({ input, loaded, publicDir, timeZone, fetched, failed }: UserRenderInput): Promise<UserExportResult> {
+export async function renderUserExport({ input, loaded, timeZone, fetched, failed }: UserRenderInput): Promise<UserExportResult> {
+  if (input.format !== 'zip') throw new Error('UNSUPPORTED_EXPORT_FORMAT');
   // Structured cloning transports buffers as Uint8Array.
   for (const plan of fetched.values()) plan.buffer = Buffer.from(plan.buffer);
-  const context = { publicDir, config: { timezone: timeZone } };
   const stem = safeFileStem(`user_${loaded.senderName ?? input.senderUid}_${input.senderUid}_${loaded.groupName}_${input.from ?? 'all'}_${input.to ?? 'now'}`);
 
   const imagePaths = new Map<string, string>();
   const failedKeys = new Map<string, string>();
-  let assetCount = 0;
+  const assetCount = fetched.size;
 
-  if (input.format === 'zip') {
-    for (const [key, plan] of fetched) imagePaths.set(key, plan.path);
-    for (const [key, reason] of failed) failedKeys.set(key, reason);
-    assetCount = fetched.size;
-    const failedAssetReasons: Record<string, number> = {};
-    for (const reason of failed.values()) {
-      const category = reason.startsWith('SKIPPED:') ? 'budget' : reason.split(' ', 1)[0] ?? 'unknown';
-      failedAssetReasons[category] = (failedAssetReasons[category] ?? 0) + 1;
-    }
-    if (failed.size > 0) {
-      rootLogger.warn({
-        accountId: input.accountId,
-        groupId: input.groupId,
-        senderUid: input.senderUid,
-        failedAssets: failed.size,
-        failedAssetReasons,
-        sample: [...failed.entries()].slice(0, 10),
-      }, 'user export image failures');
-    }
-
-    const markdown = buildMarkdownDocument(input, loaded, imagePaths, failedKeys, timeZone, input.locale, {
-      assetCount,
-      failedAssetCount: failed.size,
-    });
-
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const JSZip = require('jszip') as typeof import('jszip');
-    const zip = new JSZip();
-    zip.file(`${stem}.md`, markdown);
-    for (const plan of fetched.values()) {
-      zip.file(plan.path, plan.buffer);
-    }
-    const body = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-    return {
-      contentType: 'application/zip',
-      filename: `${stem}.zip`,
-      body,
-      messageCount: loaded.messages.length,
-      assetCount,
-      failedAssetCount: failed.size,
+  for (const [key, plan] of fetched) imagePaths.set(key, plan.path);
+  for (const [key, reason] of failed) failedKeys.set(key, reason);
+  const failedAssetReasons: Record<string, number> = {};
+  for (const reason of failed.values()) {
+    const category = reason.startsWith('SKIPPED:') ? 'budget' : reason.split(' ', 1)[0] ?? 'unknown';
+    failedAssetReasons[category] = (failedAssetReasons[category] ?? 0) + 1;
+  }
+  if (failed.size > 0) {
+    rootLogger.warn({
+      accountId: input.accountId,
+      groupId: input.groupId,
+      senderUid: input.senderUid,
+      failedAssets: failed.size,
       failedAssetReasons,
-      truncated: loaded.truncated,
-    };
+      sample: [...failed.entries()].slice(0, 10),
+    }, 'user export image failures');
   }
 
-  // PDF: images fetched up front, embedded inline and downscaled to page width.
-  const pdf = await buildUserMessagesPdf(input, loaded, context, fetched, failed.size);
+  const markdown = buildMarkdownDocument(input, loaded, imagePaths, failedKeys, timeZone, input.locale, {
+    assetCount,
+    failedAssetCount: failed.size,
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const JSZip = require('jszip') as typeof import('jszip');
+  const zip = new JSZip();
+  zip.file(`${stem}.md`, markdown);
+  for (const plan of fetched.values()) {
+    zip.file(plan.path, plan.buffer);
+  }
+  const body = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
   return {
-    contentType: 'application/pdf',
-    filename: `${stem}.pdf`,
-    body: pdf.body,
+    contentType: 'application/zip',
+    filename: `${stem}.zip`,
+    body,
     messageCount: loaded.messages.length,
-    assetCount: pdf.embeddedImages,
-    failedAssetCount: pdf.skippedImages,
-    failedAssetReasons: pdf.skippedImages > 0 ? { pdf: pdf.skippedImages } : {},
+    assetCount,
+    failedAssetCount: failed.size,
+    failedAssetReasons,
     truncated: loaded.truncated,
   };
-}
-
-// ── PDF rendering ────────────────────────────────────────────────────────────
-
-const PDF_PAGE_WIDTH = 595.28;
-const PDF_PAGE_HEIGHT = 841.89;
-const PDF_MARGIN = 50;
-const PDF_BOTTOM_LIMIT = PDF_PAGE_HEIGHT - PDF_MARGIN - 20;
-const PDF_FOOTER_Y = PDF_PAGE_HEIGHT - 24;
-const PDF_CONTENT_WIDTH = PDF_PAGE_WIDTH - PDF_MARGIN * 2;
-
-async function buildUserMessagesPdf(
-  input: UserExportInput,
-  loaded: LoadedExport,
-  context: Pick<UserExportContext, 'publicDir' | 'config'>,
-  fetched: Map<string, MarkdownAssetPlan>,
-  failedImageCount: number,
-): Promise<{ body: Buffer; embeddedImages: number; skippedImages: number }> {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const PDFDocument = require('pdfkit') as typeof import('pdfkit');
-  const doc: InstanceType<typeof PDFDocument> = new PDFDocument({
-    size: [PDF_PAGE_WIDTH, PDF_PAGE_HEIGHT],
-    margins: { top: PDF_MARGIN, bottom: PDF_MARGIN, left: PDF_MARGIN, right: PDF_MARGIN },
-    bufferPages: true,
-    info: {
-      Title: `Weibo group messages - ${loaded.senderName ?? input.senderUid}`,
-      Creator: 'weibogroup',
-    },
-  });
-  const fontsDir = join(context.publicDir, 'fonts');
-  doc.registerFont('NotoSansSC', join(fontsDir, 'NotoSansSC-Regular.ttf'));
-  doc.registerFont('NotoSansSC-Bold', join(fontsDir, 'NotoSansSC-Bold.ttf'));
-
-  const { timezone: timeZone } = context.config;
-  const locale = input.locale;
-  let cursorY = PDF_MARGIN;
-
-  const ensureSpace = (height: number): void => {
-    if (cursorY + height > PDF_BOTTOM_LIMIT) {
-      doc.addPage();
-      cursorY = PDF_MARGIN;
-    }
-  };
-
-  const drawText = (text: string, options: {
-    font?: 'NotoSansSC' | 'NotoSansSC-Bold';
-    size?: number;
-    color?: string;
-    gapAfter?: number;
-  } = {}): void => {
-    const font = options.font ?? 'NotoSansSC';
-    const size = options.size ?? 10;
-    const color = options.color ?? '#323232';
-    const height = doc.font(font).fontSize(size).heightOfString(text || ' ', { width: PDF_CONTENT_WIDTH });
-    ensureSpace(height);
-    doc.font(font).fontSize(size).fillColor(color).text(text, PDF_MARGIN, cursorY, { width: PDF_CONTENT_WIDTH });
-    cursorY = doc.y + (options.gapAfter ?? 4);
-  };
-
-  const senderLabel = loaded.senderName ?? input.senderUid;
-  drawText(`${serverText(locale, 'userExport.pdfTitle', { name: senderLabel })}`, { font: 'NotoSansSC-Bold', size: 16, color: '#1e1e1e', gapAfter: 6 });
-  const range = input.from || input.to
-    ? `${input.from ?? '…'} ~ ${input.to ?? '…'}`
-    : serverText(locale, 'userExport.rangeAll');
-  drawText(`${serverText(locale, 'userExport.senderLabel')}: ${senderLabel} (UID: ${input.senderUid})`, { size: 9, color: '#787878', gapAfter: 1 });
-  drawText(`${serverText(locale, 'userExport.accountLabel')}: ${loaded.accountLabel} · ${serverText(locale, 'userExport.groupLabel')}: ${loaded.groupName}`, { size: 9, color: '#787878', gapAfter: 1 });
-  drawText(`${serverText(locale, 'userExport.rangeLabel')}: ${range} · ${serverText(locale, 'userExport.countLabel')}: ${loaded.messages.length}`, { size: 9, color: '#787878', gapAfter: 10 });
-
-  // Prefetch images (same budget rules as zip) so a failed fetch degrades to a
-  // textual link instead of aborting the document halfway.
-  const buffersByMessage = new Map<string, Array<{ index: number; buffer: Buffer }>>();
-  for (const plan of fetched.values()) {
-    const bucket = buffersByMessage.get(plan.messageId) ?? [];
-    bucket.push({ index: plan.index, buffer: plan.buffer });
-    buffersByMessage.set(plan.messageId, bucket);
-  }
-  for (const bucket of buffersByMessage.values()) bucket.sort((a, b) => a.index - b.index);
-
-  let embeddedImages = 0;
-  let skippedImages = failedImageCount;
-
-  for (const day of groupMessagesByDay(loaded.messages, timeZone, locale)) {
-    cursorY += 8;
-    drawText(day.day, { font: 'NotoSansSC-Bold', size: 12, color: '#282828', gapAfter: 6 });
-
-    for (const message of day.messages) {
-      const time = message.messageTime != null ? formatZonedDateTime(message.messageTime, timeZone) : serverText(locale, 'userExport.unknownTime');
-
-      const quoteLine = quoteSourceToPlainText(message, locale);
-      if (quoteLine) {
-        const height = doc.font('NotoSansSC').fontSize(9).heightOfString(quoteLine, { width: PDF_CONTENT_WIDTH - 10 });
-        ensureSpace(height + 2);
-        doc.font('NotoSansSC').fontSize(9).fillColor('#787878')
-          .text(quoteLine, PDF_MARGIN + 10, cursorY, { width: PDF_CONTENT_WIDTH - 10 });
-        cursorY = doc.y + 2;
-      }
-
-      const content = (message.quote?.text ?? message.content ?? '').trim();
-      if (content) {
-        drawText(content, { size: 10, gapAfter: 2 });
-      }
-
-      for (const image of buffersByMessage.get(message.messageId) ?? []) {
-        if (image.buffer.byteLength > PDF_IMAGE_MAX_BYTES) {
-          skippedImages += 1;
-          continue;
-        }
-        try {
-          // openImage exists at runtime but not in @types/pdfkit; sizing and
-          // decoding happen inside try so unsupported formats degrade to text.
-          const openImage = (doc as unknown as { openImage(src: Buffer): { width: number; height: number } }).openImage;
-          const dims = openImage.call(doc, image.buffer);
-          const scale = Math.min(1, PDF_CONTENT_WIDTH / Math.max(1, dims.width));
-          const drawHeight = dims.height * scale;
-          ensureSpace(drawHeight + 6);
-          doc.image(image.buffer, PDF_MARGIN, cursorY, { width: dims.width * scale });
-          cursorY = doc.y + 6;
-          embeddedImages += 1;
-        } catch {
-          skippedImages += 1;
-        }
-      }
-
-      // Non-image attachments and recall notices are textual in the PDF.
-      for (const classified of message.assets.map(classifyAsset)) {
-        if (classified.kind === 'image') continue;
-        const label = attachmentLabel(classified, locale);
-        if (label) drawText(label, { size: 9, color: '#787878', gapAfter: 1 });
-      }
-      if (message.isRecalled) {
-        drawText(serverText(locale, 'userExport.recalled'), { size: 9, color: '#969696', gapAfter: 1 });
-      }
-      if (!content && !message.quote && (buffersByMessage.get(message.messageId) ?? []).length === 0) {
-        drawText(serverText(locale, 'userExport.noTextContent'), { size: 9, color: '#969696', gapAfter: 1 });
-      }
-
-      drawText(`${time} · ${message.messageId}`, { size: 8, color: '#a0a0a0', gapAfter: 6 });
-    }
-  }
-
-  const range2 = doc.bufferedPageRange();
-  for (let pageIndex = 0; pageIndex < range2.count; pageIndex += 1) {
-    doc.switchToPage(pageIndex);
-    doc.font('NotoSansSC').fontSize(9).fillColor('#a0a0a0');
-    const text = `${pageIndex + 1} / ${range2.count}`;
-    const textWidth = doc.widthOfString(text);
-    doc.text(text, (PDF_PAGE_WIDTH - textWidth) / 2, PDF_FOOTER_Y, { lineBreak: false });
-  }
-  doc.end();
-
-  const body = await new Promise<Buffer>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    doc.on('data', (chunk: Buffer) => chunks.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', reject);
-  });
-  return { body, embeddedImages, skippedImages };
-}
-
-function attachmentLabel(classified: ClassifiedAsset, locale: SupportedLocale): string | null {
-  const label = classified.asset.title || classified.asset.assetKey || '';
-  const url = classified.asset.url ?? '';
-  switch (classified.kind) {
-    case 'video':
-      return `${serverText(locale, 'userExport.videoAttachment')}${url ? `: ${url}` : ''}`;
-    case 'audio':
-      return `${serverText(locale, 'userExport.audioAttachment')}${url ? `: ${url}` : ''}`;
-    case 'file':
-      return `${serverText(locale, 'userExport.fileAttachment')}: ${label}`;
-    default:
-      return null;
-  }
 }

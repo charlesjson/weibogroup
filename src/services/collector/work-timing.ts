@@ -36,3 +36,32 @@ export class WorkTiming {
     }, 'collector quantum timing');
   }
 }
+
+/** Ignore small wall-clock corrections; a real laptop sleep is much larger. */
+export const HOST_SUSPEND_MIN_DRIFT_MS = Number(process.env.HOST_SUSPEND_MIN_DRIFT_MS || 120_000);
+
+export function monotonicNowMs(): number {
+  return performance.now();
+}
+
+export interface ClockSample {
+  wallMs: number;
+  monotonicMs: number;
+}
+
+/**
+ * Linux's monotonic clock pauses across system suspend while wall time keeps
+ * advancing. Comparing the two consecutive elapsed durations distinguishes a
+ * host sleep from an ordinary slow/blocked event-loop tick.
+ */
+export function detectHostSuspendMs(
+  previous: ClockSample,
+  current: ClockSample,
+  minDriftMs = HOST_SUSPEND_MIN_DRIFT_MS,
+): number | undefined {
+  const wallElapsed = current.wallMs - previous.wallMs;
+  const monotonicElapsed = current.monotonicMs - previous.monotonicMs;
+  if (wallElapsed < 0 || monotonicElapsed < 0) return undefined;
+  const suspendMs = wallElapsed - monotonicElapsed;
+  return suspendMs >= Math.max(1, minDriftMs) ? suspendMs : undefined;
+}

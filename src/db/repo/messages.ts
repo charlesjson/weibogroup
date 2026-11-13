@@ -53,7 +53,7 @@ import { resolveMessageQuotes, type QuoteResolutionMessage } from './message-quo
 const RECALL_PLACEHOLDER_PATTERN = '%撤回了一条消息%';
 
 // Hard ceiling on rows materialized by exportMessages. Protects against OOM when a wide
-// date range is requested on a high-traffic group (word cloud / export downloads).
+// date range is requested on a high-traffic group (export downloads).
 const EXPORT_MAX_ROWS = 100_000;
 
 function normalizeExportRowLimit(limit: number | undefined): number {
@@ -72,7 +72,7 @@ export interface ExportMessagesOptions {
   groupId: string;
   from?: number;
   to?: number;
-  /** Restrict to a single sender (word cloud / export "by user"). */
+  /** Restrict to a single sender (export "by user"). */
   senderUid?: string;
   /** Restrict to messages whose content contains any supplied keyword. */
   keyword?: string;
@@ -1047,42 +1047,6 @@ export class MessagesRepo {
   async sampleMessages(opts: SampleMessagesOptions): Promise<ExportMessageRow[]> {
     const rowLimit = normalizeExportRowLimit(opts.limit);
     return this.selectExportMessages(opts, rowLimit);
-  }
-
-  /** Sample skinny text rows, then fold duplicates before transport/segmentation. */
-  async wordCloudContentSample(opts: SampleMessagesOptions): Promise<{
-    contents: Array<{ content: string | null; count: number }>;
-    sampleSize: number;
-    truncated: boolean;
-  }> {
-    const rowLimit = normalizeExportRowLimit(opts.limit);
-    const direction = opts.order === 'desc' ? desc : asc;
-    const order = [
-      messageTimeOrderExpr, messageIdOrderExpr(messages.messageId), messages.messageId,
-      messages.accountId, messages.groupId,
-    ].map(value => direction(value));
-    const sample = this.db.select({
-      content: messages.content,
-      position: sql<number>`row_number() OVER (ORDER BY ${sql.join(order, sql`, `)})`.as('sample_position'),
-    }).from(messages)
-      .where(and(...this.exportMessageConditions(opts)))
-      .orderBy(...order)
-      .limit(rowLimit + 1)
-      .as('wordcloud_sample');
-    const rows = await this.db.select({
-      content: sample.content,
-      count: sql<number>`count(*) FILTER (WHERE ${sample.position} <= ${rowLimit})::int`,
-      probedCount: sql<number>`count(*)::int`,
-    }).from(sample)
-      .groupBy(sample.content)
-      // Preserve original first-occurrence order, including tied word counts.
-      .orderBy(sql`min(${sample.position}) ASC`);
-    return {
-      contents: rows.filter(row => Number(row.count) > 0)
-        .map(row => ({ content: row.content, count: Number(row.count) })),
-      sampleSize: rows.reduce((total, row) => total + Number(row.count), 0),
-      truncated: rows.reduce((total, row) => total + Number(row.probedCount), 0) > rowLimit,
-    };
   }
 
   /**

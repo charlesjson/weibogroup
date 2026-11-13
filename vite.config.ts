@@ -38,7 +38,20 @@ export default defineConfig({
       '@backend': resolve(__dirname, 'src'),
     },
   },
-  plugins: [tailwindcss(), vue(), versionedHtmlPlugin()],
+  plugins: [tailwindcss(), vue(), versionedHtmlPlugin(), {
+    name: 'admin-history-fallback',
+    configureServer(server) {
+      // Match the production server's admin SPA fallback for direct links and reloads.
+      server.middlewares.use((request, _response, next) => {
+        const path = request.url?.split('?')[0];
+        if (request.method === 'GET' && (path === '/admin' || path?.startsWith('/admin/'))
+          && request.headers.accept?.includes('text/html')) {
+          request.url = '/admin.html';
+        }
+        next();
+      });
+    },
+  }],
   build: {
     outDir: '../public',
     emptyOutDir: true,

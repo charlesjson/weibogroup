@@ -1,8 +1,9 @@
+import type { AccountSessionGovernor, SessionRecoveryToken } from './governor.js';
 import type { BrowserContext, Page } from 'playwright';
 import type { AppConfig } from '../../config.js';
 import { ChatDatabase } from '../../db/index.js';
 import { rootLogger, type Logger } from '../../logger.js';
-import { queryPrimaryInfo } from '../../weibo/api.js';
+import { queryPrimaryInfo, WeiboApiError } from '../../weibo/api.js';
 import { gotoWithRetry } from '../../utils/navigation.js';
 import { randInt } from '../../utils/random.js';
 import { isRecord } from '../../utils/helpers.js';
@@ -270,4 +271,59 @@ export async function refreshSessionViaWeibo(
   } finally {
     await refreshPage?.close().catch(() => undefined);
   }
+}
+
+export interface SessionProbeRecoveryActions {
+  /** Re-run the browser navigation used by headless startup login recovery. */
+  refreshSession: () => Promise<void>;
+  /** Persist the browser context cookies after the refresh navigation. */
+  syncCookies: () => Promise<void>;
+  /** Query and validate the authenticated primary profile. */
+  queryPrimaryInfo: () => Promise<unknown>;
+}
+
+function hasAuthenticatedPrimaryProfile(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.profile)) return false;
+  return value.profile.id != null;
+}
+
+/**
+ * Recover an inconclusive runtime session probe using the startup browser
+ * refresh flow.  Only a Weibo `malformed` probe is eligible: explicit auth or
+ * risk-control responses stay latched in their existing governor state.
+ *
+ * The governor is reopened when any refresh/cookie/profile step fails.  This
+ * preserves the normal cooldown boundary and prevents maintenance from
+ * navigating once per second while the session is still unhealthy.
+ */
+export async function recoverSessionAfterProbeFailure(
+  governor: AccountSessionGovernor,
+  error: unknown,
+  actions: SessionProbeRecoveryActions,
+): Promise<boolean> {
+  if (!(error instanceof WeiboApiError) || error.code !== 'malformed' || governor.sessionStatus === 'needs-login') {
+    return false;
+  }
+
+  // The probe has moved the breaker to half-open.  Close that race before
+  // touching the browser: callers sharing the governor must stay paused until
+  // the refreshed cookies and profile have been validated.
+  const recoveryToken: SessionRecoveryToken | undefined = governor.beginSessionRecovery();
+  // A malformed probe is recoverable only at the enforce-mode half-open
+  // boundary.  If another caller already owns/changed that boundary, do not
+  // touch the browser or mutate its governor state.
+  if (recoveryToken === undefined) return false;
+  try {
+    await actions.refreshSession();
+    await actions.syncCookies();
+    const primary = await actions.queryPrimaryInfo();
+    if (!hasAuthenticatedPrimaryProfile(primary)) {
+      throw new Error('session recovery profile probe did not return an authenticated profile');
+    }
+  } catch {
+    governor.recordProbeRecoveryFailure(recoveryToken);
+    return false;
+  }
+
+  return governor.recoverSession(recoveryToken);
 }
