@@ -1,3 +1,4 @@
+import { resolveLlmConfig } from '../../ai-analysis/llm-settings.js';
 import type { AppConfig } from '../../config.js';
 import type { ChatDatabase } from '../../db/index.js';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
@@ -5,7 +6,7 @@ import { botText } from '../../notify/bot-i18n.js';
 import type { CommandScope } from '../../notify/commands-core.js';
 import { addCalendarDays, localScheduleClock } from '../../ai-summary-schedules/time.js';
 import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
-import { ConversationAnalysisRuntime, resolveLlmConfig } from '../../ai-analysis/ai-analysis-runtime.js';
+import { ConversationAnalysisRuntime } from '../../ai-analysis/ai-analysis-runtime.js';
 import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
 import { parseDayRange } from '../../time.js';
 import { composePromptOverlay } from '../../ai-analysis/ai-analysis-submission.js';

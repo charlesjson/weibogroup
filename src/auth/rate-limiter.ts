@@ -1,57 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createClient, type RedisClientType } from 'redis';
 
-export interface RateLimitResult {
-  allowed: boolean;
-  retryAfterSeconds: number;
-}
-
-export interface AuthRateLimiter {
-  consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult>;
-  reset(key: string): Promise<void>;
-  close(): Promise<void>;
-}
-
-interface MemoryEntry {
-  count: number;
-  expiresAt: number;
-}
-
-export class MemoryAuthRateLimiter implements AuthRateLimiter {
-  private readonly entries = new Map<string, MemoryEntry>();
-
-  constructor(private readonly now: () => number = () => Date.now(), private readonly maxKeys = 10_000) {}
-
-  async consume(key: string, limit: number, windowSeconds: number): Promise<RateLimitResult> {
-    const now = this.now();
-    const existing = this.entries.get(key);
-    const entry = !existing || existing.expiresAt <= now
-      ? { count: 0, expiresAt: now + windowSeconds * 1000 }
-      : existing;
-    entry.count += 1;
-    this.entries.set(key, entry);
-    if (this.entries.size > this.maxKeys) this.prune(now);
-    return {
-      allowed: entry.count <= limit,
-      retryAfterSeconds: Math.max(1, Math.ceil((entry.expiresAt - now) / 1000)),
-    };
-  }
-
-  async reset(key: string): Promise<void> {
-    this.entries.delete(key);
-  }
-
-  async close(): Promise<void> {
-    this.entries.clear();
-  }
-
-  private prune(now: number): void {
-    for (const [key, entry] of this.entries) {
-      if (entry.expiresAt <= now || this.entries.size > this.maxKeys) this.entries.delete(key);
-      if (this.entries.size <= this.maxKeys) break;
-    }
-  }
-}
+import { MemoryAuthRateLimiter, type AuthRateLimiter, type RateLimitResult } from './rate-limiter-core.js';
+export type { AuthRateLimiter, RateLimitResult } from './rate-limiter-core.js';
 
 class RedisAuthRateLimiter implements AuthRateLimiter {
   constructor(private readonly client: RedisClientType) {}

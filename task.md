@@ -1,3 +1,33 @@
+# Repository-wide audit and module decoupling (2026-11-13)
+
+## Scope and evidence
+
+Review production entry points and shared paths across auth/ownership, ingestion/history, message queries, notifications, AI job execution, exports and frontend request lifetimes. Supplement static review with full backend/browser regression suites. This does not establish absence of all possible bugs or substitute for live upstream/provider failure testing.
+
+Confirmed findings to address:
+- MemoryAuthRateLimiter evicts active windows when full, allowing an already limited key to regain its budget after unrelated key churn. Preserve active windows; reject new keys when saturated and reclaim expired entries.
+- useSearch leaves an old in-flight request valid until the next debounce fires, allowing old suggestions to repopulate under a new query. Reuse the existing latest-task lifecycle module and invalidate immediately when scheduling.
+- Asset cache eviction fires an async DB operation without a rejection handler; a temporary DB failure can produce an unhandled rejection. Contain and log maintenance errors.
+- Configuration-only AI consumers import the full job runtime to resolve LLM settings. Extract configuration resolution into a small module; separate in-memory rate-limit policy from Redis setup/transport.
+
+## Work
+
+- [x] Implement fixes with regressions for saturation/expiry, stale search responses and cache-maintenance errors.
+- [x] Extract independent rate-limit policy and AI configuration modules; migrate direct callers/tests with no forwarding facade.
+- [x] Record review coverage and unresolved limits; run full backend/browser tests, typecheck, migration consistency and builds.
+- [x] Review final diff and commit verified changes, following the user's existing request to commit fixes.
+
+## Audit coverage and results
+
+- Auth/ownership: reviewed rate-limit capacity, administrator guards and resource scopes; fixed active-window eviction under capacity pressure. Memory policy now lives in rate-limiter-core with no Redis import. Saturation rejects new keys until capacity expires or resets; existing limited keys cannot regain their budget through churn.
+- Frontend requests: reviewed search/debounce, shared latest-task and outbox behavior. Search now delegates cancellation/generation ownership to latest-task and invalidates old results immediately on new input. Tests cover existing suggestions and delayed prior-query responses during debounce.
+- AI: reviewed configuration selection, submission deduplication and execution interfaces. Configuration resolution moved out of the job runtime, depends only on two settings-read methods, and supplies one shared ResolvedLlmConfig type to admission/execution/adapters.
+- Media/exports: reviewed cache maintenance, worker cancellation and export admission. Failed background cache eviction is caught and logged without raw DB errors; later maintenance still runs. No change to export formats or job ownership.
+- Collection/search/notifications: reviewed entry points, scoped queries and shared pagination paths, with full ingestion/fencing/recovery/notification contract regressions covering prior fixes.
+- Dependency scan covered 388 TS/Vue source files and found no cycles in relative non-type static imports. Dynamic imports and external runtime behavior are not a formal proof of whole-program acyclicity.
+- Full backend suite: 481 + 694 = 1,175 passing tests, zero failures/cancellations. Final full browser suite: 174 passing tests. An initial image-preview test encountered transient DOM detachment; three isolated repeats and the final full suite passed without altering that test. Two new search lifetime browser regressions pass.
+- Typecheck, 78-migration metadata consistency, frontend/server builds and diff checks passed. No live Weibo/provider calls, migrations or deployment; the ephemeral test DB is removed after validation. Scope is whole-repository automated regression plus critical-path source review, not a guarantee that every latent bug has been exhausted.
+
 # Bound OpenAPI collection queries (2026-11-13)
 
 Fix status offset pagination and expired-lease reporting. Push owned account selection into SQL before enriching only the selected page; scope leases, heartbeats and queue aggregates to those keys. Give external task lists a bounded projection without COUNT or sensitive payload fields while retaining admin totals. Compute gap adjacency/count/page in SQL, preserving first-session exclusion and predecessor semantics. Keep earlier uncommitted search/backfill improvements.

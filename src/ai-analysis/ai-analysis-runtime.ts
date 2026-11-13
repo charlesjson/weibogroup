@@ -1,4 +1,4 @@
-import type { LlmConfig } from '../llm/config.js';
+import { resolveLlmConfig, type ResolvedLlmConfig } from './llm-settings.js';
 import { AI_WRITE_RESULT_UNCERTAIN, AI_WRITE_RESULT_UNCERTAIN_MESSAGE, type AiAnalysisJob } from '../db/repo/ai-analysis-jobs.js';
 import {
   ConversationAiService,
@@ -10,7 +10,7 @@ import {
   type ConversationAiTool,
 } from '../llm/conversation.js';
 import { LlmProviderError, LlmToolAbortError, OpenAiChatClient } from '../llm/chat-client.js';
-import { resolveEffectiveLlmBudget, resolveLlmAnalysisOutputBudgets } from '../llm/config.js';
+import { resolveLlmAnalysisOutputBudgets } from '../llm/config.js';
 import { rootLogger } from '../logger.js';
 import type { AiConversationBody, AiAnalysisJobKind } from '../viewer/contracts/ai.js';
 import { createApiError } from '../viewer/contracts/common.js';
@@ -31,10 +31,6 @@ import {
   type ConversationSearchToolOptions,
 } from '../viewer/services/ai-search-tool.js';
 import { createConversationSendTool, type ConversationMessageSender } from '../viewer/services/ai-send-tool.js';
-
-export interface ResolvedLlmConfig extends LlmConfig {
-  configured: boolean;
-}
 
 type ConversationAnalysisResponse = ConversationAiResult & { sampledMessageCount: number };
 type ConversationAnalysisOutcome =
@@ -63,28 +59,6 @@ export function promptOperationForJob(
   return range?.kind === 'approved' && isConversationSummaryQuestion(question) && !isConversationSenderQuestion(question)
     ? 'summary'
     : 'ask';
-}
-
-export async function resolveLlmConfig(context: AiAnalysisContext): Promise<ResolvedLlmConfig> {
-  const stored = await context.db.llmSettings.ensure(context.config.llm);
-  const activeSavedProfile = stored.activeProfileId
-    ? await context.db.llmSettings.getSavedProfile(stored.activeProfileId)
-    : undefined;
-  const provider = activeSavedProfile?.provider ?? stored.provider;
-  const profile = activeSavedProfile ?? stored.profiles[provider];
-  const effectiveBudget = resolveEffectiveLlmBudget(profile.model, context.config.llm);
-  return {
-    ...context.config.llm,
-    enabled: stored.enabled,
-    provider,
-    baseUrl: profile.baseUrl,
-    protocol: profile.protocol,
-    model: profile.model,
-    apiKey: profile.apiKey,
-    maxInputCharacters: effectiveBudget.maxInputCharacters,
-    maxOutputTokens: effectiveBudget.maxOutputTokens,
-    configured: Boolean(profile.apiKey),
-  };
 }
 
 function toolOutputCharacterBudget(config: ResolvedLlmConfig): number {

@@ -671,3 +671,43 @@ test('keeps AI job errors recoverable and separates retry from status polling', 
   await expect(page.getByText('可恢复的群聊总结')).toBeVisible();
   expect(secondJobPolls).toBeGreaterThanOrEqual(2);
 });
+
+test('editing a query immediately clears suggestions during the next debounce', async ({ page }) => {
+  const search = page.getByPlaceholder(/搜索消息/);
+  await search.fill('运行');
+  await expect(page.getByText('搜索命中的消息')).toBeVisible();
+  await page.clock.install();
+  await search.fill('新的查询');
+  await expect(page.locator('.search-dropdown')).toHaveCount(0);
+  await page.clock.fastForward(249);
+  await expect(page.locator('.search-dropdown')).toHaveCount(0);
+  await page.clock.fastForward(1);
+  await expect(page.getByText('搜索命中的消息')).toBeVisible();
+});
+
+test('a response from the previous query cannot reopen suggestions during debounce', async ({ page }) => {
+  await page.clock.install();
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await original(input, init);
+      const url = new URL(input instanceof Request ? input.url : String(input), location.origin);
+      if (url.pathname === '/api/ui/messages' && url.searchParams.get('q') === 'old-query') {
+        await new Promise<void>(resolve => {
+          (window as Window & { releaseOldSearch?: () => void }).releaseOldSearch = resolve;
+        });
+      }
+      return response;
+    };
+  });
+  const search = page.getByPlaceholder(/搜索消息/);
+  await search.fill('old-query');
+  await page.clock.fastForward(250);
+  await expect.poll(() => page.evaluate(() => Boolean((window as Window & { releaseOldSearch?: () => void }).releaseOldSearch))).toBe(true);
+  await search.fill('new-query');
+  await page.evaluate(() => (window as Window & { releaseOldSearch?: () => void }).releaseOldSearch?.());
+  await page.clock.fastForward(249);
+  await expect(page.locator('.search-dropdown')).toHaveCount(0);
+  await page.clock.fastForward(1);
+  await expect(page.getByText('搜索命中的消息')).toBeVisible();
+});

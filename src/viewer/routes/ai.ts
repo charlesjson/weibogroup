@@ -1,3 +1,4 @@
+import { resolveLlmConfig, type ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
 import type { FastifyInstance } from 'fastify';
 import type { AiAnalysisJob } from '../../db/repo/ai-analysis-jobs.js';
 import type { AiSummarySchedule } from '../../db/repo/ai-summary-schedules.js';
@@ -15,8 +16,6 @@ import {
 } from '../../ai-analysis/ai-analysis-conversation.js';
 import {
   ConversationAnalysisRuntime,
-  resolveLlmConfig,
-  type ResolvedLlmConfig,
 } from '../../ai-analysis/ai-analysis-runtime.js';
 import type { ViewerContext } from '../context.js';
 import { requirePrincipal } from '../user-auth.js';

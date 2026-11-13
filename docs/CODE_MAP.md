@@ -64,7 +64,8 @@ PostgreSQL alert_events ─► matcher ─► rule_hits/push_jobs
 | `src/auth/password.test.ts` | 用户名规则、随机 salt、密码验证和长度边界。 |
 | `src/auth/session.ts` | 生成随机 opaque browser session Token、SHA-256 存储 hash、Cookie 读取/序列化和过期 Cookie。 |
 | `src/auth/session.test.ts` | session Token/hash 稳定性、Cookie 属性、过期和非法 Cookie 解析。 |
-| `src/auth/rate-limiter.ts` | 登录、注册和改密端点共用的固定窗口限速器；优先使用 Redis，连接失败时退回进程内实现，Redis key 只保存输入 key 的 SHA-256。 |
+| `src/auth/rate-limiter.ts` | Redis 连接与实现选择；接口、窗口计算及有界内存实现位于 `rate-limiter-core.ts`，内存满时保留有效窗口并拒绝新键。 |
+| `src/auth/rate-limiter-core.ts` | 无 Redis 依赖的限流接口与内存策略；到期回收、容量保护和 reset。 |
 | `src/auth/rate-limiter.test.ts` | 进程内限速窗口、重置和过期行为。 |
 | `src/time.ts` | IANA 时区下的日期/时间格式化和日边界计算，是 REST 日期过滤与通知时间显示的共同基础。 |
 | `src/time.test.ts` | 日期、闰日、HH:mm/HH:mm:ss、时区日边界和非法输入测试。 |
@@ -383,7 +384,8 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `src/viewer/services/ai-analysis-conversation.ts` | AI 会话范围校验、owner-scoped 轻量消息计数，以及取得并发槽后的 gap 查询和有界抽样；由 context、summary 和 ask 共用。 |
 | `src/viewer/services/ai-analysis-submission.ts` | summary/ask 共用的 AI 任务 admission 模块：校验 owner scope、限流、去重、活动队列快速预检和原子上限，以及轻量消息计数；完整会话抽样留给取得并发槽的 worker。 |
 | `src/viewer/services/ai-analysis-context.ts` | HTTP/定时任务/Telegram 共用的最小 AI Runtime 依赖端口，避免后台 worker 构造 Fastify 假对象。 |
-| `src/viewer/services/ai-analysis-runtime.ts` | 深 AI 执行模块：动态 LLM 配置（合并活动 saved profile 后解析模型预算）、集群 claim、heartbeat/recovery、按服务端问题范围策略装配搜索工具、provider retry、progress 和 terminal 状态；只有带 Viewer context 且 Job 允许时才加入微博发送工具。 |
+| `src/ai-analysis/ai-analysis-runtime.ts` | AI 任务执行：集群 claim、heartbeat/recovery、工具装配、retry/progress/terminal 状态；LLM 配置解析委托给独立模块。 |
+| `src/ai-analysis/llm-settings.ts` | 活动模型配置与预算解析；只依赖配置和 settings 仓库的两个读取方法，供提交、执行、HTTP 与 Telegram 入口使用统一配置类型。 |
 | `src/viewer/services/ai-summary-scheduler.ts` | Viewer 内的 durable daily-summary scheduler：按 PostgreSQL 时钟和任务 IANA 时区创建前一天 summary job，持久化 retry/skip，并安全恢复中断运行。 |
 | `src/viewer/services/weibo/client.ts` | viewer 通过 durable command 调 collector 做同步/旧消息抓取；文本/图片/视频发送走受控直连，微博接受后立即返回，后台 `sync-latest` 持久化完成后再触发 realtime refresh；视频使用 multimedia 分片协议并可从 MP4 回退解析 metadata。 |
 | `src/viewer/services/weibo/asset-proxy.ts` | HTTPS host allowlist、redirect 重验、大小/类型限制和缓存接入。 |
@@ -510,7 +512,7 @@ Route 文件只负责通过 `registerContractRoute()` 连接 handler、身份上
 | `useAccounts.ts` | 加载账户并应用 WebSocket account-status。 |
 | `useGroups.ts` | 群加载、tracked toggle 和拖动排序持久化。 |
 | `useMessages.ts` | 消息分页、context/window、历史 job 联动、切组 generation 防竞态；切组时立即清理旧请求的 loading/hint 状态，并阻止旧请求清理新选择的状态。 |
-| `useSearch.ts` | 搜索请求、结果状态和 debounce/cancel。 |
+| `useSearch.ts` | 搜索界面状态和防抖；通过共享 latest-task 管理请求寿命，输入变化即使旧响应失效。 |
 | `useComposer.ts` | 发送消息、长度限制、错误/倒计时状态。 |
 | `useWebSocket.ts` | 对受 `wg_session` 保护的 `/ws` 建连、重连和 owner-filtered 实时事件分发。 |
 | `useUrlState.ts` | URL 中的 account/group/message 深链读写。 |

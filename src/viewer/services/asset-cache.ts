@@ -113,6 +113,8 @@ export async function createAssetCache(
     evictExpired(): void {
       void db.messages.evictExpiredCachedAssets().then((evicted) => {
         if (evicted > 0) log.info({ evicted }, 'evicted expired entries from PostgreSQL cache');
+      }).catch((error: unknown) => {
+        log.warn({ errorType: error instanceof Error ? error.name : typeof error }, 'asset cache eviction failed');
       });
     },
 

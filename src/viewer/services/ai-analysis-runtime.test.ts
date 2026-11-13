@@ -1,9 +1,10 @@
+import { resolveLlmConfig } from '../../ai-analysis/llm-settings.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { AppConfig } from '../../config.js';
 import type { LlmSavedProfile, LlmSettingsRecord } from '../../db/repo/llm-settings.js';
 import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
-import { ConversationAnalysisRuntime, promptOperationForJob, resolveLlmConfig } from '../../ai-analysis/ai-analysis-runtime.js';
+import { ConversationAnalysisRuntime, promptOperationForJob } from '../../ai-analysis/ai-analysis-runtime.js';
 import { ASK_TEMPLATE_ID } from '../../llm/prompts/ask.js';
 import { SUMMARY_TEMPLATE_ID } from '../../llm/prompts/summary.js';
 import { LEGACY_ASK_ROUTING_TEMPLATE_ID, promptOperationForSnapshot } from '../../llm/prompts/metadata.js';

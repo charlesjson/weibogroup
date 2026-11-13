@@ -1,10 +1,11 @@
+import type { ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import type { AppConfig } from '../../config.js';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
 import type { ViewerContext } from '../context.js';
-import { submitAiAnalysisJob, type AiSubmissionLlmConfig } from '../../ai-analysis/ai-analysis-submission.js';
+import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
 
 describe('AI analysis submission module', () => {
   test('admits and deduplicates without sampling the full conversation', async () => {
@@ -43,7 +44,7 @@ describe('AI analysis submission module', () => {
           },
         },
       } as unknown as ViewerContext;
-      const llmConfig: AiSubmissionLlmConfig = {
+      const llmConfig: ResolvedLlmConfig = {
         ...(context.config.llm as AppConfig['llm']),
         enabled: true,
         configured: true,

@@ -1,9 +1,10 @@
+import type { ResolvedLlmConfig } from '../../ai-analysis/llm-settings.js';
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { BOOTSTRAP_OWNER_ID } from '../../db/ownership.js';
 import { createTestDatabase } from '../../db/testing.js';
 import { AiSummaryScheduleScheduler } from '../../ai-analysis/ai-summary-scheduler.js';
-import { submitAiAnalysisJob, type AiSubmissionLlmConfig } from '../../ai-analysis/ai-analysis-submission.js';
+import { submitAiAnalysisJob } from '../../ai-analysis/ai-analysis-submission.js';
 import type { AiAnalysisContext } from '../../ai-analysis/ai-analysis-context.js';
 
 describe('AiSummaryScheduleScheduler', () => {
@@ -22,7 +23,7 @@ describe('AiSummaryScheduleScheduler', () => {
         const schedule = await db.aiSummarySchedules.create({ ownerUserId: BOOTSTRAP_OWNER_ID,
           accountId: 'interrupted-account', groupId: 'interrupted-group', timeZone: 'UTC',
           scheduledTime: '00:10', nextRunDate: '2026-08-02' });
-        const llm: AiSubmissionLlmConfig = {
+        const llm: ResolvedLlmConfig = {
           enabled: true, configured: true, provider: 'custom', protocol: 'chat-completions',
           baseUrl: 'https://mock.invalid/v1', model: 'mock-model', apiKey: 'mock-key',
           maxMessages: 10, maxInputCharacters: 10000, maxOutputTokens: 1000,

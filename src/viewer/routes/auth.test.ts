@@ -7,7 +7,7 @@ import type { ViewerContext } from '../context.js';
 import { registerUserSessionAuthHook } from '../user-auth.js';
 import { registerAuthRoutes } from './auth.js';
 import { hashSessionToken, USER_SESSION_COOKIE } from '../../auth/session.js';
-import { MemoryAuthRateLimiter, type AuthRateLimiter } from '../../auth/rate-limiter.js';
+import { MemoryAuthRateLimiter, type AuthRateLimiter } from '../../auth/rate-limiter-core.js';
 
 function testConfig(registrationEnabled = false): AppConfig {
   return {
