@@ -643,16 +643,16 @@ async function runClaimedHistoryJobQuantum(
 
   // Resolve the page cursor. Backfills clamp to the true oldest stored message so
   // a stale job cursor can never re-fetch already-archived pages.
-  const state = await db.groups.getState(account.id, group.id);
-  const oldestStoredMid = await db.messages.oldestMessageId(account.id, group.id);
-  const backfillCursor = job.cursorMid && state.oldestMid
-    ? (compareMessageId(job.cursorMid, state.oldestMid) <= 0 ? job.cursorMid : state.oldestMid)
-    : state.oldestMid || job.cursorMid;
-  const cursor = (
-    isBackfillLike(job.jobKind)
-      ? backfillCursor
-      : job.cursorMid || state.oldestMid
-  ) || oldestStoredMid || '0';
+  let cursor = job.cursorMid;
+  if (isBackfillLike(job.jobKind) || !cursor) {
+    const state = await db.groups.getState(account.id, group.id);
+    cursor = cursor && state.oldestMid && isBackfillLike(job.jobKind)
+      ? (compareMessageId(cursor, state.oldestMid) <= 0 ? cursor : state.oldestMid)
+      : cursor || state.oldestMid;
+  }
+  // Established cursors already define the next page. Only a fresh task needs
+  // an archive lookup; catchup progress does not need a crawl-state read either.
+  cursor ||= await db.messages.oldestMessageId(account.id, group.id) || '0';
 
   // A prior quantum may have durably advanced the cursor/session to the target
   // and then lost its lease before the fenced terminal transition. Do not ask

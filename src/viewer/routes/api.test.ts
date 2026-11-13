@@ -824,6 +824,17 @@ describe('viewer API + OpenAPI', () => {
     )));
     assert.equal(typeof first.json().nextCursor, 'string');
 
+    query.set('includeSearchMetadata', 'false');
+    const lean = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
+    assert.equal(lean.statusCode, 200);
+    assert.equal(lean.json().messages[0].search, undefined);
+    assert.equal(lean.json().messages[0].messageId, first.json().messages[0].messageId);
+    assert.equal(lean.json().nextCursor, first.json().nextCursor);
+    assert.deepEqual(lean.json().search, first.json().search);
+    assert.deepEqual(lean.json().pagination, first.json().pagination);
+    const invalidMetadata = await app.inject({ method: 'GET', url: `/api/v1/messages?${new URLSearchParams({ ...Object.fromEntries(query), includeSearchMetadata: 'invalid' })}` });
+    assert.equal(invalidMetadata.statusCode, 400);
+
     query.set('cursor', first.json().nextCursor);
     const second = await app.inject({ method: 'GET', url: `/api/v1/messages?${query}` });
     assert.equal(second.statusCode, 200);

@@ -797,6 +797,27 @@ External AI endpoints (`operationId` is the MCP tool name for JSON-compatible op
 | `sendGroupVideo` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/video` | Upload and send an MP4 video to a group owned by the Token user (requires `api:write`; under 100 MiB and 5 minutes). |
 | `recallGroupMessage` | `POST /api/v1/accounts/:accountId/groups/:groupId/messages/:messageId/recall` | Recall a message sent by the current account (requires `api:write`). |
 
+For bulk search reads, `GET /api/v1/messages` accepts
+`includeSearchMetadata=false`. It omits each message's `search` scores, snippet,
+and highlights and skips their computation. The default is `true`; message
+matching/order, cursors, and top-level `search`/`pagination` stay the same.
+The flag can change between cursor pages. Use `getMessageTimeline` for counts.
+
+History page requests share their count/pages/interval constraints between the
+browser and external API. `count` is per upstream page; scheduled intervals are
+minimum delays, with governor/queue waits added. The external backfill default
+is 30 minutes; the browser default and explicit `durationMinutes=0` have no
+duration limit. Poll the returned task ID rather than enqueueing repeatedly.
+Backfills reuse durable cursors and only query the archive minimum when no
+saved cursor exists; completion alone is not proof that all history is present.
+
+Collection status pages are ordered by `accountId`; account selection and pagination
+happen in SQL before fetching scoped worker health and queue aggregates. An expired
+lease reports `workerLeaseActive=false`. History task lists use one bounded query
+without a total count or private payload/worker columns. Group gap summaries count
+all open gaps in SQL but transfer at most 100, retaining each gap's true predecessor.
+Notification channel pagination applies the offset before selecting the next page.
+
 ### Background exports for AI clients
 
 The external API reuses the admin UI's export queue and renderers. `POST

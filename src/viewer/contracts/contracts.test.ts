@@ -1,3 +1,5 @@
+import { createHistoryBackfillContract as browserBackfill, createHistoryJobContract as browserPages } from './history.js';
+import { createHistoryBackfillContract as apiBackfill, createHistoryJobContract as apiPages } from './collection.js';
 import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -17,6 +19,16 @@ function schemaObject(value: unknown): Record<string, unknown> | undefined {
 }
 
 describe('viewer HTTP contracts', () => {
+  test('browser and API collection requests share bounds while retaining their duration defaults', () => {
+    assert.deepEqual(browserPages.schema.body.properties.count, apiPages.schema.body.properties.count);
+    assert.deepEqual(browserPages.schema.body.properties.pages, apiPages.schema.body.properties.pages);
+    assert.deepEqual(browserBackfill.schema.body.properties.intervalSeconds, apiBackfill.schema.body.properties.intervalSeconds);
+    const browserDuration = browserBackfill.schema.body.properties.durationMinutes;
+    const apiDuration = apiBackfill.schema.body.properties.durationMinutes;
+    assert.equal(browserDuration.default, 0);
+    assert.equal(apiDuration.default, 30);
+    assert.deepEqual({ ...browserDuration, default: 30 }, apiDuration);
+  });
   test('registered method/path pairs and AI operationIds are unique', () => {
     const routeKeys = viewerRouteRegistrations.map((contract) => `${contract.method} ${contract.path}`);
     assert.equal(new Set(routeKeys).size, routeKeys.length);

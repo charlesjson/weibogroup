@@ -2,14 +2,17 @@ import type { ViewerContext } from '../context.js';
 import { buildAccountWorkerHealth, HEARTBEAT_STALE_SECONDS } from './crawler-health.js';
 
 /** Same owner-scoped health calculation for browser and OpenAPI adapters. */
-export async function collectionStatus(context: ViewerContext, ownerUserId: string) {
-  const now = await context.db.groups.currentEpoch();
-  const [accounts, leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
-    context.db.accounts.listCrawlerAccounts(ownerUserId),
-    context.db.accounts.listAccountLeases(),
-    context.db.heartbeats.listHeartbeats(),
-    context.db.groups.getHistoryJobAggregates(now, ownerUserId),
-    context.db.commands.getCommandBacklogAggregates(),
+export async function collectionStatus(context: ViewerContext, ownerUserId: string, page: { accountId?: string; limit?: number; offset?: number } = {}) {
+  const [now, accounts] = await Promise.all([
+    context.db.groups.currentEpoch(), context.db.accounts.listCrawlerAccounts(ownerUserId, page),
+  ]);
+  const accountIds = accounts.map(account => account.accountId);
+  const workerKeys = accounts.map(account => account.configId || account.accountId);
+  const [leases, heartbeats, jobAggregates, commandAggregates] = await Promise.all([
+    context.db.accounts.listAccountLeases(workerKeys),
+    context.db.heartbeats.listHeartbeats(workerKeys),
+    context.db.groups.getHistoryJobAggregates(now, ownerUserId, accountIds),
+    context.db.commands.getCommandBacklogAggregates(accountIds),
   ]);
 
   const leasesByKey = new Map(leases.map((lease) => [lease.leaseKey, lease]));
@@ -40,6 +43,7 @@ export async function collectionStatus(context: ViewerContext, ownerUserId: stri
         breakerState: heartbeat?.breakerState ?? 'unknown',
         workerKey,
         online,
+        workerLeaseActive: leaseActive,
         leaseOwner: leaseActive ? (lease?.owner ?? null) : null,
         leaseExpiresAt: lease?.expiresAt ?? null,
         lastBeatAt: heartbeat?.lastBeatAt ?? null,

@@ -177,8 +177,7 @@ function evaluateSearchExpression(
   };
 }
 
-function collectHighlights(row: Record<string, unknown>, rawSearch: string): SearchHighlight[] {
-  const parsed: ParsedSearchQuery = parseSearchQuery(rawSearch);
+function collectHighlights(row: Record<string, unknown>, parsed: ParsedSearchQuery): SearchHighlight[] {
   const evaluation: SearchEvaluation = evaluateSearchExpression(row, parsed.expression);
   const candidates: SearchHighlightCandidate[] = evaluation.highlightAtoms
     .filter((atom): atom is Extract<SearchAtom, { kind: 'text' | 'sender' }> => atom.kind !== 'mediaType')
@@ -224,7 +223,11 @@ function buildSnippet(content: string, highlights: SearchHighlight[]): string | 
  * HTML is injected into API responses.
  */
 export function presentSearchMatch(row: Record<string, unknown>, rawSearch: string): SearchMatchPresentation {
-  const highlights: SearchHighlight[] = collectHighlights(row, rawSearch);
+  return presentParsedSearchMatch(row, parseSearchQuery(rawSearch));
+}
+
+function presentParsedSearchMatch(row: Record<string, unknown>, parsed: ParsedSearchQuery): SearchMatchPresentation {
+  const highlights: SearchHighlight[] = collectHighlights(row, parsed);
   const rawScore: unknown = row._searchScore;
   const score: number = typeof rawScore === 'number' && Number.isFinite(rawScore)
     ? Math.round(rawScore * 1_000_000) / 1_000_000
@@ -253,7 +256,9 @@ export function presentSearchMatch(row: Record<string, unknown>, rawSearch: stri
 export function presentSearchRows(
   rows: Array<Record<string, unknown>>,
   rawSearch: string | undefined,
+  includeSearchMetadata = true,
 ): Array<Record<string, unknown>> {
+  const parsed = includeSearchMetadata && rows.length && rawSearch?.trim() ? parseSearchQuery(rawSearch) : undefined;
   return rows.map((row: Record<string, unknown>): Record<string, unknown> => {
     const {
       _searchScore: _discardedScore,
@@ -263,8 +268,8 @@ export function presentSearchRows(
       ...publicFields
     } = row;
     const publicRow: Record<string, unknown> = publicFields;
-    return rawSearch?.trim()
-      ? { ...publicRow, search: presentSearchMatch(row, rawSearch) }
+    return parsed
+      ? { ...publicRow, search: presentParsedSearchMatch(row, parsed) }
       : publicRow;
   });
 }

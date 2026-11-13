@@ -124,7 +124,7 @@ export class AccountsRepo {
     return String(rows[0]?.sessionStatus || 'unknown') as AccountSessionStatus;
   }
 
-  async listCrawlerAccounts(ownerUserId?: string): Promise<Array<{
+  async listCrawlerAccounts(ownerUserId?: string, page: { accountId?: string; limit?: number; offset?: number } = {}): Promise<Array<{
     accountId: string;
     configId: string | null;
     label: string | null;
@@ -133,7 +133,7 @@ export class AccountsRepo {
     sessionStatus: AccountSessionStatus;
     sessionCheckedAt: number | null;
   }>> {
-    const rows = await this.db
+    const query = this.db
       .select({
         accountId: accounts.accountId,
         ownerUserId: accounts.ownerUserId,
@@ -147,10 +147,11 @@ export class AccountsRepo {
       .from(accounts)
       .where(and(
         isNull(accounts.archivedAt),
+        page.accountId ? eq(accounts.accountId, page.accountId) : undefined,
         ownerUserId ? eq(accounts.ownerUserId, ownerUserId) : undefined,
       ))
-      .orderBy(asc(accounts.accountId))
-      .execute();
+      .orderBy(asc(accounts.accountId));
+    const rows = await (page.limit === undefined ? query : query.limit(page.limit).offset(page.offset ?? 0)).execute();
     return rows.map((row) => ({
       accountId: String(row.accountId),
       configId: row.configId == null ? null : String(row.configId),
@@ -563,13 +564,14 @@ export class AccountsRepo {
       .execute();
   }
 
-  async listAccountLeases(): Promise<Array<{
+  async listAccountLeases(keys?: string[]): Promise<Array<{
     leaseKey: string;
     owner: string;
     expiresAt: number;
     acquiredAt: number;
     updatedAt: number;
   }>> {
+    if (keys?.length === 0) return [];
     const rows = await this.db
       .select({
         leaseKey: accountLeases.accountId,
@@ -579,6 +581,7 @@ export class AccountsRepo {
         updatedAt: accountLeases.updatedAt,
       })
       .from(accountLeases)
+      .where(keys ? inArray(accountLeases.accountId, keys) : undefined)
       .orderBy(asc(accountLeases.accountId))
       .execute();
     return rows.map((row) => ({

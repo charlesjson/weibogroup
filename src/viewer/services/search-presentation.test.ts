@@ -3,6 +3,16 @@ import { describe, test } from 'node:test';
 import { presentSearchMatch, presentSearchRows } from './search-presentation.js';
 
 describe('search presentation', () => {
+  test('page presentation retains row-specific Boolean branches and supports lean results', () => {
+    const rows = [
+      { content: 'foo', _searchScore: 2 },
+      { content: 'bar baz', _searchScore: 1, _semanticScore: 0.5 },
+    ];
+    const query = 'foo OR (bar AND baz)';
+    const presented = presentSearchRows(rows, query);
+    assert.deepEqual(presented.map(row => row.search), rows.map(row => presentSearchMatch(row, query)));
+    assert.deepEqual(presentSearchRows(rows, query, false), [{ content: 'foo' }, { content: 'bar baz' }]);
+  });
   test('does not match ordinary code-13 shares as red envelopes in highlight branches', () => {
     for (const url_objects of [[{ info: { url_long: 'https://example.com/share' } }], [{ status: { mid: '123', text: 'foo' } }]]) {
       const match = presentSearchMatch({ content: 'foo bar', mediaType: 13, rawJson: { url_objects } }, '(msgtype:hongbao AND foo) OR bar');

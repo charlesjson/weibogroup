@@ -230,6 +230,31 @@ describe('external collection and notification operations', () => {
     assert.equal((await call('GET', '/api/v1/history-jobs?offset=10001')).statusCode, 400);
   });
 
+  test('crawler status pages advance in SQL and expired leases are not active', async () => {
+    for (const id of ['ops-z1', 'ops-z2', 'ops-z3']) {
+      await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: id, configId: id, profileDir: `/tmp/${id}` });
+    }
+    await db.accounts.acquireAccountLease('ops-z1', 'expired-owner', 0);
+    const seen: string[] = [];
+    let offset: number | null = 0;
+    for (let page = 0; offset !== null && page < 10; page++) {
+      const response = await call('GET', `/api/v1/collection/status?limit=1&offset=${offset}`, undefined, readHeaders);
+      assert.equal(response.statusCode, 200, response.body);
+      seen.push(...response.json().accounts.map((row: { accountId: string }) => row.accountId));
+      offset = response.json().pagination.nextOffset;
+    }
+    assert.deepEqual(seen, [aid, 'ops-z1', 'ops-z2', 'ops-z3']);
+    assert.equal(offset, null);
+    const expired = await call('GET', '/api/v1/collection/status?accountId=ops-z1', undefined, readHeaders);
+    assert.equal(expired.json().accounts[0].workerLeaseActive, false);
+    const active = await call('GET', `/api/v1/collection/status?accountId=${aid}`, undefined, readHeaders);
+    assert.equal(active.json().accounts[0].workerLeaseActive, true);
+    const beyond = await call('GET', '/api/v1/collection/status?accountId=ops-z1&offset=1', undefined, readHeaders);
+    assert.deepEqual(beyond.json().accounts, []);
+    assert.equal(beyond.json().pagination.nextOffset, null);
+    for (const id of ['ops-z1', 'ops-z2', 'ops-z3']) await db.accounts.archiveAccount(id, BOOTSTRAP_OWNER_ID);
+  });
+
   test('all collection operations reject foreign resources without exposing worker identities', async () => {
     for (const suffix of ['', '/pause', '/resume', '/cancel', '/retry']) {
       assert.equal(
@@ -393,4 +418,22 @@ describe('external collection and notification operations', () => {
     assert.equal((await call('GET', '/api/v1/notifications/push-jobs?status=secret')).statusCode, 400);
     assert.equal((await call('GET', '/api/v1/notification-channels?includeSecrets=1')).statusCode, 400);
   });
+  test('notification channel pages do not repeat earlier channels', async () => {
+    const expected = [channelId];
+    for (let i = 0; i < 3; i++) expected.push(await createTestNotificationChannel(db, 'telegram', `paging-${i}`));
+    const seen: number[] = [];
+    let offset: number | null = 0;
+    for (let page = 0; offset !== null && page < 10; page++) {
+      const response = await call('GET', `/api/v1/notification-channels?platform=telegram&limit=1&offset=${offset}`, undefined, readHeaders);
+      assert.equal(response.statusCode, 200, response.body);
+      seen.push(...response.json().channels.map((channel: { id: number }) => channel.id));
+      offset = response.json().pagination.nextOffset;
+    }
+    assert.deepEqual(seen, expected);
+    assert.equal(offset, null);
+    const empty = await call('GET', '/api/v1/notification-channels?platform=telegram&offset=100', undefined, readHeaders);
+    assert.deepEqual(empty.json().channels, []);
+    assert.equal(empty.json().pagination.nextOffset, null);
+  });
+
 });

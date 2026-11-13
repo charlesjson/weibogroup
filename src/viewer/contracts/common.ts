@@ -27,7 +27,7 @@ export interface RouteContract {
 }
 
 export interface RouteExamples {
-  readonly parameters?: Readonly<Record<string, string | number>>;
+  readonly parameters?: Readonly<Record<string, string | number | boolean>>;
   readonly success?: unknown;
   readonly errors?: Readonly<Record<string, {
     readonly description: string;

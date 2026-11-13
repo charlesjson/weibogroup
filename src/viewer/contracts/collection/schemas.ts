@@ -172,7 +172,7 @@ export const crawlerAccountSchema = {
     sessionCheckedAt: nullableInt,
     breakerState: { type: 'string' },
     online: { type: 'boolean' },
-    workerLeaseActive: { type: 'boolean' },
+    workerLeaseActive: { type: 'boolean', description: 'True only when the account lease expires after the response now timestamp.' },
     lastBeatAt: nullableInt,
     lastRealtimeAt: nullableInt,
     lastPollOkAt: nullableInt,

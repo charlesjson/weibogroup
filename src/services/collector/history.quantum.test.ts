@@ -574,6 +574,9 @@ describe('runHistoryJobQuantum characterization', () => {
       sessionId: second.id, requestCount: 20,
     });
 
+    db.groups.getState = async () => { throw new Error('saved catchup cursor must avoid the state lookup'); };
+    db.messages.oldestMessageId = async () => { throw new Error('saved catchup cursor must avoid the archive lookup'); };
+
     await runHistoryJobQuantum(ctx(new ScriptedWeiboGateway([{
       messages: [rawWeiboMessage('100', 1000)],
     }])));
@@ -908,6 +911,19 @@ describe('runHistoryJobQuantum characterization', () => {
     assert.equal(updated?.savedCount, 2);
   });
 
+  test('a legacy backfill without a saved cursor still looks up the archive cursor', async () => {
+    const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 });
+    const pool = (db as unknown as { pool: { query: (text: string, values: unknown[]) => Promise<unknown> } }).pool;
+    await pool.query('UPDATE history_jobs SET cursor_mid = NULL WHERE id = $1', [job.id]);
+    const originalOldest = db.messages.oldestMessageId.bind(db.messages);
+    let archiveReads = 0;
+    db.messages.oldestMessageId = async (...args) => { archiveReads++; return originalOldest(...args); };
+    const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
+    await runHistoryJobQuantum(ctx(gateway));
+    assert.equal(archiveReads, 1);
+    assert.equal(gateway.requests[0]?.maxMid, '0');
+  });
+
   test('clamps stale backfill cursors to the older crawl-state cursor', async () => {
     await db.messages.upsertMessage({
       accountId: account.id,
@@ -923,7 +939,11 @@ describe('runHistoryJobQuantum characterization', () => {
     const job = await db.groups.enqueueBackfillJob(account.id, 'group-1', { requestCount: 20 });
     const gateway = new ScriptedWeiboGateway([{ messages: [] }]);
 
+    const originalOldest = db.messages.oldestMessageId.bind(db.messages);
+    let archiveReads = 0;
+    db.messages.oldestMessageId = async (...args) => { archiveReads++; return originalOldest(...args); };
     await runHistoryJobQuantum(ctx(gateway));
+    assert.equal(archiveReads, 0, 'durable backfill progress avoids an archive minimum lookup');
 
     assert.equal(gateway.requests[0]?.maxMid, '100');
     const updated = await db.groups.getHistoryJob(job.id);

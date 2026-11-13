@@ -1,3 +1,44 @@
+# Bound OpenAPI collection queries (2026-11-13)
+
+Fix status offset pagination and expired-lease reporting. Push owned account selection into SQL before enriching only the selected page; scope leases, heartbeats and queue aggregates to those keys. Give external task lists a bounded projection without COUNT or sensitive payload fields while retaining admin totals. Compute gap adjacency/count/page in SQL, preserving first-session exclusion and predecessor semantics. Keep earlier uncommitted search/backfill improvements.
+
+- [x] Implement scoped status queries and stable SQL pagination; preserve unpaged browser behavior.
+- [x] Add lean task-list and bounded gap-summary queries; synchronize API behavior/documentation.
+- [x] Add integration regressions for non-overlapping pages, expired leases, owner isolation, empty scopes, gap adjacency and query budgets.
+- [x] Run API/database/collector regressions, typecheck and build; review and record results.
+- [x] User expanded scope: run full backend and browser feature regressions, investigate and fix observed bugs, then commit all completed search/backfill/OpenAPI fixes from this session.
+
+## Results
+
+- Fixed collection-status pagination by selecting owned accounts with SQL offset/limit before enrichment. Scope leases/heartbeats and job/command aggregates to selected IDs; empty scopes do no enrichment SQL. Expired leases now report workerLeaseActive=false using the same response clock.
+- External history lists use one bounded query, omit COUNT and payload/error/lease columns, and retain stable createdAt/id ordering. Browser admin totals remain available. Gap summaries compute predecessor relationships and exact counts in SQL and transfer at most 100 gaps; filled predecessors are retained when calculating adjacency.
+- Broader feature audit found and fixed the same repeated-first-page defect in notification channel pagination. New integration tests traverse all pages and verify exhaustion, ownership and expired leases. SQL budget regressions verify narrow task projections, empty scopes, and 155-session gap fixtures.
+- Full backend suite passed in two sequential batches: 479 + 693 = 1,172 tests, zero failures/cancellations. Full Chromium feature suite passed: 172 tests covering account/admin/auth, search, notifications, AI, exports and message/media behavior. Typecheck and frontend/server production builds passed; diff whitespace checks passed.
+- Prior uncommitted search/backfill/OpenAPI optimizations are included in this commit. No database migration or live Weibo/production write. Temporary test database removed after validation; no push/deployment requested.
+
+# Optimize search, backfill and OpenAPI (2026-11-13)
+
+## Evidence and design
+
+- `search-presentation.ts` parses the same Boolean query once per result row. Parse once per page, preserving branch-specific highlights, scores and snippets. Add backward-compatible `includeSearchMetadata` (default true) to search so bulk/API consumers can skip per-message scores/snippets/highlights without changing matching or cursors; execution and pagination metadata stay present.
+- `collector/history.ts:646` queries both crawl state and oldest archive message on every quantum. Reuse catchup's saved cursor; backfills still clamp against the older state cursor. Query archive minimum only when neither durable cursor exists. Retain leases, transactional progress and gap completion rules.
+- Browser and AI history contracts independently define the same numeric parameters. Reuse one bounded request schema while preserving browser unlimited-duration and AI 30-minute defaults; document cursor reuse, per-page count, and polling behavior.
+
+## Validation
+
+- [x] Implement query parsing reuse and optional search presentation; synchronize OpenAPI examples and guidance.
+- [x] Remove redundant history cursor reads; verify fallback/clamping and gap behavior.
+- [x] Share history parameter schemas between UI and external API while preserving defaults.
+- [x] Run affected search, history, API/MCP contract regressions, typecheck and builds against an isolated test database; record results.
+
+## Results
+
+- Search presentation parses once per result page. A synthetic 1,000-row / 20-OR-term benchmark (seven measured runs after warmup, median) measured 13.69 ms for the previous per-row parsing path, 2.34 ms for page parsing, and 0.093 ms with metadata disabled. This measures presentation only, not SQL or end-to-end latency; outputs were compared for exact equality before timing.
+- `includeSearchMetadata=false` is documented and discoverable through OpenAPI/MCP with a typed boolean example. Default behavior remains enabled. Integration tests confirm identical message IDs, cursor, execution metadata and pagination, including changing the option between pages, and rejection of invalid values.
+- Backfill now avoids the archive minimum query when progress exists; saved catchup cursors avoid both state and archive cursor queries. Tests cover stale-cursor clamping, legacy null-cursor fallback and already-reached catchup targets.
+- Shared history numeric schemas retain browser duration default 0 and external API default 30 minutes. Documentation clarifies per-page counts, pacing, duration and incomplete-archive semantics.
+- All 176 targeted search/history/API/ownership/contract/MCP regressions passed in a dedicated ephemeral pgvector database. Typecheck, server build and diff whitespace checks passed. No migration, commit, deployment or production-data write; temporary database removed after verification.
+
 # Organize collector modules (2026-11-13)
 
 ## Goal and design

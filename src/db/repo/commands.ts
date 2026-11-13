@@ -149,15 +149,17 @@ export class CommandsRepo {
     return mapCommand(rows[0] as unknown as Record<string, unknown> | undefined);
   }
 
-  async getCommandBacklogAggregates(): Promise<Array<{
+  async getCommandBacklogAggregates(accountIds?: string[]): Promise<Array<{
     accountId: string;
     pendingCommands: number;
   }>> {
+    if (accountIds?.length === 0) return [];
     const result = await this.db.execute(sql`
       SELECT
         account_id AS "accountId",
         count(*) FILTER (WHERE status = 'pending') AS "pendingCommands"
       FROM crawl_commands
+      WHERE ${accountIds ? inArray(crawlCommands.accountId, accountIds) : sql`true`}
       GROUP BY account_id
     `);
     return result.rows.map((row) => ({

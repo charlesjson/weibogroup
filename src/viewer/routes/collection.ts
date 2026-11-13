@@ -31,12 +31,12 @@ export function registerCollectionApiRoutes(
         throw new ApiRequestError('ACCOUNT_NOT_FOUND', 'Account not found', 404);
       if (query.groupId && query.accountId)
         await service.requireGroup(query.accountId, query.groupId, ownerUserId);
-      const page = await context.db.groups.listHistoryJobsAdmin({
+      const jobs = await context.db.groups.listHistoryJobsPage({
         ...query,
         ownerUserId,
         limit: (query.limit ?? 20) + 1,
       });
-      return apiPage('jobs', page.jobs.map(presentHistoryJob), query);
+      return apiPage('jobs', jobs.map(presentHistoryJob), query);
     },
   );
   registerContractRoute<{ Params: contracts.HistoryJobIdParams }>(
@@ -115,9 +115,10 @@ export function registerCollectionApiRoutes(
       const owner = requirePrincipal(request).userId;
       if (request.query.accountId && !(await context.db.accounts.getAccount(request.query.accountId, owner)))
         throw new ApiRequestError('ACCOUNT_NOT_FOUND', 'Account not found', 404);
-      const snapshot = await collectionStatus(context, owner);
+      const snapshot = await collectionStatus(context, owner, {
+        ...request.query, limit: (request.query.limit ?? 20) + 1,
+      });
       const rows = snapshot.accounts
-        .filter((account) => !request.query.accountId || account.accountId === request.query.accountId)
         .map((account) => ({
           accountId: account.accountId,
           label: account.label ?? '',
@@ -127,7 +128,7 @@ export function registerCollectionApiRoutes(
           sessionCheckedAt: account.sessionCheckedAt ?? null,
           breakerState: account.breakerState,
           online: account.online,
-          workerLeaseActive: account.leaseExpiresAt !== null,
+          workerLeaseActive: account.workerLeaseActive,
           lastBeatAt: account.lastBeatAt,
           lastRealtimeAt: account.lastRealtimeAt,
           lastPollOkAt: account.lastPollOkAt,
@@ -155,7 +156,7 @@ export function registerCollectionApiRoutes(
       if (!group) throw new ApiRequestError('GROUP_NOT_FOUND', 'Group not found', 404);
       const [state, gaps, active] = await Promise.all([
         context.db.groups.getState(accountId, groupId),
-        context.db.groups.findGaps(accountId, groupId),
+        context.db.groups.getGapSummary(accountId, groupId, owner),
         context.db.groups.getActiveHistoryJob(accountId, groupId, owner),
       ]);
       return {
@@ -166,10 +167,10 @@ export function registerCollectionApiRoutes(
         oldestMid: state.oldestMid ?? null,
         lastPollAt: state.lastPollAt ?? null,
         lastHistoryAt: state.lastHistoryAt ?? null,
-        openGapCount: gaps.length,
-        hasOpenGap: gaps.length > 0,
-        gaps: gaps.slice(0, 100),
-        gapsTruncated: gaps.length > 100,
+        openGapCount: gaps.total,
+        hasOpenGap: gaps.total > 0,
+        gaps: gaps.gaps,
+        gapsTruncated: gaps.total > 100,
         activeJob: active ? presentHistoryJob(active) : null,
       };
     },

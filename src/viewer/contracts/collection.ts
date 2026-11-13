@@ -1,5 +1,5 @@
 import { defineAiRouteContract, apiErrorSchema, emptyObjectSchema } from './common.js';
-import { QUERY_MESSAGES_MAX_COUNT } from '../../weibo/urls.js';
+import { historyRequestCountSchema, historyPagesSchema, historyIntervalSchema, historyDurationSchema } from './history.js';
 import {
   exampleJob,
   parameters,
@@ -42,7 +42,7 @@ export const listHistoryJobsContract = defineAiRouteContract('listHistoryJobs', 
     tags: ['collection'],
     summary: 'List owned crawl tasks',
     description:
-      'Existing collector queue, ordered newest first. Query by account and group together for one group; status and jobKind are optional. Page is a live view. No payloads, leases or raw errors are returned.',
+      'Existing collector queue, ordered newest first by creation time and task ID. Reads one bounded page plus a lookahead row without an exact total count. Query by account and group together for one group; status and jobKind are optional. Page is a live view. No payloads, leases or raw errors are returned.',
     querystring: {
       type: 'object',
       additionalProperties: false,
@@ -95,8 +95,8 @@ export const createHistoryJobContract = defineAiRouteContract('createHistoryJob'
       ...groupParams,
       properties: {
         ...groupProperties,
-        count: { type: 'integer', minimum: 1, maximum: QUERY_MESSAGES_MAX_COUNT, default: 20 },
-        pages: { type: 'integer', minimum: 1, maximum: 5, default: 1 },
+        count: historyRequestCountSchema,
+        pages: historyPagesSchema,
       },
     },
     ...emptyQuery,
@@ -112,14 +112,14 @@ export const createHistoryBackfillContract = defineAiRouteContract('createHistor
     summary: 'Queue an owned group’s longer history backfill',
     ...write,
     description:
-      'Requires api:write. Continues backwards using the existing collector and saved cursor. Default duration is 30 minutes; explicit durationMinutes=0 walks until exhausted or canceled. It does not accept exact date boundaries. Reuses an existing active backfill when present; inspect returned parameters. Starting this does not replay keyword notifications from old archive rows.',
+      'Requires api:write. Continues backwards using the existing collector and saved cursor, reusing durable progress between page quanta. Default duration is 30 minutes; explicit durationMinutes=0 walks until exhausted or canceled. It does not accept exact date boundaries. Reuses an existing active backfill when present; inspect returned parameters. Starting this does not replay keyword notifications from old archive rows.',
     body: {
       ...groupParams,
       properties: {
         ...groupProperties,
-        count: { type: 'integer', minimum: 1, maximum: QUERY_MESSAGES_MAX_COUNT, default: 20 },
-        intervalSeconds: { type: 'integer', minimum: 1, maximum: 3600, default: 6 },
-        durationMinutes: { type: 'integer', minimum: 0, maximum: 10080, default: 30 },
+        count: historyRequestCountSchema,
+        intervalSeconds: historyIntervalSchema,
+        durationMinutes: { ...historyDurationSchema, default: 30 },
       },
     },
     ...emptyQuery,
@@ -192,7 +192,7 @@ export const getCrawlerStatusContract = defineAiRouteContract('getCrawlerStatus'
     tags: ['collection'],
     summary: 'Inspect owned collector health, queues and recent activity',
     description:
-      'Owner-scoped heartbeat, session, lease-presence, queue and last successful poll/realtime timestamps. online only means a fresh worker heartbeat; inspect session, breaker and last-success fields together. No worker identities, cookies or raw errors. Returned now and all timestamps use epoch seconds.',
+      'Owner-scoped heartbeat, session, active lease, queue and last successful poll/realtime timestamps. Accounts are ordered by accountId and paged in the database before health enrichment; workerLeaseActive is true only while the lease expiry is later than returned now. online only means a fresh worker heartbeat; inspect session, breaker and last-success fields together. No worker identities, cookies or raw errors. Returned now and all timestamps use epoch seconds.',
     querystring: {
       type: 'object',
       additionalProperties: false,

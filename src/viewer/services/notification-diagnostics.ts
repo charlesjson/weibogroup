@@ -123,7 +123,8 @@ export class NotificationDiagnostics {
         nextRetryAt: null,
       })),
     ].sort((a, b) => a.platform.localeCompare(b.platform) || a.id - b.id);
-    return { now, ...apiPage('channels', rows, query) };
+    const offset = query.offset ?? 0;
+    return { now, ...apiPage('channels', rows.slice(offset, offset + (query.limit ?? 20) + 1), query) };
   }
 
   async stats(ownerUserId: string, query: NotificationQuery) {

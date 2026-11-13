@@ -1,4 +1,4 @@
-/** One lookahead row indicates truncation. Offsets are live views, bounded at 10,000. */
+/** Rows must already have offset applied. One lookahead row indicates truncation; offsets are capped at 10,000. */
 export function apiPage<K extends string, T>(
   key: K,
   rows: T[],

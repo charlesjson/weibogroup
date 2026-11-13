@@ -1,4 +1,4 @@
-import { asc, eq, sql } from 'drizzle-orm';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { workerHeartbeats } from '../schema.js';
 import type * as schema from '../schema.js';
@@ -130,10 +130,12 @@ export class HeartbeatsRepo {
     return Number((result.rows[0] as { count?: unknown } | undefined)?.count || 0);
   }
 
-  async listHeartbeats(): Promise<WorkerHeartbeatRecord[]> {
+  async listHeartbeats(keys?: string[]): Promise<WorkerHeartbeatRecord[]> {
+    if (keys?.length === 0) return [];
     const rows = await this.db
       .select()
       .from(workerHeartbeats)
+      .where(keys ? inArray(workerHeartbeats.workerKey, keys) : undefined)
       .orderBy(asc(workerHeartbeats.workerKey))
       .execute();
     return rows

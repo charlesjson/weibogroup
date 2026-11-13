@@ -57,6 +57,7 @@ export interface MessageListQuery {
   sort?: 'time' | 'relevance';
   searchMode?: MessageSearchMode;
   raw?: '0' | '1';
+  includeSearchMetadata?: boolean;
 }
 
 export interface AccountGroupParams { accountId: string; groupId: string }
@@ -148,6 +149,10 @@ const messageCursorSchema = {
 } as const;
 
 export const messageQueryProperties = {
+  includeSearchMetadata: {
+    type: 'boolean', default: true,
+    description: 'Set false for bulk reads to omit per-message search scores, snippets and highlights and skip their computation. Matching, sorting, nextCursor, and top-level search/pagination metadata are unchanged. May change between cursor pages.',
+  },
   accountId: accountIdSchema,
   groupId: groupIdSchema,
   senderUid: userIdSchema,
@@ -212,11 +217,11 @@ const exampleValues = {
   afterMessageId: '5000123456789013', q: 'incident report', keyword: '故障',
   from: '2026-07-01', to: '2026-07-07', limit: 100, offset: 0,
   cursor: DEFAULT_MESSAGE_CURSOR_EXAMPLE, order: 'desc', sort: 'time', searchMode: 'lexical',
-  raw: '0', period: 'daily', before: 30, after: 30,
+  includeSearchMetadata: false, raw: '0', period: 'daily', before: 30, after: 30,
 } as const;
 
 type ExampleName = keyof typeof exampleValues;
-function parameterExamples(...names: ExampleName[]): Record<string, string | number> {
+function parameterExamples(...names: ExampleName[]): Record<string, string | number | boolean> {
   return Object.fromEntries(names.map((name) => [name, exampleValues[name]]));
 }
 
@@ -446,14 +451,14 @@ export const searchMessagesContract = defineAiRouteContract('searchMessages', {
   method: 'GET', path: '/messages',
   schema: {
     tags: ['messages'], summary: 'List/search messages with cursor pagination',
-    description: 'Search archived messages after discovering accountId/groupId with listAccounts/listGroups. Check hasOpenGap before completeness-sensitive summaries. Prefer raw=0 and chronological time sorting. REST callers reuse identical filters, searchMode, sort and order with nextCursor until null when full pagination is needed; the stdio MCP adapter automatically aggregates chronological raw=0 pages up to its configured message/response budget and reports pagination.complete/truncated. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search applied or fell back to lexical ranking and whether the bounded candidate window was truncated; candidate results are discovery evidence, not proof of full archive coverage.',
+    description: 'Search archived messages after discovering accountId/groupId with listAccounts/listGroups. Check hasOpenGap before completeness-sensitive summaries. Prefer raw=0 and chronological time sorting. Set includeSearchMetadata=false when only message records are needed; use getMessageTimeline for counts instead of downloading all matching messages. REST callers reuse identical filters, searchMode, sort and order with nextCursor until null when full pagination is needed; the stdio MCP adapter automatically aggregates chronological raw=0 pages up to its configured message/response budget and reports pagination.complete/truncated. Dates use the configured application timezone. semantic/hybrid first pages explicitly report whether vector search applied or fell back to lexical ranking and whether the bounded candidate window was truncated; candidate results are discovery evidence, not proof of full archive coverage.',
     querystring: { type: 'object', additionalProperties: false, properties: messageQueryProperties },
     response: { 200: messagePageSchema, 400: apiErrorSchema, 503: apiErrorSchema },
   },
   examples: {
     parameters: parameterExamples(
       'accountId', 'groupId', 'senderUid', 'q', 'from', 'to', 'limit',
-      'cursor', 'order', 'sort', 'searchMode', 'raw',
+      'cursor', 'order', 'sort', 'searchMode', 'raw', 'includeSearchMetadata',
     ),
     success: {
       messages: [searchMessageExample], nextCursor: null,

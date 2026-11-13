@@ -190,7 +190,7 @@ export function registerMessagesQueryRoutes(
         throw error;
       }
       const messages = compactMessages(
-        presentSearchRows(result.page.messages, parsed.pageQuery.search),
+        presentSearchRows(result.page.messages, parsed.pageQuery.search, query.includeSearchMetadata),
         parsed.raw,
       );
       const nextCursor = encodeMessageCursor(result.page.nextCursor, parsed.cursorScope);

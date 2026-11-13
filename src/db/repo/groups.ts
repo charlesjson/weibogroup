@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
+import { getTableColumns, and, asc, desc, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { compareMessageId } from '../../utils/message-id.js';
 import { boundOperationalErrorText } from '../../utils/error-summary.js';
@@ -545,6 +545,27 @@ export class GroupsRepo {
       }
     }
     return gaps;
+  }
+
+  /** Bound transferred gap rows while counting all open gaps with their true predecessors. */
+  async getGapSummary(accountId: string, groupId: string, ownerUserId: string) {
+    const result = await this.db.execute(sql`
+      WITH ordered AS (
+        SELECT s.id AS "sessionId", s.session_oldest AS "cursorMid", s.gap_filled_at,
+          lag(s.session_newest) OVER (ORDER BY s.id) AS "targetMid"
+        FROM crawl_sessions s
+        INNER JOIN accounts a ON a.account_id = s.account_id
+        WHERE s.account_id = ${accountId} AND s.group_id = ${groupId} AND a.owner_user_id = ${ownerUserId}
+      ), gaps AS (
+        SELECT "sessionId", "cursorMid", "targetMid" FROM ordered
+        WHERE "targetMid" IS NOT NULL AND gap_filled_at IS NULL
+      )
+      SELECT (SELECT count(*) FROM gaps)::int AS total,
+        COALESCE((SELECT json_agg(page ORDER BY page."sessionId") FROM
+          (SELECT * FROM gaps ORDER BY "sessionId" LIMIT 100) page), '[]'::json) AS gaps
+    `);
+    const row = result.rows[0] as { total: number; gaps: GapRecord[] };
+    return { total: Number(row.total), gaps: row.gaps };
   }
 
   async getOpenGapCounts(
@@ -1575,12 +1596,13 @@ export class GroupsRepo {
       .filter((row): row is HistoryJobRecord => Boolean(row));
   }
 
-  async getHistoryJobAggregates(now = Math.floor(Date.now() / 1000), ownerUserId?: string): Promise<Array<{
+  async getHistoryJobAggregates(now = Math.floor(Date.now() / 1000), ownerUserId?: string, accountIds?: string[]): Promise<Array<{
     accountId: string;
     queueDepth: number;
     oldestDueAt: number | null;
     failedJobs24h: number;
   }>> {
+    if (accountIds?.length === 0) return [];
     const since = now - 24 * 60 * 60;
     const result = await this.db.execute(sql`
       SELECT
@@ -1594,6 +1616,7 @@ export class GroupsRepo {
       FROM history_jobs j
       INNER JOIN accounts a ON a.account_id = j.account_id
       WHERE (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
+        AND ${accountIds ? inArray(sql`j.account_id`, accountIds) : sql`true`}
       GROUP BY j.account_id
     `);
     return result.rows.map((row) => ({
@@ -1622,6 +1645,27 @@ export class GroupsRepo {
       .where(this.historyJobFenceCondition(id, fence, ['running', 'canceling']))
       .returning({ id: historyJobs.id });
     return result.length > 0;
+  }
+
+  /** External list: one bounded query, no count, payloads, raw errors or worker credentials. */
+  async listHistoryJobsPage(opts: {
+    accountId?: string; groupId?: string; jobKind?: string; status?: string;
+    limit: number; offset?: number; ownerUserId: string;
+  }): Promise<HistoryJobRecord[]> {
+    const { payloadJson, error, leaseOwner, leaseExpiresAt, claimGeneration, ...columns } = getTableColumns(historyJobs);
+    const rows = await this.db.select(columns).from(historyJobs)
+      .innerJoin(accounts, eq(accounts.accountId, historyJobs.accountId))
+      .where(and(
+        eq(accounts.ownerUserId, opts.ownerUserId),
+        opts.accountId ? eq(historyJobs.accountId, opts.accountId) : undefined,
+        opts.groupId ? eq(historyJobs.groupId, opts.groupId) : undefined,
+        opts.jobKind ? eq(historyJobs.jobKind, opts.jobKind) : undefined,
+        opts.status && opts.status !== 'all' ? eq(historyJobs.status, opts.status as HistoryJobStatus) : undefined,
+      ))
+      .orderBy(desc(historyJobs.createdAt), desc(historyJobs.id))
+      .limit(Math.max(1, Math.min(opts.limit, 101))).offset(Math.max(0, opts.offset ?? 0));
+    return rows.map(row => mapHistoryJobRow(row as unknown as Record<string, unknown>))
+      .filter((row): row is HistoryJobRecord => row !== null && row !== undefined);
   }
 
   async listHistoryJobsAdmin(opts: {
