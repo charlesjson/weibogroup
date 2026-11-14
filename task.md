@@ -7087,3 +7087,31 @@ started. Focused query/queue suites passed; typecheck, 79-migration metadata
 validation, migration generation parity, full production build and the final
 server rebuild after the migration-connection fix passed. Frontend behavior was
 not changed. No production deployment was performed in this SQL repair task.
+
+## 2026-11-14 — Deploy SQL repair release 1.0.32
+
+Goal: deploy f27697f to chestnut and verify the SQL repairs in production.
+References: docs/LAZYCAT.md:175 (embedded release),
+drizzle-pg/0078_sender_stats_range.sql:1 (additive index),
+release/upgrade-1.0.31/lzc-manifest.yml:1 (preserved production configuration),
+release/verify-workflows-1.0.31.mjs:1 (bounded workflow probes).
+
+- [x] Confirm platform/CLI, calibrate specs and capture pre-upgrade evidence.
+- [x] Bump version, build and verify full embedded runtime/upgrade LPK.
+- [x] Install and wait for readiness, new image IDs and valid applied index.
+- [x] Measure first post-upgrade search/statistics; verify OpenAPI, bounded
+      tt backfill, data counts/config/mounts and sustained collector health.
+- [x] Save deployment evidence, update documentation and commit release metadata.
+
+Preserve databases/auth/mounts and existing jobs. Migration adds one index only;
+keep the 1.0.31 package for rollback. No cache eviction or external image upload.
+
+Deployment outcome: 1.0.32 installed and ready. Index migration applied, catalog
+marks idx_messages_sender_stats_range valid (34,168,832 bytes), migration rows
+79→80, retained settings digest unchanged. First search 381ms, repeats 78/141ms;
+first date-scoped statistics 131ms, repeats 128/127ms. 16 directed checks and
+54 API probes passed. tt jobs 1529/1530 succeeded/exhausted with no fetched rows.
+Seven services running, zero restarts, DB/Redis healthy; two collectors active.
+Config hashes/mounts/commands preserved, platform-injected OIDC secret rotated.
+Counts retained 1 user/2 accounts/4 groups; messages 529667→529669. Existing
+Telegram degraded state persists. Evidence: release/weibogroup-1.0.32-deployment.json.

@@ -1003,3 +1003,37 @@ Schedule服务、任务页面及时间上下文已通过配置组合和隔离Web
 `preservation-1.0.31.json`、`api-probe-1.0.31.json`、`workflow-*-1.0.31.json`、
 `search-repeat-1.0.31.json`。旧镜像仍保留在设备，
 `release/weibogroup-1.0.30-rollback.lpk` 可用于原地回退。
+
+### 1.0.32 SQL 修复上线（2026-11-14）
+
+已部署实现提交 `f27697f`，修复搜索发送者分支扫描、日期排名读取放大、队列统计、
+过期命令完成状态和单连接池迁移阻塞。实际目标 lzcos `1.6.2+fix.4`、CLI 2.0.9；
+五篇官方核心规范重新校准成功，与同日上一份原文一致。来源及摘要见
+`release/spec-calibration/lzc-spec-20261114-112241-ftul2jmw/`。
+
+运行镜像：`sha256:66077221432fb30f921b5fe95ebffb4e3fe4be721057181a281d397783dc520e`。
+全量内嵌包 `release/weibogroup-1.0.32.lpk`，SHA-256：
+`d6dc9ebeb95966cbb758c80ac2cdc7863f92ea8895d8543eec5fe8f6439df10a`。
+镜像编译产物、证书、导出 worker、Chrome 及包内层/配置一致性检查通过；无外部
+镜像上传。1.0.31 安装包和镜像保留用于回退，新增索引兼容旧版本。
+
+迁移 `0078_sender_stats_range` 成功应用，迁移记录79→80；新索引有效，大小
+34,168,832字节。旧 `market_data_settings` 内容摘要一致，没有删除配置表。
+
+- 升级后首轮搜索381ms，后续78/141ms；日期统计首轮131ms，后续128/127ms。
+  这是正常升级后的接口实测，没有人为清空 OS/数据库缓存，不作为严格冷启动
+  或持续负载基准；索引构建和启动任务也会读取数据库。
+- 16项定向检查、54次API探测全部通过；OpenAPI 1.6.0仍为49个操作。搜索排序、
+  游标翻页、元数据开关、鉴权及非法输入响应正常，54次探测最大耗时457ms。
+- tt 单页任务1529和最长60秒补抓1530均成功结束，原因为 exhausted，抓取/保存0条；
+  验证了真实上游调用和终态，未覆盖新增历史消息落库，也不证明归档历史完整。
+- 五个业务服务使用新镜像，七个服务运行且重启次数0，数据库/Redis健康；网页
+  readiness/login/root均200，两个微博账号active并持续轮询。用户/账号/群数量
+  保持1/2/4，消息统计529667→529669。
+- 配置文件哈希、服务命令、持久挂载和数据库/Redis镜像保持一致；OIDC注入密钥
+  随平台升级变化，登录入口302至授权页。未执行完整SSO回调或历史内容全量哈希。
+  Telegram原有degraded状态仍存在。
+
+证据：`release/weibogroup-1.0.32-deployment.json`、前后快照、
+`schema-1.0.32-*.json`、`preservation-1.0.32.json`、`first-queries-1.0.32.json`、
+`api-probe-1.0.32.json` 和 `workflow-*-1.0.32.json`。
