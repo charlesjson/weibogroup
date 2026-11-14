@@ -6967,3 +6967,123 @@ secret changed; login redirect passed, complete SSO callback not exercised.
 Known limits: first relevance search 20.649s and user stats 17.283s after restart;
 subsequent requests were faster. Telegram degraded/timeouts predate this release.
 Detailed evidence and rollback package are recorded in docs/LAZYCAT.md.
+
+## 2026-11-14 — Diagnose first-search latency after deployment
+
+Goal: explain the observed 20.649-second first relevance search using recorded
+HTTP timings, current query plans, and PostgreSQL I/O evidence. References:
+release/workflow-read-1.0.31.json (slow request), release/search-repeat-1.0.31.json
+(warm repeats), src/db/repo/messages.ts:578 (lexical relevance query).
+
+- [x] Re-run the exact read-only search with a latency threshold and retain the
+      recorded slow run as the incident baseline.
+- [x] Compare ranked hypotheses against SQL plans, cache/I/O settings, startup
+      timestamps and request logs; distinguish confirmed facts from inference.
+- [x] Record cause, practical impact and an appropriately scoped remedy.
+
+No production restart, cache eviction, configuration changes, or archive writes.
+Diagnosis-only: cold-start reproduction is not forced on production; historical
+slow evidence and current read-only plans constrain the conclusion. No fix will
+be claimed without a reproducible regression signal.
+
+Findings: API audit recorded 20,525ms server duration against 20,649ms client
+latency, ruling out network transit as the dominant cost. PostgreSQL started at
+10:26:37; the slow request completed at 10:27:45. shared_buffers=128MB,
+track_io_timing was off, and pg_stat_statements is not installed. The lexical
+path directly calls the repository and does not invoke an embedding provider.
+
+An EXPLAIN ANALYZE of the current generated repository query (same owner/account/
+group/term/end date/page size) took 246.215ms with warm OS caches. The sender-name
+and sender-UID strpos branches inspected 483,943 and 508,937 rows respectively,
+returned zero matches, and accounted for about 191ms; content trigram lookup
+returned 121 rows in 1.524ms. Total shared-buffer reads were 11,796 blocks
+(~92MiB), with 199,150 buffer hits. JIT added 38.173ms, not 20 seconds.
+
+A read-only REPEATABLE READ comparison replaced only the four sender strpos
+predicates with equivalent escaped LIKE predicates for the literal API probe.
+Existing trigram indexes eliminated the broad sender scans; execution fell to
+7.693ms, shared reads to 436 blocks, and JIT was not triggered. Ordered full-row
+result digests matched in the same snapshot. This is a diagnostic query only;
+application code and production configuration were not changed. Broader nickname,
+short-term, escaping and pagination regressions need coverage before a fix.
+
+Conclusion: confirmed avoidable query read amplification; the post-restart cold
+cache is the strongest explanation for its one-time 20-second amplification.
+The original statement-level I/O breakdown was not recorded, so exact cold-disk
+and concurrent-startup contributions cannot be reconstructed. Optimizing the
+sender candidate predicates is better supported than merely adding warm-up.
+Evidence: release/search-plan-1.0.31.json,
+release/search-plan-summary-1.0.31.json,
+release/search-alternative-plan-1.0.31.json. Diagnostic harnesses remain clearly
+named under ignored release/; no production instrumentation persists.
+
+## 2026-11-14 — SQL correctness and performance audit
+
+Goal: repair confirmed SQL defects across search, statistics, collection/queues,
+notifications, ownership and pagination while retaining API semantics.
+References: src/db/utils.ts:350 (sender candidate predicates),
+src/db/repo/messages.ts:1360 (date-scoped user aggregation),
+src/db/repo/groups.ts:1000 (history lifecycle), src/db/repo/rules.ts (delivery),
+src/db/testing.ts:1 (isolated PostgreSQL regression fixtures).
+
+- [x] Inventory repository reads/writes and schema indexes; audit ownership,
+      deterministic ordering, bounded enrichment, lock/lease and atomicity rules.
+- [x] Add failing query-plan regression for sparse sender substring searches,
+      preserving short/escaped/Unicode/long-name and ranking semantics.
+- [x] Diagnose date-scoped analytics and other confirmed hotspots using bounded
+      read-only plans; implement only measured, semantics-preserving improvements.
+- [x] Reproduce and fix any additional SQL correctness issues with focused tests.
+- [x] Run affected tests, full backend suite, typecheck, migration checks/build;
+      document coverage, remaining limits and commit reviewed changes.
+
+Use local isolated test schemas for mutations, preserve current production data,
+configuration and running jobs. Production probes are bounded and read-only.
+No claim that all possible bugs are absent; record actual audited areas and tests.
+
+Audit inventory: 27 repository modules (~10.8k lines), SQL generation helpers,
+current schema/migration metadata and the database startup/transaction root.
+Reviewed query parameter binding/constant SQL fragments; ownership and account/
+group scopes; search and pagination; sender/time/keyword analytics; ingestion,
+quote lookup and retained counts; history/command leases and diagnostics;
+notification/channel delivery fences; AI job/schedule claims and embedding reads;
+auth/session/token persistence. Kept existing correct atomic update, SKIP LOCKED,
+claim-generation and transaction boundaries. This is a source and regression
+review, not proof that every workload has optimal plans or no undiscovered bugs.
+
+Confirmed repairs and evidence:
+- Sender search: indexable word literals now use escaped LIKE against existing
+  trigram indexes; short/punctuation-only terms retain covering-index strpos.
+  The regression originally inspected 60,040 rows for 20 matches. Production
+  read-only plans for generated fixed SQL inspect 248 message rows in 8.646ms;
+  original warm plan was 246.215ms. Ordered complete-row hashes match inside one
+  REPEATABLE READ read-only snapshot. No cold-cache performance claim.
+- Date rankings: aggregate narrow UID/time keys through a new partial covering
+  index, enrich the ranked page, and evaluate historical nickname fallback only
+  when needed. Long UIDs retain a separate exact path to avoid B-tree size limits.
+  Regression: 20,000 archived heap rows before, zero after for known profiles.
+  Range/owner/system/blank UID/long UID/fallback/pagination cases pass.
+- Collection diagnostics: filter completed/irrelevant history before aggregation;
+  count only unexpired pending commands. Regression previously inspected 10,002
+  task rows for one active task and included an expired command; fixed tests pass.
+- Command terminal updates now atomically choose expired when the deadline has
+  elapsed, preserving owner/status fences and suppressing stale result payloads.
+  Both late success/failure and timely JSON result cases are covered.
+- Migration connection: reproduce a pool-max=1 startup connection timeout; run
+  migrations on the same dedicated client holding the advisory lock. Targeted
+  test passes and asserts the client and session lock are released.
+- Migration generator initially proposed dropping market_data_settings because
+  runtime no longer references it. Retain its descriptor in a migration-only
+  schema inventory. Migration 0078 creates only the sender-stats index; a second
+  generation reports no changes. No tables/settings are removed.
+
+Validation artifacts are under ignored release/sql-audit-*. Production probes
+were bounded read-only SQL. No deployment, cache flush or production data/schema
+change was performed. New index applies on the next deployment via migration
+0078_sender_stats_range; production remains 1.0.31 until that release.
+
+Final validation: 1,184 backend tests passed (153 suites, zero failures), plus
+one separate single-connection migration regression added after the full run
+started. Focused query/queue suites passed; typecheck, 79-migration metadata
+validation, migration generation parity, full production build and the final
+server rebuild after the migration-connection fix passed. Frontend behavior was
+not changed. No production deployment was performed in this SQL repair task.

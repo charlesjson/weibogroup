@@ -147,7 +147,9 @@ export class ChatDatabase {
     const client = await this.pool.connect();
     try {
       await client.query('select pg_advisory_lock($1)', [MIGRATION_LOCK_KEY]);
-      await migrate(createDb(this.pool), {
+      // Use the connection holding the lock. Requesting another pool slot here
+      // deadlocks startup when max=1 (and needlessly consumes two otherwise).
+      await migrate(drizzle(client, { schema }), {
         migrationsFolder: './drizzle-pg',
         migrationsSchema,
       });

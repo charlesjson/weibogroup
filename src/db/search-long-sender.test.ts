@@ -26,3 +26,23 @@ test('covering sender indexes retain exact long nickname and UID matching withou
     }
   } finally { await db.close(); }
 });
+
+test('indexed sender literals preserve wildcard escaping, punctuation, Unicode and case', async () => {
+  const db = await createTestDatabase();
+  try {
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID, accountId: 'literal', profileDir: '/tmp/literal-sender' });
+    await db.groups.upsertGroup('literal', 'g', 'Literal senders');
+    for (const [messageId, name] of [['1', 'API%_\\用户😊'], ['2', 'APIxx用户😊'], ['3', 'api%_\\用户😊']] as const) {
+      await db.messages.upsertMessage({ accountId: 'literal', groupId: 'g', messageId,
+        messageTime: 1, senderUid: 'sender-' + messageId, senderName: name, content: 'unrelated', rawJson: {} });
+    }
+    for (const [term, expected] of [['API%_', ['1']], ['API%_\\', ['1']], ['api%_', ['3']],
+      ['%_', ['3', '1']], ['用户😊', ['3', '2', '1']]] as const) {
+      for (const prefix of ['', 'from:']) {
+        const page = await db.messages.listMessagesPage({ accountId: 'literal', groupId: 'g',
+          ownerUserId: BOOTSTRAP_OWNER_ID, search: prefix + term, limit: 10 });
+        assert.deepEqual(page.messages.map(m => m.messageId), expected, prefix + term);
+      }
+    }
+  } finally { await db.close(); }
+});

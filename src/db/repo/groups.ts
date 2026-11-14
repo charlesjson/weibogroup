@@ -1617,6 +1617,8 @@ export class GroupsRepo {
       INNER JOIN accounts a ON a.account_id = j.account_id
       WHERE (${ownerUserId ?? null}::text IS NULL OR a.owner_user_id = ${ownerUserId ?? null})
         AND ${accountIds ? inArray(sql`j.account_id`, accountIds) : sql`true`}
+        AND (j.status IN ('queued', 'running', 'paused', 'canceling')
+          OR (j.status = 'failed' AND coalesce(j.finished_at, j.updated_at, 0) >= ${since}))
       GROUP BY j.account_id
     `);
     return result.rows.map((row) => ({

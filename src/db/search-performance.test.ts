@@ -213,3 +213,42 @@ test('searching a sender nickname stays bounded for a full Viewer result page', 
     await db.close();
   }
 });
+
+test('selective text and sender searches do not scan every nickname and UID', async () => {
+  const db = await createTestDatabase();
+  try {
+    await db.accounts.upsertAccount({ ownerUserId: BOOTSTRAP_OWNER_ID,
+      accountId: 'selective', profileDir: '/tmp/selective-search' });
+    await db.groups.upsertGroup('selective', 'g', 'Selective search');
+    const pool = rawPool(db);
+    await pool.query('ALTER TABLE messages DISABLE TRIGGER USER');
+    await pool.query(`INSERT INTO messages (account_id, group_id, message_id, message_time,
+      sender_uid, sender_name, content, raw_json, inserted_at, updated_at)
+      SELECT 'selective', 'g', i::text, i, 'user-' || i,
+        CASE WHEN i % 2000 = 0 THEN 'needle-token' ELSE 'ordinary sender' END,
+        CASE WHEN i % 1000 = 0 THEN 'needle-token' ELSE 'ordinary message' END,
+        '{}'::jsonb, 1, 1 FROM generate_series(1, 20000) i`);
+    await pool.query('ALTER TABLE messages ENABLE TRIGGER USER');
+    await pool.query('VACUUM ANALYZE messages');
+    const original = pool.query.bind(pool);
+    let captured: { text: string; values?: unknown[] } | undefined;
+    pool.query = async (query, values) => {
+      const text = typeof query === 'string' ? query : query.text;
+      if (text.startsWith('select') && text.includes('from "messages"')) captured = { text, values };
+      return original(query, values);
+    };
+    for (const search of ['needle-token', 'from:needle-token']) {
+      for (const sort of ['time', 'relevance'] as const) {
+        const page = await db.messages.listMessagesPage({ ownerUserId: BOOTSTRAP_OWNER_ID,
+          accountId: 'selective', groupId: 'g', search, sort, limit: 30 });
+        assert.equal(page.messages.length, search.startsWith('from:') ? 10 : 20);
+        assert.ok(captured);
+        const result = await original(`EXPLAIN (ANALYZE, FORMAT JSON) ${captured.text}`, captured.values);
+        const root = (result.rows[0]['QUERY PLAN'] as Array<{ Plan: PlanNode }>)[0].Plan;
+        const inspected = planNodes(root).filter(n => n['Relation Name'] === 'messages').reduce((sum, n) => sum
+          + (Number(n['Actual Rows']) + Number(n['Rows Removed by Filter'] ?? 0)) * Number(n['Actual Loops']), 0);
+        assert.ok(inspected < 1000, `${search}/${sort} inspected ${inspected} rows for at most 20 matches`);
+      }
+    }
+  } finally { await db.close(); }
+});

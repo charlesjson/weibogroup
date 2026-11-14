@@ -1,0 +1,1 @@
+CREATE INDEX "idx_messages_sender_stats_range" ON "messages" USING btree ("account_id","group_id","message_time","sender_uid") WHERE "messages"."is_deleted" = 0 AND "messages"."is_system" = 0 AND char_length("messages"."sender_uid") <= 128;

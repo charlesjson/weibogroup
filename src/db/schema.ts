@@ -635,6 +635,10 @@ export const messages = pgTable(
       .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_visible_time').on(t.accountId, t.groupId, t.messageTime)
       .where(sql`${t.isDeleted} = 0`),
+    // Date-scoped rankings read only these keys; long UIDs use the existing
+    // long-sender fallback instead of risking oversized B-tree entries.
+    index('idx_messages_sender_stats_range').on(t.accountId, t.groupId, t.messageTime, t.senderUid)
+      .where(sql`${t.isDeleted} = 0 AND ${t.isSystem} = 0 AND char_length(${t.senderUid}) <= 128`),
     index('idx_messages_visible_media').on(t.accountId, t.groupId, t.mediaType)
       .where(sql`${t.isDeleted} = 0`),
     index('idx_messages_visible_media_keys').on(t.accountId, t.groupId, t.mediaType, t.messageTime, t.messageId)

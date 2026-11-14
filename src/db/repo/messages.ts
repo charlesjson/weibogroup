@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gt, inArray, isNull, lte, notExists, or, sql, type SQL } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { alias } from 'drizzle-orm/pg-core';
 import type { ApiQuote } from '../../types.js';
 import { compareMessageId } from '../../utils/message-id.js';
 import { presentAsset } from '../../weibo/asset-presentation.js';
@@ -1365,27 +1366,40 @@ export class MessagesRepo {
     uid: string | null; screenName: string | null; msgCount: number; lastMessageTime: number | null;
   }>> {
     if (page.fromTs !== undefined || page.toTs !== undefined) {
-      // Aggregate the narrow time range first, then enrich only the requested
-      // ranked page. Joining profiles before aggregation repeats that work for
-      // every message and previously forced clients into one query per sender.
+      // Keep the normal UID path index-only. Very long UIDs must still work,
+      // but cannot be included in a B-tree without exceeding its entry limit.
+      const scope = { accountId, groupId, ownerUserId: page.ownerUserId,
+        fromTs: page.fromTs, toTs: page.toTs };
+      const candidates = [sql`char_length(${messages.senderUid}) <= 128`,
+        sql`char_length(${messages.senderUid}) > 128`].map(lengthCondition => this.db.select({
+          senderUid: messages.senderUid, messageTime: messages.messageTime,
+        }).from(messages).where(and(
+          ...messageReadScopeConditions(this.db, messages, scope),
+          eq(messages.isSystem, 0), sql`${messages.senderUid} <> ''`, lengthCondition,
+        )).getSQL());
       const count = sql<number>`count(*)::int`;
       const aggregate = this.db.select({
-        uid: messages.senderUid,
+        uid: sql<string | null>`${messages.senderUid}`.as('sender_uid'),
         msgCount: count.as('message_count'),
         lastMessageTime: sql<number | null>`max(${messages.messageTime})`.as('last_message_time'),
-        storedName: sql<string | null>`max(nullif(${messages.senderName}, ''))`.as('stored_name'),
-      }).from(messages)
-        .where(and(eq(messages.isSystem, 0), sql`nullif(${messages.senderUid}, '') IS NOT NULL`, ...messageReadScopeConditions(this.db, messages, {
-          accountId, groupId, ownerUserId: page.ownerUserId, fromTs: page.fromTs, toTs: page.toTs,
-        })))
+      }).from(sql`(${sql.join(candidates.map(query => sql`(${query})`), sql` UNION ALL `)}) AS messages`)
         .groupBy(messages.senderUid)
         .orderBy(desc(count), asc(messages.senderUid));
       const ranked = (page.limit === undefined ? aggregate : aggregate
         .limit(Math.max(1, page.limit)).offset(Math.max(0, page.offset ?? 0)))
         .as('sender_range_page');
+      // Evaluate the historical name fallback only for page rows without a
+      // canonical name, retaining the same date/system/deletion policy.
+      const namedMessages = alias(messages, 'stats_name_messages');
+      const fallbackName = this.db.select({ name: sql<string | null>`max(nullif(${namedMessages.senderName}, ''))` })
+        .from(namedMessages).where(and(
+          ...messageReadScopeConditions(this.db, namedMessages, scope),
+          eq(namedMessages.isSystem, 0),
+          eq(namedMessages.senderUid, sql`"sender_range_page"."sender_uid"`),
+        ));
       const rows = await this.db.select({
         uid: ranked.uid,
-        screenName: sql<string | null>`coalesce(nullif(${users.screenName}, ''), ${ranked.storedName})`,
+        screenName: sql<string | null>`coalesce(nullif(${users.screenName}, ''), (${fallbackName}))`,
         msgCount: ranked.msgCount,
         lastMessageTime: ranked.lastMessageTime,
       }).from(ranked)

@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { crawlCommands } from '../schema.js';
 import type * as schema from '../schema.js';
+import { nowEpochSql } from '../shared.js';
 import type { CrawlCommandKind, CrawlCommandRecord, CrawlCommandStatus } from '../types.js';
 
 function mapCommand(row: Record<string, unknown> | undefined): CrawlCommandRecord | undefined {
@@ -109,20 +110,24 @@ export class CommandsRepo {
   }
 
   async completeCommand(id: number, owner: string, resultJson: unknown): Promise<CrawlCommandRecord | undefined> {
-    const now = Math.floor(Date.now() / 1000);
-    await this.db
-      .update(crawlCommands)
-      .set({ status: 'succeeded', resultJson, error: null, updatedAt: now })
-      .where(and(eq(crawlCommands.id, id), eq(crawlCommands.claimedBy, owner), eq(crawlCommands.status, 'running')))
-      .execute();
-    return this.getCommand(id);
+    return this.finishCommand(id, owner, 'succeeded', resultJson, null);
   }
 
   async failCommand(id: number, owner: string, error: string): Promise<CrawlCommandRecord | undefined> {
+    return this.finishCommand(id, owner, 'failed', null, error);
+  }
+
+  private async finishCommand(id: number, owner: string, status: 'succeeded' | 'failed', resultJson: unknown, error: string | null) {
     const now = Math.floor(Date.now() / 1000);
+    const expired = sql`${crawlCommands.expiresAt} <= ${now}`;
     await this.db
       .update(crawlCommands)
-      .set({ status: 'failed', error, updatedAt: now })
+      .set({
+        status: sql`CASE WHEN ${expired} THEN 'expired' ELSE ${status} END`,
+        resultJson: sql`CASE WHEN ${expired} THEN NULL ELSE ${resultJson === null ? null : JSON.stringify(resultJson)}::jsonb END`,
+        error: sql`CASE WHEN ${expired} THEN 'command expired before collector completed it' ELSE ${error} END`,
+        updatedAt: now,
+      })
       .where(and(eq(crawlCommands.id, id), eq(crawlCommands.claimedBy, owner), eq(crawlCommands.status, 'running')))
       .execute();
     return this.getCommand(id);
@@ -157,9 +162,10 @@ export class CommandsRepo {
     const result = await this.db.execute(sql`
       SELECT
         account_id AS "accountId",
-        count(*) FILTER (WHERE status = 'pending') AS "pendingCommands"
+        count(*) AS "pendingCommands"
       FROM crawl_commands
-      WHERE ${accountIds ? inArray(crawlCommands.accountId, accountIds) : sql`true`}
+      WHERE status = 'pending' AND expires_at > ${nowEpochSql}
+        AND ${accountIds ? inArray(crawlCommands.accountId, accountIds) : sql`true`}
       GROUP BY account_id
     `);
     return result.rows.map((row) => ({

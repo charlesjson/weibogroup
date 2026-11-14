@@ -1,6 +1,15 @@
 import { and, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 
+/** Use the existing trigram indexes when the literal has a usable word trigram.
+ * Short/punctuation-only terms keep scanning the skinny covering sender indexes
+ * instead of making GIN visit every entry and then fetch the message heap. */
+export function literalSenderCondition(column: AnyPgColumn, term: string): SQL {
+  if (!/[\p{L}\p{N}]{3}/u.test(term)) return sql`strpos(${column}, ${term}) > 0`;
+  const pattern = `%${term.replace(/[%_\\]/g, '\\$&')}%`;
+  return sql`${column} LIKE ${pattern} ESCAPE '\\'`;
+}
+
 /** Exact content-only substring search, with a short-literal GIN prefilter. */
 export function literalContentCondition(column: AnyPgColumn, term: string): SQL {
   const pattern = `%${term.replace(/[%_\\]/g, '\\$&')}%`;

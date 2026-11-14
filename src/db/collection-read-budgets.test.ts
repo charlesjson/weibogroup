@@ -77,3 +77,56 @@ test('bounded gap summaries retain predecessor semantics across filled sessions'
     assert.deepEqual(await db.groups.getGapSummary('b', 'g', BOOTSTRAP_OWNER_ID), { total: 0, gaps: [] });
   } finally { sql.restore(); }
 });
+
+test('command backlog ignores expired rows before the cleanup worker runs', async () => {
+  const pool = (db as unknown as { pool: Pool }).pool;
+  await pool.query("UPDATE crawl_commands SET expires_at=0 WHERE account_id='a'");
+  assert.equal((await db.commands.getCommandBacklogAggregates(['a']))[0]?.pendingCommands ?? 0, 0);
+  assert.equal((await db.commands.getCommandBacklogAggregates(['b']))[0]?.pendingCommands, 1);
+});
+
+test('collection aggregates do not scan completed historical tasks', async () => {
+  const pool = (db as unknown as { pool: Pool }).pool;
+  await pool.query(`INSERT INTO history_jobs (account_id,group_id,status,job_kind,created_at,updated_at)
+    SELECT 'a','g','succeeded','manual',1,1 FROM generate_series(1,10000)`);
+  await pool.query(`INSERT INTO crawl_commands (account_id,group_id,kind,status,expires_at,created_at,updated_at)
+    SELECT 'a','g','fetch-older','succeeded',1,1,1 FROM generate_series(1,10000)`);
+  await pool.query('ANALYZE history_jobs');
+  await pool.query('ANALYZE crawl_commands');
+  const original = pool.query.bind(pool);
+  const queries: Array<{ text: string; values?: unknown[] }> = [];
+  pool.query = (async (query: string | { text: string }, values?: unknown[]) => {
+    queries.push({ text: typeof query === 'string' ? query : query.text, values });
+    return original(query, values);
+  }) as typeof pool.query;
+  try {
+    const now = await db.groups.currentEpoch();
+    assert.equal((await db.groups.getHistoryJobAggregates(now, BOOTSTRAP_OWNER_ID, ['a']))[0].queueDepth, 1);
+    assert.equal((await db.commands.getCommandBacklogAggregates(['a']))[0].pendingCommands, 1);
+  } finally { pool.query = original; }
+  for (const query of queries.filter(q => /FROM (history_jobs|crawl_commands)/.test(q.text))) {
+    const result = await pool.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${query.text}`, query.values);
+    interface Plan { 'Relation Name'?: string; 'Actual Rows': number; 'Rows Removed by Filter'?: number; 'Actual Loops': number; Plans?: Plan[]; }
+    const visit = (p: Plan): number =>
+      (['history_jobs', 'crawl_commands'].includes(p['Relation Name'] ?? '')
+        ? (p['Actual Rows'] + (p['Rows Removed by Filter'] ?? 0)) * p['Actual Loops'] : 0)
+      + (p.Plans ?? []).reduce((n: number, child: Plan) => n + visit(child), 0);
+    const inspected = visit(result.rows[0]['QUERY PLAN'][0].Plan);
+    assert.ok(inspected < 50, `status aggregate inspected ${inspected} rows with only one active task`);
+  }
+});
+
+test('filtered history aggregates retain paused jobs and recent failures only', async () => {
+  const pool = (db as unknown as { pool: Pool }).pool;
+  const now = await db.groups.currentEpoch();
+  await pool.query(`INSERT INTO history_jobs (account_id,group_id,status,job_kind,created_at,updated_at,finished_at,next_run_at)
+    VALUES ('a','g','paused','manual',1,$1,NULL,1),
+      ('a','g','failed','manual',1,$1,NULL,1),
+      ('a','g','failed','manual',1,$1,$1-86401,1),
+      ('a','g','succeeded','manual',1,$1,$1,1)`, [now]);
+  const result = (await db.groups.getHistoryJobAggregates(now, BOOTSTRAP_OWNER_ID, ['a']))[0];
+  assert.equal(result.queueDepth, 2);
+  assert.equal(result.failedJobs24h, 1);
+  assert.notEqual(result.oldestDueAt, 1, 'paused tasks are not due work');
+  assert.deepEqual(await db.groups.getHistoryJobAggregates(now, 'not-owner', ['a']), []);
+});

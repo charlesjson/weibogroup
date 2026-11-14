@@ -547,6 +547,13 @@
       "when": 1794324461711,
       "tag": "0077_short_text_search",
       "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1794624289700,
+      "tag": "0078_sender_stats_range",
+      "breakpoints": true
     }
   ]
 }

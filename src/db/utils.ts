@@ -1,5 +1,5 @@
 import { messageIdOrderExpr } from './message-order.js';
-import { literalContentCondition } from './text-search.js';
+import { literalContentCondition, literalSenderCondition } from './text-search.js';
 export { messageIdOrderExpr } from './message-order.js';
 import { and, asc, desc, eq, inArray, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
@@ -360,16 +360,15 @@ function searchAtomCandidateKeys(
     ...(withTime ? { candidateTime: candidateTime.as('candidate_time') } : {}),
   });
   const directKeys = (withTime: boolean): SQL => {
-    // Exact literal substring matching on skinny covering indexes avoids
-    // fetching thousands of nickname-only rows just to read their time/keys.
-    const nameMatch = sql`strpos(${candidateMessages.senderName}, ${atom.term}) > 0`;
+    const nameMatch = literalSenderCondition(candidateMessages.senderName, atom.term);
+    const uidMatch = literalSenderCondition(candidateMessages.senderUid, atom.term);
     const condition = (extra: SQL) => and(...scopeConditions, extra);
     const select = (extra: SQL) => db.select(projection(withTime)).from(candidateMessages).where(condition(extra));
     const parts: SQL[] = [
       select(and(sql`char_length(${candidateMessages.senderName}) <= 128`, nameMatch)!).getSQL(),
       select(and(sql`char_length(${candidateMessages.senderName}) > 128`, nameMatch)!).getSQL(),
-      select(sql`char_length(${candidateMessages.senderUid}) <= 128 AND strpos(${candidateMessages.senderUid}, ${atom.term}) > 0`).getSQL(),
-      select(sql`char_length(${candidateMessages.senderUid}) > 128 AND strpos(${candidateMessages.senderUid}, ${atom.term}) > 0`).getSQL(),
+      select(and(sql`char_length(${candidateMessages.senderUid}) <= 128`, uidMatch)!).getSQL(),
+      select(and(sql`char_length(${candidateMessages.senderUid}) > 128`, uidMatch)!).getSQL(),
     ];
     if (atom.kind === 'text') parts.push(select(literalContentCondition(candidateMessages.content, atom.term)).getSQL());
     // A message may match several fields; remove overlap before any LIMIT.
