@@ -6928,3 +6928,42 @@ including the original deadline regression, duplicate/bare UIDs, retained full
 profile data and scrape age, plus cancellation and retry. Typecheck and migration
 metadata checks passed. No schema change or production data mutation was needed
 for this investigation. Temporary probe and isolated test database were removed.
+
+## 2026-11-14 — Deploy latest release and verify production workflows
+
+Goal: deploy commit 816a99e and validate search, bounded history collection, and
+OpenAPI on chestnut. Existing production is 1.0.30.
+References: docs/LAZYCAT.md:175 (embedded image release),
+docker/lazycat.Dockerfile:1 (compiled runtime),
+release/upgrade-1.0.30/lzc-manifest.yml:1 (production upgrade configuration),
+scripts/qa/ai-api-probe.mjs:1 (bounded API checks).
+
+- [x] Confirm target OS/CLI and calibrate official LPK specifications.
+- [x] Capture production version, mounts, configuration hashes, counts and health.
+- [x] Bump package to 1.0.31; build complete runtime and verify packaged contents.
+- [x] Build a production upgrade LPK preserving auth, migration mode, mounts,
+      PostgreSQL and Redis; install to chestnut and confirm readiness.
+- [x] Validate authenticated/unauthenticated OpenAPI, search metadata and pagination,
+      collection status, and a bounded history job on the tt test group.
+- [x] Capture after snapshot, document actual results and commit release metadata.
+
+Guardrails: no external image registry upload, no message sends or archive
+removals, no unbounded backfill, no secrets in logs/evidence. Preserve existing
+active jobs. Compare count/config/mount evidence without claiming full data hashes.
+
+Calibration: actual target /lzcsys/etc/version = v1.6.2+fix.4; CLI 2.0.9.
+All five official core pages fetched successfully (raw source); hashes recorded in
+release/spec-calibration/lzc-spec-20261114-101817-bji0rqi4/calibration.json.
+The official build table omits builder; installed CLI 2.0.9 explicitly supports
+local/remote and the existing local-build configuration passed lint and release.
+Runtime layer hashes and runtime configuration match the verified image.
+
+Result: 1.0.31 installed; seven services running with zero restarts.
+16 targeted API checks and 54 read-only probes passed. Jobs 1527/1528 succeeded
+with exhausted upstream history (zero fetched/saved; no insertion-path claim).
+Counts 1 user / 2 accounts / 4 groups / 79 migrations retained; messages grew
+529643 to 529646. Config hashes/mounts/database images retained. Platform OIDC
+secret changed; login redirect passed, complete SSO callback not exercised.
+Known limits: first relevance search 20.649s and user stats 17.283s after restart;
+subsequent requests were faster. Telegram degraded/timeouts predate this release.
+Detailed evidence and rollback package are recorded in docs/LAZYCAT.md.

@@ -962,3 +962,44 @@ Schedule服务、任务页面及时间上下文已通过配置组合和隔离Web
 证据位于 `release/weibogroup-1.0.29-deployment.json`、前后快照、
 `release/operations-full-tests.log`、`release/operations-api-pressure.json` 与
 `release/operations-dsh-qa/`。
+
+### 1.0.31 搜索、补抓与 OpenAPI 升级验证（2026-11-14）
+
+已将实现提交 `816a99e43c97373910cffa785fe71cbf51f89f57` 部署到 `chestnut`，
+包含搜索/采集查询优化、爬虫模块整理及请求生命周期修复。目标实际系统版本从
+`/lzcsys/etc/version` 读取为 `v1.6.2+fix.4`，CLI 为 2.0.9。五篇官方核心规范
+均从官方 raw 来源校准成功，原文和摘要位于
+`release/spec-calibration/lzc-spec-20261114-101817-bji0rqi4/`。官方 build 表未列
+`builder`；本机 CLI 实现明确支持 `local`，现有配置经 lint 和实际打包验证。
+
+完整构建前后端及生产依赖，使用全量内嵌镜像 LPK，未上传外部镜像仓库。
+运行镜像为 `sha256:a7296b0468d43d48ee55c18913282593ffb28e04d1b7ad6e4580b98f4f8edf19`。
+升级包 `release/weibogroup-1.0.31.lpk` 的 SHA-256 为
+`ca8958525a8eac487d011c8112abde99e92d5cfae55357cf9dc7e7b6c1a2e809`。
+验证镜像与包内镜像的全部 rootfs 层摘要、运行配置一致；编译产物、无源码/映射/
+私有配置/开发依赖、证书、XLSX/ZIP worker 和 Chrome 检查通过。
+
+线上验证：
+
+- OpenAPI 1.6.0 发布49个操作；新增搜索元数据开关存在，已删除词云操作不再暴露。
+  未认证请求返回401，非法参数返回400。16项定向接口检查通过，另对16种只读操作
+  进行54次请求（并发3、每项3轮及前置查询），全部返回预期结果。
+- 搜索验证相关度/时间排序、游标翻页无重复、开启/关闭元数据时消息和游标一致。
+  重启后首次大群相关度搜索20.649秒、首次用户消息统计17.283秒；相同搜索后续
+  请求降至亚秒。此记录不代表冷查询性能已解决，也不代表持续压力容量测试。
+- `tt` 群单页任务1527（count=10、pages=1）和限时补抓1528（count=10、最长60秒）
+  均由真实 collector 执行至 `succeeded`，结束原因为 `exhausted`、无错误。
+  两者 fetchedCount/savedCount 均为0，说明上游未返回更早消息；没有验证新增历史
+  消息落库，不能据此宣称全部历史完整。未修改既有任务或发送群消息。
+- 五个业务容器均使用上述新镜像，七个服务运行、重启次数0，数据库/Redis健康，
+  readiness、login、root 均200；两个微博账号 active 且租约有效，持续轮询正常。
+  用户/账号/群/迁移数量保持1/2/4/79，消息统计529643→529646。
+- 配置文件哈希、持久挂载、服务命令及 PostgreSQL/Redis 镜像一致。关键环境变量
+  仅 OIDC_CLIENT_SECRET 摘要发生变化，配置仍引用平台注入，登录入口返回302至
+  `/sys/oauth/auth`。没有执行完整 SSO 回调，也没有做全部历史消息内容哈希比对。
+- Telegram 轮询在升级前后均为 degraded，日志有 timeout，未报告为本次新增或已修复。
+
+脱敏证据：`release/weibogroup-1.0.31-deployment.json`、before/after快照、
+`preservation-1.0.31.json`、`api-probe-1.0.31.json`、`workflow-*-1.0.31.json`、
+`search-repeat-1.0.31.json`。旧镜像仍保留在设备，
+`release/weibogroup-1.0.30-rollback.lpk` 可用于原地回退。
